@@ -1,0 +1,96 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Loader2, Plus, ShieldCheck, Trash2, Users } from 'lucide-react';
+import { toast } from 'sonner';
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Switch } from '@/components/ui/switch';
+import { Textarea } from '@/components/ui/textarea';
+import { cn } from '@/lib/utils';
+
+interface PermissionGroup { id: string; label: string; permissions: Array<{ id: string; label: string }> }
+interface ClinicRole { id: number; name: string; code: string; description: string; isSystem: number; editable: boolean; permissions: string[] }
+interface ClinicMember { id: number; name: string; email: string; legacyRole: string; isBanned: number; roleId: number; roleName: string }
+interface AccessData { permissionGroups: PermissionGroup[]; roles: ClinicRole[]; members: ClinicMember[] }
+
+async function api<T>(url: string, options?: RequestInit): Promise<T> {
+  const response = await fetch(url, { credentials: 'same-origin', ...options });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(payload.error || 'Не удалось выполнить действие');
+  return payload;
+}
+
+export function AccessSettingsPage() {
+  const [data, setData] = useState<AccessData | null>(null);
+  const [selectedRoleId, setSelectedRoleId] = useState<number | null>(null);
+  const [name, setName] = useState('');
+  const [description, setDescription] = useState('');
+  const [permissions, setPermissions] = useState<string[]>([]);
+  const [isCreating, setIsCreating] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const [archivingRole, setArchivingRole] = useState<ClinicRole | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      const result = await api<AccessData>('/api/clinic/access');
+      setData(result);
+      setSelectedRoleId((current) => current && result.roles.some((role) => role.id === current) ? current : result.roles[0]?.id || null);
+    } catch (error) { toast.error(error instanceof Error ? error.message : 'Не удалось загрузить полномочия'); }
+  }, []);
+  useEffect(() => { load(); }, [load]);
+
+  const selectedRole = useMemo(() => data?.roles.find((role) => role.id === selectedRoleId) || null, [data, selectedRoleId]);
+  useEffect(() => {
+    if (!selectedRole || isCreating) return;
+    setName(selectedRole.name); setDescription(selectedRole.description || ''); setPermissions(selectedRole.permissions);
+  }, [isCreating, selectedRole]);
+
+  const selectRole = (role: ClinicRole) => { setIsCreating(false); setSelectedRoleId(role.id); };
+  const startCreate = () => { setIsCreating(true); setSelectedRoleId(null); setName(''); setDescription(''); setPermissions([]); };
+  const togglePermission = (permission: string, checked: boolean) => setPermissions((current) => checked ? [...new Set([...current, permission])] : current.filter((item) => item !== permission));
+
+  const saveRole = async () => {
+    if (!name.trim()) return;
+    setIsSaving(true);
+    try {
+      await api(isCreating ? '/api/clinic/roles' : `/api/clinic/roles/${selectedRoleId}`, {
+        method: isCreating ? 'POST' : 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, description, permissions })
+      });
+      toast.success(isCreating ? 'Роль создана' : 'Полномочия сохранены'); setIsCreating(false); await load();
+    } catch (error) { toast.error(error instanceof Error ? error.message : 'Не удалось сохранить роль'); }
+    finally { setIsSaving(false); }
+  };
+
+  const archiveRole = async () => {
+    if (!archivingRole) return;
+    setIsSaving(true);
+    try { await api(`/api/clinic/roles/${archivingRole.id}`, { method: 'DELETE' }); toast.success('Роль архивирована'); setArchivingRole(null); await load(); }
+    catch (error) { toast.error(error instanceof Error ? error.message : 'Не удалось архивировать роль'); }
+    finally { setIsSaving(false); }
+  };
+
+  const assignRole = async (memberId: number, roleId: string) => {
+    try { await api(`/api/clinic/members/${memberId}/role`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ roleId: Number(roleId) }) }); toast.success('Роль сотрудника обновлена'); await load(); }
+    catch (error) { toast.error(error instanceof Error ? error.message : 'Не удалось назначить роль'); }
+  };
+
+  if (!data) return <div className="flex h-64 items-center justify-center text-sm text-muted-foreground"><Loader2 className="mr-2 size-4 animate-spin" />Загрузка полномочий…</div>;
+  const editable = isCreating || Boolean(selectedRole?.editable);
+
+  return <div className="access-settings space-y-8">
+    <div><h1 className="text-xl font-semibold">Роли и полномочия</h1><p className="mt-1 text-sm text-muted-foreground">Настройте доступ сотрудников. Ограничения всегда проверяются backend.</p></div>
+    <div className="grid gap-6 xl:grid-cols-[280px_minmax(0,1fr)]">
+      <Card className="h-fit"><CardHeader><CardTitle className="text-sm">Роли клиники</CardTitle><CardDescription>Системные и пользовательские профили</CardDescription></CardHeader><CardContent className="space-y-1.5">{data.roles.map((role) => <button key={role.id} type="button" onClick={() => selectRole(role)} className={cn('w-full rounded-lg px-3 py-2.5 text-left text-sm transition-colors', selectedRoleId === role.id && !isCreating ? 'bg-muted font-medium' : 'hover:bg-muted/60')}><div>{role.name}</div><div className="mt-0.5 text-xs text-muted-foreground">{role.isSystem ? 'Системная роль' : 'Пользовательская роль'} · {role.permissions.length} прав</div></button>)}<Button variant="outline" className="mt-3 w-full" onClick={startCreate}><Plus />Новая роль</Button></CardContent></Card>
+      <Card><CardHeader><div className="flex items-start justify-between gap-4"><div><CardTitle>{isCreating ? 'Новая роль' : selectedRole?.name}</CardTitle><CardDescription>{selectedRole?.code === 'owner' ? 'Владелец всегда имеет полный доступ.' : 'Изменения применятся к сотрудникам с этой ролью при следующем запросе.'}</CardDescription></div>{selectedRole && !selectedRole.isSystem && <Button variant="ghost" size="icon" onClick={() => setArchivingRole(selectedRole)} aria-label="Архивировать роль"><Trash2 /></Button>}</div></CardHeader><CardContent className="space-y-6">
+        <div className="grid gap-4 sm:grid-cols-2"><div className="space-y-2"><Label htmlFor="role-name">Название</Label><Input id="role-name" value={name} onChange={(event) => setName(event.target.value)} disabled={!editable || Boolean(selectedRole?.isSystem)} /></div><div className="space-y-2 sm:col-span-2"><Label htmlFor="role-description">Описание</Label><Textarea id="role-description" value={description} onChange={(event) => setDescription(event.target.value)} disabled={!editable} /></div></div>
+        <div className="space-y-4">{data.permissionGroups.map((group) => <section key={group.id} className="rounded-xl border overflow-hidden"><div className="border-b bg-muted/40 px-5 py-3.5 text-sm font-semibold">{group.label}</div><div className="grid gap-0 sm:grid-cols-2">{group.permissions.map((permission) => <div key={permission.id} className="flex min-h-[3.5rem] items-center justify-between gap-4 border-b px-5 py-3 last:border-b-0 sm:[&:nth-last-child(2)]:border-b-0"><div><div className="text-sm">{permission.label}</div><code className="text-[11px] text-muted-foreground">{permission.id}</code></div><Switch checked={permissions.includes(permission.id)} onCheckedChange={(checked) => togglePermission(permission.id, checked)} disabled={!editable} aria-label={permission.label} /></div>)}</div></section>)}</div>
+        {editable && <div className="flex justify-end"><Button onClick={saveRole} disabled={isSaving || !name.trim()}>{isSaving && <Loader2 className="animate-spin" />}Сохранить полномочия</Button></div>}
+      </CardContent></Card>
+    </div>
+    <Card><CardHeader><CardTitle className="flex items-center gap-2"><Users className="size-4" />Сотрудники</CardTitle><CardDescription>Назначение профиля доступа действует в пределах текущей клиники.</CardDescription></CardHeader><CardContent><div className="divide-y divide-border/60 rounded-xl border">{data.members.map((member) => <div key={member.id} className="grid items-center gap-3 p-4 sm:grid-cols-[minmax(0,1fr)_260px]"><div><div className="text-sm font-medium">{member.name}</div><div className="text-xs text-muted-foreground">{member.email || 'Email не указан'}{member.isBanned ? ' · заблокирован' : ''}</div></div>{member.legacyRole === 'clinic_owner' ? <div className="flex items-center gap-2 text-sm font-medium"><ShieldCheck className="size-4" />Владелец</div> : <Select value={String(member.roleId || '')} onValueChange={(value) => value && assignRole(member.id, value)}><SelectTrigger className="w-full"><SelectValue>{member.roleName || 'Выберите роль'}</SelectValue></SelectTrigger><SelectContent>{data.roles.filter((role) => role.code !== 'owner').map((role) => <SelectItem key={role.id} value={String(role.id)}>{role.name}</SelectItem>)}</SelectContent></Select>}</div>)}</div></CardContent></Card>
+    <AlertDialog open={Boolean(archivingRole)} onOpenChange={(open) => !open && setArchivingRole(null)}><AlertDialogContent><AlertDialogHeader><AlertDialogTitle>Архивировать роль?</AlertDialogTitle><AlertDialogDescription>Роль можно архивировать только после назначения сотрудникам другого профиля доступа.</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>Отмена</AlertDialogCancel><AlertDialogAction variant="destructive" onClick={archiveRole}>Архивировать</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog>
+  </div>;
+}

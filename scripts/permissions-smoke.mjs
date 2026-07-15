@@ -1,0 +1,235 @@
+import { spawn } from "node:child_process";
+import { copyFile, mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+
+const projectRoot = path.resolve(import.meta.dirname, "..");
+const tempDir = await mkdtemp(
+  path.join(os.tmpdir(), "heew-permissions-smoke-"),
+);
+await copyFile(
+  process.env.PERMISSIONS_SMOKE_DATABASE ||
+    path.join(projectRoot, "database.sqlite"),
+  path.join(tempDir, "database.sqlite"),
+);
+const port = 5300;
+const baseUrl = `http://127.0.0.1:${port}`;
+const server = spawn(process.execPath, [path.join(projectRoot, "server.js")], {
+  cwd: tempDir,
+  env: {
+    ...process.env,
+    HOST: "127.0.0.1",
+    PORT: String(port),
+    NODE_ENV: "test",
+  },
+  stdio: ["ignore", "pipe", "pipe"],
+  windowsHide: true,
+});
+let stderr = "";
+server.stderr.on("data", (chunk) => {
+  stderr += chunk.toString();
+});
+
+async function request(url, options = {}, cookie = "") {
+  const headers = new Headers(options.headers || {});
+  if (cookie) headers.set("Cookie", cookie);
+  const response = await fetch(`${baseUrl}${url}`, { ...options, headers });
+  return { response, body: await response.json().catch(() => ({})) };
+}
+const json = (method, body) => ({
+  method,
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(body),
+});
+async function login(identifier, password) {
+  const result = await request(
+    "/api/auth/login",
+    json("POST", { identifier, password }),
+  );
+  if (!result.response.ok)
+    throw new Error(`Login failed: ${JSON.stringify(result.body)}`);
+  return (result.response.headers.get("set-cookie") || "").split(";")[0];
+}
+async function waitForServer() {
+  for (let attempt = 0; attempt < 60; attempt += 1) {
+    try {
+      if ((await fetch(`${baseUrl}/api/settings`)).ok) return;
+    } catch {
+      /* starting */
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error(`Server did not start: ${stderr}`);
+}
+
+try {
+  await waitForServer();
+  const ownerCookie = await login("owner@ibolit.ru", "owner123");
+  const doctorCookie = await login("anna@ibolit.ru", "doctor123");
+  const access = await request("/api/clinic/access", {}, ownerCookie);
+  const expectedSystemRoles = [
+    "Админы",
+    "Ассистенты врачей",
+    "Бухгалтер",
+    "Врач",
+    "Грумер",
+    "Лаборант",
+    "Регистраторы",
+    "Руководитель",
+  ];
+  if (
+    !access.response.ok ||
+    access.body.permissionGroups.length !== 8 ||
+    !access.body.permissionGroups
+      .find((group) => group.id === "billing")
+      ?.permissions.some(
+        (permission) => permission.id === "billing.payments.create",
+      ) ||
+    !access.body.permissionGroups
+      .find((group) => group.id === "operations")
+      ?.permissions.some((permission) => permission.id === "tasks.manage") ||
+    !expectedSystemRoles.every((name) =>
+      access.body.roles.some(
+        (role) => role.name === name && role.isSystem === 1,
+      ),
+    )
+  )
+    throw new Error("Owner access settings/system roles failed");
+  const ownerRole = access.body.roles.find((role) => role.code === "owner");
+  const doctorRole = access.body.roles.find((role) => role.code === "doctor");
+  const doctorMember = access.body.members.find(
+    (member) => member.legacyRole === "doctor",
+  );
+  const ownerMember = access.body.members.find(
+    (member) => member.legacyRole === "clinic_owner",
+  );
+  if (!ownerRole || !doctorRole || !doctorMember || !ownerMember)
+    throw new Error("System roles or members missing");
+  const forbiddenAccess = await request("/api/clinic/access", {}, doctorCookie);
+  if (forbiddenAccess.response.status !== 403)
+    throw new Error("Doctor staff.manage denial failed");
+  const ownerDashboard = await request("/api/owner/dashboard", {}, ownerCookie);
+  if (!ownerDashboard.response.ok)
+    throw new Error("Owner dashboard permission failed");
+  const doctorDashboard = await request("/api/owner/dashboard", {}, doctorCookie);
+  if (
+    doctorDashboard.response.status !== 403 ||
+    doctorDashboard.body.permission !== "dashboard.manage"
+  )
+    throw new Error("Doctor dashboard denial failed");
+  const doctorWorkday = await request("/api/doctor/workday", {}, doctorCookie);
+  if (
+    !doctorWorkday.response.ok ||
+    !Array.isArray(doctorWorkday.body.appointments) ||
+    !Array.isArray(doctorWorkday.body.unfinishedRecords)
+  )
+    throw new Error("Doctor workday access failed");
+  const ownerWorkday = await request("/api/doctor/workday", {}, ownerCookie);
+  if (ownerWorkday.response.status !== 403)
+    throw new Error("Owner doctor workday denial failed");
+  const doctorInvoices = await request("/api/billing/invoices", {}, doctorCookie);
+  if (
+    doctorInvoices.response.status !== 403 ||
+    doctorInvoices.body.permission !== "billing.invoices.view"
+  )
+    throw new Error("Default doctor invoice denial failed");
+  const doctorServices = await request("/api/services", {}, doctorCookie);
+  if (
+    doctorServices.response.status !== 403 ||
+    doctorServices.body.permission !== "billing.services.view"
+  )
+    throw new Error("Default doctor service prices denial failed");
+  const created = await request(
+    "/api/clinic/roles",
+    json("POST", {
+      name: "Регистратор smoke",
+      description: "Тестовая роль",
+      permissions: ["appointments.view"],
+    }),
+    ownerCookie,
+  );
+  if (created.response.status !== 201)
+    throw new Error(`Role create failed: ${JSON.stringify(created.body)}`);
+  const customRoleId = created.body.id;
+  const assigned = await request(
+    `/api/clinic/members/${doctorMember.id}/role`,
+    json("PUT", { roleId: customRoleId }),
+    ownerCookie,
+  );
+  if (!assigned.response.ok) throw new Error("Role assignment failed");
+  const appointmentAccess = await request(
+    "/api/appointments?from=2026-01-01&to=2026-01-02",
+    {},
+    doctorCookie,
+  );
+  if (!appointmentAccess.response.ok)
+    throw new Error("Granted appointments.view failed");
+  const clientsDenied = await request("/api/clients", {}, doctorCookie);
+  if (
+    clientsDenied.response.status !== 403 ||
+    clientsDenied.body.permission !== "clients.view"
+  )
+    throw new Error("Missing clients.view denial failed");
+  const updated = await request(
+    `/api/clinic/roles/${customRoleId}`,
+    json("PUT", {
+      name: "Регистратор smoke",
+      description: "Обновлено",
+      permissions: ["appointments.view", "clients.view"],
+    }),
+    ownerCookie,
+  );
+  if (!updated.response.ok) throw new Error("Role update failed");
+  const clientsGranted = await request("/api/clients", {}, doctorCookie);
+  if (!clientsGranted.response.ok)
+    throw new Error("Dynamic clients.view grant failed");
+  const ownerRoleProtected = await request(
+    `/api/clinic/roles/${ownerRole.id}`,
+    json("PUT", { permissions: [] }),
+    ownerCookie,
+  );
+  if (ownerRoleProtected.response.status !== 403)
+    throw new Error("Owner permissions protection failed");
+  const ownerAssignmentProtected = await request(
+    `/api/clinic/members/${ownerMember.id}/role`,
+    json("PUT", { roleId: doctorRole.id }),
+    ownerCookie,
+  );
+  if (ownerAssignmentProtected.response.status !== 403)
+    throw new Error("Owner role assignment protection failed");
+  const assignedArchive = await request(
+    `/api/clinic/roles/${customRoleId}`,
+    { method: "DELETE" },
+    ownerCookie,
+  );
+  if (assignedArchive.response.status !== 409)
+    throw new Error("Assigned role archive protection failed");
+  await request(
+    `/api/clinic/members/${doctorMember.id}/role`,
+    json("PUT", { roleId: doctorRole.id }),
+    ownerCookie,
+  );
+  const archived = await request(
+    `/api/clinic/roles/${customRoleId}`,
+    { method: "DELETE" },
+    ownerCookie,
+  );
+  if (!archived.response.ok) throw new Error("Role archive failed");
+  const audit = await request("/api/clinic/audit", {}, ownerCookie);
+  if (
+    !audit.response.ok ||
+    !audit.body.items.some(
+      (item) => item.entityType === "clinic_role" && item.action === "update",
+    ) ||
+    !audit.body.items.some(
+      (item) =>
+        item.entityType === "membership" && item.action === "assign_role",
+    )
+  )
+    throw new Error("Permission audit failed");
+  console.log("Permissions smoke passed: 20 checks.");
+} finally {
+  server.kill();
+  await new Promise((resolve) => server.once("exit", resolve));
+  await rm(tempDir, { recursive: true, force: true });
+}

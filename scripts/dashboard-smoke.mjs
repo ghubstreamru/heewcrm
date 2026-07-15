@@ -1,0 +1,167 @@
+import { spawn } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import sqlite3 from "sqlite3";
+import { open } from "sqlite";
+
+const projectRoot = path.resolve(import.meta.dirname, "..");
+const tempDir = await mkdtemp(path.join(os.tmpdir(), "heew-dashboard-smoke-"));
+const port = 5310;
+const baseUrl = `http://127.0.0.1:${port}`;
+const server = spawn(process.execPath, [path.join(projectRoot, "server.js")], {
+  cwd: tempDir,
+  env: {
+    ...process.env,
+    HOST: "127.0.0.1",
+    PORT: String(port),
+    NODE_ENV: "development",
+    HEEW_DEMO_MODE: "",
+  },
+  stdio: ["ignore", "pipe", "pipe"],
+  windowsHide: true,
+});
+let stderr = "";
+server.stderr.on("data", (chunk) => {
+  stderr += chunk.toString();
+});
+
+async function request(url, options = {}, cookie = "") {
+  const headers = new Headers(options.headers || {});
+  if (cookie) headers.set("Cookie", cookie);
+  const response = await fetch(`${baseUrl}${url}`, { ...options, headers });
+  return { response, body: await response.json().catch(() => ({})) };
+}
+
+async function waitForServer() {
+  for (let attempt = 0; attempt < 80; attempt += 1) {
+    try {
+      if ((await fetch(`${baseUrl}/api/settings`)).ok) return;
+    } catch {
+      // Server is still starting.
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error(`Server did not start: ${stderr}`);
+}
+
+const json = (body) => ({
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(body),
+});
+
+try {
+  await waitForServer();
+  const registration = await request(
+    "/api/auth/register-owner",
+    json({
+      name: "Владелец пустой клиники",
+      phone: "+7 900 000-00-00",
+      email: "empty-dashboard@example.test",
+      clinicName: "Пустая клиника",
+      city: "Москва",
+      address: "Тестовый адрес",
+      staffSize: "1-5",
+      subdomain: "empty-dashboard",
+    }),
+  );
+  if (registration.response.status !== 201 || !registration.body.password)
+    throw new Error(`Registration failed: ${JSON.stringify(registration.body)}`);
+
+  const login = await request(
+    "/api/auth/login",
+    json({
+      identifier: registration.body.email,
+      password: registration.body.password,
+    }),
+  );
+  if (!login.response.ok)
+    throw new Error(`Login failed: ${JSON.stringify(login.body)}`);
+  const cookie = (login.response.headers.get("set-cookie") || "").split(";")[0];
+  const dashboard = await request("/api/owner/dashboard", {}, cookie);
+  if (!dashboard.response.ok)
+    throw new Error(`Dashboard failed: ${JSON.stringify(dashboard.body)}`);
+
+  const numericValues = [
+    ...Object.values(dashboard.body.summary),
+    dashboard.body.problems.unpaidInvoices,
+    dashboard.body.problems.overdueInvoices,
+    dashboard.body.problems.lowStockItems,
+    dashboard.body.problems.emptySlotsToday,
+  ];
+  if (numericValues.some((value) => Number(value) !== 0))
+    throw new Error(`Empty dashboard contains non-zero metrics: ${JSON.stringify(dashboard.body)}`);
+  for (const key of ["clinics", "financeByDay", "debtors", "upcomingAppointments", "lowStock"]) {
+    if (!Array.isArray(dashboard.body[key]) || dashboard.body[key].length !== 0)
+      throw new Error(`Empty dashboard collection ${key} is not empty`);
+  }
+
+  const db = await open({
+    filename: path.join(tempDir, "database.sqlite"),
+    driver: sqlite3.Database,
+  });
+  const clinic = await db.get(
+    "SELECT id FROM clinics WHERE subdomain = 'empty-dashboard'",
+  );
+  const branch = await db.run(
+    "INSERT INTO clinic_branches (subdomain,name,city,address) VALUES ('empty-dashboard','Тестовый филиал','Москва','Тестовый адрес')",
+  );
+  const doctorAccount = await db.run(
+    "INSERT INTO accounts (username,email,password_hash,name) VALUES ('capacity-doctor','capacity-doctor@example.test','test-only','Тестовый врач')",
+  );
+  const doctor = await db.run(
+    "INSERT INTO memberships (account_id,clinic_id,username,role) VALUES (?,?,?,'doctor')",
+    [doctorAccount.lastID, clinic.id, "capacity-doctor"],
+  );
+  const startsAt = new Date(
+    Math.ceil((Date.now() + 60000) / 300000) * 300000,
+  );
+  const endsAt = new Date(startsAt.getTime() + 90 * 60000);
+  const appointmentAt = new Date(startsAt.getTime() + 30 * 60000);
+  await db.run(
+    `INSERT INTO doctor_schedule_intervals
+     (clinic_id,branch_id,doctor_membership_id,starts_at,ends_at,interval_type)
+     VALUES (?,?,?,?,?,'work')`,
+    [
+      clinic.id,
+      branch.lastID,
+      doctor.lastID,
+      startsAt.toISOString(),
+      endsAt.toISOString(),
+    ],
+  );
+  await db.run(
+    `INSERT INTO clinic_appointments
+     (subdomain,clinic_id,doctor_membership_id,doctor_name,client_name,pet_name,appointment_at,duration_minutes,status)
+     VALUES ('empty-dashboard',?,?,'Тестовый врач','Клиент','Питомец',?,30,'planned')`,
+    [branch.lastID, doctor.lastID, appointmentAt.toISOString()],
+  );
+  await db.close();
+
+  const capacityDashboard = await request("/api/owner/dashboard", {}, cookie);
+  const capacityBranch = capacityDashboard.body.clinics?.find(
+    (item) => item.id === branch.lastID,
+  );
+  if (
+    !capacityDashboard.response.ok ||
+    capacityDashboard.body.problems.emptySlotsToday !== 2 ||
+    capacityDashboard.body.problems.slotDurationMinutes !== 30 ||
+    capacityBranch?.occupancyPercent !== 33
+  ) {
+    throw new Error(
+      `Doctor capacity calculation failed: ${JSON.stringify(capacityDashboard.body)}`,
+    );
+  }
+
+  console.log(
+    "Dashboard smoke passed: empty state and doctor schedule capacity are correct.",
+  );
+} finally {
+  server.kill();
+  await Promise.race([
+    new Promise((resolve) => server.once("exit", resolve)),
+    new Promise((resolve) => setTimeout(resolve, 2000)),
+  ]);
+  await rm(tempDir, { recursive: true, force: true });
+}

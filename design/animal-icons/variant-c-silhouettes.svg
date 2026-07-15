@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="280" viewBox="0 0 1000 280">
+  <rect width="1000" height="280" fill="#f7f7f8"/>
+  <style>
+    .title{font:700 22px Arial,sans-serif;fill:#18181b}.note{font:14px Arial,sans-serif;fill:#71717a}
+    .label{font:600 15px Arial,sans-serif;fill:#3f3f46}.card{fill:#fff;stroke:#e4e4e7;stroke-width:1.5}
+  </style>
+  <text x="34" y="40" class="title">Вариант 3 · цветные бейджи с силуэтами</text>
+  <text x="34" y="65" class="note">Цельные формы без мелких контуров — читаются в карточке, таблице и фильтрах</text>
+  <g transform="translate(34 88)">
+    <g>
+      <rect class="card" width="174" height="154" rx="18"/><circle cx="87" cy="67" r="42" fill="#dbeafe"/>
+      <g transform="translate(55 32) scale(.9)" fill="#2563eb"><path d="M15 19C23 10 49 10 57 19L68 9c7 13 3 28-7 34v11c0 18-11 28-25 28S11 72 11 54V43C1 37-3 22 4 9Z"/><circle cx="25" cy="43" r="3" fill="#dbeafe"/><circle cx="47" cy="43" r="3" fill="#dbeafe"/><path d="M29 56h14l-3 8h-8Z" fill="#dbeafe"/></g>
+      <text x="87" y="137" text-anchor="middle" class="label">Собака</text>
+    </g>
+    <g transform="translate(190)">
+      <rect class="card" width="174" height="154" rx="18"/><circle cx="87" cy="67" r="42" fill="#fce7f3"/>
+      <g transform="translate(55 32) scale(.9)" fill="#db2777"><path d="M9 31 6 5l22 15a36 36 0 0 1 16 0L66 5l-3 26c6 7 9 15 9 24 0 17-16 25-36 25S0 72 0 55c0-9 3-17 9-24Z"/><circle cx="24" cy="45" r="3" fill="#fce7f3"/><circle cx="48" cy="45" r="3" fill="#fce7f3"/></g>
+      <text x="87" y="137" text-anchor="middle" class="label">Кошка</text>
+    </g>
+    <g transform="translate(380)">
+      <rect class="card" width="174" height="154" rx="18"/><circle cx="87" cy="67" r="42" fill="#dcfce7"/>
+      <g transform="translate(48 32) scale(.82)" fill="#16a34a"><path d="M9 77c12-7 14-15 4-24 1-25 16-42 36-42 17 0 30 12 30 27l13 8-14 7C72 69 55 78 31 78Z"/><circle cx="61" cy="29" r="3" fill="#dcfce7"/><path d="M22 32c12 7 18 18 17 34-11-4-19-13-23-24Z" fill="#dcfce7" opacity=".72"/></g>
+      <text x="87" y="137" text-anchor="middle" class="label">Птица</text>
+    </g>
+    <g transform="translate(570)">
+      <rect class="card" width="174" height="154" rx="18"/><circle cx="87" cy="67" r="42" fill="#fef3c7"/>
+      <g transform="translate(49 31) scale(.84)" fill="#d97706"><path d="M66 5 84 15 66 27l-9-9c-12 2-19 8-18 16 1 9 17 12 18 25 2 15-14 24-31 20C10 76 1 66 2 54c1-11 10-19 21-18 10 1 17 8 16 17-1 6-5 10-11 12 8 1 15-2 15-8-1-8-17-12-19-24C22 16 39 4 66 5Z"/></g>
+      <text x="87" y="137" text-anchor="middle" class="label">Рептилия</text>
+    </g>
+    <g transform="translate(760)">
+      <rect class="card" width="174" height="154" rx="18"/><circle cx="87" cy="67" r="42" fill="#ede9fe"/>
+      <g transform="translate(52 28) scale(.88)" fill="#7c3aed"><ellipse cx="40" cy="62" rx="25" ry="20"/><ellipse cx="11" cy="36" rx="9" ry="13"/><ellipse cx="30" cy="21" rx="9" ry="13"/><ellipse cx="51" cy="21" rx="9" ry="13"/><ellipse cx="70" cy="36" rx="9" ry="13"/></g>
+      <text x="87" y="137" text-anchor="middle" class="label">Другое</text>
+    </g>
+  </g>
+</svg>

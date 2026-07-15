@@ -1,0 +1,4358 @@
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  addDays,
+  addMonths,
+  addWeeks,
+  eachDayOfInterval,
+  endOfDay,
+  endOfMonth,
+  endOfWeek,
+  format,
+  isSameDay,
+  isSameMonth,
+  startOfDay,
+  startOfMonth,
+  startOfWeek,
+  subDays,
+  subMonths,
+  subWeeks,
+} from "date-fns";
+import { ru } from "date-fns/locale";
+import {
+  CalendarDays,
+  ChevronLeft,
+  ChevronRight,
+  CirclePlay,
+  Clock3,
+  Columns3,
+  Copy,
+  ExternalLink,
+  List,
+  Loader2,
+  Pencil,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  Trash2,
+} from "lucide-react";
+import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { Calendar } from "@/components/ui/calendar";
+import {
+  Combobox,
+  ComboboxContent,
+  ComboboxEmpty,
+  ComboboxInput,
+  ComboboxItem,
+  ComboboxList,
+} from "@/components/ui/combobox";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Textarea } from "@/components/ui/textarea";
+import { SavedViews } from "@/components/ui/saved-views";
+import { cn } from "@/lib/utils";
+import { formatClinicDateTime } from "@/lib/clinic-time";
+import { useAuth } from "@/context/auth-context";
+import {
+  ClinicalPetHeader,
+  type ClinicalPetSummary,
+} from "@/components/medical/clinical-pet-header";
+import { ClinicalRichEditor } from "@/components/medical/clinical-rich-editor";
+import { TaskCreateDialog } from "@/components/tasks/task-create-dialog";
+import { animalTypeLabel } from "@/components/clients/animal-type-data";
+
+type View = "calendar" | "kanban" | "list";
+type CalendarMode = "day" | "week" | "month";
+type AppointmentStatus =
+  | "planned"
+  | "confirmed"
+  | "arrived"
+  | "in_progress"
+  | "completed"
+  | "completed"
+  | "cancelled"
+  | "no_show";
+
+type ConfirmationStatus = "unconfirmed" | "sent" | "confirmed" | "declined";
+
+interface PetOption {
+  id: number;
+  alias: string;
+  type: string;
+  breed: string;
+}
+interface ClientOption {
+  id: number;
+  fullName: string;
+  phone: string;
+  primaryBranchId: number | null;
+  pets: PetOption[];
+}
+interface AppointmentOptions {
+  branches: Array<{ id: number; name: string; city: string; address: string }>;
+  doctors: Array<{ id: number; name: string }>;
+  clients: ClientOption[];
+  reasons: ReasonOption[];
+  resources: ResourceOption[];
+  visitResults: StructuredOption[];
+  cancellationReasons: StructuredOption[];
+  noShowReasons: StructuredOption[];
+  preferences: {
+    autoCancelOnDecline: boolean;
+    showConfirmationIndicators: boolean;
+    colorByReason: boolean;
+  };
+}
+interface StructuredOption {
+  value: string;
+  label: string;
+}
+interface ResourceOption {
+  id: number;
+  branchId: number;
+  name: string;
+  resourceType: string;
+  capacity: number;
+  operationalStatus: string;
+}
+interface ReasonOption {
+  id: number;
+  name: string;
+  code: string;
+  defaultDurationMinutes: number;
+  color: string;
+  description: string;
+  allowedDoctorIds: number[];
+  allowedSpecializations: string[];
+  requiredResources: string[];
+  patientPreparation: string;
+  internalInstructions: string;
+}
+interface Appointment {
+  id: number;
+  branchId: number;
+  branchName: string;
+  clientId: number;
+  clientName: string;
+  clientPhone: string;
+  petId: number;
+  petName: string;
+  petType: string;
+  petBreed: string;
+  doctorId: number;
+  doctorName: string;
+  appointmentAt: string;
+  durationMinutes: number;
+  reasonId: number | null;
+  reason: string;
+  resourceId: number | null;
+  resourceName: string;
+  room: string;
+  escorterName: string;
+  referral: string;
+  notes: string;
+  status: AppointmentStatus;
+  channel: string;
+  confirmationStatus: ConfirmationStatus;
+  cancellationNote: string;
+  cancellationReasonCode: string;
+  visitResultCode: string;
+  visitResultNote: string;
+  startedAt: string | null;
+  completedAt: string | null;
+  repeatOfAppointmentId: number | null;
+}
+interface AppointmentMoveHistory {
+  id: number;
+  fromAppointmentAt: string;
+  toAppointmentAt: string;
+  fromBranchName: string;
+  toBranchName: string;
+  fromDoctorName: string;
+  toDoctorName: string;
+  fromResourceName: string;
+  toResourceName: string;
+  fromRoom: string;
+  toRoom: string;
+  movedByName: string;
+  createdAt: string;
+}
+interface AppointmentForm {
+  clientId: number | null;
+  petId: number | null;
+  doctorId: number | null;
+  branchId: number | null;
+  date: Date;
+  time: string;
+  durationMinutes: number;
+  reasonId: number | null;
+  reason: string;
+  resourceId: number | null;
+  room: string;
+  escorterName: string;
+  referral: string;
+  notes: string;
+  status: AppointmentStatus;
+  channel: string;
+  confirmationStatus: ConfirmationStatus;
+  overrideSchedule: boolean;
+  overrideReason: string;
+  cancellationReasonCode?: string;
+  cancellationNote?: string;
+  visitResultCode?: string;
+  visitResultNote?: string;
+}
+interface MedicalTemplate {
+  id: number;
+  title: string;
+  target: "complaint" | "description" | "diagnosis" | "recommendation";
+  content: string;
+  isSystem: number;
+}
+interface MedicalRecord {
+  id: number;
+  complaint: string;
+  diagnosis: string;
+  description: string;
+  recommendation: string;
+  weight: number | null;
+  temperature: number | null;
+  recordType: string;
+  status: "draft" | "completed";
+  completedAt: string | null;
+}
+type ScheduleIntervalType =
+  "work" | "on_call" | "unavailable" | "vacation" | "sick_leave";
+interface ScheduleInterval {
+  id: number;
+  branchId: number;
+  doctorId: number;
+  doctorName: string;
+  startsAt: string;
+  endsAt: string;
+  intervalType: ScheduleIntervalType;
+  note: string;
+}
+interface ScheduleTemplate {
+  id: number;
+  name: string;
+  startTime: string;
+  endTime: string;
+  intervalType: ScheduleIntervalType;
+  isSystem: number;
+}
+interface ScheduleConflict {
+  id: number;
+  doctorId: number;
+  appointmentAt: string;
+  durationMinutes: number;
+  reason: string;
+}
+interface ApiErrorPayload {
+  error?: string;
+  requiresConfirmation?: boolean;
+  requiresClearConfirmation?: boolean;
+  targetIntervals?: number;
+  impactedAppointments?: Array<{
+    id: number;
+    appointmentAt: string;
+    reason: string;
+  }>;
+}
+
+class ApiRequestError extends Error {
+  payload: ApiErrorPayload;
+  constructor(payload: ApiErrorPayload) {
+    super(payload.error || "Не удалось выполнить действие");
+    this.payload = payload;
+  }
+}
+
+const statuses: Array<{
+  value: AppointmentStatus;
+  label: string;
+  tone: string;
+}> = [
+  {
+    value: "planned",
+    label: "Запланирован",
+    tone: "border-sky-200 bg-sky-50 text-sky-800",
+  },
+  {
+    value: "confirmed",
+    label: "Подтвержден",
+    tone: "border-indigo-200 bg-indigo-50 text-indigo-800",
+  },
+  {
+    value: "arrived",
+    label: "Ожидает",
+    tone: "border-amber-200 bg-amber-50 text-amber-900",
+  },
+  {
+    value: "in_progress",
+    label: "Идет прием",
+    tone: "border-violet-200 bg-violet-50 text-violet-800",
+  },
+  {
+    value: "completed",
+    label: "Завершен",
+    tone: "border-emerald-200 bg-emerald-50 text-emerald-800",
+  },
+  {
+    value: "cancelled",
+    label: "Отменен",
+    tone: "border-zinc-200 bg-zinc-100 text-zinc-600",
+  },
+  {
+    value: "no_show",
+    label: "Не явился",
+    tone: "border-rose-200 bg-rose-50 text-rose-800",
+  },
+];
+const durations = [15, 20, 30, 40, 45, 60, 90, 120];
+const terminalStatuses = new Set<AppointmentStatus>([
+  "completed",
+  "cancelled",
+  "no_show",
+]);
+const templateTargets: Array<{
+  value: MedicalTemplate["target"];
+  label: string;
+}> = [
+  { value: "complaint", label: "Анамнез и жалобы" },
+  { value: "description", label: "Осмотр" },
+  { value: "diagnosis", label: "Диагноз" },
+  { value: "recommendation", label: "Рекомендации" },
+];
+const hours = Array.from({ length: 13 }, (_, index) => index + 8);
+const HOUR_HEIGHT = 72;
+const scheduleTypes: Array<{
+  value: ScheduleIntervalType;
+  label: string;
+  tone: string;
+}> = [
+  {
+    value: "work",
+    label: "Прием",
+    tone: "border-emerald-200 bg-emerald-50 text-emerald-800",
+  },
+  {
+    value: "on_call",
+    label: "Дежурство",
+    tone: "border-indigo-200 bg-indigo-50 text-indigo-800",
+  },
+  {
+    value: "unavailable",
+    label: "Выходной",
+    tone: "border-zinc-200 bg-zinc-100 text-zinc-600",
+  },
+  {
+    value: "vacation",
+    label: "Отпуск",
+    tone: "border-amber-200 bg-amber-50 text-amber-900",
+  },
+  {
+    value: "sick_leave",
+    label: "Больничный",
+    tone: "border-rose-200 bg-rose-50 text-rose-800",
+  },
+];
+
+const emptyForm = (date = new Date()): AppointmentForm => ({
+  clientId: null,
+  petId: null,
+  doctorId: null,
+  branchId: null,
+  date,
+  time: "10:00",
+  durationMinutes: 30,
+  reasonId: null,
+  reason: "",
+  resourceId: null,
+  room: "",
+  escorterName: "",
+  referral: "",
+  notes: "",
+  status: "planned",
+  channel: "phone",
+  confirmationStatus: "unconfirmed",
+  overrideSchedule: false,
+  overrideReason: "",
+  cancellationReasonCode: "",
+  cancellationNote: "",
+  visitResultCode: "",
+  visitResultNote: "",
+});
+
+function appointmentEndTime(form: AppointmentForm) {
+  const [hoursValue, minutesValue] = form.time.split(":").map(Number);
+  const start = new Date(form.date);
+  start.setHours(hoursValue || 0, minutesValue || 0, 0, 0);
+  return format(
+    new Date(start.getTime() + form.durationMinutes * 60000),
+    "HH:mm",
+  );
+}
+
+function statusMeta(status: AppointmentStatus) {
+  return statuses.find((item) => item.value === status) || statuses[0];
+}
+
+function periodFor(mode: CalendarMode, anchor: Date) {
+  if (mode === "day")
+    return { from: startOfDay(anchor), to: endOfDay(anchor), days: [anchor] };
+  if (mode === "week") {
+    const from = startOfWeek(anchor, { weekStartsOn: 1 });
+    return {
+      from,
+      to: endOfWeek(anchor, { weekStartsOn: 1 }),
+      days: eachDayOfInterval({ start: from, end: addDays(from, 6) }),
+    };
+  }
+  const monthStart = startOfMonth(anchor);
+  const from = startOfWeek(monthStart, { weekStartsOn: 1 });
+  const to = endOfWeek(endOfMonth(anchor), { weekStartsOn: 1 });
+  return { from, to, days: eachDayOfInterval({ start: from, end: to }) };
+}
+
+async function api<T>(path: string, options?: RequestInit): Promise<T> {
+  const response = await fetch(path, {
+    credentials: "same-origin",
+    ...options,
+  });
+  const payload = (await response.json().catch(() => ({}))) as ApiErrorPayload;
+  if (!response.ok) throw new ApiRequestError(payload);
+  return payload as T;
+}
+
+function StatusBadge({ status }: { status: AppointmentStatus }) {
+  const meta = statusMeta(status);
+  return (
+    <span
+      className={cn(
+        "inline-flex rounded-full border px-2 py-0.5 text-xs font-medium",
+        meta.tone,
+      )}
+    >
+      {meta.label}
+    </span>
+  );
+}
+
+export function AppointmentsPage({
+  navigate,
+  appointmentId,
+}: {
+  navigate: (path: string) => void;
+  appointmentId?: number | null;
+}) {
+  const { user } = useAuth();
+  const [view, setView] = useState<View>("calendar");
+  const [calendarMode, setCalendarMode] = useState<CalendarMode>("week");
+  const [anchor, setAnchor] = useState(new Date());
+  const [appointments, setAppointments] = useState<Appointment[]>([]);
+  const [options, setOptions] = useState<AppointmentOptions>({
+    branches: [],
+    doctors: [],
+    clients: [],
+    reasons: [],
+    resources: [],
+    visitResults: [],
+    cancellationReasons: [],
+    noShowReasons: [],
+    preferences: {
+      autoCancelOnDecline: false,
+      showConfirmationIndicators: true,
+      colorByReason: false,
+    },
+  });
+  const [query, setQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [branchFilter, setBranchFilter] = useState("all");
+  const [doctorFilter, setDoctorFilter] = useState("all");
+  const [resourceFilter, setResourceFilter] = useState("all");
+  const [isLoading, setIsLoading] = useState(true);
+  const [editing, setEditing] = useState<Appointment | null>(null);
+  const [form, setForm] = useState<AppointmentForm>(emptyForm());
+  const [isFormOpen, setIsFormOpen] = useState(false);
+  const [declineCancelConfirmation, setDeclineCancelConfirmation] = useState(false);
+  const [declinedAutoCancel, setDeclinedAutoCancel] = useState(false);
+  const [pendingCancelAppointment, setPendingCancelAppointment] = useState<Appointment | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
+  const [workspaceAppointment, setWorkspaceAppointment] =
+    useState<Appointment | null>(null);
+  const [medical, setMedical] = useState<MedicalRecord | null>(null);
+  const [clinicalSummary, setClinicalSummary] =
+    useState<ClinicalPetSummary | null>(null);
+  const [structuredStatus, setStructuredStatus] = useState<{
+    appointment: Appointment;
+    status: "completed" | "cancelled" | "no_show";
+  } | null>(null);
+  const [structuredStatusCode, setStructuredStatusCode] = useState("");
+  const [structuredStatusNote, setStructuredStatusNote] = useState("");
+  const [moveHistory, setMoveHistory] = useState<AppointmentMoveHistory[]>([]);
+  const [isMoveHistoryLoading, setIsMoveHistoryLoading] = useState(false);
+  const [repeatSource, setRepeatSource] = useState<Appointment | null>(null);
+  const [repeatDate, setRepeatDate] = useState(new Date());
+  const [repeatTime, setRepeatTime] = useState("09:00");
+  const [medicalTemplates, setMedicalTemplates] = useState<MedicalTemplate[]>(
+    [],
+  );
+  const [isTemplateDialogOpen, setIsTemplateDialogOpen] = useState(false);
+  const [editingTemplate, setEditingTemplate] =
+    useState<MedicalTemplate | null>(null);
+  const [archivingTemplate, setArchivingTemplate] =
+    useState<MedicalTemplate | null>(null);
+  const [isScheduleOpen, setIsScheduleOpen] = useState(false);
+  const [calendarSchedule, setCalendarSchedule] = useState<ScheduleInterval[]>(
+    [],
+  );
+  const [templateForm, setTemplateForm] = useState<{
+    title: string;
+    target: MedicalTemplate["target"];
+    content: string;
+  }>({ title: "", target: "complaint", content: "" });
+
+  const period = useMemo(
+    () => periodFor(calendarMode, anchor),
+    [calendarMode, anchor],
+  );
+  const selectedClient =
+    options.clients.find((client) => client.id === form.clientId) || null;
+  const selectedReason =
+    options.reasons.find((reason) => reason.id === form.reasonId) || null;
+  const reasonColorOf = (appt: Appointment): string | undefined =>
+    options.preferences.colorByReason
+      ? options.reasons.find((reason) => reason.id === appt.reasonId)?.color
+      : undefined;
+  const structuredStatusOptions =
+    structuredStatus?.status === "completed"
+      ? options.visitResults
+      : structuredStatus?.status === "no_show"
+        ? options.noShowReasons
+        : options.cancellationReasons;
+
+  const loadOptions = useCallback(async () => {
+    try {
+      setOptions(await api<AppointmentOptions>("/api/appointments/options"));
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : "Не удалось загрузить справочники",
+      );
+    }
+  }, []);
+
+  const loadMedicalTemplates = useCallback(async () => {
+    try {
+      const result = await api<{ items: MedicalTemplate[] }>(
+        "/api/medical-record-templates",
+      );
+      setMedicalTemplates(result.items);
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : "Не удалось загрузить клинические шаблоны",
+      );
+    }
+  }, []);
+
+  const loadAppointments = useCallback(async () => {
+    setIsLoading(true);
+    const params = new URLSearchParams({
+      from: period.from.toISOString(),
+      to: new Date(period.to.getTime() + 1).toISOString(),
+    });
+    if (query.trim()) params.set("query", query.trim());
+    if (statusFilter === "archived") params.set("archived", "1");
+    else if (statusFilter !== "all") params.set("status", statusFilter);
+    else if (options?.preferences.autoCancelOnDecline)
+      params.set("hideCancelled", "1");
+    if (branchFilter !== "all") params.set("branchId", branchFilter);
+    if (doctorFilter !== "all") params.set("doctorId", doctorFilter);
+    if (resourceFilter !== "all") params.set("resourceId", resourceFilter);
+    try {
+      const result = await api<{ items: Appointment[] }>(
+        `/api/appointments?${params}`,
+      );
+      setAppointments(result.items);
+    } catch (error) {
+      toast.error(
+        error instanceof Error ? error.message : "Не удалось загрузить приемы",
+      );
+    } finally {
+      setIsLoading(false);
+    }
+  }, [
+    branchFilter,
+    doctorFilter,
+    resourceFilter,
+    period.from,
+    period.to,
+    query,
+    statusFilter,
+    options,
+  ]);
+
+  useEffect(() => {
+    loadOptions();
+    loadMedicalTemplates();
+  }, [loadMedicalTemplates, loadOptions]);
+  useEffect(() => {
+    const timer = window.setTimeout(loadAppointments, 250);
+    return () => window.clearTimeout(timer);
+  }, [loadAppointments]);
+  useEffect(() => {
+    if (branchFilter === "all" || doctorFilter === "all") {
+      setCalendarSchedule([]);
+      return;
+    }
+    const params = new URLSearchParams({
+      from: period.from.toISOString(),
+      to: new Date(period.to.getTime() + 1).toISOString(),
+      branchId: branchFilter,
+    });
+    api<{ items: ScheduleInterval[] }>(`/api/doctor-schedules?${params}`)
+      .then((result) =>
+        setCalendarSchedule(
+          result.items.filter((item) => String(item.doctorId) === doctorFilter),
+        ),
+      )
+      .catch(() => setCalendarSchedule([]));
+  }, [branchFilter, doctorFilter, period.from, period.to]);
+
+  const openCreate = (date = anchor, hour = 10) => {
+    const next = emptyForm(date);
+    next.time = `${String(hour).padStart(2, "0")}:00`;
+    next.doctorId =
+      doctorFilter !== "all"
+        ? Number(doctorFilter)
+        : options.doctors[0]?.id || null;
+    next.branchId =
+      branchFilter !== "all"
+        ? Number(branchFilter)
+        : options.branches[0]?.id || null;
+    next.resourceId = resourceFilter !== "all" ? Number(resourceFilter) : null;
+    setEditing(null);
+    setForm(next);
+    setIsFormOpen(true);
+  };
+
+  const loadMoveHistory = async (appointmentId: number) => {
+    setIsMoveHistoryLoading(true);
+    try {
+      const result = await api<{ items: AppointmentMoveHistory[] }>(
+        `/api/appointments/${appointmentId}/moves`,
+      );
+      setMoveHistory(result.items);
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : "Не удалось загрузить историю переносов",
+      );
+      setMoveHistory([]);
+    } finally {
+      setIsMoveHistoryLoading(false);
+    }
+  };
+
+  const openEdit = (appointment: Appointment) => {
+    const date = new Date(appointment.appointmentAt);
+    setEditing(appointment);
+    setForm({
+      clientId: appointment.clientId,
+      petId: appointment.petId,
+      doctorId: appointment.doctorId,
+      branchId: appointment.branchId,
+      date,
+      time: format(date, "HH:mm"),
+      durationMinutes: appointment.durationMinutes,
+      reasonId: appointment.reasonId,
+      reason: appointment.reason,
+      resourceId: appointment.resourceId,
+      room: appointment.room,
+      escorterName: appointment.escorterName,
+      referral: appointment.referral,
+      notes: appointment.notes,
+      status: appointment.status,
+      channel: appointment.channel || "phone",
+      confirmationStatus: appointment.confirmationStatus || "unconfirmed",
+      overrideSchedule: false,
+      overrideReason: "",
+      cancellationReasonCode: appointment.cancellationReasonCode || "",
+      cancellationNote: appointment.cancellationNote || "",
+      visitResultCode: appointment.visitResultCode || "",
+      visitResultNote: appointment.visitResultNote || "",
+    });
+    setMoveHistory([]);
+    void loadMoveHistory(appointment.id);
+    setIsFormOpen(true);
+  };
+
+  useEffect(() => {
+    if (!appointmentId) return;
+    let active = true;
+    api<{ appointment: Appointment }>(`/api/appointments/${appointmentId}`)
+      .then((result) => active && openEdit(result.appointment))
+      .catch((error) => toast.error(error instanceof Error ? error.message : "Не удалось открыть приём"));
+    return () => { active = false; };
+  // openEdit intentionally reads current dictionaries but the appointment API is the source of truth.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [appointmentId]);
+
+  const openRepeat = (appointment: Appointment) => {
+    const sourceDate = new Date(appointment.appointmentAt);
+    let proposedDate = addDays(sourceDate, 7);
+    if (proposedDate <= new Date()) {
+      proposedDate = addDays(new Date(), 7);
+      proposedDate.setHours(sourceDate.getHours(), sourceDate.getMinutes(), 0, 0);
+    }
+    setRepeatSource(appointment);
+    setRepeatDate(proposedDate);
+    setRepeatTime(format(proposedDate, "HH:mm"));
+  };
+
+  const createRepeatAppointment = async () => {
+    if (!repeatSource) return;
+    const [hoursValue, minutesValue] = repeatTime.split(":").map(Number);
+    const appointmentAt = new Date(repeatDate);
+    appointmentAt.setHours(hoursValue, minutesValue, 0, 0);
+    if (Number.isNaN(appointmentAt.getTime()) || appointmentAt <= new Date()) {
+      toast.error("Выберите будущие дату и время");
+      return;
+    }
+    setIsSaving(true);
+    try {
+      await api(`/api/appointments/${repeatSource.id}/repeat`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ appointmentAt: appointmentAt.toISOString() }),
+      });
+      toast.success("Повторный визит создан");
+      setRepeatSource(null);
+      setAnchor(appointmentAt);
+      await loadAppointments();
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : "Не удалось создать повторный визит",
+      );
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const saveAppointment = async () => {
+    const canKeepLegacyDoctor = Boolean(
+      editing &&
+      !form.doctorId &&
+      editing.doctorName &&
+      ["completed", "cancelled", "no_show"].includes(editing.status),
+    );
+    if (
+      !form.clientId ||
+      !form.petId ||
+      (!form.doctorId && !canKeepLegacyDoctor) ||
+      !form.branchId ||
+      !form.reason.trim() ||
+      (!editing && !form.reasonId)
+    ) {
+      toast.error("Заполните обязательные поля");
+      return;
+    }
+
+    if (
+      (form.confirmationStatus === "declined" || form.status === "cancelled") &&
+      options?.preferences.autoCancelOnDecline &&
+      form.status !== "completed" &&
+      !declineCancelConfirmation &&
+      !declinedAutoCancel
+    ) {
+      setDeclineCancelConfirmation(true);
+      return;
+    }
+
+    if (form.status === "completed" && !form.visitResultCode) {
+      toast.error("Укажите результат приема");
+      return;
+    }
+    if ((form.status === "cancelled" || form.status === "no_show") && !form.cancellationReasonCode) {
+      toast.error("Укажите причину");
+      return;
+    }
+    const [hoursValue, minutesValue] = form.time.split(":").map(Number);
+    const appointmentAt = new Date(form.date);
+    appointmentAt.setHours(hoursValue, minutesValue, 0, 0);
+
+    setIsSaving(true);
+    try {
+      const isStatusChangedToTerminal =
+        editing &&
+        form.status !== editing.status &&
+        ["completed", "cancelled", "no_show"].includes(form.status);
+
+      const payload = {
+        ...form,
+        appointmentAt: appointmentAt.toISOString(),
+      };
+      
+      let finalStatus = form.status;
+
+      if (declineCancelConfirmation) {
+        finalStatus = "cancelled";
+      }
+
+      if (isStatusChangedToTerminal || declineCancelConfirmation) {
+        if (editing) {
+           payload.status = editing.status; // Keep original status for the PUT request
+        } else {
+           payload.status = finalStatus;
+        }
+      }
+
+      // 1. Save general fields
+      await api(
+        editing ? `/api/appointments/${editing.id}` : "/api/appointments",
+        {
+          method: editing ? "PUT" : "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        },
+      );
+      
+      // 2. Apply terminal status if it was changed
+      if (editing && (isStatusChangedToTerminal || declineCancelConfirmation)) {
+        const statusPayload: Record<string, string> = {};
+        if (finalStatus === "completed") {
+          statusPayload.reasonCode = form.visitResultCode || "";
+          statusPayload.comment = form.visitResultNote || "";
+        } else {
+          statusPayload.reasonCode = form.cancellationReasonCode || "client_request";
+          statusPayload.comment = form.cancellationNote || "";
+        }
+
+        await api(`/api/appointments/${editing.id}/status`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ status: finalStatus, ...statusPayload }),
+        });
+      }
+
+      toast.success(editing ? "Запись обновлена" : "Запись создана");
+      setIsFormOpen(false);
+      setDeclineCancelConfirmation(false);
+      await loadAppointments();
+    } catch (error) {
+      toast.error(
+        error instanceof Error ? error.message : "Не удалось сохранить запись",
+      );
+    } finally {
+      setIsSaving(false);
+      setDeclinedAutoCancel(false);
+    }
+  };
+
+  const applyStatusChange = async (
+    appointment: Appointment,
+    status: AppointmentStatus,
+    payload: Record<string, string> = {},
+  ) => {
+    try {
+      await api(`/api/appointments/${appointment.id}/status`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status, ...payload }),
+      });
+      toast.success(
+        status === "completed"
+          ? "Прием завершен"
+          : status === "cancelled"
+            ? "Отмена сохранена"
+            : status === "no_show"
+              ? "Неявка сохранена"
+              : "Статус обновлен",
+      );
+      if (status === "completed" && workspaceAppointment?.id === appointment.id) {
+        setWorkspaceAppointment(null);
+        setClinicalSummary(null);
+      }
+      await loadAppointments();
+      return true;
+    } catch (error) {
+      toast.error(
+        error instanceof Error ? error.message : "Не удалось изменить статус",
+      );
+      return false;
+    }
+  };
+
+  const changeStatus = (
+    appointment: Appointment,
+    status: AppointmentStatus,
+  ) => {
+    if (status === "cancelled" && options?.preferences.autoCancelOnDecline) {
+      setPendingCancelAppointment(appointment);
+      return;
+    }
+    if (terminalStatuses.has(status)) {
+      setStructuredStatus({
+        appointment,
+        status: status as "completed" | "cancelled" | "no_show",
+      });
+      setStructuredStatusCode(
+        status === "completed"
+          ? appointment.visitResultCode
+          : appointment.cancellationReasonCode,
+      );
+      setStructuredStatusNote(
+        status === "completed"
+          ? appointment.visitResultNote
+          : appointment.cancellationNote,
+      );
+      return;
+    }
+    void applyStatusChange(appointment, status);
+  };
+
+  const handleAutoCancelConfirm = () => {
+    if (!pendingCancelAppointment) return;
+    const appointment = pendingCancelAppointment;
+    setPendingCancelAppointment(null);
+    setStructuredStatus({
+      appointment,
+      status: "cancelled",
+    });
+    setStructuredStatusCode(appointment.cancellationReasonCode || "");
+    setStructuredStatusNote(appointment.cancellationNote || "");
+  };
+
+  const saveStructuredStatus = async () => {
+    if (!structuredStatusCode || !structuredStatus) {
+      toast.error(
+        structuredStatus?.status === "completed"
+          ? "Укажите результат приема"
+          : "Укажите причину",
+      );
+      return;
+    }
+    setIsSaving(true);
+    const success = await applyStatusChange(
+      structuredStatus.appointment,
+      structuredStatus.status,
+      structuredStatus.status === "completed"
+        ? { resultCode: structuredStatusCode, note: structuredStatusNote }
+        : { reasonCode: structuredStatusCode, note: structuredStatusNote },
+    );
+    if (success) setStructuredStatus(null);
+    setIsSaving(false);
+  };
+
+  const startAppointment = async (appointment: Appointment) => {
+    try {
+      await api(`/api/appointments/${appointment.id}/start`, {
+        method: "POST",
+      });
+      const workspace = await api<{
+        appointment: Appointment;
+        medicalRecord: MedicalRecord;
+        clinicalSummary: ClinicalPetSummary;
+      }>(`/api/appointments/${appointment.id}/workspace`);
+      setWorkspaceAppointment(workspace.appointment);
+      setMedical(workspace.medicalRecord);
+      setClinicalSummary(workspace.clinicalSummary);
+      await loadAppointments();
+    } catch (error) {
+      toast.error(
+        error instanceof Error ? error.message : "Не удалось запустить прием",
+      );
+    }
+  };
+
+  const saveWorkspace = async (complete = false) => {
+    if (!workspaceAppointment || !medical) return;
+    setIsSaving(true);
+    try {
+      await api(`/api/appointments/${workspaceAppointment.id}/workspace`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(medical),
+      });
+      if (complete) {
+        changeStatus(workspaceAppointment, "completed");
+      } else {
+        const refreshed = await api<{
+          clinicalSummary: ClinicalPetSummary;
+        }>(`/api/appointments/${workspaceAppointment.id}/workspace`);
+        setClinicalSummary(refreshed.clinicalSummary);
+      }
+      toast.success(
+        complete
+          ? "Медкарта сохранена. Укажите результат приема"
+          : "Черновик сохранен",
+      );
+    } catch (error) {
+      toast.error(
+        error instanceof Error ? error.message : "Не удалось сохранить прием",
+      );
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const applyMedicalTemplate = (template: MedicalTemplate) => {
+    setMedical((current) => {
+      if (!current) return current;
+      const previous = String(current[template.target] || "").trim();
+      return {
+        ...current,
+        [template.target]: previous
+          ? `${previous}\n\n${template.content}`
+          : template.content,
+      };
+    });
+    toast.success(`Шаблон «${template.title}» добавлен`);
+  };
+
+  const openCreateMedicalTemplate = () => {
+    setEditingTemplate(null);
+    setTemplateForm({ title: "", target: "complaint", content: "" });
+    setIsTemplateDialogOpen(true);
+  };
+
+  const openEditMedicalTemplate = (template: MedicalTemplate) => {
+    setEditingTemplate(template);
+    setTemplateForm({
+      title: template.title,
+      target: template.target,
+      content: template.content,
+    });
+    setIsTemplateDialogOpen(true);
+  };
+
+  const saveMedicalTemplate = async () => {
+    if (!templateForm.title.trim() || !templateForm.content.trim()) {
+      toast.error("Заполните название и текст шаблона");
+      return;
+    }
+    setIsSaving(true);
+    try {
+      await api(
+        editingTemplate
+          ? `/api/medical-record-templates/${editingTemplate.id}`
+          : "/api/medical-record-templates",
+        {
+          method: editingTemplate ? "PUT" : "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(templateForm),
+        },
+      );
+      toast.success(
+        editingTemplate
+          ? "Клинический шаблон обновлен"
+          : "Клинический шаблон создан",
+      );
+      setIsTemplateDialogOpen(false);
+      setEditingTemplate(null);
+      setTemplateForm({ title: "", target: "complaint", content: "" });
+      await loadMedicalTemplates();
+    } catch (error) {
+      toast.error(
+        error instanceof Error ? error.message : "Не удалось сохранить шаблон",
+      );
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const archiveMedicalTemplate = async () => {
+    if (!archivingTemplate) return;
+    setIsSaving(true);
+    try {
+      await api(`/api/medical-record-templates/${archivingTemplate.id}`, {
+        method: "DELETE",
+      });
+      toast.success("Клинический шаблон перемещен в архив");
+      setArchivingTemplate(null);
+      await loadMedicalTemplates();
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : "Не удалось архивировать шаблон",
+      );
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const movePeriod = (direction: -1 | 1) => {
+    if (calendarMode === "day")
+      setAnchor(direction < 0 ? subDays(anchor, 1) : addDays(anchor, 1));
+    else if (calendarMode === "week")
+      setAnchor(direction < 0 ? subWeeks(anchor, 1) : addWeeks(anchor, 1));
+    else setAnchor(direction < 0 ? subMonths(anchor, 1) : addMonths(anchor, 1));
+  };
+
+  return (
+    <div className="flex min-h-[calc(100vh-3rem)] flex-col bg-zinc-50">
+      <div className="border-b bg-white px-4 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h1 className="text-lg font-semibold">Приемы</h1>
+            <p className="text-xs text-muted-foreground">
+              Расписание, очередь и рабочее место врача
+            </p>
+          </div>
+          <div className="flex gap-2">
+            {user?.permissions.includes("schedules.view") && (
+              <Button variant="outline" onClick={() => setIsScheduleOpen(true)}>
+                <Clock3 />
+                График врачей
+              </Button>
+            )}
+            {user?.permissions.includes("appointments.create") && (
+              <Button onClick={() => openCreate()}>
+                <Plus />
+                Новая запись
+              </Button>
+            )}
+          </div>
+        </div>
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <Tabs value={view} onValueChange={(value) => setView(value as View)}>
+            <TabsList>
+              <TabsTrigger value="calendar">
+                <CalendarDays />
+                Календарь
+              </TabsTrigger>
+              <TabsTrigger value="kanban">
+                <Columns3 />
+                Канбан
+              </TabsTrigger>
+              <TabsTrigger value="list">
+                <List />
+                Список
+              </TabsTrigger>
+            </TabsList>
+          </Tabs>
+          <div className="relative min-w-56 flex-1 sm:max-w-sm">
+            <Search className="absolute left-2.5 top-2 size-4 text-muted-foreground" />
+            <Input
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="Клиент, питомец, врач, причина"
+              className="pl-8"
+            />
+          </div>
+          <FilterSelect
+            value={branchFilter}
+            onValueChange={setBranchFilter}
+            placeholder="Все филиалы"
+            items={options.branches.map((item) => ({
+              value: String(item.id),
+              label: item.name,
+            }))}
+          />
+          <FilterSelect
+            value={doctorFilter}
+            onValueChange={setDoctorFilter}
+            placeholder="Все врачи"
+            items={options.doctors.map((item) => ({
+              value: String(item.id),
+              label: item.name,
+            }))}
+          />
+          <FilterSelect
+            value={resourceFilter}
+            onValueChange={setResourceFilter}
+            placeholder="Все ресурсы"
+            items={options.resources
+              .filter(
+                (item) =>
+                  branchFilter === "all" ||
+                  String(item.branchId) === branchFilter,
+              )
+              .map((item) => ({ value: String(item.id), label: item.name }))}
+          />
+          <FilterSelect
+            value={statusFilter}
+            onValueChange={setStatusFilter}
+            placeholder="Все статусы"
+            items={[
+              ...statuses.map((item) => ({
+                value: item.value,
+                label: item.label,
+              })),
+              ...(options?.preferences.autoCancelOnDecline
+                ? [{ value: "archived", label: "Архив (отменённые)" }]
+                : []),
+            ]}
+          />
+          <SavedViews
+            pageKey="appointments"
+            currentFilters={{ branchFilter, doctorFilter, resourceFilter, statusFilter }}
+            currentColumns={[]}
+            currentSortField=""
+            currentSortDirection="asc"
+            onApply={(view) => {
+              const f = view.filters as Record<string, string>;
+              if (f.branchFilter) setBranchFilter(f.branchFilter);
+              if (f.doctorFilter) setDoctorFilter(f.doctorFilter);
+              if (f.resourceFilter) setResourceFilter(f.resourceFilter);
+              if (f.statusFilter) setStatusFilter(f.statusFilter);
+            }}
+          />
+          <Button
+            variant="outline"
+            size="icon"
+            onClick={loadAppointments}
+            aria-label="Обновить"
+          >
+            <RefreshCw className={cn(isLoading && "animate-spin")} />
+          </Button>
+        </div>
+      </div>
+
+      <div className="flex-1 overflow-auto p-4">
+        {view === "calendar" && (
+          <CalendarView
+            mode={calendarMode}
+            setMode={setCalendarMode}
+            anchor={anchor}
+            setAnchor={setAnchor}
+            period={period}
+            appointments={appointments}
+            schedule={calendarSchedule}
+            isLoading={isLoading}
+            movePeriod={movePeriod}
+            openCreate={openCreate}
+            openEdit={openEdit}
+            showConfirmationIndicators={options?.preferences?.showConfirmationIndicators ?? true}
+            reasonColorOf={reasonColorOf}
+          />
+        )}
+        {view === "kanban" && (
+          <KanbanView
+            appointments={appointments}
+            isLoading={isLoading}
+            navigate={navigate}
+            openEdit={openEdit}
+            openRepeat={openRepeat}
+            startAppointment={startAppointment}
+            changeStatus={changeStatus}
+            showConfirmationIndicators={options?.preferences?.showConfirmationIndicators ?? true}
+            reasonColorOf={reasonColorOf}
+          />
+        )}
+        {view === "list" && (
+          <ListView
+            appointments={appointments}
+            isLoading={isLoading}
+            navigate={navigate}
+            openEdit={openEdit}
+            openRepeat={openRepeat}
+            startAppointment={startAppointment}
+            changeStatus={changeStatus}
+            showConfirmationIndicators={options?.preferences?.showConfirmationIndicators ?? true}
+            reasonColorOf={reasonColorOf}
+          />
+        )}
+      </div>
+
+      <Dialog open={isFormOpen} onOpenChange={(open)=>{setIsFormOpen(open);if(!open&&appointmentId)navigate("/appointments")}}>
+        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>
+              {editing
+                ? "Редактировать или перенести запись"
+                : "Новая запись на прием"}
+            </DialogTitle>
+            <DialogDescription>
+              Система проверит занятость врача, кабинета и питомца.
+            </DialogDescription>
+          </DialogHeader>
+          
+          <Tabs defaultValue="main" className="w-full">
+            <TabsList className="grid w-full grid-cols-3 mb-4">
+              <TabsTrigger value="main">Основное</TabsTrigger>
+              <TabsTrigger value="additional">Дополнительно</TabsTrigger>
+              <TabsTrigger value="history" disabled={!editing}>История</TabsTrigger>
+            </TabsList>
+            
+            <TabsContent value="main" className="mt-0">
+              <div className="grid gap-4 sm:grid-cols-2">
+<Field label="Клиент" className="sm:col-span-2" required>
+              <Combobox
+                items={options.clients}
+                value={selectedClient}
+                onValueChange={(client: ClientOption | null) =>
+                  setForm((current) => ({
+                    ...current,
+                    clientId: client?.id || null,
+                    petId: null,
+                    branchId: client?.primaryBranchId || current.branchId,
+                  }))
+                }
+                itemToStringLabel={(client: ClientOption) => client.fullName}
+                itemToStringValue={(client: ClientOption) => client.fullName}
+                isItemEqualToValue={(item: ClientOption, value: ClientOption) =>
+                  item.id === value.id
+                }
+              >
+                <ComboboxInput
+                  placeholder="Найдите клиента по имени"
+                  showClear
+                />
+                <ComboboxContent>
+                  <ComboboxEmpty>Клиент не найден</ComboboxEmpty>
+                  <ComboboxList>
+                    {(client: ClientOption) => (
+                      <ComboboxItem key={client.id} value={client}>
+                        <div>
+                          <div>{client.fullName}</div>
+                          <div className="text-xs text-muted-foreground">
+                            {client.phone || "Без телефона"} ·{" "}
+                            {client.pets
+                              .map((pet: PetOption) => pet.alias)
+                              .join(", ") || "Без питомцев"}
+                          </div>
+                        </div>
+                      </ComboboxItem>
+                    )}
+                  </ComboboxList>
+                </ComboboxContent>
+              </Combobox>
+            </Field>
+            <Field label="Питомец" required>
+              <EntitySelect
+                value={form.petId}
+                onValueChange={(value) => setForm({ ...form, petId: value })}
+                placeholder="Выберите питомца"
+                items={(selectedClient?.pets || []).map((pet) => ({
+                  id: pet.id,
+                  label: `${pet.alias}${pet.type ? ` · ${animalTypeLabel(pet.type)}` : ""}`,
+                }))}
+              />
+            </Field>
+            <Field label="Врач" required>
+              <EntitySelect
+                value={form.doctorId}
+                onValueChange={(value) => setForm({ ...form, doctorId: value })}
+                placeholder={
+                  editing && !form.doctorId && editing.doctorName
+                    ? `${editing.doctorName} · историческая запись`
+                    : "Выберите врача"
+                }
+                items={options.doctors.map((doctor) => ({
+                  id: doctor.id,
+                  label: doctor.name,
+                }))}
+              />
+            </Field>
+            <Field label="Филиал" required>
+              <EntitySelect
+                value={form.branchId}
+                onValueChange={(value) => setForm({ ...form, branchId: value })}
+                placeholder="Выберите филиал"
+                items={options.branches.map((branch) => ({
+                  id: branch.id,
+                  label: branch.name,
+                }))}
+              />
+            </Field>
+            <Field label="Кабинет или ресурс">
+              <EntitySelect
+                value={form.resourceId}
+                onValueChange={(resourceId) =>
+                  setForm({
+                    ...form,
+                    resourceId,
+                    room:
+                      options.resources.find((item) => item.id === resourceId)
+                        ?.name || "",
+                  })
+                }
+                placeholder={
+                  editing && !form.resourceId && form.room
+                    ? `Историческое значение: ${form.room}`
+                    : "Выберите ресурс"
+                }
+                items={options.resources
+                  .filter(
+                    (item) =>
+                      item.branchId === form.branchId &&
+                      item.operationalStatus === "available",
+                  )
+                  .map((item) => ({
+                    id: item.id,
+                    label: `${item.name}${item.capacity > 1 ? ` · вместимость ${item.capacity}` : ""}`,
+                  }))}
+              />
+            </Field>
+            <Field label="Дата" required>
+              <Popover>
+                <PopoverTrigger
+                  render={
+                    <Button
+                      variant="outline"
+                      className="w-full justify-start font-normal"
+                    />
+                  }
+                >
+                  <CalendarDays />
+                  {format(form.date, "d MMMM yyyy", { locale: ru })}
+                </PopoverTrigger>
+                <PopoverContent className="w-auto p-0">
+                  <Calendar
+                    mode="single"
+                    selected={form.date}
+                    onSelect={(date) => date && setForm({ ...form, date })}
+                    locale={ru}
+                    weekStartsOn={1}
+                  />
+                </PopoverContent>
+              </Popover>
+            </Field>
+            <Field label="Время" required>
+              <Input
+                type="time"
+                value={form.time}
+                onChange={(event) =>
+                  setForm({ ...form, time: event.target.value })
+                }
+              />
+            </Field>
+            <Field label="Длительность" required>
+              <EntitySelect
+                value={form.durationMinutes}
+                onValueChange={(value) =>
+                  setForm({ ...form, durationMinutes: value || 30 })
+                }
+                placeholder="Длительность"
+                items={durations.map((duration) => ({
+                  id: duration,
+                  label: `${duration} мин`,
+                }))}
+              />
+            </Field>
+            <Field label="Окончание">
+              <Input
+                value={appointmentEndTime(form)}
+                readOnly
+                className="bg-muted/40"
+              />
+            </Field>
+            <Field label="Статус">
+              <StringSelect
+                value={form.status}
+                onValueChange={(value) =>
+                  setForm({ ...form, status: value as AppointmentStatus })
+                }
+                items={statuses.map((item) => ({
+                  value: item.value,
+                  label: item.label,
+                }))}
+              />
+            </Field>
+            {terminalStatuses.has(form.status) && (
+              <div className="grid gap-4 py-2 sm:col-span-2 sm:grid-cols-2 rounded-lg border bg-muted/10 p-3">
+                <Field
+                  label={
+                    form.status === "completed"
+                      ? "Результат приема"
+                      : form.status === "no_show"
+                        ? "Причина неявки"
+                        : "Причина отмены"
+                  }
+                  required
+                >
+                  <StringSelect
+                    value={
+                      (form.status === "completed"
+                        ? form.visitResultCode
+                        : form.cancellationReasonCode) || ""
+                    }
+                    onValueChange={(value) =>
+                      setForm({
+                        ...form,
+                        ...(form.status === "completed"
+                          ? { visitResultCode: value }
+                          : { cancellationReasonCode: value }),
+                      })
+                    }
+                    items={
+                      form.status === "completed"
+                        ? options.visitResults
+                        : form.status === "no_show"
+                          ? options.noShowReasons
+                          : options.cancellationReasons
+                    }
+                    placeholder="Выберите значение"
+                  />
+                </Field>
+                <Field label="Комментарий к статусу">
+                  <Input
+                    value={
+                      (form.status === "completed"
+                        ? form.visitResultNote
+                        : form.cancellationNote) || ""
+                    }
+                    onChange={(event) =>
+                      setForm({
+                        ...form,
+                        ...(form.status === "completed"
+                          ? { visitResultNote: event.target.value }
+                          : { cancellationNote: event.target.value }),
+                      })
+                    }
+                    placeholder="Необязательное уточнение"
+                  />
+                </Field>
+              </div>
+            )}
+            <Field label="Причина" className="sm:col-span-2" required>
+              <EntitySelect
+                value={form.reasonId}
+                onValueChange={(reasonId) => {
+                  const reason = options.reasons.find(
+                    (item) => item.id === reasonId,
+                  );
+                  setForm({
+                    ...form,
+                    reasonId,
+                    reason: reason?.name || form.reason,
+                    durationMinutes:
+                      reason?.defaultDurationMinutes || form.durationMinutes,
+                  });
+                }}
+                placeholder={
+                  editing && !form.reasonId
+                    ? `Историческая причина: ${form.reason}`
+                    : "Выберите причину приема"
+                }
+                items={options.reasons.map((reason) => ({
+                  id: reason.id,
+                  label: `${reason.name} · ${reason.defaultDurationMinutes} мин`,
+                }))}
+              />
+            </Field>
+            {selectedReason && (
+              <div className="rounded-lg border bg-muted/20 p-3 text-xs text-muted-foreground sm:col-span-2">
+                <div className="font-medium text-foreground">
+                  {selectedReason.description || selectedReason.name}
+                </div>
+                {selectedReason.requiredResources.length > 0 && (
+                  <div className="mt-1">
+                    Ресурсы: {selectedReason.requiredResources.join(", ")}
+                  </div>
+                )}
+                {selectedReason.patientPreparation && (
+                  <div className="mt-1">
+                    Подготовка: {selectedReason.patientPreparation}
+                  </div>
+                )}
+                {selectedReason.internalInstructions && (
+                  <div className="mt-1">
+                    Внутренние инструкции: {selectedReason.internalInstructions}
+                  </div>
+                )}
+              </div>
+            )}
+            
+            </div>
+            </TabsContent>
+
+            <TabsContent value="additional" className="mt-0">
+              <div className="grid gap-4 sm:grid-cols-2">
+<Field label="Канал записи">
+              <StringSelect
+                value={form.channel}
+                onValueChange={(value) => setForm({ ...form, channel: value })}
+                items={[
+                  { value: "phone", label: "Телефон" },
+                  { value: "site", label: "Сайт" },
+                  { value: "walk_in", label: "Без записи" },
+                  { value: "messenger", label: "Мессенджер" },
+                  { value: "other", label: "Другое" },
+                ]}
+              />
+            </Field>
+            <Field label="Статус подтверждения">
+              <StringSelect
+                value={form.confirmationStatus}
+                onValueChange={(value) =>
+                  setForm({ ...form, confirmationStatus: value as ConfirmationStatus })
+                }
+                items={[
+                  { value: "unconfirmed", label: "Не подтвержден" },
+                  { value: "sent", label: "Отправлено" },
+                  { value: "confirmed", label: "Подтвержден" },
+                  { value: "declined", label: "Отказ" },
+                ]}
+              />
+            </Field>
+            <Field label="Сопровождающий">
+              <Input
+                value={form.escorterName}
+                onChange={(event) =>
+                  setForm({ ...form, escorterName: event.target.value })
+                }
+                placeholder="Кто привел питомца"
+              />
+            </Field>
+            <Field label="Направление / источник">
+              <Input
+                value={form.referral}
+                onChange={(event) =>
+                  setForm({ ...form, referral: event.target.value })
+                }
+                placeholder="Направивший врач, клиника или источник"
+              />
+            </Field>
+            <Field label="Примечание" className="sm:col-span-2">
+              <Textarea
+                value={form.notes}
+                onChange={(event) =>
+                  setForm({ ...form, notes: event.target.value })
+                }
+                placeholder="Важная информация для администратора и врача"
+              />
+            </Field>
+            {user?.permissions.includes("appointments.override_schedule") && (
+              <div className="flex items-center justify-between gap-4 rounded-lg border p-3 sm:col-span-2">
+                <div>
+                  <Label htmlFor="override-schedule">
+                    Разрешить запись вне графика
+                  </Label>
+                  <p className="text-xs text-muted-foreground">
+                    Используйте только как подтвержденное исключение. Действие
+                    попадет в аудит.
+                  </p>
+                </div>
+                <Switch
+                  id="override-schedule"
+                  checked={form.overrideSchedule}
+                  onCheckedChange={(overrideSchedule) =>
+                    setForm({
+                      ...form,
+                      overrideSchedule,
+                      overrideReason: overrideSchedule
+                        ? form.overrideReason
+                        : "",
+                    })
+                  }
+                />
+              </div>
+            )}
+            {user?.permissions.includes("appointments.override_schedule") &&
+              form.overrideSchedule && (
+                <Field label="Причина исключения" className="sm:col-span-2">
+                  <Textarea
+                    value={form.overrideReason}
+                    onChange={(event) =>
+                      setForm({ ...form, overrideReason: event.target.value })
+                    }
+                    placeholder="Почему запись должна быть создана вне рабочего графика"
+                  />
+                </Field>
+              )}
+              </div>
+            </TabsContent>
+
+            <TabsContent value="history" className="mt-0">
+{editing && (
+              <div className="rounded-lg border bg-muted/20 p-3 text-sm sm:col-span-2">
+                <div className="font-medium">История переносов</div>
+                {isMoveHistoryLoading ? (
+                  <div className="mt-3 flex items-center gap-2 text-muted-foreground">
+                    <Loader2 className="size-4 animate-spin" />
+                    Загружаем историю
+                  </div>
+                ) : moveHistory.length === 0 ? (
+                  <div className="mt-2 text-muted-foreground">
+                    Запись еще не переносили
+                  </div>
+                ) : (
+                  <div className="mt-3 space-y-3">
+                    {moveHistory.map((item) => {
+                      const changes = [
+                        item.fromBranchName !== item.toBranchName
+                          ? `Филиал: ${item.fromBranchName || "Не указан"} → ${item.toBranchName || "Не указан"}`
+                          : null,
+                        item.fromDoctorName !== item.toDoctorName
+                          ? `Врач: ${item.fromDoctorName || "Не указан"} → ${item.toDoctorName || "Не указан"}`
+                          : null,
+                        item.fromResourceName !== item.toResourceName
+                          ? `Ресурс: ${item.fromResourceName || "Не указан"} → ${item.toResourceName || "Не указан"}`
+                          : null,
+                        item.fromRoom !== item.toRoom
+                          ? `Кабинет: ${item.fromRoom || "Не указан"} → ${item.toRoom || "Не указан"}`
+                          : null,
+                      ].filter(Boolean);
+
+                      return (
+                        <div
+                          key={item.id}
+                          className="rounded-md border bg-background p-3"
+                        >
+                          <div className="font-medium">
+                            {formatClinicDateTime(item.fromAppointmentAt)} →{" "}
+                            {formatClinicDateTime(item.toAppointmentAt)}
+                          </div>
+                          {changes.length > 0 && (
+                            <div className="mt-1 space-y-0.5 text-muted-foreground">
+                              {changes.map((change) => (
+                                <div key={change}>{change}</div>
+                              ))}
+                            </div>
+                          )}
+                          <div className="mt-2 text-xs text-muted-foreground">
+                            {item.movedByName || "Сотрудник"} ·{" "}
+                            {formatClinicDateTime(item.createdAt)}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+            </TabsContent>
+          </Tabs>
+          <DialogFooter className="sm:justify-between">
+            <div className="flex flex-wrap gap-2">
+              {editing && (
+                <TaskCreateDialog
+                  variant="secondary"
+                  context={{
+                    clientId: editing.clientId,
+                    clientName: editing.clientName,
+                    petId: editing.petId,
+                    petName: editing.petName,
+                    appointmentId: editing.id,
+                  }}
+                />
+              )}
+              {editing?.petId&&<Button variant="outline" onClick={()=>navigate(`/pets/${editing.petId}`)}>Питомец</Button>}
+              {editing?.clientId&&<Button variant="outline" onClick={()=>navigate(`/clients/${editing.clientId}`)}>Владелец</Button>}
+              {editing &&
+                user?.permissions.includes("appointments.start") &&
+                !["cancelled", "no_show", "completed"].includes(
+                  editing.status,
+                ) && (
+                  <Button
+                    variant="secondary"
+                    onClick={() => {
+                      setDeclineCancelConfirmation(false);
+                      setIsFormOpen(false);
+                      setEditing(null);
+                      setForm(emptyForm());
+                      loadAppointments();
+                      startAppointment(editing);
+                    }}
+                    disabled={isSaving}
+                  >
+                    <CirclePlay />
+                    {editing.status === "in_progress"
+                      ? "Открыть прием"
+                      : "Начать прием"}
+                  </Button>
+                )}
+              {editing?.status === "completed" &&
+                editing.doctorId &&
+                user?.permissions.includes("appointments.create") && (
+                  <Button
+                    variant="secondary"
+                    onClick={() => {
+                      setIsFormOpen(false);
+                      openRepeat(editing);
+                    }}
+                    disabled={isSaving}
+                  >
+                    <Copy />
+                    Повторный визит
+                  </Button>
+                )}
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" onClick={() => {setIsFormOpen(false);if(appointmentId)navigate("/appointments")}}>
+                Отмена
+              </Button>
+              {((editing &&
+                user?.permissions.includes("appointments.update")) ||
+                (!editing &&
+                  user?.permissions.includes("appointments.create"))) && (
+                <Button onClick={saveAppointment} disabled={isSaving}>
+                  {isSaving && <Loader2 className="animate-spin" />}
+                  {editing ? "Сохранить изменения" : "Создать запись"}
+                </Button>
+              )}
+            </div>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={Boolean(repeatSource)}
+        onOpenChange={(open) => !open && setRepeatSource(null)}
+      >
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Повторный визит</DialogTitle>
+            <DialogDescription>
+              {repeatSource?.petName} · {repeatSource?.clientName}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-4 py-2 sm:grid-cols-2">
+            <div className="rounded-lg border bg-muted/30 p-3 text-sm sm:col-span-2">
+              <div className="font-medium">Повторный прием</div>
+              <div className="mt-1 text-muted-foreground">
+                {repeatSource?.doctorName} · {repeatSource?.branchName}
+              </div>
+              <div className="mt-1 text-xs text-muted-foreground">
+                Связан с завершенным приемом от{" "}
+                {repeatSource && formatClinicDateTime(repeatSource.appointmentAt)}
+              </div>
+            </div>
+            <Field label="Дата">
+              <Popover>
+                <PopoverTrigger
+                  render={
+                    <Button
+                      variant="outline"
+                      className="w-full justify-start font-normal"
+                    />
+                  }
+                >
+                  <CalendarDays />
+                  {format(repeatDate, "d MMMM yyyy", { locale: ru })}
+                </PopoverTrigger>
+                <PopoverContent className="w-auto p-0">
+                  <Calendar
+                    mode="single"
+                    selected={repeatDate}
+                    onSelect={(date) => date && setRepeatDate(date)}
+                    locale={ru}
+                    weekStartsOn={1}
+                  />
+                </PopoverContent>
+              </Popover>
+            </Field>
+            <Field label="Время">
+              <Input
+                type="time"
+                value={repeatTime}
+                onChange={(event) => setRepeatTime(event.target.value)}
+              />
+            </Field>
+          </div>
+
+            
+<DialogFooter>
+            <Button variant="outline" onClick={() => setRepeatSource(null)}>
+              Отмена
+            </Button>
+            <Button onClick={createRepeatAppointment} disabled={isSaving}>
+              {isSaving && <Loader2 className="animate-spin" />}
+              Создать повторный визит
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={Boolean(workspaceAppointment)}
+        onOpenChange={(open) => {
+          if (!open) {
+            setWorkspaceAppointment(null);
+            setClinicalSummary(null);
+          }
+        }}
+      >
+        <DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-4xl">
+          <DialogHeader>
+            <DialogTitle>Рабочее место врача</DialogTitle>
+            <DialogDescription>
+              {workspaceAppointment &&
+                `${workspaceAppointment.petName} · ${workspaceAppointment.clientName} · ${workspaceAppointment.reason}`}
+            </DialogDescription>
+          </DialogHeader>
+          {clinicalSummary && <ClinicalPetHeader summary={clinicalSummary} />}
+          <div className="rounded-xl border bg-muted/20 p-3">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <p className="text-sm font-medium">Клинические шаблоны</p>
+                <p className="text-xs text-muted-foreground">
+                  Добавляют заготовку в нужный раздел, не удаляя введенный
+                  текст.
+                </p>
+              </div>
+              {user?.permissions.includes("medical_templates.manage") && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={openCreateMedicalTemplate}
+                >
+                  <Plus />
+                  Новый шаблон
+                </Button>
+              )}
+            </div>
+            <div className="mt-3 grid gap-2 sm:grid-cols-2">
+              {medicalTemplates.map((template) => (
+                <div
+                  key={template.id}
+                  className="flex items-center gap-1 rounded-lg border bg-background p-1"
+                >
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="h-auto min-w-0 flex-1 justify-start py-2 text-left"
+                    onClick={() => applyMedicalTemplate(template)}
+                  >
+                    <span className="min-w-0">
+                      <span className="block truncate">{template.title}</span>
+                      <span className="block text-[10px] font-normal text-muted-foreground">
+                        {
+                          templateTargets.find(
+                            (item) => item.value === template.target,
+                          )?.label
+                        }
+                        {template.isSystem ? " · системный" : ""}
+                      </span>
+                    </span>
+                  </Button>
+                  {user?.permissions.includes("medical_templates.manage") &&
+                    !template.isSystem && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-sm"
+                        title="Редактировать шаблон"
+                        aria-label={`Редактировать шаблон ${template.title}`}
+                        onClick={() => openEditMedicalTemplate(template)}
+                      >
+                        <Pencil />
+                      </Button>
+                    )}
+                  {user?.permissions.includes("medical_templates.manage") &&
+                    !template.isSystem && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-sm"
+                        title="Архивировать шаблон"
+                        aria-label={`Архивировать шаблон ${template.title}`}
+                        onClick={() => setArchivingTemplate(template)}
+                      >
+                        <Trash2 />
+                      </Button>
+                    )}
+                </div>
+              ))}
+            </div>
+          </div>
+          {medical && (
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field label="Тип медицинской записи" className="sm:col-span-2">
+                <StringSelect
+                  value={medical.recordType || "consultation"}
+                  onValueChange={(recordType) =>
+                    setMedical({ ...medical, recordType })
+                  }
+                  items={[
+                    { value: "consultation", label: "Консультация" },
+                    { value: "procedure", label: "Процедура" },
+                    { value: "diagnostic", label: "Диагностика" },
+                    { value: "laboratory", label: "Лаборатория" },
+                    { value: "surgery", label: "Операция" },
+                    { value: "vaccination", label: "Вакцинация" },
+                    { value: "other", label: "Другое" },
+                  ]}
+                />
+              </Field>
+              <Field label="Вес, кг">
+                <Input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={medical.weight ?? ""}
+                  onChange={(event) =>
+                    setMedical({
+                      ...medical,
+                      weight: event.target.value
+                        ? Number(event.target.value)
+                        : null,
+                    })
+                  }
+                />
+              </Field>
+              <Field label="Температура, °C">
+                <Input
+                  type="number"
+                  min="20"
+                  max="50"
+                  step="0.1"
+                  value={medical.temperature ?? ""}
+                  onChange={(event) =>
+                    setMedical({
+                      ...medical,
+                      temperature: event.target.value
+                        ? Number(event.target.value)
+                        : null,
+                    })
+                  }
+                />
+              </Field>
+              <Field label="Жалобы и анамнез" className="sm:col-span-2">
+                <ClinicalRichEditor value={medical.complaint||""} onChange={(complaint)=>setMedical({...medical,complaint})} petId={workspaceAppointment?.petId||0} contextType="medical_complaint" minHeight="150px"/>
+              </Field>
+              <Field label="Осмотр" className="sm:col-span-2">
+                <ClinicalRichEditor value={medical.description||""} onChange={(description)=>setMedical({...medical,description})} petId={workspaceAppointment?.petId||0} contextType="medical_exam" minHeight="180px"/>
+              </Field>
+              <Field label="Диагноз" className="sm:col-span-2">
+                <ClinicalRichEditor value={medical.diagnosis||""} onChange={(diagnosis)=>setMedical({...medical,diagnosis})} petId={workspaceAppointment?.petId||0} contextType="medical_diagnosis" minHeight="130px"/>
+              </Field>
+              <Field label="Рекомендации" className="sm:col-span-2">
+                <ClinicalRichEditor value={medical.recommendation||""} onChange={(recommendation)=>setMedical({...medical,recommendation})} petId={workspaceAppointment?.petId||0} contextType="medical_recommendation" minHeight="150px"/>
+              </Field>
+            </div>
+          )}
+          <DialogFooter>
+            {user?.permissions.includes("medical_records.write") && (
+              <Button
+                variant="outline"
+                onClick={() => saveWorkspace(false)}
+                disabled={isSaving}
+              >
+                Сохранить черновик
+              </Button>
+            )}
+            {user?.permissions.includes("appointments.complete") && (
+              <Button onClick={() => saveWorkspace(true)} disabled={isSaving}>
+                Завершить прием
+              </Button>
+            )}
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      
+      <AlertDialog
+        open={declineCancelConfirmation}
+        onOpenChange={(next) => {
+          if (!next) setDeclineCancelConfirmation(false);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Отменить прием?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Статус подтверждения изменен на «Отказ». Хотите отменить этот прием и освободить время в календаре?
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel
+              onClick={() => {
+                setDeclineCancelConfirmation(false);
+                setDeclinedAutoCancel(true);
+                saveAppointment(); // Save without cancelling
+              }}
+            >
+              Нет, оставить
+            </AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              onClick={() => {
+                // saveAppointment will pick up declineCancelConfirmation=true and set status to cancelled
+                saveAppointment();
+              }}
+            >
+              Да, отменить
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog
+        open={Boolean(pendingCancelAppointment)}
+        onOpenChange={(next) => {
+          if (!next) setPendingCancelAppointment(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Отменить прием?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Запись будет скрыта из календаря. Выберите причину отмены на следующем шаге.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel onClick={() => setPendingCancelAppointment(null)}>
+              Нет
+            </AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              onClick={handleAutoCancelConfirm}
+            >
+              Да, отменить
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <Dialog
+        open={Boolean(structuredStatus)}
+        onOpenChange={(open) => !open && setStructuredStatus(null)}
+      >
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>
+              {structuredStatus?.status === "completed"
+                ? "Результат приема"
+                : structuredStatus?.status === "no_show"
+                  ? "Причина неявки"
+                  : "Причина отмены"}
+            </DialogTitle>
+            <DialogDescription>
+              {structuredStatus?.appointment.petName} · {structuredStatus?.appointment.clientName}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-4 py-2">
+            <Field
+              label={
+                structuredStatus?.status === "completed"
+                  ? "Структурированный результат"
+                  : "Структурированная причина"
+              }
+            >
+              <StringSelect
+                value={structuredStatusCode}
+                onValueChange={setStructuredStatusCode}
+                items={structuredStatusOptions}
+                placeholder="Выберите значение"
+              />
+            </Field>
+            <Field label="Комментарий">
+              <Textarea
+                rows={4}
+                value={structuredStatusNote}
+                onChange={(event) => setStructuredStatusNote(event.target.value)}
+                placeholder="Необязательное уточнение"
+              />
+            </Field>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setStructuredStatus(null)}>
+              Отмена
+            </Button>
+            <Button onClick={saveStructuredStatus} disabled={isSaving}>
+              {isSaving && <Loader2 className="animate-spin" />}
+              Сохранить статус
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={isTemplateDialogOpen}
+        onOpenChange={(open) => {
+          setIsTemplateDialogOpen(open);
+          if (!open) setEditingTemplate(null);
+        }}
+      >
+        <DialogContent className="sm:max-w-xl">
+          <DialogHeader>
+            <DialogTitle>
+              {editingTemplate
+                ? "Редактировать клинический шаблон"
+                : "Новый клинический шаблон"}
+            </DialogTitle>
+            <DialogDescription>
+              Шаблон будет доступен врачам этой клиники в рабочем месте приема.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-4 py-2">
+            <Field label="Название">
+              <Input
+                value={templateForm.title}
+                onChange={(event) =>
+                  setTemplateForm({
+                    ...templateForm,
+                    title: event.target.value,
+                  })
+                }
+                placeholder="Например, первичный гастроэнтерологический анамнез"
+              />
+            </Field>
+            <Field label="Раздел">
+              <StringSelect
+                value={templateForm.target}
+                onValueChange={(value) =>
+                  setTemplateForm({
+                    ...templateForm,
+                    target: value as MedicalTemplate["target"],
+                  })
+                }
+                items={templateTargets}
+              />
+            </Field>
+            <Field label="Текст шаблона">
+              <Textarea
+                rows={10}
+                value={templateForm.content}
+                onChange={(event) =>
+                  setTemplateForm({
+                    ...templateForm,
+                    content: event.target.value,
+                  })
+                }
+                placeholder="Перечень вопросов, пунктов осмотра или рекомендаций"
+              />
+            </Field>
+          </div>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              onClick={() => setIsTemplateDialogOpen(false)}
+            >
+              Отмена
+            </Button>
+            <Button onClick={saveMedicalTemplate} disabled={isSaving}>
+              {isSaving && <Loader2 className="animate-spin" />}
+              {editingTemplate ? "Сохранить изменения" : "Создать шаблон"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <AlertDialog
+        open={Boolean(archivingTemplate)}
+        onOpenChange={(open) => !open && setArchivingTemplate(null)}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Архивировать шаблон?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Шаблон «{archivingTemplate?.title}» исчезнет из рабочего места
+              врача. Уже добавленный в медкарту текст останется без изменений.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={isSaving}>Отмена</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              onClick={archiveMedicalTemplate}
+              disabled={isSaving}
+            >
+              {isSaving && <Loader2 className="animate-spin" />}Архивировать
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <ScheduleManager
+        open={isScheduleOpen}
+        onOpenChange={setIsScheduleOpen}
+        options={options}
+        initialWeek={period.from}
+        canManage={Boolean(user?.permissions.includes("schedules.manage"))}
+      />
+    </div>
+  );
+}
+
+function ScheduleManager({
+  open,
+  onOpenChange,
+  options,
+  initialWeek,
+  canManage,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  options: AppointmentOptions;
+  initialWeek: Date;
+  canManage: boolean;
+}) {
+  const [week, setWeek] = useState(() =>
+    startOfWeek(initialWeek, { weekStartsOn: 1 }),
+  );
+  const [branchId, setBranchId] = useState<number | null>(null);
+  const [intervals, setIntervals] = useState<ScheduleInterval[]>([]);
+  const [templates, setTemplates] = useState<ScheduleTemplate[]>([]);
+  const [scheduleConflicts, setScheduleConflicts] = useState<
+    ScheduleConflict[]
+  >([]);
+  const [isLoading, setIsLoading] = useState(false);
+  const [editor, setEditor] = useState<{
+    id?: number;
+    branchId: number;
+    doctorId: number;
+    startDate: Date;
+    endDate: Date;
+    startTime: string;
+    endTime: string;
+    intervalType: ScheduleIntervalType;
+    note: string;
+  } | null>(null);
+  const [bulkDoctorIds, setBulkDoctorIds] = useState<number[]>([]);
+  const [deleting, setDeleting] = useState<ScheduleInterval | null>(null);
+  const [impactConfirmation, setImpactConfirmation] = useState<{
+    kind: "update" | "delete";
+    count: number;
+  } | null>(null);
+  const [isTemplatesOpen, setIsTemplatesOpen] = useState(false);
+  const [templateEditor, setTemplateEditor] = useState<{
+    id?: number;
+    name: string;
+    startTime: string;
+    endTime: string;
+    intervalType: ScheduleIntervalType;
+  } | null>(null);
+  const [deletingTemplate, setDeletingTemplate] =
+    useState<ScheduleTemplate | null>(null);
+  const [copyEditor, setCopyEditor] = useState<{
+    mode: "day" | "week";
+    sourceDate: Date;
+    targetDate: Date;
+    doctorIds: number[];
+    clearTarget: boolean;
+  } | null>(null);
+  const [copyClearConfirmation, setCopyClearConfirmation] = useState<{
+    intervals: number;
+    appointments: number;
+  } | null>(null);
+  const [isSavingSchedule, setIsSavingSchedule] = useState(false);
+  const days = useMemo(
+    () => eachDayOfInterval({ start: week, end: addDays(week, 6) }),
+    [week],
+  );
+
+  useEffect(() => {
+    if (!branchId && options.branches.length)
+      setBranchId(options.branches[0].id);
+  }, [branchId, options.branches]);
+
+  const load = useCallback(async () => {
+    if (!open || !branchId) return;
+    setIsLoading(true);
+    try {
+      const params = new URLSearchParams({
+        from: week.toISOString(),
+        to: addDays(week, 7).toISOString(),
+        branchId: String(branchId),
+      });
+      const result = await api<{
+        items: ScheduleInterval[];
+        templates: ScheduleTemplate[];
+        conflicts: ScheduleConflict[];
+      }>(`/api/doctor-schedules?${params}`);
+      setIntervals(result.items);
+      setTemplates(result.templates);
+      setScheduleConflicts(result.conflicts || []);
+    } catch (error) {
+      toast.error(
+        error instanceof Error ? error.message : "Не удалось загрузить график",
+      );
+    } finally {
+      setIsLoading(false);
+    }
+  }, [branchId, open, week]);
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const openEditor = (doctorId: number, day: Date) => {
+    if (branchId) {
+      setBulkDoctorIds([doctorId]);
+      setEditor({
+        branchId,
+        doctorId,
+        startDate: day,
+        endDate: day,
+        startTime: "09:00",
+        endTime: "18:00",
+        intervalType: "work",
+        note: "",
+      });
+    }
+  };
+  const editInterval = (interval: ScheduleInterval) => {
+    const startsAt = new Date(interval.startsAt);
+    const endsAt = new Date(interval.endsAt);
+    setBulkDoctorIds([interval.doctorId]);
+    setEditor({
+      id: interval.id,
+      branchId: interval.branchId,
+      doctorId: interval.doctorId,
+      startDate: startsAt,
+      endDate: endsAt,
+      startTime: format(startsAt, "HH:mm"),
+      endTime: format(endsAt, "HH:mm"),
+      intervalType: interval.intervalType,
+      note: interval.note,
+    });
+  };
+  const applyTemplate = (templateId: string) => {
+    const template = templates.find((item) => String(item.id) === templateId);
+    if (template && editor)
+      setEditor({
+        ...editor,
+        startTime: template.startTime,
+        endTime: template.endTime,
+        intervalType: template.intervalType,
+      });
+  };
+  const saveInterval = async (confirmImpact = false) => {
+    if (!editor) return;
+    const [startHour, startMinute] = editor.startTime.split(":").map(Number);
+    const [endHour, endMinute] = editor.endTime.split(":").map(Number);
+    const startsAt = new Date(editor.startDate);
+    startsAt.setHours(startHour, startMinute, 0, 0);
+    const endsAt = new Date(editor.endDate);
+    endsAt.setHours(endHour, endMinute, 0, 0);
+    if (endsAt <= startsAt && isSameDay(editor.startDate, editor.endDate))
+      endsAt.setDate(endsAt.getDate() + 1);
+    setIsSavingSchedule(true);
+    try {
+      const isBulk = !editor.id && bulkDoctorIds.length > 1;
+      await api(
+        editor.id
+          ? `/api/doctor-schedules/${editor.id}`
+          : isBulk
+            ? "/api/doctor-schedules/bulk"
+            : "/api/doctor-schedules",
+        {
+          method: editor.id ? "PUT" : "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            branchId: editor.branchId,
+            doctorId: editor.doctorId,
+            doctorIds: bulkDoctorIds,
+            startsAt: startsAt.toISOString(),
+            endsAt: endsAt.toISOString(),
+            intervalType: editor.intervalType,
+            note: editor.note,
+            confirmImpact,
+          }),
+        },
+      );
+      toast.success(
+        editor.id
+          ? "Интервал обновлен"
+          : isBulk
+            ? `Интервалы добавлены врачам: ${bulkDoctorIds.length}`
+            : "Интервал добавлен",
+      );
+      setEditor(null);
+      setImpactConfirmation(null);
+      await load();
+    } catch (error) {
+      if (
+        error instanceof ApiRequestError &&
+        error.payload.requiresConfirmation
+      )
+        setImpactConfirmation({
+          kind: "update",
+          count: error.payload.impactedAppointments?.length || 0,
+        });
+      else
+        toast.error(
+          error instanceof Error
+            ? error.message
+            : "Не удалось сохранить интервал",
+        );
+    } finally {
+      setIsSavingSchedule(false);
+    }
+  };
+  const deleteInterval = async (confirmImpact = false) => {
+    if (!deleting) return;
+    setIsSavingSchedule(true);
+    try {
+      await api(
+        `/api/doctor-schedules/${deleting.id}${confirmImpact ? "?confirmImpact=true" : ""}`,
+        { method: "DELETE" },
+      );
+      toast.success("Интервал удален");
+      setDeleting(null);
+      setImpactConfirmation(null);
+      await load();
+    } catch (error) {
+      if (
+        error instanceof ApiRequestError &&
+        error.payload.requiresConfirmation
+      )
+        setImpactConfirmation({
+          kind: "delete",
+          count: error.payload.impactedAppointments?.length || 0,
+        });
+      else
+        toast.error(
+          error instanceof Error
+            ? error.message
+            : "Не удалось удалить интервал",
+        );
+    } finally {
+      setIsSavingSchedule(false);
+    }
+  };
+  const copySchedule = async (confirmClear = false) => {
+    if (!branchId || !copyEditor || !copyEditor.doctorIds.length) return;
+    setIsSavingSchedule(true);
+    try {
+      const sourceFrom =
+        copyEditor.mode === "week"
+          ? startOfWeek(copyEditor.sourceDate, { weekStartsOn: 1 })
+          : startOfDay(copyEditor.sourceDate);
+      const targetFrom =
+        copyEditor.mode === "week"
+          ? startOfWeek(copyEditor.targetDate, { weekStartsOn: 1 })
+          : startOfDay(copyEditor.targetDate);
+      const result = await api<{ created: number; removed: number }>(
+        `/api/doctor-schedules/copy-${copyEditor.mode}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            branchId,
+            sourceFrom: sourceFrom.toISOString(),
+            targetFrom: targetFrom.toISOString(),
+            doctorIds: copyEditor.doctorIds,
+            clearTarget: copyEditor.clearTarget,
+            confirmClear,
+          }),
+        },
+      );
+      toast.success(
+        `Скопировано интервалов: ${result.created}${result.removed ? `, заменено: ${result.removed}` : ""}`,
+      );
+      setWeek(startOfWeek(targetFrom, { weekStartsOn: 1 }));
+      setCopyEditor(null);
+      setCopyClearConfirmation(null);
+    } catch (error) {
+      if (
+        error instanceof ApiRequestError &&
+        error.payload.requiresClearConfirmation
+      )
+        setCopyClearConfirmation({
+          intervals: error.payload.targetIntervals || 0,
+          appointments: error.payload.impactedAppointments?.length || 0,
+        });
+      else
+        toast.error(
+          error instanceof Error
+            ? error.message
+            : "Не удалось скопировать график",
+        );
+    } finally {
+      setIsSavingSchedule(false);
+    }
+  };
+  const saveScheduleTemplate = async () => {
+    if (!templateEditor) return;
+    setIsSavingSchedule(true);
+    try {
+      await api(
+        templateEditor.id
+          ? `/api/doctor-schedule-templates/${templateEditor.id}`
+          : "/api/doctor-schedule-templates",
+        {
+          method: templateEditor.id ? "PUT" : "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(templateEditor),
+        },
+      );
+      toast.success(templateEditor.id ? "Шаблон обновлен" : "Шаблон создан");
+      setTemplateEditor(null);
+      await load();
+    } catch (error) {
+      toast.error(
+        error instanceof Error ? error.message : "Не удалось сохранить шаблон",
+      );
+    } finally {
+      setIsSavingSchedule(false);
+    }
+  };
+  const archiveScheduleTemplate = async () => {
+    if (!deletingTemplate) return;
+    setIsSavingSchedule(true);
+    try {
+      await api(`/api/doctor-schedule-templates/${deletingTemplate.id}`, {
+        method: "DELETE",
+      });
+      toast.success("Шаблон архивирован");
+      setDeletingTemplate(null);
+      await load();
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : "Не удалось архивировать шаблон",
+      );
+    } finally {
+      setIsSavingSchedule(false);
+    }
+  };
+
+  return (
+    <>
+      <Dialog open={open} onOpenChange={onOpenChange}>
+        <DialogContent className="max-h-[94vh] overflow-y-auto sm:max-w-7xl">
+          <DialogHeader>
+            <DialogTitle>График врачей</DialogTitle>
+            <DialogDescription>
+              Рабочее время, дежурства и исключения. После настройки графика
+              запись вне доступного интервала будет заблокирована.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex flex-wrap items-center gap-2">
+            <EntitySelect
+              value={branchId}
+              onValueChange={setBranchId}
+              placeholder="Выберите филиал"
+              items={options.branches.map((branch) => ({
+                id: branch.id,
+                label: branch.name,
+              }))}
+            />
+            <Button
+              variant="outline"
+              size="icon"
+              onClick={() => setWeek(subWeeks(week, 1))}
+              aria-label="Предыдущая неделя"
+            >
+              <ChevronLeft />
+            </Button>
+            <Button
+              variant="outline"
+              onClick={() =>
+                setWeek(startOfWeek(new Date(), { weekStartsOn: 1 }))
+              }
+            >
+              Текущая неделя
+            </Button>
+            <Button
+              variant="outline"
+              size="icon"
+              onClick={() => setWeek(addWeeks(week, 1))}
+              aria-label="Следующая неделя"
+            >
+              <ChevronRight />
+            </Button>
+            <span className="text-sm font-semibold">
+              {format(week, "d MMM", { locale: ru })} —{" "}
+              {format(addDays(week, 6), "d MMM yyyy", { locale: ru })}
+            </span>
+            <div className="ml-auto flex gap-2">
+              {canManage ? (
+                <>
+                  <Button
+                    variant="outline"
+                    onClick={() => setIsTemplatesOpen(true)}
+                  >
+                    Шаблоны смен
+                  </Button>
+                  <Button
+                    variant="outline"
+                    onClick={() =>
+                      setCopyEditor({
+                        mode: "week",
+                        sourceDate: week,
+                        targetDate: addWeeks(week, 1),
+                        doctorIds: options.doctors.map((doctor) => doctor.id),
+                        clearTarget: false,
+                      })
+                    }
+                    disabled={isSavingSchedule || !intervals.length}
+                  >
+                    <Copy />
+                    Копировать
+                  </Button>
+                </>
+              ) : (
+                <span className="text-xs text-muted-foreground">
+                  Доступен просмотр собственного и общего графика
+                </span>
+              )}
+            </div>
+          </div>
+          <div className="overflow-x-auto rounded-xl border">
+            <div
+              className="grid min-w-[1050px]"
+              style={{
+                gridTemplateColumns: "180px repeat(7, minmax(120px, 1fr))",
+              }}
+            >
+              <div className="border-b bg-muted/40 p-3 text-xs font-medium">
+                Врач
+              </div>
+              {days.map((day) => (
+                <div
+                  key={day.toISOString()}
+                  className={cn(
+                    "border-b border-l bg-muted/40 p-3 text-center text-xs font-medium",
+                    isSameDay(day, new Date()) && "bg-sky-50",
+                  )}
+                >
+                  {format(day, "EEE, d MMM", { locale: ru })}
+                </div>
+              ))}
+              {options.doctors.map((doctor) => (
+                <React.Fragment key={doctor.id}>
+                  <div className="border-b p-3 text-sm font-medium">
+                    {doctor.name}
+                  </div>
+                  {days.map((day) => {
+                    const dayStart = startOfDay(day);
+                    const dayEnd = addDays(dayStart, 1);
+                    const cell = intervals.filter(
+                      (item) =>
+                        item.doctorId === doctor.id &&
+                        new Date(item.startsAt) < dayEnd &&
+                        new Date(item.endsAt) > dayStart,
+                    );
+                    const conflicts = scheduleConflicts.filter(
+                      (item) =>
+                        item.doctorId === doctor.id &&
+                        new Date(item.appointmentAt) >= dayStart &&
+                        new Date(item.appointmentAt) < dayEnd,
+                    );
+                    return (
+                      <div
+                        key={day.toISOString()}
+                        className={cn(
+                          "min-h-28 space-y-1 border-b border-l p-1.5",
+                          conflicts.length && "bg-rose-50/60",
+                        )}
+                      >
+                        {conflicts.length > 0 && (
+                          <div className="rounded-md border border-rose-300 bg-rose-100 px-1.5 py-1 text-[11px] font-medium text-rose-800">
+                            Вне графика: {conflicts.length}
+                          </div>
+                        )}
+                        {cell.map((item) => {
+                          const meta =
+                            scheduleTypes.find(
+                              (type) => type.value === item.intervalType,
+                            ) || scheduleTypes[0];
+                          const startsAt = new Date(item.startsAt);
+                          const endsAt = new Date(item.endsAt);
+                          const visibleStart =
+                            startsAt < dayStart
+                              ? "00:00"
+                              : format(startsAt, "HH:mm");
+                          const visibleEnd =
+                            endsAt > dayEnd ? "24:00" : format(endsAt, "HH:mm");
+                          return (
+                            <div
+                              key={item.id}
+                              className={cn(
+                                "group rounded-md border p-1.5 text-[11px]",
+                                meta.tone,
+                              )}
+                            >
+                              <div className="flex items-start justify-between gap-1">
+                                <button
+                                  type="button"
+                                  className="text-left font-semibold"
+                                  onClick={() =>
+                                    canManage && editInterval(item)
+                                  }
+                                >
+                                  {visibleStart}–{visibleEnd}
+                                </button>
+                                {canManage && (
+                                  <div className="flex gap-1">
+                                    <button
+                                      type="button"
+                                      className="opacity-60 hover:opacity-100"
+                                      onClick={() => editInterval(item)}
+                                      aria-label={`Редактировать интервал ${doctor.name}`}
+                                    >
+                                      <Pencil className="size-3" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="opacity-60 hover:opacity-100"
+                                      onClick={() => setDeleting(item)}
+                                      aria-label={`Удалить интервал ${doctor.name}`}
+                                    >
+                                      <Trash2 className="size-3" />
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                              <div>{meta.label}</div>
+                              {item.note && (
+                                <div className="truncate opacity-75">
+                                  {item.note}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                        {canManage && (
+                          <Button
+                            variant="ghost"
+                            size="xs"
+                            className="w-full text-muted-foreground"
+                            onClick={() => openEditor(doctor.id, day)}
+                          >
+                            <Plus />
+                            Интервал
+                          </Button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </React.Fragment>
+              ))}
+            </div>
+            {!options.doctors.length && (
+              <div className="p-10 text-center text-sm text-muted-foreground">
+                Сначала добавьте сотрудников с ролью врача
+              </div>
+            )}
+          </div>
+          {isLoading && (
+            <div className="text-center text-sm text-muted-foreground">
+              <Loader2 className="mr-2 inline animate-spin" />
+              Загружаем график…
+            </div>
+          )}
+          <div className="flex flex-wrap gap-2">
+            {scheduleTypes.map((type) => (
+              <span
+                key={type.value}
+                className={cn(
+                  "rounded-full border px-2 py-1 text-xs",
+                  type.tone,
+                )}
+              >
+                {type.label}
+              </span>
+            ))}
+          </div>
+        </DialogContent>
+      </Dialog>
+      <Dialog
+        open={Boolean(editor)}
+        onOpenChange={(next) => !next && setEditor(null)}
+      >
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>
+              {editor?.id ? "Редактировать интервал" : "Новый интервал графика"}
+            </DialogTitle>
+            <DialogDescription>
+              Измените врача, филиал, период, тип и примечание.
+            </DialogDescription>
+          </DialogHeader>
+          {editor && (
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field label="Шаблон" className="sm:col-span-2">
+                <StringSelect
+                  value="none"
+                  onValueChange={applyTemplate}
+                  items={[
+                    { value: "none", label: "Без шаблона" },
+                    ...templates.map((template) => ({
+                      value: String(template.id),
+                      label: `${template.name} · ${template.startTime}–${template.endTime}`,
+                    })),
+                  ]}
+                />
+              </Field>
+              <Field label="Врач">
+                <EntitySelect
+                  value={editor.doctorId}
+                  onValueChange={(doctorId) => {
+                    if (doctorId) {
+                      setBulkDoctorIds([doctorId]);
+                      setEditor({ ...editor, doctorId });
+                    }
+                  }}
+                  placeholder="Выберите врача"
+                  items={options.doctors.map((doctor) => ({
+                    id: doctor.id,
+                    label: doctor.name,
+                  }))}
+                />
+              </Field>
+              <Field label="Филиал">
+                <EntitySelect
+                  value={editor.branchId}
+                  onValueChange={(nextBranchId) =>
+                    nextBranchId &&
+                    setEditor({ ...editor, branchId: nextBranchId })
+                  }
+                  placeholder="Выберите филиал"
+                  items={options.branches.map((branch) => ({
+                    id: branch.id,
+                    label: branch.name,
+                  }))}
+                />
+              </Field>
+              <Field label="Дата начала">
+                <Popover>
+                  <PopoverTrigger
+                    render={
+                      <Button
+                        variant="outline"
+                        className="w-full justify-start font-normal"
+                      />
+                    }
+                  >
+                    <CalendarDays />
+                    {format(editor.startDate, "d MMM yyyy", { locale: ru })}
+                  </PopoverTrigger>
+                  <PopoverContent className="w-auto p-0">
+                    <Calendar
+                      mode="single"
+                      selected={editor.startDate}
+                      onSelect={(startDate) =>
+                        startDate &&
+                        setEditor({
+                          ...editor,
+                          startDate,
+                          endDate:
+                            editor.endDate < startDate
+                              ? startDate
+                              : editor.endDate,
+                        })
+                      }
+                      locale={ru}
+                      weekStartsOn={1}
+                    />
+                  </PopoverContent>
+                </Popover>
+              </Field>
+              <Field label="Дата окончания">
+                <Popover>
+                  <PopoverTrigger
+                    render={
+                      <Button
+                        variant="outline"
+                        className="w-full justify-start font-normal"
+                      />
+                    }
+                  >
+                    <CalendarDays />
+                    {format(editor.endDate, "d MMM yyyy", { locale: ru })}
+                  </PopoverTrigger>
+                  <PopoverContent className="w-auto p-0">
+                    <Calendar
+                      mode="single"
+                      selected={editor.endDate}
+                      onSelect={(endDate) =>
+                        endDate && setEditor({ ...editor, endDate })
+                      }
+                      locale={ru}
+                      weekStartsOn={1}
+                      disabled={{ before: editor.startDate }}
+                    />
+                  </PopoverContent>
+                </Popover>
+              </Field>
+              <Field label="Начало">
+                <Input
+                  type="time"
+                  value={editor.startTime}
+                  onChange={(event) =>
+                    setEditor({ ...editor, startTime: event.target.value })
+                  }
+                />
+              </Field>
+              <Field label="Окончание">
+                <Input
+                  type="time"
+                  value={editor.endTime}
+                  onChange={(event) =>
+                    setEditor({ ...editor, endTime: event.target.value })
+                  }
+                />
+              </Field>
+              <Field label="Тип" className="sm:col-span-2">
+                <StringSelect
+                  value={editor.intervalType}
+                  onValueChange={(value) =>
+                    setEditor({
+                      ...editor,
+                      intervalType: value as ScheduleIntervalType,
+                    })
+                  }
+                  items={scheduleTypes.map((type) => ({
+                    value: type.value,
+                    label: type.label,
+                  }))}
+                />
+              </Field>
+              {!editor.id && (
+                <Field
+                  label="Добавить нескольким врачам"
+                  className="sm:col-span-2"
+                >
+                  <div className="flex flex-wrap gap-2">
+                    {options.doctors.map((doctor) => {
+                      const selected = bulkDoctorIds.includes(doctor.id);
+                      return (
+                        <Button
+                          key={doctor.id}
+                          type="button"
+                          size="sm"
+                          variant={selected ? "default" : "outline"}
+                          onClick={() => {
+                            const next = selected
+                              ? bulkDoctorIds.filter((id) => id !== doctor.id)
+                              : [...bulkDoctorIds, doctor.id];
+                            if (next.length) {
+                              setBulkDoctorIds(next);
+                              setEditor({ ...editor, doctorId: next[0] });
+                            }
+                          }}
+                        >
+                          {doctor.name}
+                        </Button>
+                      );
+                    })}
+                  </div>
+                </Field>
+              )}
+              <Field label="Примечание" className="sm:col-span-2">
+                <Input
+                  value={editor.note}
+                  onChange={(event) =>
+                    setEditor({ ...editor, note: event.target.value })
+                  }
+                  placeholder="Например, хирургия или замена коллеги"
+                />
+              </Field>
+            </div>
+          )}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setEditor(null)}>
+              Отмена
+            </Button>
+            <Button onClick={() => saveInterval()} disabled={isSavingSchedule}>
+              {isSavingSchedule && <Loader2 className="animate-spin" />}
+              Сохранить
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      <AlertDialog
+        open={Boolean(deleting)}
+        onOpenChange={(next) => !next && setDeleting(null)}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Удалить интервал графика?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Сначала система проверит будущие приемы врача. Если они затронуты,
+              потребуется отдельное подтверждение.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Отмена</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              onClick={() => deleteInterval()}
+              disabled={isSavingSchedule}
+            >
+              Удалить
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+      <AlertDialog
+        open={Boolean(impactConfirmation)}
+        onOpenChange={(next) => !next && setImpactConfirmation(null)}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              График связан с будущими приемами
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              Будет затронуто приемов: {impactConfirmation?.count || 0}. Приемы
+              сохранятся, но могут оказаться вне нового графика. Подтвердите это
+              действие отдельно.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Вернуться</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              onClick={() =>
+                impactConfirmation?.kind === "delete"
+                  ? deleteInterval(true)
+                  : saveInterval(true)
+              }
+              disabled={isSavingSchedule}
+            >
+              Подтвердить изменение
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+      <Dialog open={isTemplatesOpen} onOpenChange={setIsTemplatesOpen}>
+        <DialogContent className="sm:max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>Шаблоны смен</DialogTitle>
+            <DialogDescription>
+              Системные шаблоны доступны всем клиникам. Пользовательские шаблоны
+              принадлежат только текущей клинике.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2">
+            {templates.map((template) => (
+              <div
+                key={template.id}
+                className="flex items-center gap-3 rounded-lg border p-3"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="font-medium">{template.name}</div>
+                  <div className="text-xs text-muted-foreground">
+                    {template.startTime}–{template.endTime} ·{" "}
+                    {
+                      scheduleTypes.find(
+                        (type) => type.value === template.intervalType,
+                      )?.label
+                    }
+                    {template.isSystem ? " · системный" : ""}
+                  </div>
+                </div>
+                {!template.isSystem && (
+                  <>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      onClick={() =>
+                        setTemplateEditor({
+                          id: template.id,
+                          name: template.name,
+                          startTime: template.startTime,
+                          endTime: template.endTime,
+                          intervalType: template.intervalType,
+                        })
+                      }
+                      aria-label={`Редактировать шаблон ${template.name}`}
+                    >
+                      <Pencil />
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      onClick={() => setDeletingTemplate(template)}
+                      aria-label={`Архивировать шаблон ${template.name}`}
+                    >
+                      <Trash2 />
+                    </Button>
+                  </>
+                )}
+              </div>
+            ))}
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setIsTemplatesOpen(false)}>
+              Закрыть
+            </Button>
+            <Button
+              onClick={() =>
+                setTemplateEditor({
+                  name: "",
+                  startTime: "09:00",
+                  endTime: "18:00",
+                  intervalType: "work",
+                })
+              }
+            >
+              <Plus />
+              Новый шаблон
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      <Dialog
+        open={Boolean(templateEditor)}
+        onOpenChange={(next) => !next && setTemplateEditor(null)}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>
+              {templateEditor?.id
+                ? "Редактировать шаблон"
+                : "Новый шаблон смены"}
+            </DialogTitle>
+            <DialogDescription>
+              Шаблон ускоряет добавление типовых интервалов.
+            </DialogDescription>
+          </DialogHeader>
+          {templateEditor && (
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field label="Название" className="sm:col-span-2">
+                <Input
+                  value={templateEditor.name}
+                  onChange={(event) =>
+                    setTemplateEditor({
+                      ...templateEditor,
+                      name: event.target.value,
+                    })
+                  }
+                  placeholder="Например, Хирургическая смена"
+                />
+              </Field>
+              <Field label="Начало">
+                <Input
+                  type="time"
+                  value={templateEditor.startTime}
+                  onChange={(event) =>
+                    setTemplateEditor({
+                      ...templateEditor,
+                      startTime: event.target.value,
+                    })
+                  }
+                />
+              </Field>
+              <Field label="Окончание">
+                <Input
+                  type="time"
+                  value={templateEditor.endTime}
+                  onChange={(event) =>
+                    setTemplateEditor({
+                      ...templateEditor,
+                      endTime: event.target.value,
+                    })
+                  }
+                />
+              </Field>
+              <Field label="Тип" className="sm:col-span-2">
+                <StringSelect
+                  value={templateEditor.intervalType}
+                  onValueChange={(intervalType) =>
+                    setTemplateEditor({
+                      ...templateEditor,
+                      intervalType: intervalType as ScheduleIntervalType,
+                    })
+                  }
+                  items={scheduleTypes.map((type) => ({
+                    value: type.value,
+                    label: type.label,
+                  }))}
+                />
+              </Field>
+            </div>
+          )}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setTemplateEditor(null)}>
+              Отмена
+            </Button>
+            <Button
+              onClick={saveScheduleTemplate}
+              disabled={isSavingSchedule || !templateEditor?.name.trim()}
+            >
+              Сохранить
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      <AlertDialog
+        open={Boolean(deletingTemplate)}
+        onOpenChange={(next) => !next && setDeletingTemplate(null)}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Архивировать шаблон?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Шаблон «{deletingTemplate?.name}» больше не будет доступен для
+              новых интервалов. Уже созданные графики не изменятся.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Отмена</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              onClick={archiveScheduleTemplate}
+            >
+              Архивировать
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+      <Dialog
+        open={Boolean(copyEditor)}
+        onOpenChange={(next) => !next && setCopyEditor(null)}
+      >
+        <DialogContent className="sm:max-w-xl">
+          <DialogHeader>
+            <DialogTitle>Копировать график</DialogTitle>
+            <DialogDescription>
+              Выберите день или неделю, целевой период и врачей.
+            </DialogDescription>
+          </DialogHeader>
+          {copyEditor && (
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field label="Режим" className="sm:col-span-2">
+                <StringSelect
+                  value={copyEditor.mode}
+                  onValueChange={(mode) =>
+                    setCopyEditor({
+                      ...copyEditor,
+                      mode: mode as "day" | "week",
+                    })
+                  }
+                  items={[
+                    { value: "day", label: "Один день" },
+                    { value: "week", label: "Неделя" },
+                  ]}
+                />
+              </Field>
+              <Field label="Источник">
+                <Popover>
+                  <PopoverTrigger
+                    render={
+                      <Button
+                        variant="outline"
+                        className="w-full justify-start font-normal"
+                      />
+                    }
+                  >
+                    <CalendarDays />
+                    {format(copyEditor.sourceDate, "d MMM yyyy", {
+                      locale: ru,
+                    })}
+                  </PopoverTrigger>
+                  <PopoverContent className="w-auto p-0">
+                    <Calendar
+                      mode="single"
+                      selected={copyEditor.sourceDate}
+                      onSelect={(sourceDate) =>
+                        sourceDate &&
+                        setCopyEditor({ ...copyEditor, sourceDate })
+                      }
+                      locale={ru}
+                      weekStartsOn={1}
+                    />
+                  </PopoverContent>
+                </Popover>
+              </Field>
+              <Field label="Куда">
+                <Popover>
+                  <PopoverTrigger
+                    render={
+                      <Button
+                        variant="outline"
+                        className="w-full justify-start font-normal"
+                      />
+                    }
+                  >
+                    <CalendarDays />
+                    {format(copyEditor.targetDate, "d MMM yyyy", {
+                      locale: ru,
+                    })}
+                  </PopoverTrigger>
+                  <PopoverContent className="w-auto p-0">
+                    <Calendar
+                      mode="single"
+                      selected={copyEditor.targetDate}
+                      onSelect={(targetDate) =>
+                        targetDate &&
+                        setCopyEditor({ ...copyEditor, targetDate })
+                      }
+                      locale={ru}
+                      weekStartsOn={1}
+                    />
+                  </PopoverContent>
+                </Popover>
+              </Field>
+              <Field label="Врачи" className="sm:col-span-2">
+                <div className="flex flex-wrap gap-2">
+                  {options.doctors.map((doctor) => {
+                    const selected = copyEditor.doctorIds.includes(doctor.id);
+                    return (
+                      <Button
+                        key={doctor.id}
+                        type="button"
+                        size="sm"
+                        variant={selected ? "default" : "outline"}
+                        onClick={() =>
+                          setCopyEditor({
+                            ...copyEditor,
+                            doctorIds: selected
+                              ? copyEditor.doctorIds.filter(
+                                  (id) => id !== doctor.id,
+                                )
+                              : [...copyEditor.doctorIds, doctor.id],
+                          })
+                        }
+                      >
+                        {doctor.name}
+                      </Button>
+                    );
+                  })}
+                </div>
+              </Field>
+              <div className="flex items-center justify-between gap-4 rounded-lg border p-3 sm:col-span-2">
+                <div>
+                  <Label htmlFor="clear-target">Очистить целевой период</Label>
+                  <p className="text-xs text-muted-foreground">
+                    Потребует отдельного подтверждения, если там уже есть
+                    интервалы.
+                  </p>
+                </div>
+                <Switch
+                  id="clear-target"
+                  checked={copyEditor.clearTarget}
+                  onCheckedChange={(clearTarget) =>
+                    setCopyEditor({ ...copyEditor, clearTarget })
+                  }
+                />
+              </div>
+            </div>
+          )}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setCopyEditor(null)}>
+              Отмена
+            </Button>
+            <Button
+              onClick={() => copySchedule()}
+              disabled={isSavingSchedule || !copyEditor?.doctorIds.length}
+            >
+              Копировать
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      <AlertDialog
+        open={Boolean(copyClearConfirmation)}
+        onOpenChange={(next) => !next && setCopyClearConfirmation(null)}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Заменить целевой график?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Будет удалено интервалов: {copyClearConfirmation?.intervals || 0}.
+              Связанных будущих приемов:{" "}
+              {copyClearConfirmation?.appointments || 0}. Приемы сохранятся и
+              могут оказаться вне графика.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Вернуться</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              onClick={() => copySchedule(true)}
+            >
+              Очистить и скопировать
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </>
+  );
+}
+
+function CalendarView({
+  mode,
+  setMode,
+  anchor,
+  setAnchor,
+  period,
+  appointments,
+  schedule,
+  isLoading,
+  movePeriod,
+  openCreate,
+  openEdit,
+  showConfirmationIndicators,
+  reasonColorOf,
+}: {
+  mode: CalendarMode;
+  setMode: (mode: CalendarMode) => void;
+  anchor: Date;
+  setAnchor: (date: Date) => void;
+  period: ReturnType<typeof periodFor>;
+  appointments: Appointment[];
+  schedule: ScheduleInterval[];
+  isLoading: boolean;
+  movePeriod: (direction: -1 | 1) => void;
+  openCreate: (date?: Date, hour?: number) => void;
+  openEdit: (appointment: Appointment) => void;
+  showConfirmationIndicators?: boolean;
+  reasonColorOf?: (appointment: Appointment) => string | undefined;
+}) {
+  return (
+    <div className="overflow-hidden rounded-xl border bg-white">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b p-3">
+        <div className="flex items-center gap-1">
+          <Button variant="outline" size="icon" onClick={() => movePeriod(-1)}>
+            <ChevronLeft />
+          </Button>
+          <Button variant="outline" onClick={() => setAnchor(new Date())}>
+            Сегодня
+          </Button>
+          <Button variant="outline" size="icon" onClick={() => movePeriod(1)}>
+            <ChevronRight />
+          </Button>
+          <span className="ml-2 text-sm font-semibold">
+            {mode === "day"
+              ? format(anchor, "d MMMM yyyy", { locale: ru })
+              : mode === "week"
+                ? `${format(period.from, "d MMM", { locale: ru })} — ${format(period.to, "d MMM yyyy", { locale: ru })}`
+                : format(anchor, "LLLL yyyy", { locale: ru })}
+          </span>
+        </div>
+        <Tabs
+          value={mode}
+          onValueChange={(value) => setMode(value as CalendarMode)}
+        >
+          <TabsList>
+            <TabsTrigger value="day">День</TabsTrigger>
+            <TabsTrigger value="week">Неделя</TabsTrigger>
+            <TabsTrigger value="month">Месяц</TabsTrigger>
+          </TabsList>
+        </Tabs>
+      </div>
+      {isLoading ? (
+        <Loading />
+      ) : mode === "month" ? (
+        <MonthGrid
+          anchor={anchor}
+          days={period.days}
+          appointments={appointments}
+          openCreate={openCreate}
+          openEdit={openEdit}
+          showConfirmationIndicators={showConfirmationIndicators}
+          reasonColorOf={reasonColorOf}
+        />
+      ) : (
+        <TimeGrid
+          days={period.days}
+          appointments={appointments}
+          schedule={schedule}
+          openCreate={openCreate}
+          openEdit={openEdit}
+          showConfirmationIndicators={showConfirmationIndicators}
+          reasonColorOf={reasonColorOf}
+        />
+      )}
+    </div>
+  );
+}
+
+function TimeGrid({
+  days,
+  appointments,
+  schedule,
+  openCreate,
+  openEdit,
+  showConfirmationIndicators,
+  reasonColorOf,
+}: {
+  days: Date[];
+  appointments: Appointment[];
+  schedule: ScheduleInterval[];
+  openCreate: (date?: Date, hour?: number) => void;
+  openEdit: (appointment: Appointment) => void;
+  showConfirmationIndicators?: boolean;
+  reasonColorOf?: (appointment: Appointment) => string | undefined;
+}) {
+  return (
+    <div className="min-w-[320px] overflow-auto md:min-w-[760px]">
+      <div
+        className="grid border-b"
+        style={{
+          gridTemplateColumns: `64px repeat(${days.length}, minmax(130px, 1fr))`,
+        }}
+      >
+        <div />
+        {days.map((day) => (
+          <div
+            key={day.toISOString()}
+            className={cn(
+              "border-l p-2 text-center text-xs",
+              isSameDay(day, new Date()) && "bg-sky-50",
+            )}
+          >
+            <div className="font-semibold">
+              {format(day, "EEE, d MMM", { locale: ru })}
+            </div>
+          </div>
+        ))}
+      </div>
+      <div
+        className="grid"
+        style={{
+          gridTemplateColumns: `64px repeat(${days.length}, minmax(130px, 1fr))`,
+        }}
+      >
+        <div>
+          {hours.map((hour) => (
+            <div
+              key={hour}
+              className="border-b pr-2 pt-1 text-right text-xs text-muted-foreground"
+              style={{ height: HOUR_HEIGHT }}
+            >
+              {String(hour).padStart(2, "0")}:00
+            </div>
+          ))}
+        </div>
+        {days.map((day) => (
+          <div
+            key={day.toISOString()}
+            className="relative border-l"
+            style={{ height: hours.length * HOUR_HEIGHT }}
+          >
+            {hours.map((hour) => (
+              <button
+                key={hour}
+                className="block w-full border-b text-left hover:bg-zinc-50"
+                style={{ height: HOUR_HEIGHT }}
+                onDoubleClick={() => openCreate(day, hour)}
+                aria-label={`Создать запись ${format(day, "dd.MM")} ${hour}:00`}
+              />
+            ))}
+            {schedule
+              .filter(
+                (item) =>
+                  item.intervalType === "work" ||
+                  item.intervalType === "on_call",
+              )
+              .map((item) => {
+                const dayStart = new Date(day);
+                dayStart.setHours(8, 0, 0, 0);
+                const dayEnd = new Date(day);
+                dayEnd.setHours(21, 0, 0, 0);
+                const start = new Date(
+                  Math.max(
+                    new Date(item.startsAt).getTime(),
+                    dayStart.getTime(),
+                  ),
+                );
+                const end = new Date(
+                  Math.min(new Date(item.endsAt).getTime(), dayEnd.getTime()),
+                );
+                if (end <= start) return null;
+                const top =
+                  ((start.getTime() - dayStart.getTime()) / 3600000) *
+                  HOUR_HEIGHT;
+                const height =
+                  ((end.getTime() - start.getTime()) / 3600000) * HOUR_HEIGHT;
+                return (
+                  <div
+                    key={`schedule-${item.id}-${day.toISOString()}`}
+                    className={cn(
+                      "pointer-events-none absolute left-0 right-0 z-[1] border-y",
+                      item.intervalType === "on_call"
+                        ? "border-indigo-200 bg-indigo-50/50"
+                        : "border-emerald-200 bg-emerald-50/50",
+                    )}
+                    style={{ top, height }}
+                  >
+                    <span className="px-1 text-[10px] text-muted-foreground">
+                      {item.intervalType === "on_call"
+                        ? "Дежурство"
+                        : "Рабочее время"}
+                    </span>
+                  </div>
+                );
+              })}
+            {appointments
+              .filter((item) => isSameDay(new Date(item.appointmentAt), day))
+              .map((item) => {
+                const date = new Date(item.appointmentAt);
+                const top =
+                  (((date.getHours() - 8) * 60 + date.getMinutes()) / 60) *
+                  HOUR_HEIGHT;
+                const rawHeight = (item.durationMinutes / 60) * HOUR_HEIGHT;
+                const height = Math.max(28, rawHeight);
+                const showDetails = rawHeight >= 34;
+                const rc = reasonColorOf?.(item);
+                return (
+                  <button
+                    key={item.id}
+                    title={`${item.clientName} · ${item.petName} · ${item.reason}`}
+                    onClick={() => openEdit(item)}
+                    className={cn(
+                      "absolute left-1 right-1 z-10 overflow-hidden rounded-md border px-2 py-0.5 text-left shadow-sm",
+                      rc ? "" : statusMeta(item.status).tone,
+                    )}
+                    style={
+                      rc
+                        ? {
+                            top,
+                            height,
+                            backgroundColor: withAlpha(rc, 0.14),
+                            borderLeft: `3px solid ${rc}`,
+                          }
+                        : { top, height }
+                    }
+                  >
+                    <div className="truncate text-xs font-semibold leading-4">
+                      {format(date, "HH:mm")} ·{" "}
+                      {showConfirmationIndicators && (
+                        <span className="mr-0.5 inline-flex align-middle text-[10px]">
+                          <ConfirmationIndicator status={item.confirmationStatus} />
+                        </span>
+                      )}
+                      {item.petName}
+                    </div>
+                    {showDetails && (
+                      <div className="truncate text-[11px] leading-3">
+                        {item.reason}
+                      </div>
+                    )}
+                  </button>
+                );
+              })}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function MonthGrid({
+  anchor,
+  days,
+  appointments,
+  openCreate,
+  openEdit,
+  showConfirmationIndicators,
+  reasonColorOf,
+}: {
+  anchor: Date;
+  days: Date[];
+  appointments: Appointment[];
+  openCreate: (date?: Date, hour?: number) => void;
+  openEdit: (appointment: Appointment) => void;
+  showConfirmationIndicators?: boolean;
+  reasonColorOf?: (appointment: Appointment) => string | undefined;
+}) {
+  return (
+    <div className="grid min-w-[320px] grid-cols-7 md:min-w-[760px]">
+      {["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"].map((day) => (
+        <div
+          key={day}
+          className="border-b border-r p-2 text-center text-xs font-medium text-muted-foreground"
+        >
+          {day}
+        </div>
+      ))}
+      {days.map((day) => {
+        const dayItems = appointments.filter((item) =>
+          isSameDay(new Date(item.appointmentAt), day),
+        );
+        return (
+          <div
+            key={day.toISOString()}
+            onDoubleClick={() => openCreate(day)}
+            className={cn(
+              "min-h-28 border-b border-r p-1.5",
+              !isSameMonth(day, anchor) && "bg-zinc-50 text-muted-foreground",
+            )}
+          >
+            <div
+              className={cn(
+                "mb-1 size-6 rounded-full text-center text-xs leading-6",
+                isSameDay(day, new Date()) && "bg-zinc-900 text-white",
+              )}
+            >
+              {format(day, "d")}
+            </div>
+            {dayItems.slice(0, 3).map((item) => {
+              const rc = reasonColorOf?.(item);
+              return (
+              <button
+                key={item.id}
+                onClick={() => openEdit(item)}
+                className={cn(
+                  "mb-1 block w-full truncate rounded border px-1.5 py-1 text-left text-[11px]",
+                  rc ? "" : statusMeta(item.status).tone,
+                )}
+                style={
+                  rc
+                    ? {
+                        backgroundColor: withAlpha(rc, 0.14),
+                        borderLeft: `3px solid ${rc}`,
+                      }
+                    : undefined
+                }
+              >
+                {format(new Date(item.appointmentAt), "HH:mm")}{" "}
+                {showConfirmationIndicators && (
+                  <span className="mr-0.5 inline-flex align-middle text-[10px]">
+                    <ConfirmationIndicator status={item.confirmationStatus} />
+                  </span>
+                )}
+                {item.petName}
+              </button>
+            );
+            })}
+            {dayItems.length > 3 && (
+              <div className="text-[11px] text-muted-foreground">
+                Еще {dayItems.length - 3}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function KanbanView({
+  appointments,
+  isLoading,
+  navigate,
+  openEdit,
+  openRepeat,
+  startAppointment,
+  changeStatus,
+  showConfirmationIndicators,
+  reasonColorOf,
+}: ViewProps) {
+  if (isLoading) return <Loading />;
+  return (
+    <div className="flex min-w-max gap-3 overflow-x-auto pb-4">
+      {statuses.map((status) => {
+        const items = appointments.filter(
+          (item) => item.status === status.value,
+        );
+        return (
+          <section
+            key={status.value}
+            className="w-64 shrink-0 rounded-xl border bg-white md:w-72"
+          >
+            <div className="flex items-center justify-between border-b p-3">
+              <StatusBadge status={status.value} />
+              <span className="text-xs text-muted-foreground">
+                {items.length}
+              </span>
+            </div>
+            <div className="space-y-2 p-2">
+              {items.map((item) => (
+                <AppointmentCard
+                  key={item.id}
+                  appointment={item}
+                  navigate={navigate}
+                  openEdit={openEdit}
+                  openRepeat={openRepeat}
+                  startAppointment={startAppointment}
+                  changeStatus={changeStatus}
+                  showConfirmationIndicators={showConfirmationIndicators}
+                  reasonColor={reasonColorOf?.(item)}
+                />
+              ))}
+              {!items.length && (
+                <div className="p-6 text-center text-xs text-muted-foreground">
+                  Нет приемов
+                </div>
+              )}
+            </div>
+          </section>
+        );
+      })}
+    </div>
+  );
+}
+
+function ListView({
+  appointments,
+  isLoading,
+  navigate,
+  openEdit,
+  openRepeat,
+  startAppointment,
+  changeStatus,
+  showConfirmationIndicators,
+  reasonColorOf,
+}: ViewProps) {
+  if (isLoading) return <Loading />;
+  return (
+    <div className="overflow-hidden rounded-xl border bg-white">
+      <div className="overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead className="bg-zinc-50 text-left text-xs text-muted-foreground">
+            <tr>
+              <th className="border-b px-3 py-2 font-medium">Дата и время</th>
+              <th className="border-b px-3 py-2 font-medium">Клиент / питомец</th>
+              <th className="hidden border-b px-3 py-2 font-medium md:table-cell">Причина</th>
+              <th className="hidden border-b px-3 py-2 font-medium md:table-cell">Врач</th>
+              <th className="hidden border-b px-3 py-2 font-medium lg:table-cell">Филиал / кабинет</th>
+              <th className="border-b px-3 py-2 font-medium">Статус</th>
+              <th className="hidden border-b px-3 py-2 font-medium sm:table-cell">Действия</th>
+            </tr>
+          </thead>
+          <tbody>
+            {appointments.map((item) => {
+              const rc = reasonColorOf?.(item);
+              return (
+              <tr
+                key={item.id}
+                className="border-b last:border-0 hover:bg-zinc-50"
+                style={
+                  rc
+                    ? { boxShadow: `inset 3px 0 0 ${rc}`, backgroundColor: withAlpha(rc, 0.08) }
+                    : undefined
+                }
+              >
+                <td className="px-3 py-3">
+                  <div className="font-medium">
+                    {format(new Date(item.appointmentAt), "dd.MM.yyyy HH:mm")}
+                  </div>
+                  <div className="text-xs text-muted-foreground">
+                    {item.durationMinutes} мин
+                  </div>
+                </td>
+                <td className="px-3 py-3">
+                  <button
+                    className="text-left font-medium hover:underline"
+                    onClick={() => navigate(`/clients/${item.clientId}`)}
+                  >
+                    {item.clientName}
+                  </button>
+                  <div className="text-xs text-muted-foreground">
+                    {showConfirmationIndicators && (
+                      <span className="mr-1 inline-flex text-[10px]">
+                        <ConfirmationIndicator status={item.confirmationStatus} />
+                      </span>
+                    )}
+                    {item.petName} · {item.clientPhone}
+                  </div>
+                </td>
+                <td className="hidden max-w-56 px-3 py-3 md:table-cell">
+                  <div className="truncate">{item.reason}</div>
+                </td>
+                <td className="hidden px-3 py-3 md:table-cell">{item.doctorName}</td>
+                <td className="hidden px-3 py-3 lg:table-cell">
+                  {item.branchName}
+                  <div className="text-xs text-muted-foreground">
+                    {item.room || "Без кабинета"}
+                  </div>
+                </td>
+                <td className="px-3 py-3">
+                  <StatusSelect
+                    appointment={item}
+                    changeStatus={changeStatus}
+                  />
+                </td>
+                <td className="hidden px-3 py-3 sm:table-cell">
+                  <QuickActions
+                    appointment={item}
+                    navigate={navigate}
+                    openEdit={openEdit}
+                    openRepeat={openRepeat}
+                    startAppointment={startAppointment}
+                    changeStatus={changeStatus}
+                  />
+                </td>
+              </tr>
+            );
+            })}
+            {!appointments.length && (
+              <tr>
+                <td
+                  colSpan={7}
+                  className="p-12 text-center text-muted-foreground"
+                >
+                  Приемы не найдены
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+interface ViewProps {
+  appointments: Appointment[];
+  isLoading: boolean;
+  navigate: (path: string) => void;
+  openEdit: (appointment: Appointment) => void;
+  openRepeat: (appointment: Appointment) => void;
+  startAppointment: (appointment: Appointment) => void;
+  changeStatus: (appointment: Appointment, status: AppointmentStatus) => void;
+  showConfirmationIndicators?: boolean;
+  reasonColorOf?: (appointment: Appointment) => string | undefined;
+}
+
+function withAlpha(hex: string, alpha: number): string {
+  const match = /^#([0-9a-f]{6})$/i.exec(hex);
+  if (!match) return hex;
+  const value = parseInt(match[1], 16);
+  const r = (value >> 16) & 255;
+  const g = (value >> 8) & 255;
+  const b = value & 255;
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+const confirmationDot: Record<ConfirmationStatus, string> = {
+  unconfirmed: "bg-zinc-300",
+  sent: "bg-amber-400",
+  confirmed: "bg-emerald-500",
+  declined: "bg-rose-500",
+};
+const confirmationLabel: Record<ConfirmationStatus, string> = {
+  unconfirmed: "Не подтвержден",
+  sent: "Отправлено",
+  confirmed: "Подтвержден",
+  declined: "Отказ",
+};
+function ConfirmationIndicator({ status }: { status: ConfirmationStatus }) {
+  return (
+    <span
+      title={confirmationLabel[status]}
+      aria-label={confirmationLabel[status]}
+      className={cn(
+        "inline-block size-2.5 rounded-full ring-1 ring-black/5",
+        confirmationDot[status],
+      )}
+    />
+  );
+}
+
+function AppointmentCard({
+  appointment,
+  navigate,
+  openEdit,
+  openRepeat,
+  startAppointment,
+  changeStatus,
+  showConfirmationIndicators,
+  reasonColor,
+}: { appointment: Appointment } & Omit<
+  ViewProps,
+  "appointments" | "isLoading"
+> & { reasonColor?: string }) {
+  return (
+    <div
+      className={cn(
+        "rounded-lg border p-3 shadow-sm",
+        reasonColor ? "" : "bg-white",
+      )}
+      style={
+        reasonColor
+          ? {
+              backgroundColor: withAlpha(reasonColor, 0.14),
+              borderLeft: `3px solid ${reasonColor}`,
+            }
+          : undefined
+      }
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs font-semibold">
+          {format(new Date(appointment.appointmentAt), "dd MMM, HH:mm", {
+            locale: ru,
+          })}
+        </span>
+        <span className="text-xs text-muted-foreground">
+          {appointment.durationMinutes} мин
+        </span>
+      </div>
+      <button
+        onClick={() => navigate(`/clients/${appointment.clientId}`)}
+        className="mt-2 block text-left text-sm font-semibold hover:underline"
+      >
+        {showConfirmationIndicators && (
+          <span className="mr-1 inline-flex text-xs">
+            <ConfirmationIndicator status={appointment.confirmationStatus} />
+          </span>
+        )}
+        {appointment.petName} · {appointment.clientName}
+      </button>
+      <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">
+        {appointment.reason}
+      </p>
+      <div className="mt-2 text-xs">
+        {appointment.doctorName}
+        <br />
+        {appointment.branchName}
+        {appointment.room ? ` · ${appointment.room}` : ""}
+      </div>
+      <div className="mt-3">
+        <StatusSelect appointment={appointment} changeStatus={changeStatus} />
+      </div>
+      <div className="mt-2">
+        <QuickActions
+          appointment={appointment}
+          navigate={navigate}
+          openEdit={openEdit}
+          openRepeat={openRepeat}
+          startAppointment={startAppointment}
+          changeStatus={changeStatus}
+        />
+      </div>
+    </div>
+  );
+}
+
+function QuickActions({
+  appointment,
+  navigate,
+  openEdit,
+  openRepeat,
+  startAppointment,
+  changeStatus,
+}: {
+  appointment: Appointment;
+  navigate: (path: string) => void;
+  openEdit: (appointment: Appointment) => void;
+  openRepeat: (appointment: Appointment) => void;
+  startAppointment: (appointment: Appointment) => void;
+  changeStatus: (appointment: Appointment, status: AppointmentStatus) => void;
+}) {
+  const { user } = useAuth();
+  return (
+    <div className="flex flex-wrap items-center gap-1">
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        onClick={() => openEdit(appointment)}
+        title="Редактировать"
+        aria-label="Редактировать"
+      >
+        <Pencil />
+      </Button>
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        onClick={() => navigate(`/clients/${appointment.clientId}`)}
+        title="Карточка клиента"
+        aria-label="Карточка клиента"
+      >
+        <ExternalLink />
+      </Button>
+      {appointment.status === "completed" &&
+        appointment.doctorId &&
+        user?.permissions.includes("appointments.create") && (
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => openRepeat(appointment)}
+            aria-label="Создать повторный визит"
+          >
+            <Copy />
+            Повторить
+          </Button>
+        )}
+      {(appointment.status === "cancelled" ||
+        appointment.status === "no_show") &&
+        user?.permissions.includes("appointments.update") && (
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => changeStatus(appointment, "planned")}
+            aria-label="Восстановить запись"
+          >
+            <RotateCcw />
+            Восстановить
+          </Button>
+        )}
+      {!["cancelled", "no_show", "completed"].includes(appointment.status) && (
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={() => startAppointment(appointment)}
+          aria-label={
+            appointment.status === "in_progress"
+              ? "Открыть прием"
+              : "Начать прием"
+          }
+        >
+          <CirclePlay />
+          {appointment.status === "in_progress" ? "Открыть" : "Начать"}
+        </Button>
+      )}
+    </div>
+  );
+}
+
+function StatusSelect({
+  appointment,
+  changeStatus,
+}: {
+  appointment: Appointment;
+  changeStatus: (appointment: Appointment, status: AppointmentStatus) => void;
+}) {
+  return (
+    <Select
+      value={appointment.status}
+      onValueChange={(value) =>
+        value && changeStatus(appointment, value as AppointmentStatus)
+      }
+    >
+      <SelectTrigger size="sm" className="w-full min-w-32">
+        <SelectValue>{statusMeta(appointment.status).label}</SelectValue>
+      </SelectTrigger>
+      <SelectContent>
+        {statuses.map((status) => (
+          <SelectItem key={status.value} value={status.value}>
+            {status.label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
+
+function FilterSelect({
+  value,
+  onValueChange,
+  placeholder,
+  items,
+}: {
+  value: string;
+  onValueChange: (value: string) => void;
+  placeholder: string;
+  items: Array<{ value: string; label: string }>;
+}) {
+  return (
+    <Select value={value} onValueChange={(next) => next && onValueChange(next)}>
+      <SelectTrigger className="w-36 shrink-0">
+        <SelectValue>
+          {items.find((item) => item.value === value)?.label || placeholder}
+        </SelectValue>
+      </SelectTrigger>
+      <SelectContent>
+        <SelectItem value="all">{placeholder}</SelectItem>
+        {items.map((item) => (
+          <SelectItem key={item.value} value={item.value}>
+            {item.label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
+function StringSelect({
+  value,
+  onValueChange,
+  items,
+  placeholder = "Выберите значение",
+}: {
+  value: string;
+  onValueChange: (value: string) => void;
+  items: Array<{ value: string; label: string }>;
+  placeholder?: string;
+}) {
+  return (
+    <Select value={value} onValueChange={(next) => next && onValueChange(next)}>
+      <SelectTrigger className="w-full">
+        <SelectValue>
+          {items.find((item) => item.value === value)?.label ||
+            value ||
+            placeholder}
+        </SelectValue>
+      </SelectTrigger>
+      <SelectContent>
+        {items.map((item) => (
+          <SelectItem key={item.value} value={item.value}>
+            {item.label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
+function EntitySelect({
+  value,
+  onValueChange,
+  placeholder,
+  items,
+}: {
+  value: number | null;
+  onValueChange: (value: number | null) => void;
+  placeholder: string;
+  items: Array<{ id: number; label: string }>;
+}) {
+  return (
+    <Select
+      value={value ? String(value) : ""}
+      onValueChange={(next) => onValueChange(next ? Number(next) : null)}
+    >
+      <SelectTrigger className="w-full">
+        <SelectValue>
+          {items.find((item) => item.id === value)?.label || placeholder}
+        </SelectValue>
+      </SelectTrigger>
+      <SelectContent>
+        {items.map((item) => (
+          <SelectItem key={item.id} value={String(item.id)}>
+            {item.label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
+function Field({
+  label,
+  className,
+  required,
+  children,
+}: {
+  label: string;
+  className?: string;
+  required?: boolean;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className={cn("space-y-1.5", className)}>
+      <Label className="flex gap-1">
+        {label}
+        {required && <span className="text-red-500">*</span>}
+      </Label>
+      {children}
+    </div>
+  );
+}
+function Loading() {
+  return (
+    <div className="flex min-h-64 items-center justify-center gap-2 text-sm text-muted-foreground">
+      <Loader2 className="animate-spin" />
+      Загружаем приемы...
+    </div>
+  );
+}

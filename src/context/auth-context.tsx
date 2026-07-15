@@ -1,0 +1,271 @@
+import React, { createContext, useContext, useState, useEffect } from 'react';
+import { toast } from 'sonner';
+
+interface User {
+  id: number;
+  username: string;
+  subdomain: string;
+  role: 'super_admin' | 'clinic_owner' | 'doctor' | 'client';
+  name: string;
+  clinic_name?: string;
+  permissions: string[];
+}
+
+interface WorkspaceOption extends User {
+  workspace_name: string;
+}
+
+interface PlatformSettings {
+  platform_name: string;
+  seo_title: string;
+  seo_description: string;
+  seo_keywords: string;
+  favicon_emoji: string;
+  allow_owner_registration: string;
+  maintenance_mode: string;
+  maintenance_message: string;
+  smtp_host: string;
+  smtp_port: string;
+  smtp_user: string;
+}
+
+interface AuthContextType {
+  user: User | null;
+  originalAdminUser: User | null;
+  settings: PlatformSettings | null;
+  isAuthLoading: boolean;
+  login: (identifier: string, password: string) => Promise<{ status: 'authenticated' } | { status: 'select_workspace'; workspaces: WorkspaceOption[] } | { status: 'failed' }>;
+  selectWorkspace: (workspace: WorkspaceOption) => Promise<void>;
+  logout: () => Promise<void>;
+  impersonateUser: (targetUserId: number) => Promise<void>;
+  stopImpersonation: () => Promise<void>;
+  refreshSettings: () => Promise<void>;
+  isImpersonating: boolean;
+}
+
+const AuthContext = createContext<AuthContextType | undefined>(undefined);
+
+export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [user, setUser] = useState<User | null>(null);
+  const [originalAdminUser, setOriginalAdminUser] = useState<User | null>(null);
+  const [settings, setSettings] = useState<PlatformSettings | null>(null);
+  const [isAuthLoading, setIsAuthLoading] = useState(true);
+
+  // Восстановление сессии при первой загрузке
+  useEffect(() => {
+    const restoreSession = async () => {
+      try {
+        const res = await fetch('/api/auth/session', { credentials: 'same-origin' });
+        if (res.ok) {
+          const data = await res.json();
+          setUser(data.user);
+          setOriginalAdminUser(data.originalAdminUser || null);
+        }
+      } catch (err) {
+        console.error('Ошибка восстановления сессии:', err);
+      } finally {
+        setIsAuthLoading(false);
+      }
+    };
+
+    restoreSession();
+    refreshSettings();
+  }, []);
+
+  // Динамическое обновление SEO и Favicon при изменении настроек
+  useEffect(() => {
+    if (!settings) return;
+
+    // Обновление заголовка страницы
+    document.title = settings.seo_title || settings.platform_name || 'VetCRM';
+
+    // Обновление мета-описания
+    let metaDesc = document.querySelector('meta[name="description"]');
+    if (!metaDesc) {
+      metaDesc = document.createElement('meta');
+      metaDesc.setAttribute('name', 'description');
+      document.head.appendChild(metaDesc);
+    }
+    metaDesc.setAttribute('content', settings.seo_description);
+
+    // Обновление ключевых слов
+    let metaKeywords = document.querySelector('meta[name="keywords"]');
+    if (!metaKeywords) {
+      metaKeywords = document.createElement('meta');
+      metaKeywords.setAttribute('name', 'keywords');
+      document.head.appendChild(metaKeywords);
+    }
+    metaKeywords.setAttribute('content', settings.seo_keywords);
+
+    // Обновление фавикона (конвертация эмодзи в SVG Data URL)
+    const emoji = settings.favicon_emoji || '🐾';
+    let link = document.querySelector("link[rel~='icon']") as HTMLLinkElement;
+    if (!link) {
+      link = document.createElement('link');
+      link.rel = 'icon';
+      document.head.appendChild(link);
+    }
+    link.href = `data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%220.9em%22 font-size=%2290%22>${emoji}</text></svg>`;
+  }, [settings]);
+
+  // Загрузка глобальных настроек с бэкенда
+  const refreshSettings = async () => {
+    try {
+      const res = await fetch('/api/settings');
+      if (res.ok) {
+        const data = await res.json();
+        setSettings(data);
+      }
+    } catch (err) {
+      console.error('Ошибка загрузки настроек:', err);
+    }
+  };
+
+  const finishLogin = (nextUser: User) => {
+    setUser(nextUser);
+    toast.success(`Добро пожаловать, ${nextUser.name}!`);
+  };
+
+  // Обычный вход по email или телефону
+  const login = async (identifier: string, password: string): Promise<{ status: 'authenticated' } | { status: 'select_workspace'; workspaces: WorkspaceOption[] } | { status: 'failed' }> => {
+    try {
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ identifier, password })
+      });
+
+      const data = await res.json();
+
+      if (!res.ok) {
+        toast.error(data.error || 'Ошибка входа');
+        return { status: 'failed' };
+      }
+
+      if (data.requiresWorkspaceSelection) {
+        return { status: 'select_workspace', workspaces: data.workspaces };
+      }
+
+      finishLogin(data.user || data);
+      return { status: 'authenticated' };
+    } catch {
+      toast.error('Ошибка соединения с сервером');
+      return { status: 'failed' };
+    }
+  };
+
+  const selectWorkspace = async (workspace: WorkspaceOption) => {
+    try {
+      const res = await fetch('/api/auth/select-workspace', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ membershipId: workspace.id })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        toast.error(data.error || 'Не удалось открыть кабинет');
+        return;
+      }
+      finishLogin(data.user);
+    } catch {
+      toast.error('Ошибка соединения с сервером');
+    }
+  };
+
+  // Выход
+  const logout = async () => {
+    try {
+      await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
+    } catch {
+      // Локальное состояние очищается даже при сетевой ошибке.
+    }
+    setUser(null);
+    setOriginalAdminUser(null);
+    toast.success('Вы вышли из системы');
+  };
+
+  // Вход от имени (Имперсонация)
+  const impersonateUser = async (targetUserId: number) => {
+    if (!user || user.role !== 'super_admin') {
+      toast.error('Только Супер Админ может входить от имени других пользователей');
+      return;
+    }
+
+    try {
+      const res = await fetch(`/api/auth/impersonate/${targetUserId}`, {
+        method: 'POST',
+        credentials: 'same-origin'
+      });
+
+      const data = await res.json();
+
+      if (!res.ok) {
+        toast.error(data.error || 'Ошибка имперсонации');
+        return;
+      }
+
+      // Сохраняем оригинального админа, если это первая имперсонация
+      const adminToSave = originalAdminUser || user;
+      setOriginalAdminUser(adminToSave);
+
+      // Переключаем текущего пользователя на целевого
+      setUser(data.user);
+
+      toast.success(`Вы вошли от имени пользователя: ${data.user.name}`);
+    } catch {
+      toast.error('Ошибка отправки запроса имперсонации');
+    }
+  };
+
+  // Возврат обратно к Супер Админу
+  const stopImpersonation = async () => {
+    if (!originalAdminUser) return;
+    try {
+      const res = await fetch('/api/auth/stop-impersonation', {
+        method: 'POST',
+        credentials: 'same-origin'
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        toast.error(data.error || 'Не удалось вернуться в аккаунт администратора');
+        return;
+      }
+      setUser(data.user);
+      setOriginalAdminUser(null);
+      toast.success(`Вы вернулись в свой аккаунт: ${data.user.name}`);
+    } catch {
+      toast.error('Ошибка соединения с сервером');
+    }
+  };
+
+  return (
+    <AuthContext.Provider
+      value={{
+        user,
+        originalAdminUser,
+        settings,
+        isAuthLoading,
+        login,
+        selectWorkspace,
+        logout,
+        impersonateUser,
+        stopImpersonation,
+        refreshSettings,
+        isImpersonating: !!originalAdminUser
+      }}
+    >
+      {children}
+    </AuthContext.Provider>
+  );
+};
+
+// eslint-disable-next-line react/only-export-components
+export const useAuth = () => {
+  const context = useContext(AuthContext);
+  if (context === undefined) {
+    throw new Error('useAuth must be used within an AuthProvider');
+  }
+  return context;
+};
