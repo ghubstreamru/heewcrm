@@ -53,7 +53,6 @@
     "tw-animate-css": "^1.4.0"
   },
   "devDependencies": {
-    "@nick-vi/opencode-type-inject": "^1.5.2",
     "@types/node": "^24.13.3",
     "@types/react": "^19.2.17",
     "@types/react-dom": "^19.2.3",
@@ -61,11 +60,6 @@
     "@vitejs/plugin-react": "^6.0.3",
     "concurrently": "^10.0.3",
     "nodemon": "^3.1.14",
-    "opencode-conductor": "^1.0.6",
-    "opencode-goal-plugin": "^0.6.5",
-    "opencode-google-antigravity-auth": "^0.2.15",
-    "opencode-supermemory": "^2.0.8",
-    "opencode-vibeguard": "^0.1.0",
     "oxlint": "^1.71.0",
     "typescript": "~6.0.2",
     "vite": "^8.1.1"

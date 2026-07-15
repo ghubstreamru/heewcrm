@@ -34,8 +34,6 @@ storage/clinical/
 .vscode/*
 !.vscode/extensions.json
 .idea
-.mimocode/
-.opencode/
 .DS_Store
 *.suo
 *.ntvs*
