@@ -3,6 +3,11 @@ import { withTransaction } from "../db/transactions.js";
 import { resolveDefinitionApiName } from "./api-names.js";
 import { normalizeBasicFieldDefinition, normalizeBasicFieldValue } from "./field-types.js";
 import { writeMetadataSecurityAudit } from "./security-audit.js";
+import {
+  createCustomFieldBehaviorService,
+  initializeCustomFieldBehaviors,
+} from "./custom-field-behaviors.js";
+import { evaluateExpression } from "./expressions.js";
 
 const BASIC_DATA_TYPES = new Set(["text", "long_text", "number", "money", "percent", "boolean", "date", "datetime", "select", "multi_select"]);
 const DATA_TYPES = new Set([...BASIC_DATA_TYPES, "phone", "email", "url"]);
@@ -60,6 +65,20 @@ function mapField(row) {
     validation: parseJson(row.validation_json), isRequired: boolean(row.is_required),
     isUnique: boolean(row.is_unique), isProtected: boolean(row.is_protected), status: row.status,
   };
+}
+
+function expressionFieldCodes(expression, result = new Set()) {
+  if (!expression || typeof expression !== "object") return result;
+  if (expression.kind === "field" && expression.code) result.add(String(expression.code));
+  for (const arg of Array.isArray(expression.args) ? expression.args : []) expressionFieldCodes(arg, result);
+  return result;
+}
+
+function expressionTargetFieldCodes(expression, result = new Set()) {
+  if (!expression || typeof expression !== "object") return result;
+  if (expression.kind === "targetField" && expression.code) result.add(String(expression.code));
+  for (const arg of Array.isArray(expression.args) ? expression.args : []) expressionTargetFieldCodes(arg, result);
+  return result;
 }
 
 function serializeValue(field, value) {
@@ -170,10 +189,12 @@ export async function initializeCustomObjects(db) {
     CREATE TRIGGER IF NOT EXISTS trg_custom_object_definition_no_delete BEFORE DELETE ON object_definitions
     WHEN OLD.definition_type = 'custom' BEGIN SELECT RAISE(ABORT, 'custom object definitions cannot be physically deleted'); END;
   `);
+  await initializeCustomFieldBehaviors(db);
 }
 
 export function createCustomObjectService(db) {
   const impactSecret = crypto.randomBytes(32);
+  const behaviorService = createCustomFieldBehaviorService(db);
 
   async function roleIdForMembership(clinicId, membershipId) {
     const row = await db.get(`SELECT mra.role_id AS roleId FROM membership_role_assignments mra
@@ -188,6 +209,16 @@ export function createCustomObjectService(db) {
     const row = roleId ? await db.get(`SELECT can_view, can_create, can_update, can_deactivate, can_export
       FROM custom_object_role_permissions WHERE clinic_id = ? AND object_definition_id = ? AND role_id = ?`, [clinicId, objectId, roleId]) : null;
     return { view: boolean(row?.can_view), create: boolean(row?.can_create), update: boolean(row?.can_update), deactivate: boolean(row?.can_deactivate), export: boolean(row?.can_export), manage: false, roleId };
+  }
+
+  async function buildExpressionContext(clinicId, actor) {
+    let branchId = actor?.branchId || null;
+    if (!branchId) {
+      const branch = await db.get(`SELECT b.id FROM clinic_branches b JOIN clinics c ON c.subdomain=b.subdomain
+        WHERE c.id=? AND b.status='active' ORDER BY b.id LIMIT 1`, [clinicId]);
+      branchId = branch?.id || null;
+    }
+    return { currentUserId: String(actor?.membershipId || ""), currentBranchId: branchId, today: new Date().toISOString().slice(0, 10), now: new Date().toISOString() };
   }
 
   async function visibleFields(clinicId, objectId, actor, mode = "view") {
@@ -205,21 +236,46 @@ export function createCustomObjectService(db) {
     return mapObject(row);
   }
 
+  async function relatedDefaultValue(clinicId, relation, targetId, fieldCode) {
+    if (!targetId) return null;
+    if (relation.targetObjectCode === "client" && ["full_name", "status"].includes(fieldCode)) {
+      const row = await db.get(`SELECT ${fieldCode} AS value FROM clients WHERE clinic_id=? AND id=? AND status='active'`, [clinicId, Number(targetId)]);
+      return row?.value ?? null;
+    }
+    if (relation.targetObjectCode === "pet" && ["alias", "type", "breed", "status"].includes(fieldCode)) {
+      const row = await db.get(`SELECT ${fieldCode} AS value FROM pets WHERE clinic_id=? AND id=? AND status='active'`, [clinicId, Number(targetId)]);
+      return row?.value ?? null;
+    }
+    const targetObject = await db.get("SELECT id FROM object_definitions WHERE clinic_id=? AND code=? AND definition_type='custom' AND status='active'", [clinicId, relation.targetObjectCode]);
+    if (!targetObject) return null;
+    const targetField = await db.get("SELECT id FROM field_definitions WHERE clinic_id=? AND object_definition_id=? AND code=? AND status='active'", [clinicId, targetObject.id, fieldCode]);
+    if (!targetField) return null;
+    const value = await db.get("SELECT * FROM custom_object_record_values WHERE clinic_id=? AND record_id=? AND field_definition_id=?", [clinicId, String(targetId), targetField.id]);
+    return value ? deserializeValue(value) : null;
+  }
+
   async function installField(tx, clinicId, objectId, input) {
     const id = crypto.randomUUID();
     const code = resolveDefinitionApiName(input, "field");
     const dataType = String(input.dataType || "text");
     if (!DATA_TYPES.has(dataType)) throw new TypeError(`unsupported custom field type: ${dataType}`);
+    const valueSource = ["formula", "rollup"].includes(input.valueSource)
+      ? input.valueSource
+      : ["select", "multi_select"].includes(dataType) ? "dictionary" : "manual";
+    if (valueSource === "rollup" && !["number", "money", "percent", "date", "datetime"].includes(dataType)) {
+      throw new TypeError("rollup fields must use number, money, percent, date or datetime");
+    }
     const normalized = BASIC_DATA_TYPES.has(dataType)
-      ? normalizeBasicFieldDefinition({ dataType, cardinality: input.cardinality, defaultConfig: input.defaultConfig, validation: input.validation })
+      ? normalizeBasicFieldDefinition({ dataType, cardinality: input.cardinality, defaultConfig: ["formula", "rollup"].includes(valueSource) ? { kind: "none" } : input.defaultConfig, validation: input.validation })
       : { cardinality: "one", defaultConfig: { kind: "none" }, validation: {} };
     await tx.run(`INSERT INTO field_definitions
       (id, clinic_id, object_definition_id, code, label, description, data_type, value_source, cardinality,
        default_config_json, validation_json, is_required, is_unique, is_protected, status)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'active')`, [id, clinicId, objectId, code,
       requireText(input.label, "field.label"), optionalText(input.description, "field.description"), dataType,
-      ["select", "multi_select"].includes(dataType) ? "dictionary" : "manual", normalized.cardinality,
+      valueSource, normalized.cardinality,
       JSON.stringify(normalized.defaultConfig), JSON.stringify(normalized.validation), input.isRequired === true ? 1 : 0, input.isUnique === true ? 1 : 0]);
+    if (input.isUnique === true) await tx.run("INSERT INTO custom_field_behaviors (clinic_id, field_definition_id, is_indexed) VALUES (?, ?, 1)", [clinicId, id]);
     return id;
   }
 
@@ -287,13 +343,18 @@ export function createCustomObjectService(db) {
       if (!object) return null;
       const permissions = await access(clinicId, object.id, actor);
       if (!permissions.view && !permissions.manage) return { forbidden: true, object };
-      const fields = await visibleFields(clinicId, object.id, actor);
+      const rawFields = await visibleFields(clinicId, object.id, actor);
+      const behaviorByCode = await behaviorService.list(clinicId, object.id);
+      const visibleCodes = new Set(rawFields.map((field) => field.code));
+      const fields = rawFields
+        .filter((field) => field.valueSource !== "formula" || [...expressionFieldCodes(behaviorByCode[field.code]?.formulaExpression)].every((dependency) => visibleCodes.has(dependency)))
+        .map((field) => ({ ...field, behavior: behaviorByCode[field.code] }));
       const relationRows = await db.all(`SELECT r.id, r.code, r.source_label AS label, r.cardinality,
         target.code AS targetObjectCode, target.singular_label AS targetLabel
         FROM relation_definitions r JOIN object_definitions target ON target.clinic_id = r.clinic_id AND target.id = r.target_object_definition_id
         WHERE r.clinic_id = ? AND r.source_object_definition_id = ? AND r.status = 'active' ORDER BY r.source_label`, [clinicId, object.id]);
-      const visibleCodes = new Set(fields.map((field) => field.code));
-      const relations = relationRows.map((relation) => ({ ...relation, code: relation.code.startsWith(`${object.code}_`) ? relation.code.slice(object.code.length + 1) : relation.code })).filter((relation) => visibleCodes.has(relation.code));
+      const finalVisibleCodes = new Set(fields.map((field) => field.code));
+      const relations = relationRows.map((relation) => ({ ...relation, code: relation.code.startsWith(`${object.code}_`) ? relation.code.slice(object.code.length + 1) : relation.code })).filter((relation) => finalVisibleCodes.has(relation.code));
       return { object, fields, relations, permissions };
     },
 
@@ -312,6 +373,15 @@ export function createCustomObjectService(db) {
         await installSystemFields(tx, tenantId, id);
         for (const field of fields) await installField(tx, tenantId, id, field);
         for (const relation of relations) await installRelation(tx, tenantId, id, code, relation);
+        for (const field of fields) {
+          if (field.behavior || ["formula", "rollup"].includes(field.valueSource)) {
+            await behaviorService.save(tenantId, id, resolveDefinitionApiName(field, "field"), {
+              ...(field.behavior || {}),
+              formulaExpression: field.formulaExpression ?? field.behavior?.formulaExpression,
+              rollupConfig: field.rollupConfig ?? field.behavior?.rollupConfig,
+            });
+          }
+        }
         await installDefaults(tx, tenantId, id, actor.membershipId);
         await writeMetadataSecurityAudit(tx, { context: auditContext, action: "create", entityType: "metadata_custom_object", entityId: id,
           schemaVersion: await schemaVersion(tx, tenantId), after: { id, code, fieldCount: fields.length, relationCount: relations.length } });
@@ -327,6 +397,13 @@ export function createCustomObjectService(db) {
       let id;
       await withTransaction(db, async (tx) => {
         id = await installField(tx, clinicId, object.id, input);
+        if (input.behavior || ["formula", "rollup"].includes(input.valueSource)) {
+          await behaviorService.save(clinicId, object.id, resolveDefinitionApiName(input, "field"), {
+            ...(input.behavior || {}),
+            formulaExpression: input.formulaExpression ?? input.behavior?.formulaExpression,
+            rollupConfig: input.rollupConfig ?? input.behavior?.rollupConfig,
+          });
+        }
         await writeMetadataSecurityAudit(tx, { context: auditContext, action: "create", entityType: "metadata_custom_field", entityId: id, schemaVersion: await schemaVersion(tx, clinicId), after: { objectId: object.id, code: input.code } });
       });
       return mapField(await db.get("SELECT * FROM field_definitions WHERE clinic_id = ? AND id = ?", [clinicId, id]));
@@ -361,6 +438,19 @@ export function createCustomObjectService(db) {
       const relationCodes = new Map(schema.relations.map((relation) => [relation.id, relation.code]));
       for (const row of relationValues) if (relationCodes.has(row.relation_definition_id)) relationByRecord.get(row.source_record_id)[relationCodes.get(row.relation_definition_id)] = row.target_record_id;
       let items = records.map((record) => ({ id: record.id, status: record.status, position: record.position, createdAt: record.created_at, updatedAt: record.updated_at, values: byRecord.get(record.id), relations: relationByRecord.get(record.id) }));
+      const behaviorByCode = Object.fromEntries(schema.fields.map((field) => [field.code, field.behavior]));
+      const schemaFieldCodes = new Set(schema.fields.map((field) => field.code));
+      const expressionContext = await buildExpressionContext(clinicId, actor);
+      for (const item of items) {
+        if (schemaFieldCodes.has("id")) item.values.id = item.id;
+        if (schemaFieldCodes.has("created_at")) item.values.created_at = item.createdAt;
+        if (schemaFieldCodes.has("updated_at")) item.values.updated_at = item.updatedAt;
+        if (schemaFieldCodes.has("position")) item.values.position = item.position;
+        const computed = await behaviorService.computeRecord(clinicId, schema.object.id, item.id, schema.fields, behaviorByCode, item.values, expressionContext);
+        item.values = computed.values;
+        item.explanations = computed.explanations;
+        item.fieldStates = behaviorService.evaluateForm(schema.fields, behaviorByCode, item.values, expressionContext).states;
+      }
       const query = String(search || "").trim().toLocaleLowerCase("ru");
       if (query) items = items.filter((item) => Object.values(item.values).some((value) => String(value ?? "").toLocaleLowerCase("ru").includes(query)));
       return { ...schema, items, limit: safeLimit, offset: safeOffset };
@@ -383,15 +473,43 @@ export function createCustomObjectService(db) {
       const isCreate = !recordId;
       if (!(isCreate ? schema.permissions.create : schema.permissions.update)) return { forbidden: true };
       const writable = await visibleFields(clinicId, schema.object.id, actor, "update");
-      const writableByCode = new Map(writable.filter((field) => !field.isProtected && field.valueSource !== "relation").map((field) => [field.code, field]));
-      const values = input?.values && typeof input.values === "object" ? input.values : {};
+      const writableByCode = new Map(writable.filter((field) => !field.isProtected && !["relation", "formula", "rollup"].includes(field.valueSource)).map((field) => [field.code, field]));
+      const values = { ...(input?.values && typeof input.values === "object" ? input.values : {}) };
+      const providedCodes = new Set(Object.keys(values));
       const unknown = Object.keys(values).find((key) => !writableByCode.has(key));
       if (unknown) throw new TypeError(`Поле недоступно для записи: ${unknown}`);
+      const previous = !isCreate ? await this.getRecord(clinicId, code, recordId, actor) : null;
+      const behaviorByCode = Object.fromEntries(schema.fields.map((field) => [field.code, field.behavior]));
+      const expressionContext = await buildExpressionContext(clinicId, actor);
+      let evaluated = behaviorService.evaluateForm(schema.fields, behaviorByCode, { ...(previous?.record?.values || {}), ...values }, expressionContext);
       if (isCreate) {
-        const missing = [...writableByCode.values()].find((field) => field.isRequired && (values[field.code] === undefined || values[field.code] === null || values[field.code] === ""));
-        if (missing) throw new TypeError(`Поле «${missing.label}» обязательно`);
-        const missingRelation = schema.relations.find((relation) => schema.fields.find((field) => field.code === relation.code)?.isRequired && !input?.relations?.[relation.code]);
-        if (missingRelation) throw new TypeError(`Связь «${missingRelation.label}» обязательна`);
+        for (const field of writableByCode.values()) if (values[field.code] === undefined && evaluated.values[field.code] !== undefined && evaluated.values[field.code] !== null) values[field.code] = evaluated.values[field.code];
+        for (const field of writableByCode.values()) {
+          const config = field.behavior?.defaultConfig;
+          if (values[field.code] !== undefined || config?.kind !== "relation_field") continue;
+          const relation = schema.relations.find((item) => item.code === config.relationCode);
+          const targetId = input?.relations?.[config.relationCode];
+          const defaultValue = relation ? await relatedDefaultValue(clinicId, relation, targetId, config.fieldCode) : null;
+          if (defaultValue !== null) values[field.code] = defaultValue;
+        }
+        evaluated = behaviorService.evaluateForm(schema.fields, behaviorByCode, values, expressionContext);
+      }
+      const hiddenInput = [...providedCodes].find((fieldCode) => evaluated.states[fieldCode]?.visible === false);
+      if (hiddenInput) throw new TypeError(`Скрытое условием поле недоступно для записи: ${hiddenInput}`);
+      const missing = [...writableByCode.values()].find((field) => evaluated.states[field.code]?.visible && evaluated.states[field.code]?.required && (evaluated.values[field.code] === undefined || evaluated.values[field.code] === null || evaluated.values[field.code] === ""));
+      if (missing) throw new TypeError(`Поле «${missing.label}» обязательно`);
+      const missingRelation = schema.relations.find((relation) => evaluated.states[relation.code]?.visible && evaluated.states[relation.code]?.required && !(input?.relations?.[relation.code] || previous?.record?.relations?.[relation.code]));
+      if (missingRelation) throw new TypeError(`Связь «${missingRelation.label}» обязательна`);
+      for (const [fieldCode, value] of Object.entries(values)) {
+        const field = schema.fields.find((item) => item.code === fieldCode);
+        const filter = field?.behavior?.optionFilterExpression;
+        if (!filter || !["select", "multi_select"].includes(field.dataType)) continue;
+        const selected = Array.isArray(value) ? value : [value];
+        const options = field.validation?.options || [];
+        for (const optionCode of selected) {
+          const option = options.find((item) => item.code === optionCode);
+          if (!option || !evaluateExpression(filter, { fields: evaluated.values, context: expressionContext, option })) throw new TypeError(`Вариант «${option?.label || optionCode}» недоступен по условию`);
+        }
       }
       const id = recordId ? requireUuid(recordId, "recordId") : crypto.randomUUID();
       await withTransaction(db, async (tx) => {
@@ -432,6 +550,13 @@ export function createCustomObjectService(db) {
               : relation.targetObjectCode === "client" ? await tx.get("SELECT id FROM clients WHERE clinic_id = ? AND id = ? AND status='active'", [clinicId, Number(targetId)])
                 : relation.targetObjectCode === "pet" ? await tx.get("SELECT id FROM pets WHERE clinic_id = ? AND id = ? AND status='active'", [clinicId, Number(targetId)]) : null;
             if (!target) throw new TypeError(`Связанная запись «${relation.targetLabel}» не найдена в этой клинике`);
+            const relationField = schema.fields.find((field) => field.code === relation.code);
+            const optionFilter = relationField?.behavior?.optionFilterExpression;
+            if (optionFilter) {
+              const targetFields = {};
+              for (const fieldCode of expressionTargetFieldCodes(optionFilter)) targetFields[fieldCode] = await relatedDefaultValue(clinicId, relation, targetId, fieldCode);
+              if (!evaluateExpression(optionFilter, { fields: evaluated.values, targetFields, context: expressionContext })) throw new TypeError(`Связанная запись «${relation.targetLabel}» недоступна по условию`);
+            }
             await tx.run(`INSERT INTO relation_values (id, clinic_id, relation_definition_id, source_record_id, target_record_id, created_by_account_id) VALUES (?, ?, ?, ?, ?, ?)`, [crypto.randomUUID(), clinicId, relation.id, id, String(targetId), actor.accountId || null]);
           }
         }
@@ -452,15 +577,90 @@ export function createCustomObjectService(db) {
       return this.getRecord(clinicId, code, recordId, actor);
     },
 
-    async relationOptions(clinicId, targetCode, actor, search = "") {
+    async relationOptions(clinicId, targetCode, actor, search = "", filterContext = {}) {
       const code = String(targetCode || "").trim().toLowerCase();
       const query = `%${String(search || "").trim()}%`;
-      if (code === "client") return (await db.all("SELECT id, full_name AS label FROM clients WHERE clinic_id=? AND status='active' AND full_name LIKE ? ORDER BY full_name LIMIT 100", [clinicId, query])).map((item) => ({ ...item, id: String(item.id) }));
-      if (code === "pet") return (await db.all("SELECT id, alias AS label FROM pets WHERE clinic_id=? AND status='active' AND alias LIKE ? ORDER BY alias LIMIT 100", [clinicId, query])).map((item) => ({ ...item, id: String(item.id) }));
-      const result = await this.listRecords(clinicId, code, actor, { search, limit: 100 });
-      if (!result || result.forbidden) return [];
-      const primary = result.fields.find((field) => !field.isProtected && ["text", "phone", "email"].includes(field.dataType));
-      return result.items.map((item) => ({ id: item.id, label: String(item.values[primary?.code] || item.id) }));
+      let items;
+      if (code === "client") items = (await db.all("SELECT id, full_name AS label FROM clients WHERE clinic_id=? AND status='active' AND full_name LIKE ? ORDER BY full_name LIMIT 100", [clinicId, query])).map((item) => ({ ...item, id: String(item.id) }));
+      else if (code === "pet") items = (await db.all("SELECT id, alias AS label FROM pets WHERE clinic_id=? AND status='active' AND alias LIKE ? ORDER BY alias LIMIT 100", [clinicId, query])).map((item) => ({ ...item, id: String(item.id) }));
+      else {
+        const result = await this.listRecords(clinicId, code, actor, { search, limit: 100 });
+        if (!result || result.forbidden) return [];
+        const primary = result.fields.find((field) => !field.isProtected && ["text", "phone", "email"].includes(field.dataType));
+        items = result.items.map((item) => ({ id: item.id, label: String(item.values[primary?.code] || item.id) }));
+      }
+      if (filterContext.sourceCode && filterContext.fieldCode) {
+        const sourceSchema = await this.schema(clinicId, filterContext.sourceCode, actor);
+        const relation = sourceSchema?.relations?.find((item) => item.code === filterContext.fieldCode && item.targetObjectCode === code);
+        const filter = sourceSchema?.fields?.find((field) => field.code === filterContext.fieldCode)?.behavior?.optionFilterExpression;
+        if (relation && filter) {
+          const context = await buildExpressionContext(clinicId, actor);
+          const filtered = [];
+          for (const item of items) {
+            const targetFields = {};
+            for (const fieldCode of expressionTargetFieldCodes(filter)) targetFields[fieldCode] = await relatedDefaultValue(clinicId, relation, item.id, fieldCode);
+            if (evaluateExpression(filter, { fields: filterContext.values || {}, targetFields, context })) filtered.push(item);
+          }
+          items = filtered;
+        }
+      }
+      return items;
+    },
+
+    async behaviorConfiguration(clinicId, code, actor) {
+      const object = await objectByCode(requireClinicId(clinicId), code);
+      if (!object) return null;
+      if (!(await access(clinicId, object.id, actor)).manage) return { forbidden: true };
+      const fields = (await db.all("SELECT * FROM field_definitions WHERE clinic_id=? AND object_definition_id=? AND status='active' ORDER BY is_protected, created_at, code", [clinicId, object.id])).map(mapField);
+      const behaviorByCode = await behaviorService.list(clinicId, object.id);
+      const relationRows = await db.all(`SELECT r.id, r.code, source.id AS sourceObjectId, source.code AS sourceObjectCode, source.plural_label AS sourceLabel,
+        target.id AS targetObjectId, target.code AS targetObjectCode, target.plural_label AS targetLabel
+        FROM relation_definitions r JOIN object_definitions source ON source.clinic_id=r.clinic_id AND source.id=r.source_object_definition_id
+        JOIN object_definitions target ON target.clinic_id=r.clinic_id AND target.id=r.target_object_definition_id
+        WHERE r.clinic_id=? AND r.status='active' AND (r.source_object_definition_id=? OR r.target_object_definition_id=?) ORDER BY r.code`, [clinicId, object.id, object.id]);
+      const relations = [];
+      for (const relation of relationRows) {
+        const direction = relation.sourceObjectId === object.id ? "outgoing" : "incoming";
+        const targetObjectId = direction === "outgoing" ? relation.targetObjectId : relation.sourceObjectId;
+        const targetFields = (await db.all("SELECT code, label, data_type AS dataType FROM field_definitions WHERE clinic_id=? AND object_definition_id=? AND status='active' ORDER BY label", [clinicId, targetObjectId]));
+        relations.push({ ...relation, direction, targetFields });
+      }
+      return { object, fields: fields.map((field) => ({ ...field, behavior: behaviorByCode[field.code] })), relations };
+    },
+
+    async saveFieldBehavior(clinicId, code, fieldCode, input, actor, auditContext) {
+      const object = await objectByCode(requireClinicId(clinicId), code);
+      if (!object) return null;
+      if (!(await access(clinicId, object.id, actor)).manage) return { forbidden: true };
+      const behavior = await behaviorService.save(clinicId, object.id, String(fieldCode || "").trim().toLowerCase(), input || {});
+      const field = await db.get("SELECT id FROM field_definitions WHERE clinic_id=? AND object_definition_id=? AND code=?", [clinicId, object.id, fieldCode]);
+      await writeMetadataSecurityAudit(db, { context: auditContext, action: "update", entityType: "metadata_custom_field_behavior", entityId: field?.id || fieldCode, schemaVersion: await schemaVersion(db, clinicId), after: { objectId: object.id, fieldCode, isIndexed: behavior.isIndexed } });
+      return behavior;
+    },
+
+    async evaluateDraft(clinicId, code, input, actor) {
+      const schema = await this.schema(requireClinicId(clinicId), code, actor);
+      if (!schema || schema.forbidden) return schema;
+      const context = await buildExpressionContext(clinicId, actor);
+      const behaviorByCode = Object.fromEntries(schema.fields.map((field) => [field.code, field.behavior]));
+      let values = { ...(input?.values && typeof input.values === "object" ? input.values : {}) };
+      let evaluated = behaviorService.evaluateForm(schema.fields, behaviorByCode, values, context);
+      values = evaluated.values;
+      for (const field of schema.fields) {
+        const config = field.behavior?.defaultConfig;
+        if (values[field.code] !== undefined && values[field.code] !== null && values[field.code] !== "" || config?.kind !== "relation_field") continue;
+        const relation = schema.relations.find((item) => item.code === config.relationCode);
+        const defaultValue = relation ? await relatedDefaultValue(clinicId, relation, input?.relations?.[config.relationCode], config.fieldCode) : null;
+        if (defaultValue !== null) values[field.code] = defaultValue;
+      }
+      const computed = await behaviorService.computeRecord(clinicId, schema.object.id, input?.recordId || null, schema.fields, behaviorByCode, values, context);
+      evaluated = behaviorService.evaluateForm(schema.fields, behaviorByCode, computed.values, context);
+      const selectOptions = {};
+      for (const field of schema.fields.filter((item) => ["select", "multi_select"].includes(item.dataType))) {
+        const filter = field.behavior?.optionFilterExpression;
+        selectOptions[field.code] = (field.validation?.options || []).filter((option) => !filter || evaluateExpression(filter, { fields: evaluated.values, context, option }));
+      }
+      return { values: evaluated.values, states: evaluated.states, explanations: computed.explanations, selectOptions };
     },
 
     async permissions(clinicId, code, actor) {
@@ -529,14 +729,16 @@ export function createCustomObjectService(db) {
       const schema = await this.schema(requireClinicId(clinicId), code, actor, { includeInactive: true });
       if (!schema || schema.forbidden || (!schema.permissions.export && !schema.permissions.manage)) return { forbidden: true };
       const fields = (await db.all("SELECT * FROM field_definitions WHERE clinic_id=? AND object_definition_id=? AND is_protected=0 AND status='active' ORDER BY created_at", [clinicId, schema.object.id])).map(mapField);
+      const behaviorByCode = await behaviorService.list(clinicId, schema.object.id);
       const relations = await db.all(`SELECT r.code, r.source_label AS label, r.target_label AS reverseLabel, target.code AS targetObjectCode FROM relation_definitions r JOIN object_definitions target ON target.clinic_id=r.clinic_id AND target.id=r.target_object_definition_id WHERE r.clinic_id=? AND r.source_object_definition_id=? AND r.status='active'`, [clinicId, schema.object.id]);
-      const envelope = { format: "heew.custom-object", version: 1, exportedAt: new Date().toISOString(), object: { code: schema.object.code, singularLabel: schema.object.singularLabel, pluralLabel: schema.object.pluralLabel, icon: schema.object.icon, description: schema.object.description }, fields: fields.filter((field) => field.valueSource !== "relation").map(({ code: fieldCode, label, description, dataType, cardinality, validation, isRequired, isUnique }) => ({ code: fieldCode, label, description, dataType, cardinality, validation, isRequired, isUnique })), relations: relations.map(({ code: relationCode, ...relation }) => ({ ...relation, code: relationCode.replace(`${schema.object.code}_`, "") })) };
+      const envelope = { format: "heew.custom-object", version: 1, exportedAt: new Date().toISOString(), object: { code: schema.object.code, singularLabel: schema.object.singularLabel, pluralLabel: schema.object.pluralLabel, icon: schema.object.icon, description: schema.object.description }, fields: fields.filter((field) => field.valueSource !== "relation").map(({ code: fieldCode, label, description, dataType, cardinality, valueSource, validation, isRequired, isUnique }) => ({ code: fieldCode, label, description, dataType, cardinality, valueSource, validation, isRequired, isUnique, behavior: behaviorByCode[fieldCode] })), relations: relations.map(({ code: relationCode, ...relation }) => ({ ...relation, code: relationCode.replace(`${schema.object.code}_`, "") })) };
       if (includeData) {
         const [active, deactivated] = await Promise.all([
           this.listRecords(clinicId, code, actor, { status: "active", limit: 200 }),
           this.listRecords(clinicId, code, actor, { status: "deactivated", limit: 200 }),
         ]);
-        envelope.records = [...active.items, ...deactivated.items].map(({ values, relations: recordRelations, position, status }) => ({ values, relations: recordRelations, position, status }));
+        const storedCodes = new Set(fields.filter((field) => !["formula", "rollup"].includes(field.valueSource)).map((field) => field.code));
+        envelope.records = [...active.items, ...deactivated.items].map(({ values, relations: recordRelations, position, status }) => ({ values: Object.fromEntries(Object.entries(values).filter(([fieldCode]) => storedCodes.has(fieldCode))), relations: recordRelations, position, status }));
       }
       return envelope;
     },
@@ -551,12 +753,13 @@ export function createCustomObjectService(db) {
         const dataType = String(field.dataType || "text");
         if (!DATA_TYPES.has(dataType)) throw new TypeError(`unsupported custom field type: ${dataType}`);
         const config = BASIC_DATA_TYPES.has(dataType) ? normalizeBasicFieldDefinition({ dataType, cardinality: field.cardinality, validation: field.validation, defaultConfig: field.defaultConfig }) : { validation: {} };
-        return { ...field, id: field.code, dataType, validation: config.validation, isRequired: field.isRequired === true, isUnique: field.isUnique === true };
+        const valueSource = ["formula", "rollup"].includes(field.valueSource) ? field.valueSource : undefined;
+        return { ...field, id: field.code, dataType, valueSource, validation: config.validation, isRequired: field.isRequired === true, isUnique: field.isUnique === true };
       });
       const uniqueValues = new Map(normalizedFields.filter((field) => field.isUnique).map((field) => [field.code, new Set()]));
       for (const [index, record] of records.entries()) {
         if (!record || typeof record !== "object" || !record.values || typeof record.values !== "object") throw new TypeError(`Запись импорта ${index + 1} имеет неверный формат`);
-        for (const field of normalizedFields) {
+        for (const field of normalizedFields.filter((item) => !["formula", "rollup"].includes(item.valueSource))) {
           const rawValue = record.values[field.code];
           const slots = serializeValue(field, rawValue);
           if (field.isUnique && slots) {

@@ -2617,6 +2617,7 @@ function customObjectActor(req) {
     accountId: req.currentUser.account_id,
     membershipId: req.currentUser.id,
     role: req.currentUser.role,
+    branchId: req.currentUser.branch_id || null,
   };
 }
 
@@ -2810,6 +2811,32 @@ app.post("/api/custom-objects/:code/relations", ...requirePermission("objects.ma
   } catch (error) { if (!customObjectError(res, error)) throw error; }
 });
 
+app.get("/api/custom-objects/:code/behaviors", ...requirePermission("objects.manage"), async (req, res) => {
+  const result = await customObjectService.behaviorConfiguration(req.currentUser.clinic_id, req.params.code, customObjectActor(req));
+  if (!result) return res.status(404).json({ error: "Объект не найден" });
+  if (result.forbidden) return res.status(403).json({ error: "Недостаточно прав" });
+  res.json(result);
+});
+
+app.put("/api/custom-objects/:code/fields/:fieldCode/behavior", ...requirePermission("objects.manage"), async (req, res) => {
+  const reason = requireViewMutationReason(req, res); if (!reason) return;
+  try {
+    const result = await customObjectService.saveFieldBehavior(req.currentUser.clinic_id, req.params.code, req.params.fieldCode, req.body, customObjectActor(req), metadataAuditContext(req, reason));
+    if (!result) return res.status(404).json({ error: "Объект или поле не найдены" });
+    if (result.forbidden) return res.status(403).json({ error: "Недостаточно прав" });
+    res.json({ behavior: result });
+  } catch (error) { if (!customObjectError(res, error)) throw error; }
+});
+
+app.post("/api/custom-objects/:code/evaluate", requireClinicUser, async (req, res) => {
+  try {
+    const result = await customObjectService.evaluateDraft(req.currentUser.clinic_id, req.params.code, req.body, customObjectActor(req));
+    if (!result) return res.status(404).json({ error: "Объект не найден" });
+    if (result.forbidden) return res.status(403).json({ error: "Недостаточно прав" });
+    res.json(result);
+  } catch (error) { if (!customObjectError(res, error)) throw error; }
+});
+
 app.get("/api/custom-objects/:code/records", requireClinicUser, async (req, res) => {
   const result = await customObjectService.listRecords(req.currentUser.clinic_id, req.params.code, customObjectActor(req), req.query);
   if (!result) return res.status(404).json({ error: "Объект не найден" });
@@ -2854,6 +2881,10 @@ app.put("/api/custom-objects/:code/records/:id/status", requireClinicUser, async
 
 app.get("/api/custom-objects/:code/relation-options/:targetCode", requireClinicUser, async (req, res) => {
   res.json({ items: await customObjectService.relationOptions(req.currentUser.clinic_id, req.params.targetCode, customObjectActor(req), req.query.search) });
+});
+
+app.post("/api/custom-objects/:code/relation-options/:targetCode", requireClinicUser, async (req, res) => {
+  res.json({ items: await customObjectService.relationOptions(req.currentUser.clinic_id, req.params.targetCode, customObjectActor(req), req.body.search, { sourceCode: req.params.code, fieldCode: req.body.fieldCode, values: req.body.values }) });
 });
 
 app.get("/api/custom-objects/:code/permissions", ...requirePermission("objects.manage"), async (req, res) => {

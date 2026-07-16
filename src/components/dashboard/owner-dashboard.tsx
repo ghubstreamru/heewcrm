@@ -11,6 +11,7 @@ import { toast } from "sonner";
 import {
   AlertTriangle,
   BarChart3,
+  Box,
   Building2,
   Boxes,
   CalendarDays,
@@ -1655,7 +1656,7 @@ export const OwnerDashboard: React.FC = () => {
                           onClick={() => navigate("/settings/objects")}
                           className={settingsNavClass(currentPath === "/settings/objects")}
                         >
-                          <Boxes className="size-4" />
+                          <Box className="size-4 shrink-0" strokeWidth={2} />
                           Пользовательские объекты
                         </button>
                       )}

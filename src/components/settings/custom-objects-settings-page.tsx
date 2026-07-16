@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Archive, ChevronLeft, ChevronRight, Download, FileJson, KeyRound, Loader2, Plus, RotateCcw, ShieldCheck, Trash2, Upload } from "lucide-react";
+import { Archive, ChevronLeft, ChevronRight, Download, FileJson, GitBranch, KeyRound, Loader2, Plus, RotateCcw, Trash2, Upload } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -11,6 +11,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { DATA_TYPE_LABELS, LIFECYCLE_STATUS_LABELS, metadataLabel } from "@/lib/metadata-labels";
 import { MetadataIcon } from "@/components/metadata/metadata-icon";
 import { METADATA_ICON_OPTIONS } from "@/lib/metadata-icon-options";
+import { CustomObjectBehaviorsDialog } from "@/components/settings/custom-object-behaviors-dialog";
 
 interface ObjectItem { id: string; code: string; singularLabel: string; pluralLabel: string; icon: string; description: string; status: string }
 interface DraftField { code: string; label: string; dataType: string; isRequired: boolean; isUnique: boolean; validation?: { options?: Array<{ code: string; label: string }> } }
@@ -29,21 +30,6 @@ async function api<T>(url: string, options?: RequestInit): Promise<T> {
   return body;
 }
 const emptyObject = () => ({ singularLabel: "", pluralLabel: "", code: "", icon: "clipboard-list", description: "" });
-const insuranceTemplate = {
-  object: { singularLabel: "Страховой случай", pluralLabel: "Страховые случаи", code: "insurance_case", icon: "shield-check", description: "Обращения клиентов по страховым случаям питомцев." },
-  fields: [
-    { code: "case_number", label: "Номер случая", dataType: "text", isRequired: true, isUnique: true },
-    { code: "incident_date", label: "Дата события", dataType: "date", isRequired: true, isUnique: false },
-    { code: "claim_status", label: "Статус", dataType: "select", isRequired: true, isUnique: false, validation: { options: [{ code: "new", label: "Новый" }, { code: "review", label: "На рассмотрении" }, { code: "approved", label: "Одобрен" }, { code: "closed", label: "Закрыт" }] } },
-    { code: "claim_amount", label: "Сумма требования", dataType: "money", isRequired: false, isUnique: false },
-    { code: "description", label: "Описание", dataType: "long_text", isRequired: false, isUnique: false },
-  ] satisfies DraftField[],
-  relations: [
-    { code: "client", label: "Клиент", reverseLabel: "Страховые случаи", targetObjectCode: "client", isRequired: true },
-    { code: "pet", label: "Питомец", reverseLabel: "Страховые случаи", targetObjectCode: "pet", isRequired: true },
-  ] satisfies DraftRelation[],
-};
-
 export function CustomObjectsSettingsPage({ navigate }: { navigate: (path: string) => void }) {
   const [items, setItems] = useState<ObjectItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -61,6 +47,7 @@ export function CustomObjectsSettingsPage({ navigate }: { navigate: (path: strin
   const [permissionSnapshot, setPermissionSnapshot] = useState<PermissionSnapshot | null>(null);
   const [objectGrants, setObjectGrants] = useState<Record<number, Record<string, boolean>>>({});
   const [fieldGrants, setFieldGrants] = useState<Record<string, Record<number, { view: boolean; update: boolean }>>>({});
+  const [behaviorsCode, setBehaviorsCode] = useState("");
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -70,10 +57,10 @@ export function CustomObjectsSettingsPage({ navigate }: { navigate: (path: strin
   }, []);
   useEffect(() => { load(); }, [load]);
 
-  const startWizard = (template = false) => {
-    setObject(template ? structuredClone(insuranceTemplate.object) : emptyObject());
-    setFields(template ? structuredClone(insuranceTemplate.fields) : []);
-    setRelations(template ? structuredClone(insuranceTemplate.relations) : []);
+  const startWizard = () => {
+    setObject(emptyObject());
+    setFields([]);
+    setRelations([]);
     setStep(0); setWizardOpen(true);
   };
   const canContinue = step === 0 ? Boolean(object.singularLabel.trim() && object.pluralLabel.trim() && /^[a-z][a-z0-9_]{1,62}$/.test(object.code)) : step === 1 ? fields.every((field) => field.label.trim() && /^[a-z][a-z0-9_]{1,62}$/.test(field.code)) : relations.every((relation) => relation.label.trim() && /^[a-z][a-z0-9_]{1,62}$/.test(relation.code) && relation.targetObjectCode);
@@ -138,8 +125,10 @@ export function CustomObjectsSettingsPage({ navigate }: { navigate: (path: strin
 
   const targetOptions = useMemo(() => [{ code: "client", label: "Клиент" }, { code: "pet", label: "Питомец" }, ...items.filter((item) => item.status === "active").map((item) => ({ code: item.code, label: item.singularLabel }))], [items]);
   return <div className="space-y-5">
-    <div className="flex flex-wrap items-start justify-between gap-3"><div><h1 className="text-xl font-semibold">Пользовательские объекты</h1><p className="mt-1 text-sm text-muted-foreground">Создавайте самостоятельные CRM-сущности с полями, связями, правами и управляемым жизненным циклом.</p></div><div className="flex flex-wrap gap-2"><Button variant="outline" onClick={() => setImportOpen(true)}><Upload />Импорт</Button><Button variant="outline" onClick={() => startWizard(true)}><ShieldCheck />Создать «Страховой случай»</Button><Button onClick={() => startWizard()}><Plus />Новый объект</Button></div></div>
-    {loading ? <div className="flex h-52 items-center justify-center rounded-xl border text-sm text-muted-foreground"><Loader2 className="mr-2 size-4 animate-spin" />Загрузка…</div> : items.length === 0 ? <div className="rounded-xl border border-dashed p-10 text-center"><FileJson className="mx-auto size-9 text-muted-foreground" /><h2 className="mt-3 font-medium">Пользовательских объектов пока нет</h2><p className="mt-1 text-sm text-muted-foreground">Начните с эталонного страхового случая или соберите собственный объект.</p></div> : <div className="grid gap-3 lg:grid-cols-2">{items.map((item) => <article key={item.id} className="rounded-xl border bg-card p-4"><div className="flex items-start justify-between gap-3"><div className="min-w-0"><div className="flex items-center gap-2"><span className="flex size-8 items-center justify-center rounded-lg bg-muted"><MetadataIcon code={item.icon} className="size-5" /></span><h2 className="truncate font-semibold">{item.pluralLabel}</h2></div><p className="mt-1 text-xs text-muted-foreground">{item.code} · {metadataLabel(LIFECYCLE_STATUS_LABELS, item.status)}</p><p className="mt-2 line-clamp-2 text-sm text-muted-foreground">{item.description || "Описание не задано"}</p></div></div><div className="mt-4 flex flex-wrap gap-2">{item.status === "active" && <Button size="sm" onClick={() => navigate(`/objects/${item.code}`)}>Открыть</Button>}<Button size="sm" variant="outline" onClick={() => openPermissions(item.code)}><KeyRound />Права</Button><Button size="sm" variant="outline" onClick={() => download(item, false)}><Download />Схема</Button><Button size="sm" variant="outline" onClick={() => download(item, true)}><Download />С данными</Button>{item.status === "active" ? <Button size="sm" variant="outline" className="text-destructive" onClick={() => lifecycle(item, "deactivate")}><Archive />Деактивировать</Button> : item.status === "deactivated" ? <><Button size="sm" variant="outline" onClick={() => lifecycle(item, "restore")}><RotateCcw />Восстановить</Button><Button size="sm" variant="destructive" onClick={() => previewImpact(item)}><Trash2 />Удалить</Button></> : null}</div></article>)}</div>}
+    <div className="flex flex-wrap items-start justify-between gap-3"><div><h1 className="text-xl font-semibold">Пользовательские объекты</h1><p className="mt-1 text-sm text-muted-foreground">Создавайте самостоятельные CRM-сущности с полями, связями, правами и управляемым жизненным циклом.</p></div><div className="flex flex-wrap gap-2"><Button variant="outline" onClick={() => setImportOpen(true)}><Upload />Импорт</Button><Button onClick={startWizard}><Plus />Новый объект</Button></div></div>
+    {loading ? <div className="flex h-52 items-center justify-center rounded-xl border text-sm text-muted-foreground"><Loader2 className="mr-2 size-4 animate-spin" />Загрузка…</div> : items.length === 0 ? <div className="rounded-xl border border-dashed p-10 text-center"><FileJson className="mx-auto size-9 text-muted-foreground" /><h2 className="mt-3 font-medium">Пользовательских объектов пока нет</h2><p className="mt-1 text-sm text-muted-foreground">Создайте первый объект с собственными полями и связями.</p></div> : <div className="grid gap-3 lg:grid-cols-2">{items.map((item) => <article key={item.id} className="rounded-xl border bg-card p-4"><div className="flex items-start justify-between gap-3"><div className="min-w-0"><div className="flex items-center gap-2"><span className="flex size-8 items-center justify-center rounded-lg bg-muted"><MetadataIcon code={item.icon} className="size-5" /></span><h2 className="truncate font-semibold">{item.pluralLabel}</h2></div><p className="mt-1 text-xs text-muted-foreground">{item.code} · {metadataLabel(LIFECYCLE_STATUS_LABELS, item.status)}</p><p className="mt-2 line-clamp-2 text-sm text-muted-foreground">{item.description || "Описание не задано"}</p></div></div><div className="mt-4 flex flex-wrap gap-2">{item.status === "active" && <Button size="sm" onClick={() => navigate(`/objects/${item.code}`)}>Открыть</Button>}<Button size="sm" variant="outline" onClick={() => openPermissions(item.code)}><KeyRound />Права</Button>{item.status === "active" && <Button size="sm" variant="outline" onClick={() => setBehaviorsCode(item.code)}><GitBranch />Условия</Button>}<Button size="sm" variant="outline" onClick={() => download(item, false)}><Download />Схема</Button><Button size="sm" variant="outline" onClick={() => download(item, true)}><Download />С данными</Button>{item.status === "active" ? <Button size="sm" variant="outline" className="text-destructive" onClick={() => lifecycle(item, "deactivate")}><Archive />Деактивировать</Button> : item.status === "deactivated" ? <><Button size="sm" variant="outline" onClick={() => lifecycle(item, "restore")}><RotateCcw />Восстановить</Button><Button size="sm" variant="destructive" onClick={() => previewImpact(item)}><Trash2 />Удалить</Button></> : null}</div></article>)}</div>}
+
+    <CustomObjectBehaviorsDialog open={Boolean(behaviorsCode)} onOpenChange={(value) => { if (!value) setBehaviorsCode(""); }} objectCode={behaviorsCode} onChanged={load} />
 
     <Dialog open={wizardOpen} onOpenChange={setWizardOpen}><DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-3xl"><DialogHeader><DialogTitle>Мастер пользовательского объекта</DialogTitle><DialogDescription>Шаг {step + 1} из 4 · {[
       "Название и идентификатор", "Поля данных", "Связи", "Проверка перед созданием",

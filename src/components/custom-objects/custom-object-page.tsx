@@ -16,9 +16,12 @@ interface CustomField {
   id: string; code: string; label: string; description: string; dataType: string; valueSource: string;
   validation: { options?: Array<{ code: string; label: string; status?: string }> };
   isRequired: boolean; isProtected: boolean;
+  behavior?: { visibilityExpression?: unknown; requiredExpression?: unknown; defaultConfig?: { kind: string }; optionFilterExpression?: unknown; formulaExpression?: unknown; rollupConfig?: unknown; isIndexed?: boolean };
 }
 interface CustomRelation { id: string; code: string; label: string; targetObjectCode: string; targetLabel: string }
-interface CustomRecord { id: string; status: string; position: number; createdAt: string; updatedAt: string; values: Record<string, unknown>; relations: Record<string, string> }
+interface CustomRecord { id: string; status: string; position: number; createdAt: string; updatedAt: string; values: Record<string, unknown>; relations: Record<string, string>; explanations?: Record<string, Record<string, unknown>>; fieldStates?: Record<string, FieldState> }
+interface FieldState { visible: boolean; required: boolean; computed: boolean; defaultValue: unknown }
+interface Evaluation { values: Record<string, unknown>; states: Record<string, FieldState>; explanations: Record<string, Record<string, unknown>>; selectOptions: Record<string, Array<{ code: string; label: string; status?: string }>> }
 interface ObjectResult {
   object: { id: string; code: string; singularLabel: string; pluralLabel: string; icon: string; description: string };
   fields: CustomField[]; relations: CustomRelation[]; items: CustomRecord[];
@@ -32,12 +35,13 @@ async function api<T>(url: string, options?: RequestInit): Promise<T> {
   return body;
 }
 
-function FieldEditor({ field, value, onChange }: { field: CustomField; value: unknown; onChange: (value: unknown) => void }) {
+function FieldEditor({ field, value, onChange, options }: { field: CustomField; value: unknown; onChange: (value: unknown) => void; options?: Array<{ code: string; label: string; status?: string }> }) {
   if (field.dataType === "boolean") return <div className="flex h-9 items-center"><Switch checked={value === true} onCheckedChange={onChange} /></div>;
   if (["select", "multi_select"].includes(field.dataType)) {
     const selected = Array.isArray(value) ? value : value ? [String(value)] : [];
-    if (field.dataType === "multi_select") return <div className="flex flex-wrap gap-2 rounded-md border p-2">{(field.validation.options || []).filter((item) => item.status !== "deactivated").map((option) => <label key={option.code} className="flex items-center gap-1.5 text-sm"><input type="checkbox" checked={selected.includes(option.code)} onChange={(event) => onChange(event.target.checked ? [...selected, option.code] : selected.filter((code) => code !== option.code))} />{option.label}</label>)}</div>;
-    return <Select value={String(value || "none")} onValueChange={(next) => onChange(next === "none" ? null : next)}><SelectTrigger><SelectValue>{field.validation.options?.find((option) => option.code === value)?.label || "Не выбрано"}</SelectValue></SelectTrigger><SelectContent><SelectItem value="none">Не выбрано</SelectItem>{(field.validation.options || []).filter((item) => item.status !== "deactivated").map((option) => <SelectItem key={option.code} value={option.code}>{option.label}</SelectItem>)}</SelectContent></Select>;
+    const available = options || field.validation.options || [];
+    if (field.dataType === "multi_select") return <div className="flex flex-wrap gap-2 rounded-md border p-2">{available.filter((item) => item.status !== "deactivated").map((option) => <label key={option.code} className="flex items-center gap-1.5 text-sm"><input type="checkbox" checked={selected.includes(option.code)} onChange={(event) => onChange(event.target.checked ? [...selected, option.code] : selected.filter((code) => code !== option.code))} />{option.label}</label>)}</div>;
+    return <Select value={String(value || "none")} onValueChange={(next) => onChange(next === "none" ? null : next)}><SelectTrigger><SelectValue>{available.find((option) => option.code === value)?.label || "Не выбрано"}</SelectValue></SelectTrigger><SelectContent><SelectItem value="none">Не выбрано</SelectItem>{available.filter((item) => item.status !== "deactivated").map((option) => <SelectItem key={option.code} value={option.code}>{option.label}</SelectItem>)}</SelectContent></Select>;
   }
   if (field.dataType === "long_text") return <Textarea value={String(value || "")} onChange={(event) => onChange(event.target.value)} rows={4} />;
   const type = field.dataType === "date" ? "date" : field.dataType === "datetime" ? "datetime-local" : ["number", "money", "percent"].includes(field.dataType) ? "number" : field.dataType === "email" ? "email" : field.dataType === "url" ? "url" : "text";
@@ -56,6 +60,7 @@ export function CustomObjectPage({ objectCode, navigate }: { objectCode: string;
   const [relations, setRelations] = useState<Record<string, string>>({});
   const [relationOptions, setRelationOptions] = useState<Record<string, Array<{ id: string; label: string }>>>({});
   const [saving, setSaving] = useState(false);
+  const [evaluation, setEvaluation] = useState<Evaluation | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true); setError("");
@@ -67,13 +72,29 @@ export function CustomObjectPage({ objectCode, navigate }: { objectCode: string;
   }, [objectCode, search, showArchived]);
   useEffect(() => { load(); }, [load]);
 
-  const editableFields = useMemo(() => result?.fields.filter((field) => !field.isProtected && field.valueSource !== "relation") || [], [result]);
+  const editableFields = useMemo(() => result?.fields.filter((field) => !field.isProtected && !["relation", "formula", "rollup"].includes(field.valueSource)) || [], [result]);
+  const computedFields = useMemo(() => result?.fields.filter((field) => ["formula", "rollup"].includes(field.valueSource)) || [], [result]);
   const openEditor = async (record?: CustomRecord) => {
     if (!result) return;
-    setEditing(record || null); setValues(record?.values || {}); setRelations(record?.relations || {}); setEditorOpen(true);
-    const entries = await Promise.all(result.relations.map(async (relation) => [relation.code, (await api<{ items: Array<{ id: string; label: string }> }>(`/api/custom-objects/${objectCode}/relation-options/${relation.targetObjectCode}`)).items] as const));
-    setRelationOptions(Object.fromEntries(entries));
+    setEditing(record || null); setValues(record?.values || {}); setRelations(record?.relations || {}); setEvaluation(record ? { values: record.values, states: record.fieldStates || {}, explanations: record.explanations || {}, selectOptions: {} } : null); setEditorOpen(true);
   };
+  useEffect(() => {
+    if (!editorOpen || !result) return;
+    const timeout = window.setTimeout(async () => {
+      try {
+        const next = await api<Evaluation>(`/api/custom-objects/${objectCode}/evaluate`, { method: "POST", body: JSON.stringify({ recordId: editing?.id, values, relations }) });
+        setEvaluation(next);
+        setValues((current) => {
+          const merged = { ...current }; let changed = false;
+          for (const [code, value] of Object.entries(next.values)) if ((merged[code] === undefined || merged[code] === null || merged[code] === "") && value !== null && value !== undefined && !["formula", "rollup"].includes(result.fields.find((field) => field.code === code)?.valueSource || "")) { merged[code] = value; changed = true; }
+          return changed ? merged : current;
+        });
+        const entries = await Promise.all(result.relations.map(async (relation) => [relation.code, (await api<{ items: Array<{ id: string; label: string }> }>(`/api/custom-objects/${objectCode}/relation-options/${relation.targetObjectCode}`, { method: "POST", body: JSON.stringify({ fieldCode: relation.code, values: next.values }) })).items] as const));
+        setRelationOptions(Object.fromEntries(entries));
+      } catch (nextError) { toast.error(nextError instanceof Error ? nextError.message : "Не удалось рассчитать условия формы"); }
+    }, 180);
+    return () => window.clearTimeout(timeout);
+  }, [editorOpen, editing?.id, objectCode, relations, result, values]);
   const save = async () => {
     setSaving(true);
     try {
@@ -100,7 +121,7 @@ export function CustomObjectPage({ objectCode, navigate }: { objectCode: string;
     <div className="flex flex-wrap items-start justify-between gap-3"><div><div className="flex items-center gap-2"><span className="flex size-8 items-center justify-center rounded-lg bg-muted"><MetadataIcon code={result.object.icon} className="size-5" /></span><h1 className="text-xl font-semibold">{result.object.pluralLabel}</h1></div><p className="mt-1 text-sm text-muted-foreground">{result.object.description || `Записи объекта «${result.object.singularLabel}»`}</p></div>{result.permissions.create && !showArchived && <Button onClick={() => openEditor()}><Plus />Создать</Button>}</div>
     <div className="flex flex-wrap gap-2"><div className="relative min-w-64 flex-1"><Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" /><Input className="pl-9" value={search} onChange={(event) => setSearch(event.target.value)} placeholder={`Поиск: ${result.object.pluralLabel.toLocaleLowerCase("ru")}`} /></div><Button variant={showArchived ? "secondary" : "outline"} onClick={() => setShowArchived((value) => !value)}>{showArchived ? <RotateCcw /> : <Archive />}{showArchived ? "Активные записи" : "Деактивированные"}</Button></div>
     <UniversalRecordView objectCode={objectCode} records={result.items} loading={loading} error={error} defaultColumnCodes={editableFields.slice(0, 6).map((field) => field.code)} primaryFieldCode={primaryField?.code || "id"} valueMap={(record) => ({ ...record.values, id: record.id, created_at: record.createdAt, updated_at: record.updatedAt })} onOpenRecord={(record) => openEditor(record)} emptyTitle={showArchived ? "Деактивированных записей нет" : `Пока нет записей «${result.object.pluralLabel}»`} />
-    <Dialog open={editorOpen} onOpenChange={setEditorOpen}><DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl"><DialogHeader><DialogTitle>{editing ? result.object.singularLabel : `Новый объект: ${result.object.singularLabel.toLocaleLowerCase("ru")}`}</DialogTitle><DialogDescription>{editing ? `ID ${editing.id}` : "Заполните данные. Обязательные поля отмечены звёздочкой."}</DialogDescription></DialogHeader><div className="grid gap-4 sm:grid-cols-2">{editableFields.map((field) => <div key={field.id} className={field.dataType === "long_text" ? "sm:col-span-2" : ""}><Label>{field.label}{field.isRequired ? " *" : ""}</Label><div className="mt-1.5"><FieldEditor field={field} value={values[field.code]} onChange={(value) => setValues((current) => ({ ...current, [field.code]: value }))} /></div>{field.description && <p className="mt-1 text-xs text-muted-foreground">{field.description}</p>}<p className="sr-only">{metadataLabel(DATA_TYPE_LABELS, field.dataType)}</p></div>)}{result.relations.map((relation) => <div key={relation.id}><Label>{relation.label}{result.fields.find((field) => field.code === relation.code)?.isRequired ? " *" : ""}</Label><Select value={relations[relation.code] || "none"} onValueChange={(value) => setRelations((current) => ({ ...current, [relation.code]: value === "none" ? "" : String(value) }))}><SelectTrigger className="mt-1.5"><SelectValue>{relationOptions[relation.code]?.find((item) => item.id === relations[relation.code])?.label || "Не выбрано"}</SelectValue></SelectTrigger><SelectContent><SelectItem value="none">Не выбрано</SelectItem>{(relationOptions[relation.code] || []).map((item) => <SelectItem key={item.id} value={item.id}>{item.label}</SelectItem>)}</SelectContent></Select></div>)}</div><DialogFooter className="flex-wrap sm:justify-between">{editing && result.permissions.deactivate ? <Button variant="outline" className={editing.status === "active" ? "text-destructive" : ""} onClick={() => changeStatus(editing)}>{editing.status === "active" ? <Archive /> : <RotateCcw />}{editing.status === "active" ? "Деактивировать" : "Восстановить"}</Button> : <span />}<div className="flex gap-2"><Button variant="outline" onClick={() => setEditorOpen(false)}>Закрыть</Button>{(!editing || (result.permissions.update && editing.status === "active")) && <Button onClick={save} disabled={saving}>{saving && <Loader2 className="animate-spin" />}Сохранить</Button>}</div></DialogFooter></DialogContent></Dialog>
+    <Dialog open={editorOpen} onOpenChange={setEditorOpen}><DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl"><DialogHeader><DialogTitle>{editing ? result.object.singularLabel : `Новый объект: ${result.object.singularLabel.toLocaleLowerCase("ru")}`}</DialogTitle><DialogDescription>{editing ? `ID ${editing.id}` : "Заполните данные. Обязательные поля отмечены звёздочкой."}</DialogDescription></DialogHeader><div className="grid gap-4 sm:grid-cols-2">{editableFields.filter((field) => evaluation?.states[field.code]?.visible !== false).map((field) => <div key={field.id} className={field.dataType === "long_text" ? "sm:col-span-2" : ""}><Label>{field.label}{(evaluation?.states[field.code]?.required ?? field.isRequired) ? " *" : ""}</Label><div className="mt-1.5"><FieldEditor field={field} value={values[field.code]} options={evaluation?.selectOptions[field.code]} onChange={(value) => setValues((current) => ({ ...current, [field.code]: value }))} /></div>{field.description && <p className="mt-1 text-xs text-muted-foreground">{field.description}</p>}<p className="sr-only">{metadataLabel(DATA_TYPE_LABELS, field.dataType)}</p></div>)}{result.relations.filter((relation) => evaluation?.states[relation.code]?.visible !== false).map((relation) => <div key={relation.id}><Label>{relation.label}{(evaluation?.states[relation.code]?.required ?? result.fields.find((field) => field.code === relation.code)?.isRequired) ? " *" : ""}</Label><Select value={relations[relation.code] || "none"} onValueChange={(value) => setRelations((current) => ({ ...current, [relation.code]: value === "none" ? "" : String(value) }))}><SelectTrigger className="mt-1.5"><SelectValue>{relationOptions[relation.code]?.find((item) => item.id === relations[relation.code])?.label || "Не выбрано"}</SelectValue></SelectTrigger><SelectContent><SelectItem value="none">Не выбрано</SelectItem>{(relationOptions[relation.code] || []).map((item) => <SelectItem key={item.id} value={item.id}>{item.label}</SelectItem>)}</SelectContent></Select></div>)}{computedFields.filter((field) => evaluation?.states[field.code]?.visible !== false).map((field) => <div key={field.id} className="rounded-lg border bg-muted/20 p-3"><Label>{field.label}</Label><p className="mt-1 text-lg font-semibold">{String(evaluation?.values[field.code] ?? "—")}</p><p className="mt-1 text-xs text-muted-foreground">{field.valueSource === "formula" ? "Рассчитано по формуле" : `Агрегация по связи · источников: ${evaluation?.explanations[field.code]?.relatedRecordCount ?? 0}`}</p></div>)}</div><DialogFooter className="flex-wrap sm:justify-between">{editing && result.permissions.deactivate ? <Button variant="outline" className={editing.status === "active" ? "text-destructive" : ""} onClick={() => changeStatus(editing)}>{editing.status === "active" ? <Archive /> : <RotateCcw />}{editing.status === "active" ? "Деактивировать" : "Восстановить"}</Button> : <span />}<div className="flex gap-2"><Button variant="outline" onClick={() => setEditorOpen(false)}>Закрыть</Button>{(!editing || (result.permissions.update && editing.status === "active")) && <Button onClick={save} disabled={saving}>{saving && <Loader2 className="animate-spin" />}Сохранить</Button>}</div></DialogFooter></DialogContent></Dialog>
     <button type="button" className="sr-only" onClick={() => navigate(`/objects/${objectCode}`)}>Обновить адрес раздела</button>
   </div>;
 }
