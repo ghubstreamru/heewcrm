@@ -204,11 +204,14 @@ export function createCustomObjectService(db) {
   }
 
   async function access(clinicId, objectId, actor) {
-    if (actor?.role === "clinic_owner") return { view: true, create: true, update: true, deactivate: true, export: true, manage: true, roleId: await roleIdForMembership(clinicId, actor.membershipId) };
+    if (actor?.role === "clinic_owner") return { view: true, create: true, update: true, deactivate: true, restore: true, destroy: true, export: true, manage: true, roleId: await roleIdForMembership(clinicId, actor.membershipId), source: "owner" };
     const roleId = await roleIdForMembership(clinicId, actor?.membershipId);
     const row = roleId ? await db.get(`SELECT can_view, can_create, can_update, can_deactivate, can_export
       FROM custom_object_role_permissions WHERE clinic_id = ? AND object_definition_id = ? AND role_id = ?`, [clinicId, objectId, roleId]) : null;
-    return { view: boolean(row?.can_view), create: boolean(row?.can_create), update: boolean(row?.can_update), deactivate: boolean(row?.can_deactivate), export: boolean(row?.can_export), manage: false, roleId };
+    if (row) return { view: boolean(row.can_view), create: boolean(row.can_create), update: boolean(row.can_update), deactivate: boolean(row.can_deactivate), restore: boolean(row.can_deactivate), destroy: false, export: boolean(row.can_export), manage: false, roleId, source: "object" };
+    const defaults = roleId ? await db.get(`SELECT can_view, can_create, can_update, can_deactivate, can_restore, can_destroy
+      FROM role_object_defaults WHERE clinic_id = ? AND role_id = ?`, [clinicId, roleId]) : null;
+    return { view: boolean(defaults?.can_view), create: boolean(defaults?.can_create), update: boolean(defaults?.can_update), deactivate: boolean(defaults?.can_deactivate), restore: boolean(defaults?.can_restore), destroy: boolean(defaults?.can_destroy), export: false, manage: false, roleId, source: "global" };
   }
 
   async function buildExpressionContext(clinicId, actor) {
@@ -226,9 +229,14 @@ export function createCustomObjectService(db) {
     if (actor?.role === "clinic_owner") return rows.map(mapField);
     const roleId = await roleIdForMembership(clinicId, actor?.membershipId);
     if (!roleId) return [];
+    const objectAccess = await access(clinicId, objectId, actor);
     const grants = await db.all(`SELECT field_definition_id, can_view, can_update FROM custom_field_role_permissions WHERE clinic_id = ? AND role_id = ?`, [clinicId, roleId]);
     const byId = new Map(grants.map((row) => [row.field_definition_id, row]));
-    return rows.filter((row) => boolean(byId.get(row.id)?.[mode === "update" ? "can_update" : "can_view"])).map(mapField);
+    const inherited = objectAccess.source === "global" && boolean(objectAccess[mode === "update" ? "update" : "view"]);
+    return rows.filter((row) => {
+      const grant = byId.get(row.id);
+      return grant ? boolean(grant[mode === "update" ? "can_update" : "can_view"]) : inherited;
+    }).map(mapField);
   }
 
   async function objectByCode(clinicId, code, { includeInactive = false } = {}) {
@@ -568,8 +576,8 @@ export function createCustomObjectService(db) {
     async setRecordStatus(clinicId, code, recordId, status, actor, auditContext) {
       const schema = await this.schema(requireClinicId(clinicId), code, actor);
       if (!schema || schema.forbidden) return schema;
-      if (!schema.permissions.deactivate) return { forbidden: true };
       const next = status === "active" ? "active" : "deactivated";
+      if (!(next === "active" ? schema.permissions.restore : schema.permissions.deactivate)) return { forbidden: true };
       const from = next === "active" ? "deactivated" : "active";
       const result = await db.run("UPDATE custom_object_records SET status=?, updated_at=CURRENT_TIMESTAMP WHERE clinic_id=? AND object_definition_id=? AND id=? AND status=?", [next, clinicId, schema.object.id, requireUuid(recordId), from]);
       if (!result.changes) return null;

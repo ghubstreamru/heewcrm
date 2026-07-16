@@ -74,6 +74,12 @@ import {
   SYSTEM_ROLE_DEFINITIONS,
 } from "./src-server/permissions/catalog.js";
 import {
+  initializeRoleObjectDefaults,
+  normalizeRoleObjectDefaults,
+  roleObjectDefaultsFromRow,
+  saveRoleObjectDefaults,
+} from "./src-server/permissions/role-object-defaults.js";
+import {
   PET_ANAMNESIS_CATALOG_TYPES,
   petAnamnesisCatalogItems,
 } from "./src-server/catalogs/pet-anamnesis.js";
@@ -1964,6 +1970,7 @@ async function initDb() {
 
   await initializeLegacyOperationalSchema();
   await initializeAuthSchema();
+  await initializeRoleObjectDefaults(db);
   await initializeMetadataFeatureFlags(db);
   await initializeObjectDefinitions(db);
   await initializeFieldDefinitions(db);
@@ -3544,8 +3551,11 @@ app.get(
   async (req, res) => {
     const [roles, rolePermissionRows, members] = await Promise.all([
       db.all(
-        `SELECT id, name, code, description, is_system AS isSystem, status
-       FROM clinic_roles WHERE clinic_id = ? AND status = 'active' ORDER BY is_system DESC, name`,
+        `SELECT cr.id, cr.name, cr.code, cr.description, cr.is_system AS isSystem, cr.status,
+          d.can_view, d.can_create, d.can_update, d.can_deactivate, d.can_restore, d.can_destroy
+       FROM clinic_roles cr
+       LEFT JOIN role_object_defaults d ON d.clinic_id = cr.clinic_id AND d.role_id = cr.id
+       WHERE cr.clinic_id = ? AND cr.status = 'active' ORDER BY cr.is_system DESC, cr.name`,
         [req.currentUser.clinic_id],
       ),
       db.all(
@@ -3574,11 +3584,26 @@ app.get(
         ...group,
         permissions: group.permissions.map(([id, label]) => ({ id, label })),
       })),
-      roles: roles.map((role) => ({
-        ...role,
-        permissions: permissionMap.get(role.id) || [],
-        editable: role.code !== "owner",
-      })),
+      roles: roles.map((role) => {
+        const {
+          can_view,
+          can_create,
+          can_update,
+          can_deactivate,
+          can_restore,
+          can_destroy,
+          ...publicRole
+        } = role;
+        return {
+          ...publicRole,
+          permissions: permissionMap.get(role.id) || [],
+          editable: role.code !== "owner",
+          objectDefaults: roleObjectDefaultsFromRow(
+            { can_view, can_create, can_update, can_deactivate, can_restore, can_destroy },
+            { owner: role.code === "owner" },
+          ),
+        };
+      }),
       members,
     });
   },
@@ -3614,6 +3639,7 @@ app.post(
       .trim()
       .slice(0, 500);
     const permissions = normalizePermissionList(req.body.permissions);
+    const objectDefaults = normalizeRoleObjectDefaults(req.body.objectDefaults);
     if (!name) return res.status(400).json({ error: "Укажите название роли" });
     const code = `custom_${crypto.randomBytes(8).toString("hex")}`;
     const roleId = await withTransaction(db, async () => {
@@ -3632,11 +3658,18 @@ app.post(
           "INSERT INTO role_permissions (role_id, permission) VALUES (?, ?)",
           [result.lastID, permission],
         );
+      await saveRoleObjectDefaults(db, {
+        clinicId: req.currentUser.clinic_id,
+        roleId: result.lastID,
+        defaults: objectDefaults,
+        accountId: req.currentUser.account_id,
+      });
       return result.lastID;
     });
     await writeAudit(req, "create", "clinic_role", roleId, {
       name,
       permissions,
+      objectDefaults,
     });
     res.status(201).json({ id: roleId });
   },
@@ -3662,6 +3695,14 @@ app.put(
       .trim()
       .slice(0, 500);
     const permissions = normalizePermissionList(req.body.permissions);
+    const previousDefaultsRow = await db.get(
+      "SELECT * FROM role_object_defaults WHERE clinic_id = ? AND role_id = ?",
+      [req.currentUser.clinic_id, role.id],
+    );
+    const beforeObjectDefaults = roleObjectDefaultsFromRow(previousDefaultsRow);
+    const objectDefaults = Object.hasOwn(req.body, "objectDefaults")
+      ? normalizeRoleObjectDefaults(req.body.objectDefaults)
+      : beforeObjectDefaults;
     if (!name) return res.status(400).json({ error: "Укажите название роли" });
     const beforePermissions = (
       await db.all(
@@ -3680,11 +3721,19 @@ app.put(
           "INSERT INTO role_permissions (role_id, permission) VALUES (?, ?)",
           [role.id, permission],
         );
+      await saveRoleObjectDefaults(db, {
+        clinicId: req.currentUser.clinic_id,
+        roleId: role.id,
+        defaults: objectDefaults,
+        accountId: req.currentUser.account_id,
+      });
     });
     await writeAudit(req, "update", "clinic_role", role.id, {
       name,
       beforePermissions,
       permissions,
+      beforeObjectDefaults,
+      objectDefaults,
     });
     res.json({ success: true });
   },

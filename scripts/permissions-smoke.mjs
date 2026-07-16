@@ -107,6 +107,11 @@ try {
   );
   if (!ownerRole || !doctorRole || !doctorMember || !ownerMember)
     throw new Error("System roles or members missing");
+  if (
+    !Object.values(ownerRole.objectDefaults || {}).every(Boolean) ||
+    Object.values(doctorRole.objectDefaults || {}).some(Boolean)
+  )
+    throw new Error("Safe role object defaults failed");
   const forbiddenAccess = await request("/api/clinic/access", {}, doctorCookie);
   if (forbiddenAccess.response.status !== 403)
     throw new Error("Doctor staff.manage denial failed");
@@ -139,7 +144,25 @@ try {
      WHERE a.email = 'owner@ibolit.ru' AND m.role = 'clinic_owner'
        AND od.code = 'client' LIMIT 1`,
   );
+  const foreignRole = await fixtureDb.get(
+    `SELECT cr.id FROM clinic_roles cr
+     WHERE cr.clinic_id != (
+       SELECT m.clinic_id FROM memberships m JOIN accounts a ON a.id = m.account_id
+       WHERE a.email = 'owner@ibolit.ru' AND m.role = 'clinic_owner' LIMIT 1
+     ) AND cr.status = 'active' ORDER BY cr.id LIMIT 1`,
+  );
   await fixtureDb.close();
+  const foreignRoleDenied = await request(
+    `/api/clinic/roles/${foreignRole?.id}`,
+    json("PUT", {
+      name: "Cross tenant denied",
+      permissions: [],
+      objectDefaults: { view: true },
+    }),
+    ownerCookie,
+  );
+  if (foreignRoleDenied.response.status !== 404)
+    throw new Error("Cross-tenant role defaults isolation failed");
   const createdView = await request(
     "/api/metadata/views",
     json("POST", {
@@ -196,12 +219,27 @@ try {
       name: "Регистратор smoke",
       description: "Тестовая роль",
       permissions: ["appointments.view"],
+      objectDefaults: {
+        view: true,
+        create: false,
+        update: false,
+        deactivate: false,
+        restore: false,
+        destroy: false,
+      },
     }),
     ownerCookie,
   );
   if (created.response.status !== 201)
     throw new Error(`Role create failed: ${JSON.stringify(created.body)}`);
   const customRoleId = created.body.id;
+  const accessAfterCreate = await request("/api/clinic/access", {}, ownerCookie);
+  const customRole = accessAfterCreate.body.roles.find((role) => role.id === customRoleId);
+  if (
+    !customRole?.objectDefaults?.view ||
+    Object.entries(customRole.objectDefaults).some(([key, value]) => key !== "view" && value)
+  )
+    throw new Error("Custom role object defaults persistence failed");
   const assigned = await request(
     `/api/clinic/members/${doctorMember.id}/role`,
     json("PUT", { roleId: customRoleId }),
@@ -227,6 +265,14 @@ try {
       name: "Регистратор smoke",
       description: "Обновлено",
       permissions: ["appointments.view", "clients.view"],
+      objectDefaults: {
+        view: true,
+        create: true,
+        update: true,
+        deactivate: true,
+        restore: false,
+        destroy: false,
+      },
     }),
     ownerCookie,
   );
@@ -236,7 +282,7 @@ try {
     throw new Error("Dynamic clients.view grant failed");
   const ownerRoleProtected = await request(
     `/api/clinic/roles/${ownerRole.id}`,
-    json("PUT", { permissions: [] }),
+    json("PUT", { permissions: [], objectDefaults: {} }),
     ownerCookie,
   );
   if (ownerRoleProtected.response.status !== 403)
@@ -278,7 +324,7 @@ try {
     )
   )
     throw new Error("Permission audit failed");
-  console.log("Permissions smoke passed: 22 checks.");
+  console.log("Permissions smoke passed: 26 checks.");
 } finally {
   server.kill();
   await new Promise((resolve) => server.once("exit", resolve));

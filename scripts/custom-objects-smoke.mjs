@@ -104,6 +104,34 @@ try {
   const permissions = await request("/api/custom-objects/insurance_case/permissions", {}, ownerCookie);
   const doctorRole = permissions.body.roles.find((role) => role.code === "doctor");
   const caseNumberField = permissions.body.fields.find((field) => field.code === "case_number");
+  const accessSettings = await request("/api/clinic/access", {}, ownerCookie);
+  const doctorAccessRole = accessSettings.body.roles.find((role) => role.code === "doctor");
+  const globalGrant = await request(`/api/clinic/roles/${doctorRole.id}`, json("PUT", {
+    name: doctorAccessRole.name,
+    description: doctorAccessRole.description,
+    permissions: doctorAccessRole.permissions,
+    objectDefaults: { view: true, create: false, update: false, deactivate: false, restore: false, destroy: false },
+  }), ownerCookie);
+  assert.equal(globalGrant.response.status, 200);
+  const inheritedList = await request("/api/custom-objects/insurance_case/records", {}, doctorCookie);
+  assert.equal(inheritedList.response.status, 200);
+  assert.ok(inheritedList.body.fields.some((field) => field.code === "case_number"));
+  assert.equal(inheritedList.body.permissions.source, "global");
+  const inheritedCreateDenied = await request("/api/custom-objects/insurance_case/records", json("POST", { values: { case_number: "GLOBAL-DENIED" } }), doctorCookie);
+  assert.equal(inheritedCreateDenied.response.status, 403);
+  const ownerArchivedRecord = await request(`/api/custom-objects/insurance_case/records/${record.body.record.id}/status`, json("PUT", { status: "deactivated", confirm: true }), ownerCookie);
+  assert.equal(ownerArchivedRecord.response.status, 200);
+  const inheritedRestoreDenied = await request(`/api/custom-objects/insurance_case/records/${record.body.record.id}/status`, json("PUT", { status: "active", confirm: true }), doctorCookie);
+  assert.equal(inheritedRestoreDenied.response.status, 403);
+  const globalRestoreGrant = await request(`/api/clinic/roles/${doctorRole.id}`, json("PUT", {
+    name: doctorAccessRole.name,
+    description: doctorAccessRole.description,
+    permissions: doctorAccessRole.permissions,
+    objectDefaults: { view: true, create: false, update: false, deactivate: false, restore: true, destroy: false },
+  }), ownerCookie);
+  assert.equal(globalRestoreGrant.response.status, 200);
+  const inheritedRestore = await request(`/api/custom-objects/insurance_case/records/${record.body.record.id}/status`, json("PUT", { status: "active", confirm: true }), doctorCookie);
+  assert.equal(inheritedRestore.response.status, 200);
   const grant = await request("/api/custom-objects/insurance_case/permissions", json("PUT", {
     reason: "Custom object least privilege smoke",
     objectGrants: [{ roleId: doctorRole.id, canView: true, canCreate: false, canUpdate: false, canDeactivate: false, canExport: false }],
@@ -115,6 +143,7 @@ try {
   assert.deepEqual(doctorList.body.fields.map((field) => field.code), ["case_number"]);
   assert.deepEqual(Object.keys(doctorList.body.items[0].values), ["case_number"]);
   assert.equal(doctorList.body.relations.length, 0);
+  assert.equal(doctorList.body.permissions.source, "object");
   const deniedCreate = await request("/api/custom-objects/insurance_case/records", json("POST", { values: { case_number: "DENIED" } }), doctorCookie);
   assert.equal(deniedCreate.response.status, 403);
 
@@ -137,7 +166,7 @@ try {
   const destroy = await request("/api/custom-objects/imported_case/lifecycle/destroy", json("POST", { confirm: true, confirmationToken: impact.body.confirmationToken, reason: "Lifecycle smoke destroy" }), ownerCookie);
   assert.equal(destroy.body.status, "destroyed");
 
-  console.log("Custom objects smoke passed: 24 checks.");
+  console.log("Custom objects smoke passed: 40 checks.");
 } finally {
   server.kill();
   await new Promise((resolve) => server.once("exit", resolve));

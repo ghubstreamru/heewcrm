@@ -331,7 +331,9 @@ Twenty используется как ориентир платформенно
 
 Цель: применить текущую сильную модель прав к динамической схеме.
 
-- [ ] `6.1` Global defaults для всех объектов роли.
+- [x] `6.1` Global defaults для всех объектов роли.
+  - ADR: глобальные object defaults хранятся tenant-scoped по immutable `clinic_role` и задают `view/create/update/deactivate/restore/destroy`. Они применяются только как fallback для динамических объектов: владелец всегда имеет полный server-enforced доступ, явный object/field grant имеет приоритет, затем действует global default, иначе deny. Существующие точечные ACL не перезаписываются; новые объекты наследуют defaults без массового backfill. Поля наследуют глобальные `view/update` только пока для объекта/поля нет явного ACL, поэтому скрытые значения не попадают в DTO. `destroy` сохраняется для общего контракта, но не создаёт физический DELETE записей и не обходит `objects.manage`/protected lifecycle. Изменения атомарны с ролью, tenant-validated и аудируются; rollback — прекратить чтение fallback-таблицы, сохранив additive настройки и существующие ACL.
+  - Фактически: добавлены идемпотентная таблица global defaults, атомарное сохранение вместе с ролью и tenant-scoped audit; runtime динамических объектов применяет безопасный приоритет owner → explicit ACL → role defaults → deny, включая раздельные deactivate/restore и наследование видимости полей без утечки скрытых значений. Экран ролей показывает шесть доступных действий, предупреждает о destroy, сохраняет настройки и имеет loading/error/retry состояния. Permission smoke покрывает 26 сценариев, custom objects — 40; browser QA подтверждает владельца, запрет врача, сохранение после reload, ширину 390 px и чистую console.
 - [ ] `6.2` Object permissions: see, create, edit, deactivate, restore, destroy.
 - [ ] `6.3` Field permissions: see, edit, no access.
 - [ ] `6.4` Отдельные permissions управления schema, views, layouts, workflow и AI.
