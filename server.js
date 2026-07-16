@@ -29,6 +29,29 @@ import {
   initializeSystemFieldDefinitions,
   installSystemFieldDefinitions,
 } from "./src-server/metadata/field-definitions.js";
+import { initializeMetadataSecurityAudit } from "./src-server/metadata/security-audit.js";
+import {
+  backfillClientCustomFields,
+  createMigratedClientField,
+  destroyMigratedClientField,
+  getMigratedClientValues,
+  initializeClientFieldMigration,
+  listMigratedClientFields,
+  markClientFieldMigrationSwitched,
+  reconcileClientCustomFields,
+  updateMigratedClientField,
+  validateMigratedClientValues,
+  writeMigratedClientValues,
+} from "./src-server/metadata/client-field-migration.js";
+import {
+  createRelationRegistry,
+  initializeRelationDefinitions,
+  installClientManagerRelation,
+} from "./src-server/metadata/relations.js";
+import {
+  createViewDefinitionRegistry,
+  initializeViewDefinitions,
+} from "./src-server/metadata/view-definitions.js";
 import {
   LEGACY_CLIENT_CUSTOM_FIELD_TYPES,
   validateLegacyClientCustomValuesPayload,
@@ -296,6 +319,20 @@ async function ensureClinicAccessRoles(clinicId) {
      WHERE clinic_id = ? AND code IN ('owner', 'manager')`,
     [clinicId],
   );
+  for (const [code, permissions] of [
+    ["owner", ["clients.manager.view", "clients.manager.manage"]],
+    ["manager", ["clients.manager.view", "clients.manager.manage"]],
+    ["registrar", ["clients.manager.view", "clients.manager.manage"]],
+    ["doctor", ["clients.manager.view"]],
+  ]) {
+    for (const permission of permissions) {
+      await db.run(
+        `INSERT OR IGNORE INTO role_permissions (role_id, permission)
+         SELECT id, ? FROM clinic_roles WHERE clinic_id = ? AND code = ? AND is_system = 1`,
+        [permission, clinicId, code],
+      );
+    }
+  }
   const taskPermissionsMigrationKey = `migration:task-permissions:v1:${clinicId}`;
   const taskPermissionsMigration = await db.get(
     "SELECT value FROM settings WHERE key = ?",
@@ -520,6 +557,11 @@ async function initializeAuthSchema() {
 
     CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at);
   `);
+
+  const accountColumns = await db.all("PRAGMA table_info(accounts)");
+  if (!accountColumns.some((column) => column.name === "avatar_data_url")) {
+    await db.exec("ALTER TABLE accounts ADD COLUMN avatar_data_url TEXT NOT NULL DEFAULT ''");
+  }
 
   const sessionColumns = await db.all("PRAGMA table_info(sessions)");
   if (
@@ -1767,6 +1809,29 @@ async function getSessionFromRequest(req) {
 
 // Инициализация БД
 let db;
+let relationRegistry;
+let viewDefinitionRegistry;
+
+async function resolveRelationRecord({ clinicId, objectCode, recordId }) {
+  if (objectCode === "client") {
+    const row = await db.get(
+      "SELECT clinic_id AS clinicId, status FROM clients WHERE clinic_id = ? AND id = ?",
+      [clinicId, Number(recordId)],
+    );
+    return row ? { exists: true, clinicId: row.clinicId,
+      status: row.status === "active" ? "active" : "deactivated" } : null;
+  }
+  if (objectCode === "membership") {
+    const row = await db.get(
+      "SELECT clinic_id AS clinicId, is_banned AS isBanned FROM memberships WHERE clinic_id = ? AND id = ?",
+      [clinicId, Number(recordId)],
+    );
+    return row ? { exists: true, clinicId: row.clinicId,
+      status: row.isBanned === 0 ? "active" : "deactivated" } : null;
+  }
+  throw new TypeError(`relation record adapter is not registered: ${objectCode}`);
+}
+
 async function initDb() {
   db = await openDatabase();
 
@@ -1923,6 +1988,16 @@ async function initDb() {
     await seedOwnerDashboardData();
   }
   await initializeClientSchema();
+  await initializeMetadataSecurityAudit(db);
+  await initializeClientFieldMigration(db);
+  await initializeRelationDefinitions(db);
+  await initializeViewDefinitions(db);
+  for (const clinic of await db.all("SELECT id FROM clinics ORDER BY id")) {
+    await backfillClientCustomFields(db, clinic.id);
+    await installClientManagerRelation(db, clinic.id);
+  }
+  relationRegistry = createRelationRegistry(db, { resolveRecord: resolveRelationRecord });
+  viewDefinitionRegistry = createViewDefinitionRegistry(db);
   await initMangoSchema(db);
 }
 
@@ -2499,6 +2574,15 @@ async function writeAudit(req, action, entityType, entityId, payload = {}) {
   );
 }
 
+function metadataAuditContext(req, reason) {
+  return {
+    clinicId: req.currentUser.clinic_id,
+    accountId: req.currentUser.account_id,
+    membershipId: req.currentUser.id,
+    reason,
+  };
+}
+
 async function findFeatureFlagClinic(subdomain) {
   const normalized = String(subdomain || "").trim().toLowerCase();
   if (!/^[a-z0-9-]+$/.test(normalized)) return null;
@@ -2518,6 +2602,103 @@ app.get("/api/feature-flags", requireClinicUser, async (req, res) => {
     flags: state.flags,
   });
 });
+
+function requireViewMutationReason(req, res) {
+  const reason = String(req.body?.reason || "").trim();
+  if (!reason || reason.length > 500) {
+    res.status(400).json({ error: "Укажите причину длиной от 1 до 500 символов" });
+    return null;
+  }
+  return reason;
+}
+
+app.get(
+  "/api/metadata/views",
+  ...requirePermission("views.manage"),
+  async (req, res) => {
+    try {
+      const items = await viewDefinitionRegistry.list(
+        req.currentUser.clinic_id,
+        {
+          objectId: req.query.objectId || undefined,
+          status: req.query.status || "active",
+          limit: req.query.limit === undefined ? 200 : Number(req.query.limit),
+        },
+      );
+      res.json({ items });
+    } catch (error) {
+      if (error instanceof TypeError) return res.status(400).json({ error: error.message });
+      throw error;
+    }
+  },
+);
+
+app.post(
+  "/api/metadata/views",
+  ...requirePermission("views.manage"),
+  async (req, res) => {
+    const reason = requireViewMutationReason(req, res);
+    if (!reason) return;
+    try {
+      const view = await viewDefinitionRegistry.create(
+        req.currentUser.clinic_id,
+        { ...req.body, ownerMembershipId: req.currentUser.id },
+        metadataAuditContext(req, reason),
+      );
+      res.status(201).json({ view });
+    } catch (error) {
+      if (error instanceof TypeError) return res.status(400).json({ error: error.message });
+      throw error;
+    }
+  },
+);
+
+app.put(
+  "/api/metadata/views/:id",
+  ...requirePermission("views.manage"),
+  async (req, res) => {
+    const reason = requireViewMutationReason(req, res);
+    if (!reason) return;
+    try {
+      const view = await viewDefinitionRegistry.update(
+        req.currentUser.clinic_id,
+        req.params.id,
+        req.body,
+        metadataAuditContext(req, reason),
+      );
+      if (!view) return res.status(404).json({ error: "Представление не найдено" });
+      res.json({ view });
+    } catch (error) {
+      if (error instanceof TypeError) return res.status(400).json({ error: error.message });
+      throw error;
+    }
+  },
+);
+
+app.put(
+  "/api/metadata/views/:id/status",
+  ...requirePermission("views.manage"),
+  async (req, res) => {
+    const reason = requireViewMutationReason(req, res);
+    if (!reason) return;
+    if (req.body.confirm !== true) {
+      return res.status(400).json({ error: "Требуется явное подтверждение" });
+    }
+    try {
+      const view = await viewDefinitionRegistry.setStatus(
+        req.currentUser.clinic_id,
+        req.params.id,
+        req.body.status,
+        metadataAuditContext(req, reason),
+      );
+      if (!view) return res.status(404).json({ error: "Представление не найдено" });
+      res.json({ view });
+    } catch (error) {
+      if (error instanceof TypeError) return res.status(400).json({ error: error.message });
+      throw error;
+    }
+  },
+);
 
 app.get(
   "/api/admin/clinics/:subdomain/feature-flags",
@@ -3785,6 +3966,83 @@ async function getClientRecord(clinicId, clientId) {
   return client;
 }
 
+async function listActiveClientManagers(clinicId) {
+  return db.all(
+    `SELECT m.id, a.name, COALESCE(cr.name,
+       CASE m.role WHEN 'clinic_owner' THEN 'Владелец клиники'
+         WHEN 'doctor' THEN 'Врач' ELSE 'Сотрудник' END) AS roleName,
+       COALESCE(cr.code, m.role) AS roleCode, COALESCE(a.avatar_data_url, '') AS avatarUrl
+     FROM memberships m
+     JOIN accounts a ON a.id = m.account_id
+     LEFT JOIN membership_role_assignments mra ON mra.membership_id = m.id
+     LEFT JOIN clinic_roles cr ON cr.id = mra.role_id AND cr.clinic_id = m.clinic_id
+     WHERE m.clinic_id = ? AND m.is_banned = 0 AND a.is_banned = 0
+       AND m.role <> 'client' AND (cr.id IS NULL OR cr.status = 'active')
+     ORDER BY a.name, m.id LIMIT 500`,
+    [clinicId],
+  );
+}
+
+async function getClientManager(clinicId, clientId) {
+  const link = await relationRegistry.getManyToOne(
+    clinicId,
+    "client_manager",
+    String(clientId),
+  );
+  if (!link) return null;
+  const row = await db.get(
+    `SELECT m.id, a.name, COALESCE(cr.name,
+       CASE m.role WHEN 'clinic_owner' THEN 'Владелец клиники'
+         WHEN 'doctor' THEN 'Врач' ELSE 'Сотрудник' END) AS roleName,
+       COALESCE(cr.code, m.role) AS roleCode, COALESCE(a.avatar_data_url, '') AS avatarUrl,
+       m.is_banned AS isBanned, a.is_banned AS accountIsBanned
+     FROM memberships m JOIN accounts a ON a.id = m.account_id
+     LEFT JOIN membership_role_assignments mra ON mra.membership_id = m.id
+     LEFT JOIN clinic_roles cr ON cr.id = mra.role_id
+     WHERE m.clinic_id = ? AND m.id = ?`,
+    [clinicId, Number(link.targetRecordId)],
+  );
+  if (!row) return null;
+  return {
+    id: row.id,
+    name: row.name,
+    roleName: row.roleName,
+    roleCode: row.roleCode,
+    avatarUrl: row.avatarUrl,
+    status: row.isBanned === 0 && row.accountIsBanned === 0 ? "active" : "deactivated",
+  };
+}
+
+async function attachClientManager(req, client) {
+  if (!client || !req.currentUser.permissions.includes("clients.manager.view")) return client;
+  client.manager = await getClientManager(req.currentUser.clinic_id, client.id);
+  return client;
+}
+
+async function validateClientManagerSelection(clinicId, membershipId) {
+  const options = await listActiveClientManagers(clinicId);
+  return options.find((item) => item.id === Number(membershipId)) || null;
+}
+
+async function resolveClientManagerSelection(req, requestedMembershipId) {
+  if (requestedMembershipId !== undefined && requestedMembershipId !== null && requestedMembershipId !== "") {
+    if (!req.currentUser.permissions.includes("clients.manager.manage")) {
+      throw Object.assign(new Error("Недостаточно прав для назначения менеджера клиента"), { status: 403 });
+    }
+    const requested = await validateClientManagerSelection(
+      req.currentUser.clinic_id,
+      requestedMembershipId,
+    );
+    if (!requested) throw Object.assign(new Error("Менеджер не найден или деактивирован"), { status: 400 });
+    return requested;
+  }
+  const options = await listActiveClientManagers(req.currentUser.clinic_id);
+  return options.find((item) => item.id === req.currentUser.id)
+    || options.find((item) => item.roleCode === "manager")
+    || options.find((item) => item.roleCode === "owner")
+    || null;
+}
+
 async function updateExtendedClientFields(clinicId, clientId, body) {
   await db.run(
     `UPDATE clients SET birth_date=?,gender=?,secondary_email=?,preferred_contact=?,preferred_contact_time=?,
@@ -3824,6 +4082,12 @@ function parseCustomFieldJson(value, fallback = []) {
   }
 }
 
+function metadataWriteOwnsClientFields(state) {
+  return state.items.some(
+    (item) => item.code === "metadata_write" && item.storedEnabled,
+  );
+}
+
 function normalizeCustomFieldValue(field, value) {
   if (value === null || value === undefined || value === "") return "";
   if (field.field_type === "boolean")
@@ -3847,20 +4111,39 @@ function normalizeCustomFieldValue(field, value) {
 }
 
 async function getClientCustomFields(clinicId) {
+  const flags = await loadMetadataFeatureFlags(db, clinicId, {
+    globallyDisabled: METADATA_FEATURES_KILL_SWITCH_ACTIVE,
+  });
+  if (metadataWriteOwnsClientFields(flags)) {
+    await markClientFieldMigrationSwitched(db, clinicId);
+    return listMigratedClientFields(db, clinicId);
+  }
   const fields = await db.all(
     `SELECT id, name, field_type AS fieldType, options_json AS optionsJson,
        created_at AS createdAt
      FROM client_custom_fields WHERE clinic_id = ? ORDER BY id`,
     [clinicId],
   );
-  return fields.map((field) => ({
+  const result = fields.map((field) => ({
     ...field,
     options: parseCustomFieldJson(field.optionsJson, []),
     optionsJson: undefined,
   }));
+  if (flags.flags.metadata_shadow_read) {
+    const report = await reconcileClientCustomFields(db, clinicId, { persist: true });
+    if (!report.isMatch) throw new Error("Metadata shadow read не прошёл reconciliation");
+  }
+  return result;
 }
 
 async function getClientCustomValues(clinicId, clientId) {
+  const flags = await loadMetadataFeatureFlags(db, clinicId, {
+    globallyDisabled: METADATA_FEATURES_KILL_SWITCH_ACTIVE,
+  });
+  if (metadataWriteOwnsClientFields(flags)) {
+    await markClientFieldMigrationSwitched(db, clinicId);
+    return getMigratedClientValues(db, clinicId, clientId);
+  }
   const rows = await db.all(
     `SELECT field_id AS fieldId, value_text AS value
      FROM client_custom_field_values WHERE clinic_id = ? AND client_id = ?`,
@@ -3873,6 +4156,13 @@ async function validateClientCustomValues(clinicId, customValues) {
   const payloadError = validateLegacyClientCustomValuesPayload(customValues);
   if (payloadError) throw new Error(payloadError);
   if (!customValues || typeof customValues !== "object" || Array.isArray(customValues)) return;
+  const flags = await loadMetadataFeatureFlags(db, clinicId, {
+    globallyDisabled: METADATA_FEATURES_KILL_SWITCH_ACTIVE,
+  });
+  if (metadataWriteOwnsClientFields(flags)) {
+    await markClientFieldMigrationSwitched(db, clinicId);
+    return validateMigratedClientValues(db, clinicId, customValues);
+  }
   const fields = await db.all(
     "SELECT id, name, field_type, options_json FROM client_custom_fields WHERE clinic_id = ?",
     [clinicId],
@@ -3887,6 +4177,13 @@ async function validateClientCustomValues(clinicId, customValues) {
 
 async function updateClientCustomValues(clinicId, clientId, customValues) {
   if (!customValues || typeof customValues !== "object" || Array.isArray(customValues)) return;
+  const flags = await loadMetadataFeatureFlags(db, clinicId, {
+    globallyDisabled: METADATA_FEATURES_KILL_SWITCH_ACTIVE,
+  });
+  if (metadataWriteOwnsClientFields(flags)) {
+    await markClientFieldMigrationSwitched(db, clinicId);
+    return writeMigratedClientValues(db, clinicId, clientId, customValues);
+  }
   const fields = await db.all(
     "SELECT id, name, field_type, options_json FROM client_custom_fields WHERE clinic_id = ?",
     [clinicId],
@@ -3910,6 +4207,7 @@ async function updateClientCustomValues(clinicId, clientId, customValues) {
       [clinicId, Number(clientId), field.id, value],
     );
   }
+  await backfillClientCustomFields(db, clinicId);
 }
 
 async function updateExtendedPetFields(clinicId, petId, body) {
@@ -8586,11 +8884,23 @@ app.post(
     if (!name) return res.status(400).json({ error: "Укажите название поля" });
     if (fieldType === "select" && options.length < 2)
       return res.status(400).json({ error: "Добавьте минимум два варианта выбора" });
-    const duplicate = await db.get(
-      "SELECT id FROM client_custom_fields WHERE clinic_id = ? AND lower(name) = lower(?)",
-      [req.currentUser.clinic_id, name],
-    );
+    const duplicate = (await getClientCustomFields(req.currentUser.clinic_id))
+      .find((item) => item.name.toLocaleLowerCase("ru") === name.toLocaleLowerCase("ru"));
     if (duplicate) return res.status(409).json({ error: "Поле с таким названием уже существует" });
+    const flags = await loadMetadataFeatureFlags(db, req.currentUser.clinic_id, {
+      globallyDisabled: METADATA_FEATURES_KILL_SWITCH_ACTIVE,
+    });
+    if (metadataWriteOwnsClientFields(flags)) {
+      await markClientFieldMigrationSwitched(db, req.currentUser.clinic_id);
+      const field = await createMigratedClientField(
+        db,
+        req.currentUser.clinic_id,
+        { name, fieldType, options: fieldType === "select" ? options : [] },
+        metadataAuditContext(req, "Создание пользовательского поля клиента"),
+      );
+      await writeAudit(req, "create", "client_custom_field", field.id, { name, fieldType });
+      return res.status(201).json({ field });
+    }
     const result = await db.run(
       `INSERT INTO client_custom_fields
        (clinic_id, name, field_type, options_json, created_by_account_id)
@@ -8603,6 +8913,9 @@ app.post(
         req.currentUser.account_id,
       ],
     );
+    await backfillClientCustomFields(db, req.currentUser.clinic_id, {
+      auditContext: metadataAuditContext(req, "Создание пользовательского поля клиента"),
+    });
     await writeAudit(req, "create", "client_custom_field", result.lastID, {
       name,
       fieldType,
@@ -8623,26 +8936,40 @@ app.put(
       "update",
     );
     if (contractError) return res.status(400).json({ error: contractError });
-    const field = await db.get(
-      "SELECT * FROM client_custom_fields WHERE id = ? AND clinic_id = ?",
-      [Number(req.params.id), req.currentUser.clinic_id],
-    );
+    const fields = await getClientCustomFields(req.currentUser.clinic_id);
+    const field = fields.find((item) => item.id === Number(req.params.id));
     if (!field) return res.status(404).json({ error: "Поле не найдено" });
     const name = String(req.body.name || "").trim().slice(0, 80);
     const options = parseCustomFieldOptions(req.body.options);
     if (!name) return res.status(400).json({ error: "Укажите название поля" });
-    if (field.field_type === "select" && options.length < 2)
+    if (field.fieldType === "select" && options.length < 2)
       return res.status(400).json({ error: "Добавьте минимум два варианта выбора" });
-    const duplicate = await db.get(
-      "SELECT id FROM client_custom_fields WHERE clinic_id = ? AND lower(name) = lower(?) AND id != ?",
-      [req.currentUser.clinic_id, name, field.id],
-    );
+    const duplicate = fields.find((item) => item.id !== field.id
+      && item.name.toLocaleLowerCase("ru") === name.toLocaleLowerCase("ru"));
     if (duplicate) return res.status(409).json({ error: "Поле с таким названием уже существует" });
+    const flags = await loadMetadataFeatureFlags(db, req.currentUser.clinic_id, {
+      globallyDisabled: METADATA_FEATURES_KILL_SWITCH_ACTIVE,
+    });
+    if (metadataWriteOwnsClientFields(flags)) {
+      await markClientFieldMigrationSwitched(db, req.currentUser.clinic_id);
+      const updated = await updateMigratedClientField(
+        db,
+        req.currentUser.clinic_id,
+        field.id,
+        { name, options: field.fieldType === "select" ? options : [] },
+        metadataAuditContext(req, "Изменение пользовательского поля клиента"),
+      );
+      await writeAudit(req, "update", "client_custom_field", field.id, { name });
+      return res.json({ field: updated });
+    }
     await db.run(
       `UPDATE client_custom_fields SET name = ?, options_json = ?, updated_at = CURRENT_TIMESTAMP
        WHERE id = ?`,
-      [name, JSON.stringify(field.field_type === "select" ? options : []), field.id],
+      [name, JSON.stringify(field.fieldType === "select" ? options : []), field.id],
     );
+    await backfillClientCustomFields(db, req.currentUser.clinic_id, {
+      auditContext: metadataAuditContext(req, "Изменение пользовательского поля клиента"),
+    });
     await writeAudit(req, "update", "client_custom_field", field.id, { name });
     const updated = (await getClientCustomFields(req.currentUser.clinic_id)).find(
       (item) => item.id === field.id,
@@ -8655,14 +8982,35 @@ app.delete(
   "/api/client-fields/:id",
   requirePermission("clients.manage"),
   async (req, res) => {
-    const field = await db.get(
-      "SELECT id, name, field_type AS fieldType FROM client_custom_fields WHERE id = ? AND clinic_id = ?",
-      [Number(req.params.id), req.currentUser.clinic_id],
-    );
+    const field = (await getClientCustomFields(req.currentUser.clinic_id))
+      .find((item) => item.id === Number(req.params.id));
     if (!field) return res.status(404).json({ error: "Поле не найдено" });
+    const flags = await loadMetadataFeatureFlags(db, req.currentUser.clinic_id, {
+      globallyDisabled: METADATA_FEATURES_KILL_SWITCH_ACTIVE,
+    });
+    if (metadataWriteOwnsClientFields(flags)) {
+      await markClientFieldMigrationSwitched(db, req.currentUser.clinic_id);
+      const result = await destroyMigratedClientField(
+        db,
+        req.currentUser.clinic_id,
+        field.id,
+        metadataAuditContext(req, "Удаление пользовательского поля клиента"),
+      );
+      await writeAudit(req, "delete", "client_custom_field", field.id, {
+        name: field.name,
+        valuesRemoved: result.valuesRemoved,
+      });
+      return res.json({ success: true, valuesRemoved: result.valuesRemoved });
+    }
     const values = await db.get(
       "SELECT COUNT(*) AS count FROM client_custom_field_values WHERE clinic_id = ? AND field_id = ?",
       [req.currentUser.clinic_id, field.id],
+    );
+    await destroyMigratedClientField(
+      db,
+      req.currentUser.clinic_id,
+      field.id,
+      metadataAuditContext(req, "Удаление пользовательского поля клиента"),
     );
     await db.run(
       "DELETE FROM client_custom_fields WHERE id = ? AND clinic_id = ?",
@@ -8835,20 +9183,13 @@ app.get("/api/clients", requirePermission("clients.view"), async (req, res) => {
   );
 
   if (items.length) {
-    const placeholders = items.map(() => "?").join(",");
-    const values = await db.all(
-      `SELECT client_id AS clientId, field_id AS fieldId, value_text AS value
-       FROM client_custom_field_values
-       WHERE clinic_id = ? AND client_id IN (${placeholders})`,
-      [req.currentUser.clinic_id, ...items.map((item) => item.id)],
-    );
-    const byClient = new Map();
-    for (const value of values) {
-      const customValues = byClient.get(value.clientId) || {};
-      customValues[String(value.fieldId)] = value.value;
-      byClient.set(value.clientId, customValues);
+    for (const item of items) {
+      item.customValues = await getClientCustomValues(
+        req.currentUser.clinic_id,
+        item.id,
+      );
+      await attachClientManager(req, item);
     }
-    for (const item of items) item.customValues = byClient.get(item.id) || {};
   }
 
   res.json({ items, total: Number(total.count), limit, offset });
@@ -8864,6 +9205,44 @@ app.get(
       [req.currentUser.clinic_id],
     );
     res.json({ items });
+  },
+);
+
+app.get(
+  "/api/client-managers",
+  requirePermission("clients.manager.view"),
+  async (req, res) => {
+    res.json({ items: await listActiveClientManagers(req.currentUser.clinic_id) });
+  },
+);
+
+app.put(
+  "/api/clients/:id/manager",
+  requirePermission("clients.manager.manage"),
+  async (req, res) => {
+    const client = await db.get(
+      "SELECT id FROM clients WHERE clinic_id = ? AND id = ?",
+      [req.currentUser.clinic_id, Number(req.params.id)],
+    );
+    if (!client) return res.status(404).json({ error: "Клиент не найден" });
+    const manager = await validateClientManagerSelection(
+      req.currentUser.clinic_id,
+      req.body.membershipId,
+    );
+    if (!manager) {
+      return res.status(400).json({ error: "Менеджер не найден или деактивирован" });
+    }
+    await relationRegistry.setManyToOne(
+      req.currentUser.clinic_id,
+      "client_manager",
+      String(client.id),
+      String(manager.id),
+      { accountId: req.currentUser.account_id },
+    );
+    await writeAudit(req, "assign_manager", "client", client.id, {
+      managerMembershipId: manager.id,
+    });
+    res.json({ manager: await getClientManager(req.currentUser.clinic_id, client.id) });
   },
 );
 
@@ -9222,6 +9601,16 @@ app.post(
     if (req.body.primaryBranchId && !branch)
       return res.status(400).json({ error: "Филиал не найден" });
 
+    let managerSelection;
+    try {
+      managerSelection = await resolveClientManagerSelection(
+        req,
+        req.body.managerMembershipId,
+      );
+    } catch (error) {
+      return res.status(error.status || 400).json({ error: error.message });
+    }
+
     try {
       await validateClientCustomValues(
         req.currentUser.clinic_id,
@@ -9308,9 +9697,23 @@ app.post(
       ]);
       return res.status(400).json({ error: error.message });
     }
+    if (managerSelection) {
+      await relationRegistry.setManyToOne(
+        req.currentUser.clinic_id,
+        "client_manager",
+        String(result.lastID),
+        String(managerSelection.id),
+        { accountId: req.currentUser.account_id },
+      );
+    }
     await writeAudit(req, "create", "client", result.lastID, { fullName });
+    const createdClient = await getClientRecord(
+      req.currentUser.clinic_id,
+      result.lastID,
+    );
+    await attachClientManager(req, createdClient);
     res.status(201).json({
-      client: await getClientRecord(req.currentUser.clinic_id, result.lastID),
+      client: createdClient,
     });
   },
 );
@@ -9343,6 +9746,7 @@ app.get(
       delete client.paidAmount;
       delete client.balance;
     }
+    await attachClientManager(req, client);
     res.json({ client, pets });
   },
 );
@@ -9618,6 +10022,18 @@ app.put(
     if (req.body.primaryBranchId && !branch)
       return res.status(400).json({ error: "Филиал не найден" });
 
+    let managerSelection;
+    if (Object.hasOwn(req.body, "managerMembershipId")) {
+      try {
+        managerSelection = await resolveClientManagerSelection(
+          req,
+          req.body.managerMembershipId,
+        );
+      } catch (error) {
+        return res.status(error.status || 400).json({ error: error.message });
+      }
+    }
+
     try {
       await validateClientCustomValues(
         req.currentUser.clinic_id,
@@ -9680,9 +10096,20 @@ app.put(
     } catch (error) {
       return res.status(400).json({ error: error.message });
     }
+    if (managerSelection) {
+      await relationRegistry.setManyToOne(
+        req.currentUser.clinic_id,
+        "client_manager",
+        String(existing.id),
+        String(managerSelection.id),
+        { accountId: req.currentUser.account_id },
+      );
+    }
     await writeAudit(req, "update", "client", existing.id, { fullName });
+    const updatedClient = await getClientRecord(req.currentUser.clinic_id, existing.id);
+    await attachClientManager(req, updatedClient);
     res.json({
-      client: await getClientRecord(req.currentUser.clinic_id, existing.id),
+      client: updatedClient,
     });
   },
 );
@@ -10099,6 +10526,7 @@ app.post("/api/auth/register-owner", async (req, res) => {
       registeredClinicId = clinicResult.lastID;
       await installSystemObjectDefinitions(db, registeredClinicId);
       await installSystemFieldDefinitions(db, registeredClinicId);
+      await installClientManagerRelation(db, registeredClinicId);
       const accountResult = await db.run(
         "INSERT INTO accounts (username, email, phone, password_hash, name) VALUES (?, ?, ?, ?, ?)",
         [ownerEmail, ownerEmail, phone.trim(), hashedPassword, name.trim()],
@@ -10745,6 +11173,7 @@ app.post("/api/users", requireSuperAdmin, async (req, res) => {
         clinic = { id: result.lastID };
         await installSystemObjectDefinitions(db, clinic.id);
         await installSystemFieldDefinitions(db, clinic.id);
+        await installClientManagerRelation(db, clinic.id);
       }
       clinicId = clinic.id;
     }
@@ -10841,6 +11270,7 @@ app.put("/api/users/:id", requireSuperAdmin, async (req, res) => {
         clinic = { id: result.lastID };
         await installSystemObjectDefinitions(db, clinic.id);
         await installSystemFieldDefinitions(db, clinic.id);
+        await installClientManagerRelation(db, clinic.id);
       }
       clinicId = clinic.id;
     }

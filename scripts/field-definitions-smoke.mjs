@@ -17,6 +17,7 @@ import {
   installSystemObjectDefinitions,
   SYSTEM_OBJECT_MANIFEST,
 } from "../src-server/metadata/object-definitions.js";
+import { initializeMetadataSecurityAudit } from "../src-server/metadata/security-audit.js";
 
 const db = await open({ filename: ":memory:", driver: sqlite3.Database });
 
@@ -50,15 +51,37 @@ try {
       FOREIGN KEY(clinic_id, object_definition_id)
         REFERENCES object_definitions(clinic_id, id) ON DELETE CASCADE
     );
+    CREATE TABLE audit_log (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      clinic_id INTEGER,
+      account_id INTEGER,
+      membership_id INTEGER,
+      action TEXT NOT NULL,
+      entity_type TEXT NOT NULL,
+      entity_id INTEGER,
+      payload TEXT DEFAULT '{}',
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE TABLE accounts (id INTEGER PRIMARY KEY);
+    CREATE TABLE memberships (
+      id INTEGER PRIMARY KEY,
+      account_id INTEGER NOT NULL,
+      clinic_id INTEGER NOT NULL,
+      is_banned INTEGER NOT NULL DEFAULT 0
+    );
+    INSERT INTO accounts (id) VALUES (100), (200);
+    INSERT INTO memberships (id, account_id, clinic_id) VALUES
+      (1000, 100, 1), (2000, 200, 2);
   `);
   await initializeFieldDefinitions(db);
   await initializeFieldDefinitions(db);
+  await initializeMetadataSecurityAudit(db);
   await initializeSystemObjectDefinitions(db);
   await initializeSystemFieldDefinitions(db);
   await initializeSystemFieldDefinitions(db);
 
   const objectRegistry = createObjectDefinitionRegistry(db);
-  const fieldRegistry = createFieldDefinitionRegistry(db, {
+  const rawFieldRegistry = createFieldDefinitionRegistry(db, {
     impactInspectors: {
       values: async ({ clinicId, fieldDefinition }) =>
         clinicId === 1 && fieldDefinition.apiName === "disposable_note" ? 7 : 0,
@@ -70,6 +93,50 @@ try {
         fieldDefinition.apiName === "disposable_note" ? 3 : 0,
     },
   });
+  const auditFor = (clinicId, reason) => ({
+    clinicId,
+    accountId: clinicId * 100,
+    membershipId: clinicId * 1000,
+    reason,
+  });
+  const fieldRegistry = {
+    ...rawFieldRegistry,
+    create: (clinicId, input) => rawFieldRegistry.create(
+      clinicId,
+      input,
+      auditFor(clinicId, "Create field"),
+    ),
+    updatePresentation: (clinicId, id, input) => rawFieldRegistry.updatePresentation(
+      clinicId,
+      id,
+      input,
+      auditFor(clinicId, "Update field presentation"),
+    ),
+    deactivate: (clinicId, id) => rawFieldRegistry.deactivate(
+      clinicId,
+      id,
+      auditFor(clinicId, "Deactivate field"),
+    ),
+    restore: (clinicId, id) => rawFieldRegistry.restore(
+      clinicId,
+      id,
+      auditFor(clinicId, "Restore field"),
+    ),
+    destroy: (clinicId, id, options = {}) => rawFieldRegistry.destroy(clinicId, id, {
+      ...options,
+      auditContext: auditFor(clinicId, "Destroy field"),
+    }),
+  };
+  await assert.rejects(
+    rawFieldRegistry.create(1, {
+      objectDefinitionId: (await objectRegistry.getByCode(1, "client")).id,
+      apiName: "missing_audit",
+      label: "Missing audit",
+      dataType: "text",
+      source: "manual",
+    }),
+    /audit context is required/,
+  );
   assert.throws(
     () => createFieldDefinitionRegistry(db, {
       impactInspectors: { unsupported: async () => 0 },
@@ -128,6 +195,27 @@ try {
   assert.equal(await objectRegistry.getSchemaVersion(1), baseVersion);
   assert.equal(await objectRegistry.getSchemaVersion(2), baseVersion);
 
+  await assert.rejects(
+    rawFieldRegistry.create(1, {
+      objectDefinitionId: clinicOneClient.id,
+      apiName: "cross_tenant_audit",
+      label: "Cross tenant audit",
+      dataType: "text",
+      source: "manual",
+    }, {
+      clinicId: 1,
+      accountId: 200,
+      membershipId: 2000,
+      reason: "Forged tenant actor",
+    }),
+    /actor is not active in this clinic/,
+  );
+  assert.equal(
+    await rawFieldRegistry.getByCode(1, clinicOneClient.id, "cross_tenant_audit"),
+    null,
+  );
+  assert.equal(await objectRegistry.getSchemaVersion(1), baseVersion);
+
   const favoriteColor = await fieldRegistry.create(1, {
     objectDefinitionId: clinicOneClient.id,
     code: "favorite_color",
@@ -143,6 +231,14 @@ try {
   assert.equal(favoriteColor.objectDefinitionId, clinicOneClient.id);
   assert.equal(favoriteColor.apiName, "favorite_color");
   assert.equal(favoriteColor.code, favoriteColor.apiName);
+  const favoriteColorAudit = await db.get(
+    `SELECT * FROM audit_log
+     WHERE clinic_id = 1 AND entity_type = 'metadata_field_definition'
+       AND entity_id = ? AND action = 'create'`,
+    [favoriteColor.id],
+  );
+  assert.equal(favoriteColorAudit.account_id, 100);
+  assert.equal(JSON.parse(favoriteColorAudit.payload).after.apiName, "favorite_color");
   assert.deepEqual(favoriteColor.validation, { minLength: 0, maxLength: 120 });
   assert.ok(Object.isFrozen(favoriteColor.validation));
   assert.equal(await objectRegistry.getSchemaVersion(1), baseVersion + 1);
@@ -177,6 +273,15 @@ try {
       statuses: ["active"],
     })).some((field) => field.id === favoriteColor.id),
   );
+  const lifecycleAudit = await db.all(
+    `SELECT action, payload FROM audit_log
+     WHERE clinic_id = 1 AND entity_type = 'metadata_field_definition'
+       AND entity_id = ? AND action IN ('deactivate', 'restore') ORDER BY id`,
+    [favoriteColor.id],
+  );
+  assert.deepEqual(lifecycleAudit.map((item) => item.action), ["deactivate", "restore"]);
+  assert.equal(JSON.parse(lifecycleAudit[0].payload).before.status, "active");
+  assert.equal(JSON.parse(lifecycleAudit[1].payload).after.status, "active");
   await assert.rejects(
     fieldRegistry.restore(1, favoriteColor.id),
     /must be deactivated before transition to active/,
@@ -264,6 +369,28 @@ try {
     confirmationToken: freshImpact.confirmationToken,
   });
   assert.equal(destroyedField.status, "destroyed");
+  const destroyAudit = await db.get(
+    `SELECT payload FROM audit_log
+     WHERE clinic_id = 1 AND entity_type = 'metadata_field_definition'
+       AND entity_id = ? AND action = 'destroy'`,
+    [disposableField.id],
+  );
+  const destroyPayload = JSON.parse(destroyAudit.payload);
+  assert.deepEqual(destroyPayload.impact.counts, {
+    values: 7,
+    relations: 2,
+    views: 1,
+    workflows: 3,
+  });
+  assert.equal(destroyPayload.impact.total, 13);
+  assert.equal("confirmationToken" in destroyPayload, false);
+  assert.equal(
+    await db.get(
+      "SELECT COUNT(*) AS count FROM audit_log WHERE clinic_id = 2 AND entity_id = ?",
+      [disposableField.id],
+    ).then((row) => row.count),
+    0,
+  );
   assert.equal(destroyedField.id, disposableField.id);
   assert.equal(destroyedField.apiName, disposableField.apiName);
   assert.deepEqual(destroyedField.defaultConfig, disposableField.defaultConfig);

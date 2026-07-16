@@ -2,6 +2,8 @@ import { spawn } from "node:child_process";
 import { copyFile, mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { open } from "sqlite";
+import sqlite3 from "sqlite3";
 
 const projectRoot = path.resolve(import.meta.dirname, "..");
 const tempDir = await mkdtemp(
@@ -117,6 +119,45 @@ try {
     doctorDashboard.body.permission !== "dashboard.manage"
   )
     throw new Error("Doctor dashboard denial failed");
+  const ownerViews = await request("/api/metadata/views", {}, ownerCookie);
+  if (!ownerViews.response.ok || !Array.isArray(ownerViews.body.items))
+    throw new Error("Owner views.manage access failed");
+  const fixtureDb = await open({
+    filename: path.join(tempDir, "database.sqlite"),
+    driver: sqlite3.Database,
+  });
+  const clientObject = await fixtureDb.get(
+    `SELECT od.id FROM object_definitions od
+     JOIN memberships m ON m.clinic_id = od.clinic_id
+     JOIN accounts a ON a.id = m.account_id
+     WHERE a.email = 'owner@ibolit.ru' AND m.role = 'clinic_owner'
+       AND od.code = 'client' LIMIT 1`,
+  );
+  await fixtureDb.close();
+  const createdView = await request(
+    "/api/metadata/views",
+    json("POST", {
+      objectId: clientObject?.id,
+      type: "table",
+      visibility: "shared",
+      name: "Клиенты permission smoke",
+      icon: "users",
+      position: 0,
+      reason: "Verify owner metadata view management",
+    }),
+    ownerCookie,
+  );
+  if (
+    createdView.response.status !== 201 ||
+    createdView.body.view?.ownerMembershipId !== ownerMember.id
+  )
+    throw new Error(`Owner view create failed: ${JSON.stringify(createdView.body)}`);
+  const doctorViews = await request("/api/metadata/views", {}, doctorCookie);
+  if (
+    doctorViews.response.status !== 403 ||
+    doctorViews.body.permission !== "views.manage"
+  )
+    throw new Error("Doctor views.manage denial failed");
   const doctorWorkday = await request("/api/doctor/workday", {}, doctorCookie);
   if (
     !doctorWorkday.response.ok ||

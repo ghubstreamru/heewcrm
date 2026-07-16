@@ -54,6 +54,8 @@ export const PERMISSION_GROUPS = [
     permissions: [
       ["clients.view", "Просмотр клиентов"],
       ["clients.manage", "Управление клиентами"],
+      ["clients.manager.view", "Просмотр менеджера клиента"],
+      ["clients.manager.manage", "Назначение менеджера клиента"],
       ["pets.view", "Просмотр реестра и карточек питомцев"],
       ["pets.manage", "Управление профилями питомцев"],
       ["pets.transfer", "Перенос питомцев"],
@@ -117,6 +119,7 @@ export const PERMISSION_GROUPS = [
     label: "Администрирование",
     permissions: [
       ["clinic_settings.manage", "Настройки клиники"],
+      ["views.manage", "Управление представлениями объектов"],
       ["staff.manage", "Сотрудники, роли и полномочия"],
     ],
   },
@@ -141,6 +144,7 @@ export const DEFAULT_DOCTOR_PERMISSIONS = [
   "vaccinations.view",
   "vaccinations.manage",
   "clients.view",
+  "clients.manager.view",
   "pets.view",
   "pets.manage",
   "tasks.view",
@@ -274,6 +278,8 @@ export const SYSTEM_ROLE_DEFINITIONS = [
       "schedules.view",
       "clients.view",
       "clients.manage",
+      "clients.manager.view",
+      "clients.manager.manage",
       "pets.view",
       "pets.manage",
       "tasks.view",

@@ -20,6 +20,10 @@ import {
   normalizeFieldValueSource,
 } from "./field-value-sources.js";
 import { SYSTEM_OBJECT_MANIFEST } from "./object-definitions.js";
+import {
+  normalizeMetadataAuditContext,
+  writeMetadataSecurityAudit,
+} from "./security-audit.js";
 
 export const FIELD_DATA_TYPES = Object.freeze([
   "text",
@@ -746,6 +750,32 @@ function mapFieldDefinition(row) {
   });
 }
 
+function toFieldAuditSnapshot(definition) {
+  if (!definition) return null;
+  return {
+    id: definition.id,
+    objectDefinitionId: definition.objectDefinitionId,
+    apiName: definition.apiName,
+    label: definition.label,
+    description: definition.description,
+    dataType: definition.dataType,
+    source: definition.source,
+    cardinality: definition.cardinality,
+    isRequired: definition.isRequired,
+    isUnique: definition.isUnique,
+    isProtected: definition.isProtected,
+    status: definition.status,
+  };
+}
+
+async function getSchemaVersion(db, clinicId) {
+  const row = await db.get(
+    "SELECT current_version FROM metadata_schema_versions WHERE clinic_id = ?",
+    [clinicId],
+  );
+  return Number(row?.current_version || 0);
+}
+
 export async function normalizeFieldDefinitionValue(
   definition,
   value,
@@ -796,43 +826,70 @@ export function createFieldDefinitionRegistry(db, { impactInspectors = {} } = {}
     tenantCaches.delete(requireClinicId(clinicId));
   }
 
-  async function transitionStatus(clinicId, id, fromStatus, toStatus) {
+  async function transitionStatus(
+    clinicId,
+    id,
+    fromStatus,
+    toStatus,
+    action,
+    auditContext,
+    impact,
+  ) {
     const tenantId = requireClinicId(clinicId);
     const definitionId = requireUuid(id);
-    const result = await db.run(
-      `UPDATE field_definitions
-       SET status = ?, updated_at = CURRENT_TIMESTAMP
-       WHERE clinic_id = ? AND id = ? AND is_protected = 0 AND status = ?`,
-      [toStatus, tenantId, definitionId, fromStatus],
-    );
-    if (result.changes === 0) {
-      const current = await db.get(
-        `SELECT is_protected, status FROM field_definitions
-         WHERE clinic_id = ? AND id = ?`,
-        [tenantId, definitionId],
+    const audit = normalizeMetadataAuditContext(tenantId, auditContext);
+    let transitioned = null;
+    await withTransaction(db, async (tx) => {
+      const before = mapFieldDefinition(
+        await tx.get(
+          "SELECT * FROM field_definitions WHERE clinic_id = ? AND id = ?",
+          [tenantId, definitionId],
+        ),
       );
-      if (!current) return null;
-      if (current.is_protected === 1) {
-        throw new TypeError("protected field definition lifecycle cannot be changed");
-      }
-      if (current.status === "destroyed") {
-        throw new TypeError("destroyed field definition is terminal");
-      }
-      throw new TypeError(
-        `field definition must be ${fromStatus} before transition to ${toStatus}`,
+      if (!before) return;
+      const result = await tx.run(
+        `UPDATE field_definitions
+         SET status = ?, updated_at = CURRENT_TIMESTAMP
+         WHERE clinic_id = ? AND id = ? AND is_protected = 0 AND status = ?`,
+        [toStatus, tenantId, definitionId, fromStatus],
       );
-    }
+      if (result.changes === 0) {
+        if (before.isProtected) {
+          throw new TypeError("protected field definition lifecycle cannot be changed");
+        }
+        if (before.status === "destroyed") {
+          throw new TypeError("destroyed field definition is terminal");
+        }
+        throw new TypeError(
+          `field definition must be ${fromStatus} before transition to ${toStatus}`,
+        );
+      }
+      transitioned = mapFieldDefinition(
+        await tx.get(
+          "SELECT * FROM field_definitions WHERE clinic_id = ? AND id = ?",
+          [tenantId, definitionId],
+        ),
+      );
+      await writeMetadataSecurityAudit(tx, {
+        context: audit,
+        action,
+        entityType: "metadata_field_definition",
+        entityId: definitionId,
+        schemaVersion: await getSchemaVersion(tx, tenantId),
+        before: toFieldAuditSnapshot(before),
+        after: toFieldAuditSnapshot(transitioned),
+        impact,
+      });
+    });
+    if (!transitioned) return null;
     invalidateTenant(tenantId);
-    const row = await db.get(
-      "SELECT * FROM field_definitions WHERE clinic_id = ? AND id = ?",
-      [tenantId, definitionId],
-    );
-    return mapFieldDefinition(row);
+    return transitioned;
   }
 
   return Object.freeze({
-    async create(clinicId, input) {
+    async create(clinicId, input, auditContext) {
       const tenantId = requireClinicId(clinicId);
+      const audit = normalizeMetadataAuditContext(tenantId, auditContext);
       const id = input.id ? requireUuid(input.id) : crypto.randomUUID();
       const objectDefinitionId = requireUuid(
         input.objectDefinitionId,
@@ -881,29 +938,46 @@ export function createFieldDefinitionRegistry(db, { impactInspectors = {} } = {}
         throw new TypeError(`field apiName already exists: ${apiName}`);
       }
 
-      await db.run(
-        `INSERT INTO field_definitions
-         (id, clinic_id, object_definition_id, code, label, description, data_type,
-          value_source, cardinality, default_config_json, validation_json,
-          is_required, is_unique, is_protected, status)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
-        [
-          id,
-          tenantId,
-          objectDefinitionId,
-          apiName,
-          requireText(input.label, "label", 120),
-          optionalText(input.description, "description", 2000),
-          typedConfig.dataType,
-          source,
-          typedConfig.cardinality,
-          normalizeJsonConfig(typedConfig.defaultConfig, "defaultConfig", 8000),
-          normalizeJsonConfig(typedConfig.validation, "validation", 16000),
-          constraints.isRequired ? 1 : 0,
-          constraints.isUnique ? 1 : 0,
-          requireInitialFieldStatus(input.status),
-        ],
-      );
+      let created;
+      await withTransaction(db, async (tx) => {
+        await tx.run(
+          `INSERT INTO field_definitions
+           (id, clinic_id, object_definition_id, code, label, description, data_type,
+            value_source, cardinality, default_config_json, validation_json,
+            is_required, is_unique, is_protected, status)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+          [
+            id,
+            tenantId,
+            objectDefinitionId,
+            apiName,
+            requireText(input.label, "label", 120),
+            optionalText(input.description, "description", 2000),
+            typedConfig.dataType,
+            source,
+            typedConfig.cardinality,
+            normalizeJsonConfig(typedConfig.defaultConfig, "defaultConfig", 8000),
+            normalizeJsonConfig(typedConfig.validation, "validation", 16000),
+            constraints.isRequired ? 1 : 0,
+            constraints.isUnique ? 1 : 0,
+            requireInitialFieldStatus(input.status),
+          ],
+        );
+        created = mapFieldDefinition(
+          await tx.get(
+            "SELECT * FROM field_definitions WHERE clinic_id = ? AND id = ?",
+            [tenantId, id],
+          ),
+        );
+        await writeMetadataSecurityAudit(tx, {
+          context: audit,
+          action: "create",
+          entityType: "metadata_field_definition",
+          entityId: id,
+          schemaVersion: await getSchemaVersion(tx, tenantId),
+          after: toFieldAuditSnapshot(created),
+        });
+      });
       invalidateTenant(tenantId);
       return this.getById(tenantId, id);
     },
@@ -986,22 +1060,48 @@ export function createFieldDefinitionRegistry(db, { impactInspectors = {} } = {}
       return definitions;
     },
 
-    async updatePresentation(clinicId, id, input) {
+    async updatePresentation(clinicId, id, input, auditContext) {
       const tenantId = requireClinicId(clinicId);
       const definitionId = requireUuid(id);
-      const result = await db.run(
-        `UPDATE field_definitions SET
-           label = ?, description = ?, updated_at = CURRENT_TIMESTAMP
-         WHERE clinic_id = ? AND id = ?`,
-        [
-          requireText(input.label, "label", 120),
-          optionalText(input.description, "description", 2000),
-          tenantId,
-          definitionId,
-        ],
-      );
-      if (result.changes !== 0) invalidateTenant(tenantId);
-      return result.changes === 0 ? null : this.getById(tenantId, definitionId);
+      const audit = normalizeMetadataAuditContext(tenantId, auditContext);
+      let updated = null;
+      await withTransaction(db, async (tx) => {
+        const before = mapFieldDefinition(
+          await tx.get(
+            "SELECT * FROM field_definitions WHERE clinic_id = ? AND id = ?",
+            [tenantId, definitionId],
+          ),
+        );
+        if (!before) return;
+        await tx.run(
+          `UPDATE field_definitions SET
+             label = ?, description = ?, updated_at = CURRENT_TIMESTAMP
+           WHERE clinic_id = ? AND id = ?`,
+          [
+            requireText(input.label, "label", 120),
+            optionalText(input.description, "description", 2000),
+            tenantId,
+            definitionId,
+          ],
+        );
+        updated = mapFieldDefinition(
+          await tx.get(
+            "SELECT * FROM field_definitions WHERE clinic_id = ? AND id = ?",
+            [tenantId, definitionId],
+          ),
+        );
+        await writeMetadataSecurityAudit(tx, {
+          context: audit,
+          action: "update",
+          entityType: "metadata_field_definition",
+          entityId: definitionId,
+          schemaVersion: await getSchemaVersion(tx, tenantId),
+          before: toFieldAuditSnapshot(before),
+          after: toFieldAuditSnapshot(updated),
+        });
+      });
+      if (updated) invalidateTenant(tenantId);
+      return updated ? this.getById(tenantId, definitionId) : null;
     },
 
     async getDestroyImpact(clinicId, id) {
@@ -1068,21 +1168,33 @@ export function createFieldDefinitionRegistry(db, { impactInspectors = {} } = {}
       });
     },
 
-    async deactivate(clinicId, id) {
-      return transitionStatus(clinicId, id, "active", "deactivated");
+    async deactivate(clinicId, id, auditContext) {
+      return transitionStatus(
+        clinicId, id, "active", "deactivated", "deactivate", auditContext,
+      );
     },
 
-    async restore(clinicId, id) {
-      return transitionStatus(clinicId, id, "deactivated", "active");
+    async restore(clinicId, id, auditContext) {
+      return transitionStatus(
+        clinicId, id, "deactivated", "active", "restore", auditContext,
+      );
     },
 
-    async destroy(clinicId, id, { confirmationToken } = {}) {
+    async destroy(clinicId, id, { confirmationToken, auditContext } = {}) {
       const impact = await this.getDestroyImpact(clinicId, id);
       if (!impact) return null;
       if (!impactTokensMatch(confirmationToken, impact.confirmationToken)) {
         throw new TypeError("destroy impact report is missing or stale");
       }
-      return transitionStatus(clinicId, id, "deactivated", "destroyed");
+      return transitionStatus(
+        clinicId,
+        id,
+        "deactivated",
+        "destroyed",
+        "destroy",
+        auditContext,
+        { counts: impact.counts, total: impact.total },
+      );
     },
 
     invalidate(clinicId) {

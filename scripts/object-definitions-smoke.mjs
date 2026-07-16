@@ -10,6 +10,7 @@ import {
   SYSTEM_OBJECT_MANIFEST,
   SYSTEM_OBJECT_MANIFEST_VERSION,
 } from "../src-server/metadata/object-definitions.js";
+import { initializeMetadataSecurityAudit } from "../src-server/metadata/security-audit.js";
 
 const db = await open({ filename: ":memory:", driver: sqlite3.Database });
 
@@ -39,13 +40,65 @@ try {
       CHECK(length(icon) <= 120),
       CHECK(length(description) <= 2000)
     );
+    CREATE TABLE audit_log (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      clinic_id INTEGER,
+      account_id INTEGER,
+      membership_id INTEGER,
+      action TEXT NOT NULL,
+      entity_type TEXT NOT NULL,
+      entity_id INTEGER,
+      payload TEXT DEFAULT '{}',
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE TABLE accounts (id INTEGER PRIMARY KEY);
+    CREATE TABLE memberships (
+      id INTEGER PRIMARY KEY,
+      account_id INTEGER NOT NULL,
+      clinic_id INTEGER NOT NULL,
+      is_banned INTEGER NOT NULL DEFAULT 0
+    );
+    INSERT INTO accounts (id) VALUES (100), (200);
+    INSERT INTO memberships (id, account_id, clinic_id) VALUES
+      (1000, 100, 1), (2000, 200, 2);
   `);
 
   await initializeObjectDefinitions(db);
+  await initializeMetadataSecurityAudit(db);
+  await initializeMetadataSecurityAudit(db);
   await initializeObjectDefinitions(db);
   await initializeSystemObjectDefinitions(db);
   await initializeSystemObjectDefinitions(db);
-  const registry = createObjectDefinitionRegistry(db);
+  const rawRegistry = createObjectDefinitionRegistry(db);
+  const auditFor = (clinicId, reason) => ({
+    clinicId,
+    accountId: clinicId * 100,
+    membershipId: clinicId * 1000,
+    reason,
+  });
+  const registry = {
+    ...rawRegistry,
+    create: (clinicId, input) => rawRegistry.create(
+      clinicId,
+      input,
+      auditFor(clinicId, "Create object"),
+    ),
+    updatePresentation: (clinicId, id, input) => rawRegistry.updatePresentation(
+      clinicId,
+      id,
+      input,
+      auditFor(clinicId, "Update object presentation"),
+    ),
+  };
+  await assert.rejects(
+    rawRegistry.create(1, {
+      type: "custom",
+      apiName: "missing_audit",
+      singularLabel: "Missing audit",
+      pluralLabel: "Missing audits",
+    }),
+    /audit context is required/,
+  );
 
   const clinicOneObjects = await registry.list(1);
   const clinicTwoObjects = await registry.list(2);
@@ -89,6 +142,16 @@ try {
   assert.equal(customObject.apiName, "lab_result");
   assert.equal(customObject.code, customObject.apiName);
   assert.equal(customObject.isProtected, false);
+  const createAudit = await db.get(
+    `SELECT * FROM audit_log
+     WHERE clinic_id = 1 AND entity_type = 'metadata_object_definition'
+       AND entity_id = ? AND action = 'create'`,
+    [customObject.id],
+  );
+  assert.equal(createAudit.account_id, 100);
+  assert.equal(createAudit.membership_id, 1000);
+  assert.equal(JSON.parse(createAudit.payload).after.apiName, "lab_result");
+  assert.equal(JSON.parse(createAudit.payload).before, null);
   const otherTenantCustomObject = await registry.create(2, {
     type: "custom",
     apiName: "lab_result",
@@ -110,6 +173,30 @@ try {
   assert.equal(renamed.code, "lab_result");
   assert.equal(renamed.singularLabel, "Лабораторный результат");
   assert.ok(Object.isFrozen(renamed));
+  const updateAudit = await db.get(
+    `SELECT payload FROM audit_log
+     WHERE clinic_id = 1 AND entity_type = 'metadata_object_definition'
+       AND entity_id = ? AND action = 'update' ORDER BY id DESC LIMIT 1`,
+    [customObject.id],
+  );
+  assert.equal(JSON.parse(updateAudit.payload).before.apiName, "lab_result");
+  assert.equal(
+    JSON.parse(updateAudit.payload).after.singularLabel,
+    renamed.singularLabel,
+  );
+  assert.equal(
+    await db.get("SELECT COUNT(*) AS count FROM audit_log WHERE clinic_id = 2")
+      .then((row) => row.count),
+    1,
+  );
+  await assert.rejects(
+    db.run("UPDATE audit_log SET action = 'update' WHERE id = ?", [createAudit.id]),
+    /append-only/,
+  );
+  await assert.rejects(
+    db.run("DELETE FROM audit_log WHERE id = ?", [createAudit.id]),
+    /append-only/,
+  );
   assert.equal(
     await registry.getSchemaVersion(1),
     SYSTEM_OBJECT_MANIFEST.length + 2,

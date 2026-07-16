@@ -1,6 +1,10 @@
 import crypto from "node:crypto";
 import { withTransaction } from "../db/transactions.js";
 import {
+  normalizeMetadataAuditContext,
+  writeMetadataSecurityAudit,
+} from "./security-audit.js";
+import {
   formatReservedApiNamesForSql,
   normalizeDefinitionApiName,
   OBJECT_RESERVED_API_NAMES,
@@ -442,6 +446,29 @@ function mapObjectDefinition(row) {
   });
 }
 
+function toObjectAuditSnapshot(definition) {
+  if (!definition) return null;
+  return {
+    id: definition.id,
+    apiName: definition.apiName,
+    type: definition.type,
+    status: definition.status,
+    isProtected: definition.isProtected,
+    singularLabel: definition.singularLabel,
+    pluralLabel: definition.pluralLabel,
+    icon: definition.icon,
+    description: definition.description,
+  };
+}
+
+async function getSchemaVersion(db, clinicId) {
+  const row = await db.get(
+    "SELECT current_version FROM metadata_schema_versions WHERE clinic_id = ?",
+    [clinicId],
+  );
+  return Number(row?.current_version || 0);
+}
+
 export function createObjectDefinitionRegistry(db) {
   const tenantCaches = new Map();
 
@@ -459,8 +486,9 @@ export function createObjectDefinitionRegistry(db) {
   }
 
   return Object.freeze({
-    async create(clinicId, input) {
+    async create(clinicId, input, auditContext) {
       const tenantId = requireClinicId(clinicId);
+      const audit = normalizeMetadataAuditContext(tenantId, auditContext);
       const id = input.id ? requireUuid(input.id) : crypto.randomUUID();
       const definition = {
         id,
@@ -489,23 +517,40 @@ export function createObjectDefinitionRegistry(db) {
       if (conflict) {
         throw new TypeError(`object apiName already exists: ${definition.code}`);
       }
-      await db.run(
-        `INSERT INTO object_definitions
-         (id, clinic_id, definition_type, code, singular_label, plural_label, icon, description,
-          is_protected, status)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
-        [
-          definition.id,
-          definition.clinicId,
-          definition.type,
-          definition.code,
-          definition.singularLabel,
-          definition.pluralLabel,
-          definition.icon,
-          definition.description,
-          definition.status,
-        ],
-      );
+      let created;
+      await withTransaction(db, async (tx) => {
+        await tx.run(
+          `INSERT INTO object_definitions
+           (id, clinic_id, definition_type, code, singular_label, plural_label, icon, description,
+            is_protected, status)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+          [
+            definition.id,
+            definition.clinicId,
+            definition.type,
+            definition.code,
+            definition.singularLabel,
+            definition.pluralLabel,
+            definition.icon,
+            definition.description,
+            definition.status,
+          ],
+        );
+        created = mapObjectDefinition(
+          await tx.get(
+            "SELECT * FROM object_definitions WHERE clinic_id = ? AND id = ?",
+            [tenantId, id],
+          ),
+        );
+        await writeMetadataSecurityAudit(tx, {
+          context: audit,
+          action: "create",
+          entityType: "metadata_object_definition",
+          entityId: id,
+          schemaVersion: await getSchemaVersion(tx, tenantId),
+          after: toObjectAuditSnapshot(created),
+        });
+      });
       invalidateTenant(tenantId);
       return this.getById(tenantId, id);
     },
@@ -569,25 +614,51 @@ export function createObjectDefinitionRegistry(db) {
       return definitions;
     },
 
-    async updatePresentation(clinicId, id, input) {
+    async updatePresentation(clinicId, id, input, auditContext) {
       const tenantId = requireClinicId(clinicId);
       const definitionId = requireUuid(id);
-      const result = await db.run(
-        `UPDATE object_definitions SET
-           singular_label = ?, plural_label = ?, icon = ?, description = ?,
-           updated_at = CURRENT_TIMESTAMP
-         WHERE clinic_id = ? AND id = ?`,
-        [
-          requireText(input.singularLabel, "singularLabel", 120),
-          requireText(input.pluralLabel, "pluralLabel", 120),
-          optionalText(input.icon, "icon", 120),
-          optionalText(input.description, "description", 2000),
-          tenantId,
-          definitionId,
-        ],
-      );
-      if (result.changes !== 0) invalidateTenant(tenantId);
-      return result.changes === 0 ? null : this.getById(tenantId, definitionId);
+      const audit = normalizeMetadataAuditContext(tenantId, auditContext);
+      let updated = null;
+      await withTransaction(db, async (tx) => {
+        const before = mapObjectDefinition(
+          await tx.get(
+            "SELECT * FROM object_definitions WHERE clinic_id = ? AND id = ?",
+            [tenantId, definitionId],
+          ),
+        );
+        if (!before) return;
+        await tx.run(
+          `UPDATE object_definitions SET
+             singular_label = ?, plural_label = ?, icon = ?, description = ?,
+             updated_at = CURRENT_TIMESTAMP
+           WHERE clinic_id = ? AND id = ?`,
+          [
+            requireText(input.singularLabel, "singularLabel", 120),
+            requireText(input.pluralLabel, "pluralLabel", 120),
+            optionalText(input.icon, "icon", 120),
+            optionalText(input.description, "description", 2000),
+            tenantId,
+            definitionId,
+          ],
+        );
+        updated = mapObjectDefinition(
+          await tx.get(
+            "SELECT * FROM object_definitions WHERE clinic_id = ? AND id = ?",
+            [tenantId, definitionId],
+          ),
+        );
+        await writeMetadataSecurityAudit(tx, {
+          context: audit,
+          action: "update",
+          entityType: "metadata_object_definition",
+          entityId: definitionId,
+          schemaVersion: await getSchemaVersion(tx, tenantId),
+          before: toObjectAuditSnapshot(before),
+          after: toObjectAuditSnapshot(updated),
+        });
+      });
+      if (updated) invalidateTenant(tenantId);
+      return updated ? this.getById(tenantId, definitionId) : null;
     },
 
     invalidate(clinicId) {
@@ -599,11 +670,7 @@ export function createObjectDefinitionRegistry(db) {
     },
 
     async getSchemaVersion(clinicId) {
-      const row = await db.get(
-        "SELECT current_version FROM metadata_schema_versions WHERE clinic_id = ?",
-        [requireClinicId(clinicId)],
-      );
-      return Number(row?.current_version || 0);
+      return getSchemaVersion(db, requireClinicId(clinicId));
     },
 
     async listChanges(clinicId, { afterVersion = 0, limit = 100 } = {}) {

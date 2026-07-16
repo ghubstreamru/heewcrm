@@ -53,6 +53,21 @@ const login = async (identifier, password) => {
 try {
   await waitForServer();
   const ownerCookie = await login('owner@ibolit.ru', 'owner123');
+  if (process.env.CLIENTS_METADATA_WRITE === '1') {
+    const adminCookie = await login('admin@heew.com', 'admin123');
+    for (const code of ['metadata_registry_read', 'metadata_shadow_read', 'metadata_ui', 'metadata_write']) {
+      const enabled = await request(
+        `/api/admin/clinics/myclinic/feature-flags/${code}`,
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enabled: true, reason: 'Metadata write smoke', confirm: true }),
+        },
+        adminCookie,
+      );
+      if (!enabled.response.ok) throw new Error(`Metadata write flag failed: ${code}`);
+    }
+  }
 
   const branches = await request('/api/branches', {}, ownerCookie);
   if (!branches.response.ok || branches.body.items.length !== 3) throw new Error('Branches API failed');
@@ -162,6 +177,26 @@ try {
   const clientId = created.body.client.id;
   if (created.body.client.journalNumber !== 'J-SMOKE' || created.body.client.preferredContact !== 'messenger' || !created.body.client.consentPersonalData) throw new Error('Extended client fields failed');
   if (created.body.client.customValues[String(contractField.body.field.id)] !== 'DOG-2026-1') throw new Error('Client custom field value failed');
+  if (!created.body.client.manager?.id) throw new Error('Default client manager relation failed');
+  const managers = await request('/api/client-managers', {}, ownerCookie);
+  if (!managers.response.ok || !managers.body.items.length || managers.body.items.some((item) => item.roleCode === 'client')) throw new Error('Active client manager options failed');
+  const doctorManager = managers.body.items.find((item) => item.roleCode === 'doctor');
+  if (!doctorManager) throw new Error('Doctor manager option is missing');
+  const assignedManager = await request(`/api/clients/${clientId}/manager`, {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ membershipId: doctorManager.id })
+  }, ownerCookie);
+  if (!assignedManager.response.ok || assignedManager.body.manager.id !== doctorManager.id) throw new Error('Client manager assignment failed');
+  const doctorCookie = await login('anna@ibolit.ru', 'doctor123');
+  const doctorDetail = await request(`/api/clients/${clientId}`, {}, doctorCookie);
+  if (!doctorDetail.response.ok || doctorDetail.body.client.manager.id !== doctorManager.id) throw new Error('Doctor manager read permission failed');
+  const forbiddenManagerChange = await request(`/api/clients/${clientId}/manager`, {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ membershipId: created.body.client.manager.id })
+  }, doctorCookie);
+  if (forbiddenManagerChange.response.status !== 403) throw new Error('Doctor changed client manager');
+  const invalidManager = await request(`/api/clients/${clientId}/manager`, {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ membershipId: 999999 })
+  }, ownerCookie);
+  if (invalidManager.response.status !== 400) throw new Error('Invalid manager was accepted');
 
   const structuredCustomValue = await request(`/api/clients/${clientId}`, {
     method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
@@ -261,8 +296,8 @@ try {
   const clientCookie = await login('maria@mail.ru', 'client123');
   const forbidden = await request('/api/clients', {}, clientCookie);
   if (forbidden.response.status !== 403) throw new Error('Client portal role guard failed');
+  if ((await request('/api/client-managers', {}, clientCookie)).response.status !== 403) throw new Error('Client portal can list managers');
 
-  const doctorCookie = await login('anna@ibolit.ru', 'doctor123');
   const forbiddenFieldDelete = await request(`/api/client-fields/${contractField.body.field.id}`, { method: 'DELETE' }, doctorCookie);
   if (forbiddenFieldDelete.response.status !== 403) throw new Error('Doctor custom field delete guard failed');
   const forbiddenArchive = await request(`/api/clients/${clientId}/archive`, { method: 'POST' }, doctorCookie);
@@ -282,7 +317,7 @@ try {
   const detailAfterFieldDelete = await request(`/api/clients/${clientId}`, {}, ownerCookie);
   if (String(contractField.body.field.id) in detailAfterFieldDelete.body.client.customValues) throw new Error('Deleted custom field value is still present');
 
-  console.log(JSON.stringify({ ok: true, migratedClients: migrated.body.total, checks: 60 }));
+  console.log(JSON.stringify({ ok: true, metadataWrite: process.env.CLIENTS_METADATA_WRITE === '1', migratedClients: migrated.body.total, checks: 68 }));
 } finally {
   server.kill();
   await new Promise((resolve) => server.once('exit', resolve));

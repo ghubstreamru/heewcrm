@@ -208,7 +208,9 @@ Twenty используется как ориентир платформенно
   - Фактически: field registry предоставляет `getDestroyImpact` с allowlisted injectable inspectors и безопасным immutable report: field identity, schema version, четыре counts, total, `canDestroy` и server-issued HMAC token. Counts валидируются как non-negative safe integers, неизвестные inspector categories отклоняются, wrong tenant возвращает null, active/protected/destroyed states блокируются. `destroy` повторно вычисляет report и требует совпадающий token; missing token и presentation/schema/count changes делают preview stale. Smoke-тесты покрывают ненулевые counts всех категорий, отсутствие raw dependency data, invalid inspector/count, frozen DTO, wrong tenant/status, missing/stale/fresh token и сохранение данных после terminal transition.
 - [x] `1.3.4` Запретить destroy protected definitions.
   - Фактически: protected system object/field definitions защищены на всех слоях: registry impact/destroy отклоняет protected field до построения confirmation token, lifecycle repository не меняет status, DB triggers запрещают deactivated/destroyed status, снятие protection, смену system type/source и физический DELETE. System manifest остаётся единственным server-owned путём установки/обновления presentation и всегда восстанавливает active protected invariant. Отрицательные smoke-тесты покрывают object и field direct SQL destroy/delete, registry deactivate/impact/destroy, tenant isolation и terminal lifecycle custom definitions.
-- [ ] `1.3.5` Аудировать создание, изменение, деактивацию, восстановление и destroy.
+- [x] `1.3.5` Аудировать создание, изменение, деактивацию, восстановление и destroy.
+  - ADR: пользовательская security audit trail остаётся в общем tenant-scoped `audit_log` и не объединяется с техническим `metadata_change_log`. Каждая custom object/field mutation требует явный server-owned actor context с clinic/account/membership и непустой причиной; membership повторно валидируется по tenant, account и active state внутри той же database transaction, что и mutation. События используют действия `create`, `update`, `deactivate`, `restore`, `destroy`, отдельные entity types object/field definition, текущую schema version и минимальные безопасные before/after snapshots без record values, field configs и confirmation token; destroy дополнительно сохраняет только агрегированный impact. Журнал append-only, а ошибка аудита откатывает mutation. System manifest install не маскируется под пользовательское действие. Миграция additive создаёт индекс и защитные triggers; rollback — отключить registry write path, сохранив уже записанный audit.
+  - Фактически: object create/update и field create/update/deactivate/restore/destroy атомарно создают actor-attributed audit event; missing context, пустая причина, banned/wrong-account/cross-tenant membership и неуспешная mutation не оставляют ни изменения definition, ни ложного события. Audit API продолжает использовать существующий `audit.view` и tenant filter. Smoke-тесты покрывают оба типа definitions, пять lifecycle actions, before/after/schema version, безопасный destroy impact, отсутствие token/values, tenant isolation, rollback при подмене actor и запрет UPDATE/DELETE журнала.
 
 Критерий выхода: системный объект клиента полностью описывается metadata registry, но продолжает использовать нативную таблицу данных.
 
@@ -218,27 +220,33 @@ Twenty используется как ориентир платформенно
 
 ### 2.1 Миграция пилота
 
-- [ ] `2.1.1` Перенести определения `client_custom_fields` в общий `field_definitions`.
-- [ ] `2.1.2` Перенести или совместимо связать существующие значения.
-- [ ] `2.1.3` Сохранить старые API-контракты через временный adapter.
-- [ ] `2.1.4` Добавить проверку количества и контрольных сумм до/после миграции.
+- [x] `2.1.1` Перенести определения `client_custom_fields` в общий `field_definitions`.
+  - ADR: миграция выполняется по схеме expand → backfill → verify → switch → contract. Стабильная mapping-таблица связывает numeric legacy field ID с UUID общего field definition; существующие определения помечаются `legacy_backed`, новые после switch создаются только через metadata registry. Значения переносятся в типизированные nullable slots с инвариантом exactly-one, а внешний numeric API остаётся adapter-ом до contract. Write owner определяется сохранённым tenant flag и не возвращается на legacy при global kill switch, чтобы не возник dual write. Contract разрешён только после switch, минимум 14 дней совместимости, проверенного backup, успешной reconciliation и actor-attributed audit; rollback до contract — выключить metadata read, сохранив новые таблицы и единственного write owner.
+- [x] `2.1.2` Перенести или совместимо связать существующие значения.
+- [x] `2.1.3` Сохранить старые API-контракты через временный adapter.
+- [x] `2.1.4` Добавить проверку количества и контрольных сумм до/после миграции.
 - [ ] `2.1.5` После периода совместимости удалить legacy write path.
+  - Фактически: additive migration, backfill, typed values, старый numeric DTO/API adapter, tenant-scoped count/checksum/orphan reconciliation и metadata write-owner path реализованы и покрыты legacy/metadata/kill-switch тестами. Contract gate реализован и протестирован на искусственно выдержанном окне, но фактический legacy write path намеренно не удалён: обязательные 14 дней совместимости в реальной среде ещё не прошли, backup и production switch не выполнялись.
 
 ### 2.2 Relation engine
 
-- [ ] `2.2.1` Создать `relation_definitions` с target object, обеими labels и кардинальностью.
-- [ ] `2.2.2` Поддержать many-to-one и one-to-many как две стороны одной связи.
-- [ ] `2.2.3` Поддержать many-to-many через явный junction object.
-- [ ] `2.2.4` Валидировать tenant и существование связанной записи backend-ом.
-- [ ] `2.2.5` Сохранять историческую ссылку на деактивированную запись, но исключать ее из нового выбора.
+- [x] `2.2.1` Создать `relation_definitions` с target object, обеими labels и кардинальностью.
+  - ADR: relation definition хранит immutable code, source/target object UUID, labels обеих сторон, cardinality, status и protection. `many_to_one` читается с обратной стороны как `one_to_many`; `many_to_many` допустим только с явным опубликованным custom junction object и сохраняет UUID junction record. Полиморфные record references не получают ложные database FK: backend resolver allowlist проверяет tenant, существование и active status обеих сторон до записи. Deactivate relation value сохраняет историю; inactive target возвращается в историческом read, но запрещён для нового link. Protected definitions не меняются и не удаляются физически.
+- [x] `2.2.2` Поддержать many-to-one и one-to-many как две стороны одной связи.
+- [x] `2.2.3` Поддержать many-to-many через явный junction object.
+- [x] `2.2.4` Валидировать tenant и существование связанной записи backend-ом.
+- [x] `2.2.5` Сохранять историческую ссылку на деактивированную запись, но исключать ее из нового выбора.
+  - Фактически: идемпотентные relation tables/registry реализуют обе стороны many-to-one, явный junction для many-to-many, tenant/existence/status validation, idempotent linking, historical deactivation и защищённые system relations. Smoke-тесты покрывают cardinality, cross-tenant/unknown/inactive targets, историю, junction и DB protection.
 
 ### 2.3 «Менеджер клиента»
 
-- [ ] `2.3.1` Создать relation клиента на `clinic_membership`.
-- [ ] `2.3.2` Показывать только активных сотрудников текущей клиники.
-- [ ] `2.3.3` Настроить default: создатель клиента или менеджер филиала.
-- [ ] `2.3.4` Добавить отображение имени, роли и аватара без копирования текста.
-- [ ] `2.3.5` Проверить права чтения/изменения владельца, руководителя, регистратора и врача.
+- [x] `2.3.1` Создать relation клиента на `clinic_membership`.
+  - ADR: «Менеджер клиента» является protected system relation `client → clinic_membership`, а не колонкой клиента и не копией имени. Read DTO собирает актуальные account/membership/role/avatar только при `clients.manager.view`; options включают лишь active non-client memberships текущей клиники. Изменение требует отдельного `clients.manager.manage`, tenant/status validation и audit. Default выбирает active creator, затем manager role, затем owner; обычный update клиента не меняет relation без явного manager field.
+- [x] `2.3.2` Показывать только активных сотрудников текущей клиники.
+- [x] `2.3.3` Настроить default: создатель клиента или менеджер филиала.
+- [x] `2.3.4` Добавить отображение имени, роли и аватара без копирования текста.
+- [x] `2.3.5` Проверить права чтения/изменения владельца, руководителя, регистратора и врача.
+  - Фактически: backend routes, permissions и адаптивный блок карточки клиента показывают live имя/роль/avatar и archived состояние исторического manager; owner/manager/registrar могут назначать, doctor имеет read-only доступ. API negative tests проверяют запрещённое изменение и отсутствие скрытого manager DTO, browser QA подтверждает owner write, doctor read-only, узкий экран и чистую console.
 
 Критерий выхода: «Менеджер клиента» работает как связь, а старые пользовательские значения пережили миграцию.
 
@@ -248,7 +256,9 @@ Twenty используется как ориентир платформенно
 
 ### 3.1 View definitions
 
-- [ ] `3.1.1` Создать `view_definitions`: object, type, owner, visibility, name, icon, position и status.
+- [x] `3.1.1` Создать `view_definitions`: object, type, owner, visibility, name, icon, position и status.
+  - ADR: view definition получает tenant-scoped UUID и обязательные ссылки на опубликованный object definition и membership-владельца; object и renderer type (`table`, `kanban`, `calendar`) после создания неизменяемы, а owner, `personal/shared`, name, icon, position и lifecycle status изменяемы с новой schema version и actor-attributed audit. Таблица additive и не переключает существующие `user_table_preferences`/localStorage: до `3.1.5` они остаются write owner старых сохранённых наборов. Физическое удаление запрещено; rollback — отключить registry/API reads, сохранив таблицу и append-only историю. SQLite использует canonical UUID в `TEXT`, явные FK/check/index и repository-контракт без `rowid`, что сохраняет прямой путь к PostgreSQL UUID/check/index.
+  - Фактически: идемпотентная migration и registry реализуют tenant/object/owner validation, три renderer type, presentation/position, `personal/shared`, deactivate/restore, schema version и два append-only audit-контура. API list/create/update/status защищён отдельным `views.manage`; owner-сценарий и отрицательный doctor/cross-tenant сценарий покрыты HTTP и registry smoke-тестами. Старые saved views не переключались и остаются в прежнем storage до `3.1.5`.
 - [ ] `3.1.2` Создать конфигурации колонок: order, width, visibility, frozen state.
 - [ ] `3.1.3` Добавить типизированные filters, multi-sort и grouping.
 - [ ] `3.1.4` Поддержать personal/shared views, favorites и pin в navigation.

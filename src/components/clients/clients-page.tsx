@@ -94,6 +94,16 @@ interface ClientListItem {
   discount: number;
   createdAt: string;
   customValues: Record<string, string>;
+  manager?: ClientManager | null;
+}
+
+interface ClientManager {
+  id: number;
+  name: string;
+  roleName: string;
+  roleCode: string;
+  avatarUrl: string;
+  status?: "active" | "deactivated";
 }
 
 interface ClientCustomField {
@@ -2605,6 +2615,12 @@ function ClientDetails({
   const canViewPayments = Boolean(
     user?.permissions.includes("billing.payments.view"),
   );
+  const canViewManager = Boolean(
+    user?.permissions.includes("clients.manager.view"),
+  );
+  const canManageManager = Boolean(
+    user?.permissions.includes("clients.manager.manage"),
+  );
   const [client, setClient] = useState<ClientRecord | null>(null);
   const [pets, setPets] = useState<PetRecord[]>([]);
   const [admissions, setAdmissions] = useState<Admission[]>([]);
@@ -2613,6 +2629,8 @@ function ClientDetails({
   const [medical, setMedical] = useState<MedicalRecord[]>([]);
   const [contacts, setContacts] = useState<ClientContact[]>([]);
   const [clientOptions, setClientOptions] = useState<ClientOption[]>([]);
+  const [managerOptions, setManagerOptions] = useState<ClientManager[]>([]);
+  const [managerSaving, setManagerSaving] = useState(false);
   const [tab, setTab] = useState("summary");
   const [loading, setLoading] = useState(true);
   const [clientDialogOpen, setClientDialogOpen] = useState(false);
@@ -2632,6 +2650,7 @@ function ClientDetails({
         medicalData,
         contactsData,
         optionsData,
+        managersData,
       ] = await Promise.all([
         api<{ client: ClientRecord; pets: PetRecord[] }>(
           `/api/clients/${clientId}`,
@@ -2648,6 +2667,9 @@ function ClientDetails({
         ),
         api<{ items: ClientContact[] }>(`/api/clients/${clientId}/contacts`),
         api<{ items: ClientOption[] }>("/api/client-options"),
+        canViewManager
+          ? api<{ items: ClientManager[] }>("/api/client-managers")
+          : Promise.resolve({ items: [] }),
       ]);
       setClient(detail.client);
       setPets(detail.pets);
@@ -2657,6 +2679,7 @@ function ClientDetails({
       setMedical(medicalData.items);
       setContacts(contactsData.items);
       setClientOptions(optionsData.items);
+      setManagerOptions(managersData.items);
     } catch (error) {
       toast.error(
         error instanceof Error
@@ -2666,7 +2689,28 @@ function ClientDetails({
     } finally {
       setLoading(false);
     }
-  }, [canViewInvoices, canViewPayments, clientId]);
+  }, [canViewInvoices, canViewManager, canViewPayments, clientId]);
+
+  const changeManager = async (membershipId: string) => {
+    if (!client || !membershipId) return;
+    setManagerSaving(true);
+    try {
+      const result = await api<{ manager: ClientManager }>(
+        `/api/clients/${client.id}/manager`,
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ membershipId: Number(membershipId) }),
+        },
+      );
+      setClient((current) => current ? { ...current, manager: result.manager } : current);
+      toast.success("Менеджер клиента изменён");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Не удалось изменить менеджера");
+    } finally {
+      setManagerSaving(false);
+    }
+  };
 
   useEffect(() => {
     load();
@@ -2769,6 +2813,60 @@ function ClientDetails({
             )}
           </div>
         </div>
+        {canViewManager && (
+          <div className="mt-4 flex flex-col gap-3 border-t pt-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex min-w-0 items-center gap-3">
+              {client.manager?.avatarUrl ? (
+                <img
+                  src={client.manager.avatarUrl}
+                  alt=""
+                  className="size-9 rounded-full object-cover"
+                />
+              ) : (
+                <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-semibold">
+                  {(client.manager?.name || "—").split(/\s+/).map((part) => part[0]).join("").slice(0, 2)}
+                </span>
+              )}
+              <div className="min-w-0">
+                <p className="text-xs text-muted-foreground">Менеджер клиента</p>
+                <p className="truncate text-sm font-medium">
+                  {client.manager?.name || "Не назначен"}
+                </p>
+                {client.manager && (
+                  <p className="text-xs text-muted-foreground">
+                    {client.manager.roleName}
+                    {client.manager.status === "deactivated" ? " · деактивирован" : ""}
+                  </p>
+                )}
+              </div>
+            </div>
+            {canManageManager && (
+              <div className="w-full sm:w-72">
+                <label className="sr-only" htmlFor="client-manager-select">
+                  Назначить менеджера клиента
+                </label>
+                <Select
+                  value={client.manager ? String(client.manager.id) : null}
+                  onValueChange={(value) => value && changeManager(value)}
+                  disabled={managerSaving || managerOptions.length === 0}
+                >
+                  <SelectTrigger id="client-manager-select" className="w-full">
+                    <SelectValue>
+                      {managerSaving ? "Сохранение…" : client.manager?.name || "Выберите сотрудника"}
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    {managerOptions.map((manager) => (
+                      <SelectItem key={manager.id} value={String(manager.id)}>
+                        {manager.name} · {manager.roleName}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
+          </div>
+        )}
         <div className="mt-4 grid gap-3 border-t pt-4 sm:grid-cols-3 xl:grid-cols-6">
           <Summary
             title="Питомцев"
