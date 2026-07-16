@@ -37,6 +37,7 @@ export const PERMISSION_GROUPS = [
     label: "Медицина",
     permissions: [
       ["medical_records.view", "Просмотр медицинских карт"],
+      ["medical_records.intake", "Сохранение жалоб и клинического intake в черновик"],
       ["medical_records.write", "Ведение медицинских карт"],
       [
         "medical_records.addenda",
@@ -285,12 +286,14 @@ export const SYSTEM_ROLE_DEFINITIONS = [
     name: "Регистраторы",
     description: "Клиенты, запись, расчеты и документы регистратуры",
     permissions: [
+      "ai.use",
       "appointments.view",
       "appointments.create",
       "appointments.update",
       "appointments.move",
       "appointments.cancel",
       "schedules.view",
+      "medical_records.intake",
       "clients.view",
       "clients.manage",
       "clients.manager.view",
