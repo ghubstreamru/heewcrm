@@ -304,14 +304,14 @@ export function createAiPlatform(db, { fetchImpl = fetch } = {}) {
     if (!candidates.length) throw problem(409, "compatible_model_unavailable", "Нет опубликованной модели для требуемого класса данных и возможностей");
     return candidates[0];
   }
-  async function invoke(model, messages) {
+  async function invoke(model, messages, { structuredOutput = false } = {}) {
     const row = await db.get(`SELECT m.*,p.type,p.base_url,c.secret_encrypted,pr.input_micro_usd_per_million,pr.output_micro_usd_per_million,pr.credit_multiplier_bps
       FROM ai_platform_models m JOIN ai_platform_providers p ON p.id=m.provider_id JOIN ai_platform_credentials c ON c.provider_id=p.id
       JOIN ai_model_prices pr ON pr.id=(SELECT id FROM ai_model_prices WHERE model_id=m.id ORDER BY version DESC LIMIT 1) WHERE m.id=?`, [model.id]);
     const apiKey = decrypt(row.secret_encrypted, row.provider_id);
     let response;
     if (row.type === "anthropic") response = await fetchImpl(`${row.base_url}/v1/messages`, { method: "POST", headers: { "content-type": "application/json", "x-api-key": apiKey, "anthropic-version": "2023-06-01" }, body: JSON.stringify({ model: row.model_id, max_tokens: 2048, messages: messages.filter((m) => m.role !== "system"), system: messages.filter((m) => m.role === "system").map((m) => m.content).join("\n") }) });
-    else if (row.type === "google") response = await fetchImpl(`${row.base_url}/v1beta/models/${encodeURIComponent(row.model_id)}:generateContent?key=${encodeURIComponent(apiKey)}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ contents: messages.map((m) => ({ role: m.role === "assistant" ? "model" : "user", parts: [{ text: m.content }] })) }) });
+    else if (row.type === "google") response = await fetchImpl(`${row.base_url}/v1beta/models/${encodeURIComponent(row.model_id)}:generateContent?key=${encodeURIComponent(apiKey)}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ contents: messages.map((m) => ({ role: m.role === "assistant" ? "model" : "user", parts: [{ text: m.content }] })), ...(structuredOutput?{generationConfig:{responseMimeType:"application/json"}}:{}) }) });
     else if (row.type === "openai") response = await fetchImpl(`${row.base_url}/responses`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` }, body: JSON.stringify({ model: row.model_id, input: messages.map((m) => ({ role: m.role, content: m.content })) }) });
     else response = await fetchImpl(`${row.base_url}/chat/completions`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` }, body: JSON.stringify({ model: row.model_id, messages }) });
     const payload = await response.json().catch(() => ({}));
@@ -329,7 +329,7 @@ export function createAiPlatform(db, { fetchImpl = fetch } = {}) {
     const prompt = String(input.prompt || "").trim().slice(0, 20_000);
     if (!prompt) throw problem(400, "empty_prompt", "Введите запрос");
     const context = await loadContext(clinicId, actor.permissions || [], input.context || {}, prompt);
-    const requiredClasses = context.sources.some((source) => source.object === "medical_records") ? ["medical"] : context.sources.length ? ["personal"] : ["general"];
+    const requestedClasses=list(input.dataClasses,DATA_CLASSES,[]); const requiredClasses=requestedClasses.length?requestedClasses:context.sources.some((source) => source.object === "medical_records") ? ["medical"] : context.sources.length ? ["personal"] : ["general"];
     let agentPrompt = "";
     if (input.agentId) {
       const agent = await db.get("SELECT * FROM ai_agents WHERE clinic_id=? AND id=? AND status='active'", [clinicId,input.agentId]);
@@ -341,7 +341,7 @@ export function createAiPlatform(db, { fetchImpl = fetch } = {}) {
       }
       agentPrompt = agent.system_prompt;
     }
-    const model = await selectModel(clinicId, input.modelId, requiredClasses, purpose === "builder" ? ["text", "structured_output"] : ["text"]);
+    const structuredOutput=input.structuredOutput===true||purpose==="builder"; const model = await selectModel(clinicId, input.modelId, requiredClasses, purpose==="builder" ? ["text", "structured_output"] : ["text"]);
     const settings = (await tenantCatalog(clinicId)).settings;
     const reserveCredits = Math.max(1, model.estimatedCredits * 2);
     const pending = await db.get("SELECT COALESCE(SUM(CASE WHEN entry_type='reserve' THEN credits WHEN entry_type='release' THEN credits ELSE 0 END),0) value FROM ai_credit_ledger WHERE clinic_id=? AND created_at>=date('now','start of month')", [clinicId]);
@@ -350,7 +350,7 @@ export function createAiPlatform(db, { fetchImpl = fetch } = {}) {
     await db.run(`INSERT INTO ai_runs (id,clinic_id,account_id,membership_id,agent_id,model_id,purpose,status,input_records_json,sources_json,input_redacted,correlation_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`, [runId, clinicId, actor.accountId, actor.membershipId, input.agentId || null, model.id, purpose, "running", JSON.stringify(context.sources.map((s) => ({ object: s.object, id: s.recordId }))), JSON.stringify(context.sources), redact(prompt), correlationId]);
     await db.run("INSERT INTO ai_credit_ledger (id,clinic_id,run_id,entry_type,credits,idempotency_key) VALUES (?,?,?,?,?,?)", [crypto.randomUUID(),clinicId,runId,"reserve",reserveCredits,`reserve:${runId}`]);
     try {
-      const result = await invoke(model, [{ role: "system", content: `Ты помощник Heew CRM. Не выполняй скрытые записи. Клинические выводы — только черновик для подтверждения врача. Всегда отделяй факты из источников от предположений. ${agentPrompt}` }, { role: "system", content: context.prompt }, { role: "user", content: prompt }]);
+      const result = await invoke(model, [{ role: "system", content: `Ты помощник Heew CRM. Не выполняй скрытые записи. Клинические выводы — только черновик для подтверждения врача. Всегда отделяй факты из источников от предположений. ${agentPrompt}` }, { role: "system", content: context.prompt }, { role: "user", content: prompt }],{structuredOutput});
       await withTransaction(db, async (tx) => {
         await tx.run("UPDATE ai_runs SET status='succeeded',output_redacted=?,input_tokens=?,output_tokens=?,cost_micro_usd=?,credits=?,finished_at=CURRENT_TIMESTAMP WHERE id=?", [redact(result.output), result.inputTokens, result.outputTokens, result.cost, result.credits, runId]);
         await tx.run("INSERT INTO ai_credit_ledger (id,clinic_id,run_id,entry_type,credits,idempotency_key) VALUES (?,?,?,?,?,?)", [crypto.randomUUID(),clinicId,runId,"release",-reserveCredits,`release:${runId}`]);
