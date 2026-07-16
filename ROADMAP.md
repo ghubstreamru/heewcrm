@@ -258,27 +258,32 @@ Twenty используется как ориентир платформенно
 
 - [x] `3.1.1` Создать `view_definitions`: object, type, owner, visibility, name, icon, position и status.
   - ADR: view definition получает tenant-scoped UUID и обязательные ссылки на опубликованный object definition и membership-владельца; object и renderer type (`table`, `kanban`, `calendar`) после создания неизменяемы, а owner, `personal/shared`, name, icon, position и lifecycle status изменяемы с новой schema version и actor-attributed audit. Таблица additive и не переключает существующие `user_table_preferences`/localStorage: до `3.1.5` они остаются write owner старых сохранённых наборов. Физическое удаление запрещено; rollback — отключить registry/API reads, сохранив таблицу и append-only историю. SQLite использует canonical UUID в `TEXT`, явные FK/check/index и repository-контракт без `rowid`, что сохраняет прямой путь к PostgreSQL UUID/check/index.
-  - Фактически: идемпотентная migration и registry реализуют tenant/object/owner validation, три renderer type, presentation/position, `personal/shared`, deactivate/restore, schema version и два append-only audit-контура. API list/create/update/status защищён отдельным `views.manage`; owner-сценарий и отрицательный doctor/cross-tenant сценарий покрыты HTTP и registry smoke-тестами. Старые saved views не переключались и остаются в прежнем storage до `3.1.5`.
-- [ ] `3.1.2` Создать конфигурации колонок: order, width, visibility, frozen state.
-- [ ] `3.1.3` Добавить типизированные filters, multi-sort и grouping.
-- [ ] `3.1.4` Поддержать personal/shared views, favorites и pin в navigation.
-- [ ] `3.1.5` Мигрировать localStorage-настройки клиентов в серверные пользовательские views.
+  - Фактически: идемпотентная migration и registry реализуют tenant/object/owner validation, три renderer type, presentation/position, `personal/shared`, deactivate/restore, schema version и два append-only audit-контура. API read возвращает shared и собственные personal views участника с object permission; shared mutation и чужой personal view требуют `views.manage`. Owner-сценарий и отрицательные doctor/cross-tenant сценарии покрыты HTTP и registry smoke-тестами; legacy saved views переключены через проверяемую миграцию `3.1.5`.
+- [x] `3.1.2` Создать конфигурации колонок: order, width, visibility, frozen state.
+- [x] `3.1.3` Добавить типизированные filters, multi-sort и grouping.
+- [x] `3.1.4` Поддержать personal/shared views, favorites и pin в navigation.
+- [x] `3.1.5` Мигрировать localStorage-настройки клиентов в серверные пользовательские views.
+  - ADR 3.1.2–3.1.5: renderer-конфигурация хранится в `view_definitions` как bounded canonical JSON, но принимается и возвращается только через типизированный repository contract с проверкой immutable field codes, data types, operator allowlist, ширины, порядка, группировки и renderer-specific полей. Personal view доступен владельцу, shared — всем участникам tenant; shared mutation требует `views.manage`, favorite/pin входят в серверную навигацию. Legacy `user_table_preferences` мигрируются идемпотентно через mapping table, а browser localStorage однократно импортируется authenticated UI в personal view с marker; старый UI больше не является write owner. Rollback — отключить metadata renderer, не удаляя новые definitions и mapping.
+  - Фактически: API schema/views, typed columns/filters/multi-sort/group, favorite/pin, server и localStorage migrations работают для опубликованных client/pet schemas; permissions smoke проверяет shared read ограниченной ролью и запрет shared create.
 
 ### 3.2 Renderers
 
-- [ ] `3.2.1` Универсальная таблица с resize, reorder, hide/show и массовым выбором.
-- [ ] `3.2.2` Kanban по select или допустимой relation.
-- [ ] `3.2.3` Calendar по date/datetime с выбранным title field.
-- [ ] `3.2.4` Сохранение фильтра, сортировки и группировки без перезагрузки.
-- [ ] `3.2.5` Быстрое создание поля из конца таблицы с preview.
+- [x] `3.2.1` Универсальная таблица с resize, reorder, hide/show и массовым выбором.
+- [x] `3.2.2` Kanban по select или допустимой relation.
+- [x] `3.2.3` Calendar по date/datetime с выбранным title field.
+- [x] `3.2.4` Сохранение фильтра, сортировки и группировки без перезагрузки.
+- [x] `3.2.5` Быстрое создание поля из конца таблицы с preview.
+  - Фактически: `UniversalRecordView` является общим permission-aware renderer для клиентов и питомцев, локально применяет опубликованные filter/sort/group без page reload и сохраняет конфигурацию на сервер; table поддерживает selection/reorder/width/visibility/frozen, kanban и calendar валидируют совместимые поля. Quick field action переиспользует compatibility API client custom fields и требует визуального preview перед подтверждением, не расширяя legacy write path relations/formulas/permissions.
 
 ### 3.3 Макеты карточек
 
-- [ ] `3.3.1` Создать `layout_definitions`, tabs и widgets.
-- [ ] `3.3.2` Добавлять блоки полей и связанных записей.
-- [ ] `3.3.3` Защитить обязательные клинические и финансовые виджеты.
-- [ ] `3.3.4` Настроить layouts по роли и при необходимости по филиалу.
-- [ ] `3.3.5` Добавить preview desktop/mobile до публикации.
+- [x] `3.3.1` Создать `layout_definitions`, tabs и widgets.
+- [x] `3.3.2` Добавлять блоки полей и связанных записей.
+- [x] `3.3.3` Защитить обязательные клинические и финансовые виджеты.
+- [x] `3.3.4` Настроить layouts по роли и при необходимости по филиалу.
+- [x] `3.3.5` Добавить preview desktop/mobile до публикации.
+  - ADR 3.3: layout control plane нормализован в tenant-scoped `layout_definitions` → `layout_tabs` → `layout_widgets`; draft является единственным editable состоянием, publish требует protected widgets и исключает второй custom layout для того же object/scope/role/branch target. Effective resolver выбирает role+branch → role → branch → global, затем custom перед system fallback. Protected medical/financial widgets имеют server-owned immutable identity и не могут быть удалены; физический DELETE definitions запрещён. Rollback — вернуть system layout как effective fallback, сохранив custom drafts/history.
+  - Фактически: установлены system client/pet layouts, общий effective-layout hook используется карточками, builder поддерживает field/related/system blocks, role/branch targets, draft/save/publish и desktop/mobile preview. Owner и doctor browser QA подтвердили разрешённый read, запрет settings builder и отсутствие console warnings/errors; узкий экран проверен при 390 px.
 
 Критерий выхода: клиент и питомец используют один renderer views и общий механизм layouts.
 

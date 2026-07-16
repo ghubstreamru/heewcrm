@@ -7,6 +7,10 @@ import {
 } from "../src-server/metadata/object-definitions.js";
 import { initializeMetadataSecurityAudit } from "../src-server/metadata/security-audit.js";
 import {
+  initializeFieldDefinitions,
+  installSystemFieldDefinitions,
+} from "../src-server/metadata/field-definitions.js";
+import {
   createViewDefinitionRegistry,
   initializeViewDefinitions,
   VIEW_TYPES,
@@ -40,6 +44,9 @@ try {
   await initializeObjectDefinitions(db);
   await installSystemObjectDefinitions(db, 1);
   await installSystemObjectDefinitions(db, 2);
+  await initializeFieldDefinitions(db);
+  await installSystemFieldDefinitions(db, 1);
+  await installSystemFieldDefinitions(db, 2);
   await initializeMetadataSecurityAudit(db);
   await initializeViewDefinitions(db);
   await initializeViewDefinitions(db);
@@ -99,6 +106,13 @@ try {
     name: "Мои клиенты",
     icon: "users",
     position: 10,
+    columns: [
+      { fieldCode: "full_name", order: 0, width: 260, visible: true, frozen: "left" },
+      { fieldCode: "status", order: 1, width: 140, visible: true, frozen: "none" },
+    ],
+    filters: [{ fieldCode: "full_name", operator: "contains", value: "а" }],
+    sorts: [{ fieldCode: "full_name", direction: "asc" }],
+    group: { fieldCode: "status", direction: "asc" },
   }, audit);
   assert.match(created.id, /^[0-9a-f-]{36}$/);
   assert.equal(created.clinicId, 1);
@@ -107,6 +121,10 @@ try {
   assert.equal(created.ownerMembershipId, 100);
   assert.equal(created.visibility, "personal");
   assert.equal(created.status, "active");
+  assert.equal(created.columns[0].width, 260);
+  assert.equal(created.filters[0].operator, "contains");
+  assert.equal(created.sorts[0].direction, "asc");
+  assert.equal(created.group.fieldCode, "status");
   assert.ok(Object.isFrozen(created));
   assert.equal((await registry.get(2, created.id)), null);
   assert.equal((await registry.list(1)).length, 1);
@@ -119,11 +137,21 @@ try {
     name: "Все клиенты",
     icon: "contact",
     position: 2,
+    isFavorite: true,
+    isPinned: true,
   }, { ...audit, reason: "Publish and reorder the client view" });
   assert.equal(updated.ownerMembershipId, 101);
   assert.equal(updated.visibility, "shared");
   assert.equal(updated.name, "Все клиенты");
   assert.equal(updated.position, 2);
+  assert.equal(updated.isFavorite, true);
+  assert.equal(updated.isPinned, true);
+  await assert.rejects(
+    registry.update(1, created.id, {
+      filters: [{ fieldCode: "full_name", operator: "gt", value: "x" }],
+    }, { ...audit, reason: "Reject incompatible typed filter" }),
+    /operator gt is invalid for text/,
+  );
   assert.equal(await registry.update(2, created.id, { name: "Leak" }, {
     clinicId: 2, accountId: 20, membershipId: 200, reason: "Cross tenant attempt",
   }), null);
@@ -172,7 +200,7 @@ try {
   assert.ok(indexes.some((index) => index.name === "idx_view_definitions_registry"));
   assert.ok(indexes.some((index) => index.name === "idx_view_definitions_owner"));
 
-  console.log(JSON.stringify({ ok: true, checks: 36 }));
+  console.log(JSON.stringify({ ok: true, checks: 44 }));
 } finally {
   await db.close();
 }

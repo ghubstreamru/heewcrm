@@ -16,6 +16,7 @@ import {
   Check,
   ChevronDown,
   CircleUserRound,
+  Columns3,
   CreditCard,
   FileText,
   FileHeart,
@@ -66,6 +67,7 @@ import { ResourcesPage } from "@/components/settings/resources-page";
 import { MedicalRecordsPage } from "@/components/medical/medical-records-page";
 import { BillingPage } from "@/components/billing/billing-page";
 import { ClinicPreferencesPage } from "@/components/settings/clinic-preferences-page";
+import { ViewsLayoutsSettingsPage } from "@/components/settings/views-layouts-settings-page";
 import { setClinicTimezone } from "@/lib/clinic-time";
 import { VaccinationsPage } from "@/components/vaccinations/vaccinations-page";
 import { DoctorWorkdayPage } from "@/components/dashboard/doctor-workday-page";
@@ -843,6 +845,8 @@ export const OwnerDashboard: React.FC = () => {
         permissions.includes("resources.manage")) ||
       (currentPath === "/settings/telephony" &&
         permissions.includes("telephony.manage")) ||
+      (currentPath === "/settings/views-layouts" &&
+        (permissions.includes("views.manage") || permissions.includes("layouts.manage"))) ||
       (currentPath === "/settings/access" && permissions.includes("staff.manage"));
     const routeAllowed =
       (isDashboardRoute && canViewDashboard) ||
@@ -1239,6 +1243,8 @@ export const OwnerDashboard: React.FC = () => {
             user?.permissions.includes("appointment_reasons.manage") ||
             user?.permissions.includes("resources.manage") ||
             user?.permissions.includes("telephony.manage") ||
+            user?.permissions.includes("views.manage") ||
+            user?.permissions.includes("layouts.manage") ||
             user?.permissions.includes("clinic_settings.manage") ||
             user?.permissions.includes("staff.manage")) && (
             <Button
@@ -1256,6 +1262,8 @@ export const OwnerDashboard: React.FC = () => {
                           ? "/settings/resources"
                           : user?.permissions.includes("telephony.manage")
                             ? "/settings/telephony"
+                          : user?.permissions.includes("views.manage") || user?.permissions.includes("layouts.manage")
+                            ? "/settings/views-layouts"
                           : "/settings/access",
                 )
               }
@@ -1525,8 +1533,8 @@ export const OwnerDashboard: React.FC = () => {
           ) : isVaccinationsRoute ? (
             <VaccinationsPage navigate={navigate} />
           ) : isSettingsRoute ? (
-            <div className="grid gap-6 xl:grid-cols-[260px_minmax(0,1fr)]">
-              <Card className="h-fit">
+            <div className="grid min-w-0 gap-6 xl:grid-cols-[260px_minmax(0,1fr)]">
+              <Card className="h-fit min-w-0">
                 <CardHeader>
                   <CardTitle className="text-sm">Настройки клиники</CardTitle>
                 </CardHeader>
@@ -1585,6 +1593,15 @@ export const OwnerDashboard: React.FC = () => {
                           Кабинеты и ресурсы
                         </button>
                       )}
+                      {(user?.permissions.includes("views.manage") || user?.permissions.includes("layouts.manage")) && (
+                        <button
+                          onClick={() => navigate("/settings/views-layouts")}
+                          className={settingsNavClass(currentPath === "/settings/views-layouts")}
+                        >
+                          <Columns3 className="size-4" />
+                          Представления и макеты
+                        </button>
+                      )}
                     </div>
                   </div>
                   <div>
@@ -1629,6 +1646,8 @@ export const OwnerDashboard: React.FC = () => {
                 <ClinicPreferencesPage />
               ) : currentPath === "/settings/telephony" ? (
                 <TelephonyPage settingsOnly />
+              ) : currentPath === "/settings/views-layouts" ? (
+                <ViewsLayoutsSettingsPage />
               ) : (
                 <Suspense
                   fallback={

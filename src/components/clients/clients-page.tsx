@@ -58,6 +58,8 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { SavedViews } from "@/components/ui/saved-views";
+import { UniversalRecordView } from "@/components/metadata/universal-record-view";
+import { useEffectiveRecordLayout } from "@/components/metadata/record-layout";
 import { cn } from "@/lib/utils";
 import { AnimalTypeIcon } from "@/components/clients/animal-type-icon";
 import {
@@ -1859,6 +1861,9 @@ function ClientFieldsDialog({
   const [options, setOptions] = useState("");
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState<ClientCustomField | null>(null);
+  const [previewing, setPreviewing] = useState(false);
+
+  useEffect(() => { setPreviewing(false); }, [fieldType, name, options]);
 
   const createField = async () => {
     setSaving(true);
@@ -1875,6 +1880,7 @@ function ClientFieldsDialog({
       setName("");
       setOptions("");
       setFieldType("text");
+      setPreviewing(false);
       await onChanged();
       toast.success("Поле клиента добавлено");
     } catch (error) {
@@ -1930,9 +1936,19 @@ function ClientFieldsDialog({
                 </Field>
               </div>
             )}
+            {previewing && (
+              <div className="sm:col-span-2 rounded-lg border bg-card p-3">
+                <div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Предпросмотр поля</div>
+                <Label className="mt-2 block">{name}</Label>
+                {fieldType === "boolean" ? <Switch className="mt-2" aria-label={name} />
+                  : fieldType === "select" ? <Select><SelectTrigger className="mt-2"><SelectValue placeholder="Выберите значение" /></SelectTrigger><SelectContent>{options.split("\n").map((item) => item.trim()).filter(Boolean).map((item) => <SelectItem key={item} value={item}>{item}</SelectItem>)}</SelectContent></Select>
+                    : <Input className="mt-2" type={fieldType === "number" ? "number" : fieldType === "date" ? "date" : "text"} placeholder="Так поле будет выглядеть в карточке клиента" />}
+                <p className="mt-2 text-xs text-muted-foreground">После подтверждения поле появится в формах и станет доступно в metadata-представлениях.</p>
+              </div>
+            )}
             <div className="sm:col-span-2 flex justify-end">
-              <Button onClick={createField} disabled={saving || !name.trim() || (fieldType === "select" && options.split("\n").filter((item) => item.trim()).length < 2)}>
-                <Plus className="size-4" />Добавить поле
+              <Button onClick={() => previewing ? createField() : setPreviewing(true)} disabled={saving || !name.trim() || (fieldType === "select" && options.split("\n").filter((item) => item.trim()).length < 2)}>
+                <Plus className="size-4" />{previewing ? "Подтвердить и добавить" : "Предпросмотр"}
               </Button>
             </div>
           </div>
@@ -2027,7 +2043,6 @@ export const ClientsPage: React.FC<ClientsPageProps> = ({
         ? current.filter((item) => item !== id)
         : [...current, id];
       if (!next.length) return current;
-      localStorage.setItem("heew_clients_columns", JSON.stringify(next));
       return next;
     });
   const requestIdRef = useRef(0);
@@ -2050,7 +2065,6 @@ export const ClientsPage: React.FC<ClientsPageProps> = ({
       const validCustomColumns = new Set(fields.map((field) => `custom:${field.id}`));
       setVisibleColumns((current) => {
         const next = current.filter((id) => !id.startsWith("custom:") || validCustomColumns.has(id));
-        if (next.length !== current.length) localStorage.setItem("heew_clients_columns", JSON.stringify(next));
         return next;
       });
     } catch (error) {
@@ -2269,7 +2283,7 @@ export const ClientsPage: React.FC<ClientsPageProps> = ({
             )}
           </SelectContent>
         </Select>
-        <Button variant="outline" onClick={() => setColumnsOpen(true)}>
+        <Button className="hidden" variant="outline" onClick={() => setColumnsOpen(true)} aria-hidden="true" tabIndex={-1}>
           <SlidersHorizontal className="size-4" />
           Настроить таблицу
         </Button>
@@ -2279,7 +2293,7 @@ export const ClientsPage: React.FC<ClientsPageProps> = ({
             Поля клиентов
           </Button>
         )}
-        <SavedViews
+        <div className="hidden" aria-hidden="true"><SavedViews
           pageKey="clients"
           currentFilters={filters}
           currentColumns={visibleColumns}
@@ -2291,7 +2305,7 @@ export const ClientsPage: React.FC<ClientsPageProps> = ({
             if (view.sort_field) setSort(view.sort_field);
             if (view.sort_direction) setDirection(view.sort_direction);
           }}
-        />
+        /></div>
         {activeFilters.length > 0 && (
           <div className="flex basis-full flex-wrap items-center gap-1.5 border-t pt-3">
             {activeFilters.map(([key, label]) => (
@@ -2325,7 +2339,33 @@ export const ClientsPage: React.FC<ClientsPageProps> = ({
         canViewFinance={canViewFinance}
       />
 
-      <div className="overflow-hidden rounded-lg border border-border bg-card">
+      <UniversalRecordView
+        objectCode="client"
+        records={items}
+        loading={loading}
+        defaultColumnCodes={["full_name", "phone", "email", "pet_names", "primary_branch_id", "last_visit_at", ...(canViewFinance ? ["debt"] : [])]}
+        primaryFieldCode="full_name"
+        valueMap={(client) => ({
+          id: client.id, full_name: client.fullName, phone: client.phone, email: client.email,
+          pet_names: client.petNames, primary_branch_id: client.branchName,
+          last_visit_at: client.lastVisitAt, debt: client.debt, city: client.city,
+          client_type: client.clientType, source: client.source, discount: client.discount,
+          status: client.status, created_at: client.createdAt,
+        })}
+        onOpenRecord={(client) => onOpenClient(client.id)}
+        onSelectionChange={(clients) => setSelectedClientId(clients.at(-1)?.id ?? null)}
+        onQuickCreateField={canManage ? () => setFieldsOpen(true) : undefined}
+        legacyStorageKey="heew_clients_columns"
+        legacyColumnMap={{ client: "full_name", phone: "phone", email: "email", pets: "pet_names", branch: "primary_branch_id", lastVisit: "last_visit_at", debt: "debt", city: "city", clientType: "client_type", source: "source", discount: "discount", status: "status", createdAt: "created_at" }}
+      />
+      <div className="flex items-center justify-between rounded-lg border bg-card px-4 py-2 text-xs text-muted-foreground">
+        <span>Показано {items.length} из {total}</span>
+        <div className="flex gap-2">
+          <Button size="sm" variant="outline" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - limit))}>Назад</Button>
+          <Button size="sm" variant="outline" disabled={offset + limit >= total} onClick={() => setOffset(offset + limit)}>Далее</Button>
+        </div>
+      </div>
+      <div className="hidden overflow-hidden rounded-lg border border-border bg-card" aria-hidden="true">
         {selectedClient && (
           <div className="flex flex-wrap items-center gap-2 border-b bg-muted/20 px-3 py-2">
             <span className="mr-auto text-sm">
@@ -2638,6 +2678,7 @@ function ClientDetails({
   const [editingPet, setEditingPet] = useState<PetRecord | null>(null);
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [documentsOpen, setDocumentsOpen] = useState(false);
+  const { layout } = useEffectiveRecordLayout("client");
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -2723,7 +2764,7 @@ function ClientDetails({
     );
 
   const tabs = [
-    ["summary", "Сводка"],
+    ["summary", layout?.tabs[0]?.label || "Сводка"],
     ["pets", `Питомцы ${pets.length}`],
     ["admissions", `Приемы ${admissions.length}`],
     ["medical", `Медкарта ${medical.length}`],

@@ -120,6 +120,7 @@ export const PERMISSION_GROUPS = [
     permissions: [
       ["clinic_settings.manage", "Настройки клиники"],
       ["views.manage", "Управление представлениями объектов"],
+      ["layouts.manage", "Управление макетами карточек"],
       ["staff.manage", "Сотрудники, роли и полномочия"],
     ],
   },

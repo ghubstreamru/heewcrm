@@ -57,7 +57,19 @@ export const FIELD_DESTROY_IMPACT_CATEGORIES = Object.freeze([
   "workflows",
 ]);
 
-export const SYSTEM_FIELD_MANIFEST_VERSION = 2;
+export const SYSTEM_FIELD_MANIFEST_VERSION = 3;
+
+const SYSTEM_VIEW_FIELD_CODES = Object.freeze({
+  client: Object.freeze([
+    "phone", "email", "pet_names", "primary_branch_id", "last_visit_at", "debt",
+    "city", "client_type", "source", "discount",
+  ]),
+  pet: Object.freeze([
+    "type", "breed", "sex", "birthday", "last_visit_at", "next_visit_at",
+    "next_vaccine_at", "alerts_count",
+  ]),
+  appointment: Object.freeze(["reason", "doctor_id", "ends_at"]),
+});
 
 const FIELD_PRESENTATION = Object.freeze({
   id: ["ID", "Стабильный идентификатор записи."],
@@ -76,6 +88,26 @@ const FIELD_PRESENTATION = Object.freeze({
   role: ["Роль", "Роль сотрудника в клинике."],
   name: ["Название", "Название записи."],
   title: ["Заголовок", "Заголовок задачи."],
+  phone: ["Телефон", "Основной телефон клиента."],
+  email: ["Email", "Основной email клиента."],
+  pet_names: ["Питомцы", "Отображаемый список питомцев клиента."],
+  primary_branch_id: ["Основной филиал", "Основной филиал обслуживания клиента."],
+  last_visit_at: ["Последний визит", "Дата последнего визита."],
+  next_visit_at: ["Следующий визит", "Дата ближайшего запланированного визита."],
+  next_vaccine_at: ["Следующая вакцинация", "Дата ближайшей вакцинации."],
+  debt: ["Долг", "Текущая задолженность клиента."],
+  city: ["Город", "Город клиента."],
+  client_type: ["Тип клиента", "Постоянный или временный клиент."],
+  source: ["Источник", "Источник привлечения клиента."],
+  discount: ["Скидка", "Персональная скидка клиента."],
+  type: ["Вид", "Вид животного."],
+  breed: ["Порода", "Порода пациента."],
+  sex: ["Пол", "Пол пациента."],
+  birthday: ["Дата рождения", "Дата рождения пациента."],
+  alerts_count: ["Риски", "Количество активных клинических предупреждений."],
+  reason: ["Причина", "Причина приёма."],
+  doctor_id: ["Врач", "Врач приёма."],
+  ends_at: ["Окончание", "Дата и время окончания приёма."],
   status: ["Статус", "Текущее состояние записи."],
   created_at: ["Создано", "Дата и время создания записи."],
   updated_at: ["Обновлено", "Дата и время последнего изменения записи."],
@@ -88,6 +120,8 @@ const RELATION_FIELD_CODES = new Set([
   "appointment_id",
   "invoice_id",
   "account_id",
+  "primary_branch_id",
+  "doctor_id",
 ]);
 
 function getSystemFieldDataType(code) {
@@ -95,15 +129,23 @@ function getSystemFieldDataType(code) {
   if (code === "created_at" || code === "updated_at" || code === "starts_at") {
     return "datetime";
   }
-  if (code === "total" || code === "amount") return "money";
-  if (code === "status" || code === "role") return "select";
-  if (code === "id" || code === "clinic_id") return "number";
+  if (["ends_at", "last_visit_at", "next_visit_at", "next_vaccine_at"].includes(code)) return "datetime";
+  if (code === "birthday") return "date";
+  if (["total", "amount", "debt"].includes(code)) return "money";
+  if (code === "discount") return "percent";
+  if (code === "alerts_count" || code === "id" || code === "clinic_id") return "number";
+  if (["status", "role", "client_type", "source", "type", "sex"].includes(code)) return "select";
+  if (code === "email") return "email";
+  if (code === "phone") return "phone";
   return "text";
 }
 
 export const SYSTEM_FIELD_MANIFEST = Object.freeze(
   SYSTEM_OBJECT_MANIFEST.flatMap((objectDefinition) =>
-    objectDefinition.criticalFieldCodes.map((code) => {
+    [...new Set([
+      ...objectDefinition.criticalFieldCodes,
+      ...(SYSTEM_VIEW_FIELD_CODES[objectDefinition.code] || []),
+    ])].map((code) => {
       const [label, description] = FIELD_PRESENTATION[code];
       return Object.freeze({
         objectCode: objectDefinition.code,

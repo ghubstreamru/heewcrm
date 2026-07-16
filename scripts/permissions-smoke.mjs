@@ -122,6 +122,12 @@ try {
   const ownerViews = await request("/api/metadata/views", {}, ownerCookie);
   if (!ownerViews.response.ok || !Array.isArray(ownerViews.body.items))
     throw new Error("Owner views.manage access failed");
+  const ownerLayoutTargets = await request("/api/metadata/layout-targets", {}, ownerCookie);
+  if (!ownerLayoutTargets.response.ok || !Array.isArray(ownerLayoutTargets.body.roles) || !Array.isArray(ownerLayoutTargets.body.branches))
+    throw new Error("Owner layouts.manage target access failed");
+  const doctorLayoutTargets = await request("/api/metadata/layout-targets", {}, doctorCookie);
+  if (doctorLayoutTargets.response.status !== 403 || doctorLayoutTargets.body.permission !== "layouts.manage")
+    throw new Error("Doctor layouts.manage target denial failed");
   const fixtureDb = await open({
     filename: path.join(tempDir, "database.sqlite"),
     driver: sqlite3.Database,
@@ -153,11 +159,15 @@ try {
   )
     throw new Error(`Owner view create failed: ${JSON.stringify(createdView.body)}`);
   const doctorViews = await request("/api/metadata/views", {}, doctorCookie);
-  if (
-    doctorViews.response.status !== 403 ||
-    doctorViews.body.permission !== "views.manage"
-  )
-    throw new Error("Doctor views.manage denial failed");
+  if (!doctorViews.response.ok || !doctorViews.body.items?.some((view) => view.id === createdView.body.view.id))
+    throw new Error("Doctor shared view read failed");
+  const doctorSharedCreate = await request(
+    "/api/metadata/views",
+    json("POST", { objectId: clientObject?.id, type: "table", visibility: "shared", name: "Forbidden shared", reason: "Negative permission test" }),
+    doctorCookie,
+  );
+  if (doctorSharedCreate.response.status !== 403 || doctorSharedCreate.body.permission !== "views.manage")
+    throw new Error("Doctor shared views.manage denial failed");
   const doctorWorkday = await request("/api/doctor/workday", {}, doctorCookie);
   if (
     !doctorWorkday.response.ok ||
@@ -268,7 +278,7 @@ try {
     )
   )
     throw new Error("Permission audit failed");
-  console.log("Permissions smoke passed: 20 checks.");
+  console.log("Permissions smoke passed: 22 checks.");
 } finally {
   server.kill();
   await new Promise((resolve) => server.once("exit", resolve));

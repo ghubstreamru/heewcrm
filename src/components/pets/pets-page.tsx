@@ -6,7 +6,8 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { SavedViews } from "@/components/ui/saved-views";
+import { UniversalRecordView } from "@/components/metadata/universal-record-view";
+import { useEffectiveRecordLayout } from "@/components/metadata/record-layout";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -96,9 +97,23 @@ function PetsRegistry({ navigate }: { navigate: Navigate }) {
       <Filter value={status} onChange={setStatus} options={Object.entries(statusLabels)} />
       <AnimalTypeFilter value={type} onChange={setType} types={types} />
       <Filter value={risk} onChange={setRisk} options={[["all", "Все риски"], ["alerts", "Есть клинические риски"], ["vaccine_due", "Вакцинация ≤ 30 дней"]]} />
-      <SavedViews pageKey="pets" currentFilters={{ status, type, risk }} currentColumns={[]} currentSortField="" currentSortDirection="asc" onApply={(view) => { const f = view.filters as Record<string, string>; if (f.status) setStatus(f.status); if (f.type) setType(f.type); if (f.risk) setRisk(f.risk); }} />
     </div>
-    <div className="overflow-hidden rounded-xl border bg-card">
+    <UniversalRecordView
+      objectCode="pet"
+      records={items}
+      loading={loading}
+      defaultColumnCodes={["alias", "type", "breed", "client_id", "last_visit_at", "next_visit_at", "alerts_count"]}
+      primaryFieldCode="alias"
+      valueMap={(pet) => ({
+        id: pet.id, alias: pet.alias, type: animalTypeLabel(pet.type), breed: pet.breed,
+        sex: domainLabel("petSex", pet.sex), birthday: pet.birthday, client_id: pet.clientName,
+        last_visit_at: pet.lastVisitAt, next_visit_at: pet.nextVisitAt,
+        next_vaccine_at: pet.nextVaccineAt, alerts_count: pet.alertsCount,
+        status: domainLabel("petStatus", pet.status),
+      })}
+      onOpenRecord={(pet) => navigate(`/pets/${pet.id}`)}
+    />
+    <div className="hidden overflow-hidden rounded-xl border bg-card" aria-hidden="true">
       {loading ? <Empty text="Загружаем пациентов…" /> : items.length ? <div className="divide-y">{items.map(pet => <button key={pet.id} onClick={() => navigate(`/pets/${pet.id}`)} className="grid w-full gap-3 p-4 text-left hover:bg-muted/40 md:grid-cols-[minmax(230px,1.3fr)_minmax(180px,1fr)_150px_150px] md:items-center">
         <div className="flex min-w-0 items-center gap-3"><PetAvatar pet={pet} /><div className="min-w-0"><div className="flex items-center gap-2"><b className="truncate">{pet.alias}</b><span className="text-xs text-muted-foreground">№{pet.id}</span>{pet.alertsCount > 0 && <AlertTriangle className="size-4 text-red-600" />}</div><div className="truncate text-xs text-muted-foreground"><b className="text-foreground">{animalTypeLabel(pet.type)}</b>{[pet.breed, age(pet.birthday)].filter(Boolean).map(value => ` · ${value}`)}</div></div></div>
         <div><div className="truncate text-sm font-medium">{pet.clientName}</div><div className="text-xs text-muted-foreground">{pet.clientPhone || "Телефон не указан"}</div></div>
@@ -173,11 +188,12 @@ function SmartAlerts({ data }: { data: DetailResponse }) {
 function PetCard({ petId, navigate }: { petId: number; navigate: Navigate }) {
   const { user } = useAuth(); const canManage = Boolean(user?.permissions.includes("pets.manage")); const canWrite = Boolean(user?.permissions.includes("medical_records.write"));
   const [data, setData] = useState<DetailResponse | null>(null); const [loading, setLoading] = useState(true); const [tab, setTab] = useState("overview");
+  const { layout } = useEffectiveRecordLayout("pet");
   const load = useCallback(async () => { setLoading(true); try { setData(await api<DetailResponse>(`/api/pets/${petId}`)); } catch (error) { toast.error(error instanceof Error ? error.message : "Ошибка загрузки"); } finally { setLoading(false); } }, [petId]); useEffect(() => { load(); }, [load]);
   if (loading || !data) return <Empty text="Загружаем карточку питомца…" />;
   const { pet } = data;
   const tabs = [
-    ["overview", "Обзор"],
+    ["overview", layout?.tabs[0]?.label || "Обзор"],
     ["profile", "Профиль"],
     ["timeline", `История ${data.timeline.length}`],
     ["medicine", `Медицина ${data.medicalRecords.length}`],

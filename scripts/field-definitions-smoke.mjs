@@ -147,7 +147,7 @@ try {
   const clinicTwoClient = await objectRegistry.getByCode(2, "client");
   const clinicOnePet = await objectRegistry.getByCode(1, "pet");
 
-  assert.equal(SYSTEM_FIELD_MANIFEST_VERSION, 2);
+  assert.equal(SYSTEM_FIELD_MANIFEST_VERSION, 3);
   assert.ok(SYSTEM_FIELD_MANIFEST.length > SYSTEM_OBJECT_MANIFEST.length);
   assert.equal(
     await db.get("SELECT COUNT(*) AS count FROM field_definitions WHERE clinic_id = 1")

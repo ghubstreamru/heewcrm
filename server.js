@@ -51,7 +51,13 @@ import {
 import {
   createViewDefinitionRegistry,
   initializeViewDefinitions,
+  migrateLegacyViewPreferences,
 } from "./src-server/metadata/view-definitions.js";
+import {
+  createLayoutDefinitionRegistry,
+  initializeLayoutDefinitions,
+  installSystemLayouts,
+} from "./src-server/metadata/layout-definitions.js";
 import {
   LEGACY_CLIENT_CUSTOM_FIELD_TYPES,
   validateLegacyClientCustomValuesPayload,
@@ -1811,6 +1817,7 @@ async function getSessionFromRequest(req) {
 let db;
 let relationRegistry;
 let viewDefinitionRegistry;
+let layoutDefinitionRegistry;
 
 async function resolveRelationRecord({ clinicId, objectCode, recordId }) {
   if (objectCode === "client") {
@@ -1992,12 +1999,16 @@ async function initDb() {
   await initializeClientFieldMigration(db);
   await initializeRelationDefinitions(db);
   await initializeViewDefinitions(db);
+  await initializeLayoutDefinitions(db);
   for (const clinic of await db.all("SELECT id FROM clinics ORDER BY id")) {
     await backfillClientCustomFields(db, clinic.id);
     await installClientManagerRelation(db, clinic.id);
+    await migrateLegacyViewPreferences(db, clinic.id);
+    await installSystemLayouts(db, clinic.id);
   }
   relationRegistry = createRelationRegistry(db, { resolveRecord: resolveRelationRecord });
   viewDefinitionRegistry = createViewDefinitionRegistry(db);
+  layoutDefinitionRegistry = createLayoutDefinitionRegistry(db);
   await initMangoSchema(db);
 }
 
@@ -2612,19 +2623,119 @@ function requireViewMutationReason(req, res) {
   return reason;
 }
 
+const VIEW_OBJECT_PERMISSIONS = Object.freeze({
+  client: "clients.view",
+  pet: "pets.view",
+  appointment: "appointments.view",
+  medical_record: "medical_records.view",
+  invoice: "billing.invoices.view",
+  payment: "billing.payments.view",
+  task: "tasks.view",
+});
+
+function canManageViews(req) {
+  return req.currentUser.permissions.includes("views.manage");
+}
+
+async function viewObjectAccess(req, objectId) {
+  const object = await db.get(
+    "SELECT id, code FROM object_definitions WHERE clinic_id = ? AND id = ? AND status = 'active'",
+    [req.currentUser.clinic_id, objectId],
+  );
+  if (!object) return { allowed: false, object: null, notFound: true };
+  const permission = VIEW_OBJECT_PERMISSIONS[object.code];
+  return { allowed: !permission || req.currentUser.permissions.includes(permission), object, permission };
+}
+
+async function requireViewObjectAccess(req, res, objectId) {
+  const access = await viewObjectAccess(req, objectId);
+  if (access.notFound) res.status(404).json({ error: "Объект не найден" });
+  else if (!access.allowed) res.status(403).json({ error: "Недостаточно прав для этого действия", permission: access.permission });
+  return access.allowed;
+}
+
+async function requireEditableView(req, res) {
+  const view = await viewDefinitionRegistry.get(
+    req.currentUser.clinic_id,
+    req.params.id,
+  );
+  if (!view) {
+    res.status(404).json({ error: "Представление не найдено" });
+    return null;
+  }
+  if (!await requireViewObjectAccess(req, res, view.objectId)) return null;
+  if (!canManageViews(req) && view.ownerMembershipId !== req.currentUser.id) {
+    res.status(403).json({ error: "Недостаточно прав для этого действия", permission: "views.manage" });
+    return null;
+  }
+  if (!canManageViews(req) && (
+    view.visibility === "shared" || req.body.visibility === "shared" ||
+    (req.body.ownerMembershipId !== undefined && Number(req.body.ownerMembershipId) !== req.currentUser.id)
+  )) {
+    res.status(403).json({ error: "Общие представления изменяет только администратор", permission: "views.manage" });
+    return null;
+  }
+  return view;
+}
+
+app.get(
+  "/api/metadata/schema/:objectCode",
+  requireSession,
+  async (req, res) => {
+    const objectCode = String(req.params.objectCode || "").trim().toLowerCase();
+    const permission = VIEW_OBJECT_PERMISSIONS[objectCode];
+    if (permission && !req.currentUser.permissions.includes(permission)) {
+      return res.status(403).json({ error: "Недостаточно прав для этого действия", permission });
+    }
+    const object = await db.get(
+      `SELECT id, code, singular_label AS singularLabel, plural_label AS pluralLabel,
+              icon, description, status
+       FROM object_definitions WHERE clinic_id = ? AND code = ? AND status = 'active'`,
+      [req.currentUser.clinic_id, objectCode],
+    );
+    if (!object) return res.status(404).json({ error: "Объект не найден" });
+    const fields = await db.all(
+      `SELECT id, code, label, description, data_type AS dataType,
+              value_source AS valueSource, cardinality, is_required AS isRequired,
+              is_protected AS isProtected, status
+       FROM field_definitions
+       WHERE clinic_id = ? AND object_definition_id = ? AND status = 'active'
+       ORDER BY is_protected DESC, label, code LIMIT 500`,
+      [req.currentUser.clinic_id, object.id],
+    );
+    const views = await viewDefinitionRegistry.list(req.currentUser.clinic_id, {
+      objectId: object.id,
+      membershipId: req.currentUser.id,
+      includeAll: false,
+    });
+    res.json({ object, fields, views });
+  },
+);
+
 app.get(
   "/api/metadata/views",
-  ...requirePermission("views.manage"),
+  requireSession,
   async (req, res) => {
     try {
-      const items = await viewDefinitionRegistry.list(
+      let items = await viewDefinitionRegistry.list(
         req.currentUser.clinic_id,
         {
           objectId: req.query.objectId || undefined,
           status: req.query.status || "active",
           limit: req.query.limit === undefined ? 200 : Number(req.query.limit),
+          membershipId: req.currentUser.id,
+          includeAll: false,
         },
       );
+      if (req.query.objectId) {
+        if (!await requireViewObjectAccess(req, res, req.query.objectId)) return;
+      } else {
+        const accessByObject = new Map();
+        for (const objectId of new Set(items.map((view) => view.objectId))) {
+          accessByObject.set(objectId, (await viewObjectAccess(req, objectId)).allowed);
+        }
+        items = items.filter((view) => accessByObject.get(view.objectId));
+      }
       res.json({ items });
     } catch (error) {
       if (error instanceof TypeError) return res.status(400).json({ error: error.message });
@@ -2635,14 +2746,23 @@ app.get(
 
 app.post(
   "/api/metadata/views",
-  ...requirePermission("views.manage"),
+  requireSession,
   async (req, res) => {
     const reason = requireViewMutationReason(req, res);
     if (!reason) return;
+    if (req.body.visibility === "shared" && !canManageViews(req)) {
+      return res.status(403).json({ error: "Общие представления создаёт только администратор", permission: "views.manage" });
+    }
     try {
+      if (!await requireViewObjectAccess(req, res, req.body.objectId)) return;
       const view = await viewDefinitionRegistry.create(
         req.currentUser.clinic_id,
-        { ...req.body, ownerMembershipId: req.currentUser.id },
+        {
+          ...req.body,
+          ownerMembershipId: canManageViews(req) && req.body.ownerMembershipId
+            ? Number(req.body.ownerMembershipId) : req.currentUser.id,
+          visibility: req.body.visibility || "personal",
+        },
         metadataAuditContext(req, reason),
       );
       res.status(201).json({ view });
@@ -2655,11 +2775,12 @@ app.post(
 
 app.put(
   "/api/metadata/views/:id",
-  ...requirePermission("views.manage"),
+  requireSession,
   async (req, res) => {
     const reason = requireViewMutationReason(req, res);
     if (!reason) return;
     try {
+      if (!await requireEditableView(req, res)) return;
       const view = await viewDefinitionRegistry.update(
         req.currentUser.clinic_id,
         req.params.id,
@@ -2677,7 +2798,7 @@ app.put(
 
 app.put(
   "/api/metadata/views/:id/status",
-  ...requirePermission("views.manage"),
+  requireSession,
   async (req, res) => {
     const reason = requireViewMutationReason(req, res);
     if (!reason) return;
@@ -2685,6 +2806,7 @@ app.put(
       return res.status(400).json({ error: "Требуется явное подтверждение" });
     }
     try {
+      if (!await requireEditableView(req, res)) return;
       const view = await viewDefinitionRegistry.setStatus(
         req.currentUser.clinic_id,
         req.params.id,
@@ -2693,6 +2815,162 @@ app.put(
       );
       if (!view) return res.status(404).json({ error: "Представление не найдено" });
       res.json({ view });
+    } catch (error) {
+      if (error instanceof TypeError) return res.status(400).json({ error: error.message });
+      throw error;
+    }
+  },
+);
+
+app.post(
+  "/api/metadata/views/migrate-legacy",
+  ...requirePermission("views.manage"),
+  async (req, res) => {
+    const result = await migrateLegacyViewPreferences(db, req.currentUser.clinic_id);
+    res.json(result);
+  },
+);
+
+async function currentClinicRoleId(req) {
+  const row = await db.get(
+    `SELECT mra.role_id AS roleId FROM membership_role_assignments mra
+     JOIN clinic_roles cr ON cr.id = mra.role_id
+     WHERE mra.membership_id = ? AND cr.clinic_id = ? AND cr.status = 'active'`,
+    [req.currentUser.id, req.currentUser.clinic_id],
+  );
+  return row?.roleId || null;
+}
+
+app.get(
+  "/api/metadata/layouts/effective/:objectCode",
+  requireSession,
+  async (req, res) => {
+    const objectCode = String(req.params.objectCode || "").trim().toLowerCase();
+    const permission = VIEW_OBJECT_PERMISSIONS[objectCode];
+    if (permission && !req.currentUser.permissions.includes(permission)) {
+      return res.status(403).json({ error: "Недостаточно прав для этого действия", permission });
+    }
+    const branchId = req.query.branchId ? Number(req.query.branchId) : null;
+    const layout = await layoutDefinitionRegistry.effective(
+      req.currentUser.clinic_id,
+      objectCode,
+      { roleId: await currentClinicRoleId(req), branchId },
+    );
+    if (!layout) return res.status(404).json({ error: "Опубликованный макет не найден" });
+    res.json({ layout });
+  },
+);
+
+app.get(
+  "/api/metadata/layout-targets",
+  ...requirePermission("layouts.manage"),
+  async (req, res) => {
+    const [roles, branches] = await Promise.all([
+      db.all(
+        "SELECT id, name, code FROM clinic_roles WHERE clinic_id = ? AND status = 'active' ORDER BY name, id LIMIT 200",
+        [req.currentUser.clinic_id],
+      ),
+      db.all(
+        `SELECT b.id, b.name FROM clinic_branches b
+         JOIN clinics c ON c.subdomain = b.subdomain
+         WHERE c.id = ? AND b.status = 'active' ORDER BY b.name, b.id LIMIT 200`,
+        [req.currentUser.clinic_id],
+      ),
+    ]);
+    res.json({ roles, branches });
+  },
+);
+
+app.get(
+  "/api/metadata/layouts",
+  ...requirePermission("layouts.manage"),
+  async (req, res) => {
+    try {
+      const items = await layoutDefinitionRegistry.list(req.currentUser.clinic_id, {
+        objectId: req.query.objectId || undefined,
+        status: req.query.status || undefined,
+      });
+      res.json({ items });
+    } catch (error) {
+      if (error instanceof TypeError) return res.status(400).json({ error: error.message });
+      throw error;
+    }
+  },
+);
+
+app.post(
+  "/api/metadata/layouts",
+  ...requirePermission("layouts.manage"),
+  async (req, res) => {
+    const reason = requireViewMutationReason(req, res);
+    if (!reason) return;
+    try {
+      const layout = await layoutDefinitionRegistry.create(
+        req.currentUser.clinic_id,
+        { ...req.body, ownerMembershipId: req.currentUser.id },
+        metadataAuditContext(req, reason),
+      );
+      res.status(201).json({ layout });
+    } catch (error) {
+      if (error instanceof TypeError) return res.status(400).json({ error: error.message });
+      throw error;
+    }
+  },
+);
+
+app.get(
+  "/api/metadata/layouts/:id",
+  ...requirePermission("layouts.manage"),
+  async (req, res) => {
+    try {
+      const layout = await layoutDefinitionRegistry.get(req.currentUser.clinic_id, req.params.id);
+      if (!layout) return res.status(404).json({ error: "Макет не найден" });
+      res.json({ layout });
+    } catch (error) {
+      if (error instanceof TypeError) return res.status(400).json({ error: error.message });
+      throw error;
+    }
+  },
+);
+
+app.put(
+  "/api/metadata/layouts/:id",
+  ...requirePermission("layouts.manage"),
+  async (req, res) => {
+    const reason = requireViewMutationReason(req, res);
+    if (!reason) return;
+    try {
+      const layout = await layoutDefinitionRegistry.update(
+        req.currentUser.clinic_id,
+        req.params.id,
+        req.body,
+        metadataAuditContext(req, reason),
+      );
+      if (!layout) return res.status(404).json({ error: "Макет не найден" });
+      res.json({ layout });
+    } catch (error) {
+      if (error instanceof TypeError) return res.status(400).json({ error: error.message });
+      throw error;
+    }
+  },
+);
+
+app.put(
+  "/api/metadata/layouts/:id/status",
+  ...requirePermission("layouts.manage"),
+  async (req, res) => {
+    const reason = requireViewMutationReason(req, res);
+    if (!reason) return;
+    if (req.body.confirm !== true) return res.status(400).json({ error: "Требуется явное подтверждение" });
+    try {
+      const layout = await layoutDefinitionRegistry.setStatus(
+        req.currentUser.clinic_id,
+        req.params.id,
+        req.body.status,
+        metadataAuditContext(req, reason),
+      );
+      if (!layout) return res.status(404).json({ error: "Макет не найден" });
+      res.json({ layout });
     } catch (error) {
       if (error instanceof TypeError) return res.status(400).json({ error: error.message });
       throw error;
@@ -10541,6 +10819,7 @@ app.post("/api/auth/register-owner", async (req, res) => {
       throw error;
     }
     await ensureClinicAccessRoles(registeredClinicId);
+    await installSystemLayouts(db, registeredClinicId);
 
     // Имитация отправки email (вывод логов в консоль бэкенда)
     console.log(
@@ -11212,6 +11491,8 @@ app.post("/api/users", requireSuperAdmin, async (req, res) => {
       await db.exec("ROLLBACK");
       throw error;
     }
+
+    if (clinicId) await installSystemLayouts(db, clinicId);
 
     res.status(201).json({
       id: membershipId,
