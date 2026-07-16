@@ -117,14 +117,30 @@ function normalizeValidation(dataType, input, allowEmptySelectOptions) {
   }
 
   if (dataType === "number" || dataType === "money" || dataType === "percent") {
-    assertOnlyKeys(validation, ["scale"], "validation");
+    assertOnlyKeys(validation, ["scale", "minimum", "maximum"], "validation");
+    const scale = normalizeInteger(
+      validation.scale ?? DEFAULT_SCALES[dataType],
+      "scale",
+      0,
+      6,
+    );
+    const minimum = validation.minimum === undefined
+      ? null
+      : normalizeDecimalValue(dataType, validation.minimum, { scale });
+    const maximum = validation.maximum === undefined
+      ? null
+      : normalizeDecimalValue(dataType, validation.maximum, { scale });
+    if (
+      minimum !== null &&
+      maximum !== null &&
+      compareCanonicalDecimals(minimum, maximum, scale) > 0
+    ) {
+      throw new TypeError("minimum cannot exceed maximum");
+    }
     return {
-      scale: normalizeInteger(
-        validation.scale ?? DEFAULT_SCALES[dataType],
-        "scale",
-        0,
-        6,
-      ),
+      scale,
+      ...(minimum === null ? {} : { minimum }),
+      ...(maximum === null ? {} : { maximum }),
     };
   }
 
@@ -208,13 +224,42 @@ function normalizeDecimalValue(dataType, value, validation) {
   if (fractionalPart.length > scale) {
     throw new TypeError(`${dataType} value supports no more than ${scale} decimals`);
   }
-  if (`${integerPart}${fractionalPart}`.length > 18) {
+  if (integerPart.length + scale > 18) {
     throw new TypeError(`${dataType} value contains too many digits`);
   }
   const normalizedFraction = fractionalPart.replace(/0+$/, "");
   const isZero = /^0+$/.test(integerPart) && !/[1-9]/.test(normalizedFraction);
   const sign = value.startsWith("-") && !isZero ? "-" : "";
-  return `${sign}${integerPart}${normalizedFraction ? `.${normalizedFraction}` : ""}`;
+  const normalized = `${sign}${integerPart}${normalizedFraction ? `.${normalizedFraction}` : ""}`;
+  if (
+    validation.minimum !== undefined &&
+    validation.minimum !== null &&
+    compareCanonicalDecimals(normalized, validation.minimum, scale) < 0
+  ) {
+    throw new TypeError(`${dataType} value cannot be less than ${validation.minimum}`);
+  }
+  if (
+    validation.maximum !== undefined &&
+    validation.maximum !== null &&
+    compareCanonicalDecimals(normalized, validation.maximum, scale) > 0
+  ) {
+    throw new TypeError(`${dataType} value cannot exceed ${validation.maximum}`);
+  }
+  return normalized;
+}
+
+function compareCanonicalDecimals(left, right, scale) {
+  const toScaledInteger = (value) => {
+    const negative = value.startsWith("-");
+    const unsigned = negative ? value.slice(1) : value;
+    const [integerPart, fractionalPart = ""] = unsigned.split(".");
+    const digits = `${integerPart}${fractionalPart.padEnd(scale, "0")}`;
+    const scaled = BigInt(digits || "0");
+    return negative ? -scaled : scaled;
+  };
+  const leftValue = toScaledInteger(left);
+  const rightValue = toScaledInteger(right);
+  return leftValue < rightValue ? -1 : leftValue > rightValue ? 1 : 0;
 }
 
 function normalizeDateValue(value) {

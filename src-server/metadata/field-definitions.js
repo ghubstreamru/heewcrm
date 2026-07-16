@@ -1,12 +1,20 @@
 import crypto from "node:crypto";
 import { withTransaction } from "../db/transactions.js";
 import {
+  FIELD_RESERVED_API_NAMES,
+  formatReservedApiNamesForSql,
+  normalizeDefinitionApiName,
+  resolveDefinitionApiName,
+} from "./api-names.js";
+import {
   BASIC_FIELD_DATA_TYPES,
   normalizeBasicFieldDefinition,
+  normalizeBasicFieldValue,
 } from "./field-types.js";
 import {
   EXTENDED_FIELD_DATA_TYPES,
   normalizeExtendedFieldDefinition,
+  normalizeExtendedFieldValue,
 } from "./extended-field-types.js";
 import {
   normalizeFieldValueSource,
@@ -38,8 +46,14 @@ export const FIELD_DEFINITION_STATUSES = Object.freeze([
   "deactivated",
   "destroyed",
 ]);
+export const FIELD_DESTROY_IMPACT_CATEGORIES = Object.freeze([
+  "values",
+  "relations",
+  "views",
+  "workflows",
+]);
 
-export const SYSTEM_FIELD_MANIFEST_VERSION = 1;
+export const SYSTEM_FIELD_MANIFEST_VERSION = 2;
 
 const FIELD_PRESENTATION = Object.freeze({
   id: ["ID", "Стабильный идентификатор записи."],
@@ -97,16 +111,43 @@ export const SYSTEM_FIELD_MANIFEST = Object.freeze(
         cardinality: "one",
         defaultConfig: Object.freeze({}),
         validation: Object.freeze({}),
+        isRequired: false,
+        isUnique: false,
       });
     }),
   ),
 );
 
-const FIELD_CODE_PATTERN = /^[a-z][a-z0-9_]{1,62}$/;
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const FIELD_RESERVED_API_NAMES_SQL = formatReservedApiNamesForSql(
+  FIELD_RESERVED_API_NAMES,
+);
 
 export async function initializeFieldDefinitions(db) {
+  const existingTable = await db.get(
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'field_definitions'",
+  );
+  if (existingTable) {
+    const columns = await db.all("PRAGMA table_info(field_definitions)");
+    if (!columns.some((column) => column.name === "is_required")) {
+      await db.exec(
+        "ALTER TABLE field_definitions ADD COLUMN is_required INTEGER NOT NULL DEFAULT 0 CHECK(is_required IN (0, 1))",
+      );
+    }
+    if (!columns.some((column) => column.name === "is_unique")) {
+      await db.exec(
+        "ALTER TABLE field_definitions ADD COLUMN is_unique INTEGER NOT NULL DEFAULT 0 CHECK(is_unique IN (0, 1))",
+      );
+    }
+    await db.exec(`
+      DROP TRIGGER IF EXISTS trg_field_definitions_change_insert;
+      DROP TRIGGER IF EXISTS trg_field_definitions_change_update;
+      DROP TRIGGER IF EXISTS trg_field_definitions_change_delete;
+      DROP TRIGGER IF EXISTS trg_field_definitions_lifecycle_update;
+    `);
+  }
+
   await db.exec(`
     CREATE TABLE IF NOT EXISTS field_definitions (
       id TEXT PRIMARY KEY,
@@ -127,6 +168,8 @@ export async function initializeFieldDefinitions(db) {
         CHECK(json_valid(default_config_json) AND json_type(default_config_json) = 'object'),
       validation_json TEXT NOT NULL DEFAULT '{}'
         CHECK(json_valid(validation_json) AND json_type(validation_json) = 'object'),
+      is_required INTEGER NOT NULL DEFAULT 0 CHECK(is_required IN (0, 1)),
+      is_unique INTEGER NOT NULL DEFAULT 0 CHECK(is_unique IN (0, 1)),
       is_protected INTEGER NOT NULL DEFAULT 0 CHECK(is_protected IN (0, 1)),
       status TEXT NOT NULL DEFAULT 'active'
         CHECK(status IN ('active', 'deactivated', 'destroyed')),
@@ -154,6 +197,45 @@ export async function initializeFieldDefinitions(db) {
       OR NEW.code <> OLD.code
     BEGIN
       SELECT RAISE(ABORT, 'field definition owner and code are immutable');
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS trg_field_definitions_reserved_api_name_insert
+    BEFORE INSERT ON field_definitions
+    FOR EACH ROW
+    WHEN NEW.value_source <> 'system'
+      AND NEW.code IN (${FIELD_RESERVED_API_NAMES_SQL})
+    BEGIN
+      SELECT RAISE(ABORT, 'custom field API name is reserved');
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS trg_field_definitions_lifecycle_insert
+    BEFORE INSERT ON field_definitions
+    FOR EACH ROW
+    WHEN NEW.value_source <> 'system' AND NEW.status <> 'active'
+    BEGIN
+      SELECT RAISE(ABORT, 'custom field definition must be created active');
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS trg_field_definitions_lifecycle_update
+    BEFORE UPDATE OF status ON field_definitions
+    FOR EACH ROW
+    WHEN OLD.is_protected = 0 AND (
+      (OLD.status = 'destroyed' AND NEW.status <> 'destroyed')
+      OR (OLD.status <> 'deactivated' AND NEW.status = 'destroyed')
+      OR (OLD.status = 'active' AND NEW.status NOT IN ('active', 'deactivated'))
+      OR (OLD.status = 'deactivated'
+        AND NEW.status NOT IN ('deactivated', 'active', 'destroyed'))
+    )
+    BEGIN
+      SELECT RAISE(ABORT, 'field definition lifecycle transition is invalid');
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS trg_field_definitions_destroyed_terminal
+    BEFORE UPDATE ON field_definitions
+    FOR EACH ROW
+    WHEN OLD.status = 'destroyed'
+    BEGIN
+      SELECT RAISE(ABORT, 'destroyed field definition is terminal');
     END;
 
     CREATE TRIGGER IF NOT EXISTS trg_field_definitions_protected_insert
@@ -231,12 +313,55 @@ export async function initializeFieldDefinitions(db) {
       SELECT RAISE(ABORT, 'field definition source contract is invalid');
     END;
 
+    CREATE TRIGGER IF NOT EXISTS trg_field_definitions_constraints_insert
+    BEFORE INSERT ON field_definitions
+    FOR EACH ROW
+    WHEN (NEW.is_unique = 1 AND (
+        NEW.cardinality <> 'one' OR NEW.value_source IN ('formula', 'rollup')
+      ))
+      OR (NEW.is_required = 1 AND json_extract(NEW.default_config_json, '$.kind') = 'constant'
+        AND (
+          json_type(NEW.default_config_json, '$.value') = 'null'
+          OR json_extract(NEW.default_config_json, '$.value') = ''
+          OR (json_type(NEW.default_config_json, '$.value') = 'array'
+            AND json_array_length(NEW.default_config_json, '$.value') = 0)
+        ))
+    BEGIN
+      SELECT RAISE(ABORT, 'field definition required/unique contract is invalid');
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS trg_field_definitions_constraints_update
+    BEFORE UPDATE OF is_required, is_unique, cardinality, value_source, default_config_json
+    ON field_definitions
+    FOR EACH ROW
+    WHEN (NEW.is_unique = 1 AND (
+        NEW.cardinality <> 'one' OR NEW.value_source IN ('formula', 'rollup')
+      ))
+      OR (NEW.is_required = 1 AND json_extract(NEW.default_config_json, '$.kind') = 'constant'
+        AND (
+          json_type(NEW.default_config_json, '$.value') = 'null'
+          OR json_extract(NEW.default_config_json, '$.value') = ''
+          OR (json_type(NEW.default_config_json, '$.value') = 'array'
+            AND json_array_length(NEW.default_config_json, '$.value') = 0)
+        ))
+    BEGIN
+      SELECT RAISE(ABORT, 'field definition required/unique contract is invalid');
+    END;
+
     CREATE TRIGGER IF NOT EXISTS trg_field_definitions_protected_delete
     BEFORE DELETE ON field_definitions
     FOR EACH ROW
     WHEN OLD.is_protected = 1
     BEGIN
       SELECT RAISE(ABORT, 'protected field definition cannot be deleted');
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS trg_field_definitions_no_physical_delete
+    BEFORE DELETE ON field_definitions
+    FOR EACH ROW
+    WHEN OLD.is_protected = 0
+    BEGIN
+      SELECT RAISE(ABORT, 'field definitions cannot be physically deleted');
     END;
 
     CREATE TRIGGER IF NOT EXISTS trg_field_definitions_change_insert
@@ -257,6 +382,8 @@ export async function initializeFieldDefinitions(db) {
           'source', NEW.value_source, 'cardinality', NEW.cardinality,
           'defaultConfig', json(NEW.default_config_json),
           'validation', json(NEW.validation_json),
+          'isRequired', json(CASE WHEN NEW.is_required = 1 THEN 'true' ELSE 'false' END),
+          'isUnique', json(CASE WHEN NEW.is_unique = 1 THEN 'true' ELSE 'false' END),
           'isProtected', json(CASE WHEN NEW.is_protected = 1 THEN 'true' ELSE 'false' END),
           'status', NEW.status
         )
@@ -281,6 +408,8 @@ export async function initializeFieldDefinitions(db) {
           'source', NEW.value_source, 'cardinality', NEW.cardinality,
           'defaultConfig', json(NEW.default_config_json),
           'validation', json(NEW.validation_json),
+          'isRequired', json(CASE WHEN NEW.is_required = 1 THEN 'true' ELSE 'false' END),
+          'isUnique', json(CASE WHEN NEW.is_unique = 1 THEN 'true' ELSE 'false' END),
           'isProtected', json(CASE WHEN NEW.is_protected = 1 THEN 'true' ELSE 'false' END),
           'status', NEW.status
         )
@@ -305,6 +434,8 @@ export async function initializeFieldDefinitions(db) {
           'source', OLD.value_source, 'cardinality', OLD.cardinality,
           'defaultConfig', json(OLD.default_config_json),
           'validation', json(OLD.validation_json),
+          'isRequired', json(CASE WHEN OLD.is_required = 1 THEN 'true' ELSE 'false' END),
+          'isUnique', json(CASE WHEN OLD.is_unique = 1 THEN 'true' ELSE 'false' END),
           'isProtected', json(CASE WHEN OLD.is_protected = 1 THEN 'true' ELSE 'false' END),
           'status', OLD.status
         )
@@ -322,6 +453,9 @@ export async function installSystemFieldDefinitions(db, clinicId) {
   const objectIdsByCode = new Map(objects.map((item) => [item.code, item.id]));
 
   for (const definition of SYSTEM_FIELD_MANIFEST) {
+    const apiName = resolveDefinitionApiName(definition, "field", {
+      allowReserved: true,
+    });
     const objectDefinitionId = objectIdsByCode.get(definition.objectCode);
     if (!objectDefinitionId) {
       throw new Error(`System object definition is missing: ${definition.objectCode}`);
@@ -329,14 +463,14 @@ export async function installSystemFieldDefinitions(db, clinicId) {
     const existing = await db.get(
       `SELECT value_source, is_protected FROM field_definitions
        WHERE clinic_id = ? AND object_definition_id = ? AND code = ?`,
-      [tenantId, objectDefinitionId, definition.code],
+      [tenantId, objectDefinitionId, apiName],
     );
     if (
       existing &&
       (existing.value_source !== "system" || existing.is_protected !== 1)
     ) {
       throw new Error(
-        `System field code is occupied by a non-system definition: ${definition.objectCode}.${definition.code}`,
+        `System field code is occupied by a non-system definition: ${definition.objectCode}.${apiName}`,
       );
     }
 
@@ -391,7 +525,7 @@ export async function installSystemFieldDefinitions(db, clinicId) {
         crypto.randomUUID(),
         tenantId,
         objectDefinitionId,
-        definition.code,
+        apiName,
         definition.label,
         definition.description,
         definition.dataType,
@@ -434,6 +568,18 @@ function requireEnum(value, allowed, field) {
   return value;
 }
 
+function requireInitialFieldStatus(value) {
+  const status = requireEnum(
+    value || "active",
+    FIELD_DEFINITION_STATUSES,
+    "status",
+  );
+  if (status !== "active") {
+    throw new TypeError("custom field definition must be created active");
+  }
+  return status;
+}
+
 function requireText(value, field, maxLength) {
   const normalized = String(value || "").trim();
   if (!normalized || normalized.length > maxLength) {
@@ -448,16 +594,6 @@ function optionalText(value, field, maxLength) {
     throw new TypeError(`${field} must contain no more than ${maxLength} characters`);
   }
   return normalized;
-}
-
-function normalizeCode(value) {
-  const code = String(value || "").trim().toLowerCase();
-  if (!FIELD_CODE_PATTERN.test(code)) {
-    throw new TypeError(
-      "code must contain 2-63 lowercase Latin letters, digits or underscores and start with a letter",
-    );
-  }
-  return code;
 }
 
 function normalizeJsonConfig(value, field, maxLength) {
@@ -482,6 +618,104 @@ function normalizeJsonConfig(value, field, maxLength) {
   return serialized;
 }
 
+function normalizeFieldConstraints(input, typedConfig, source) {
+  const isRequired = input.isRequired ?? false;
+  const isUnique = input.isUnique ?? false;
+  if (typeof isRequired !== "boolean") {
+    throw new TypeError("isRequired must be true or false");
+  }
+  if (typeof isUnique !== "boolean") {
+    throw new TypeError("isUnique must be true or false");
+  }
+  if (isUnique && typedConfig.cardinality !== "one") {
+    throw new TypeError("unique fields must use cardinality one");
+  }
+  if (isUnique && (source === "formula" || source === "rollup")) {
+    throw new TypeError("computed fields cannot be unique");
+  }
+  if (
+    isRequired &&
+    typedConfig.defaultConfig.kind === "constant" &&
+    isEmptyFieldValue(typedConfig.defaultConfig.value)
+  ) {
+    throw new TypeError("required fields cannot use an empty constant default");
+  }
+  return { isRequired, isUnique };
+}
+
+function isEmptyFieldValue(value) {
+  return value === null || value === "" || (Array.isArray(value) && value.length === 0);
+}
+
+function normalizeImpactInspectors(input = {}) {
+  const prototype =
+    typeof input === "object" && input !== null
+      ? Object.getPrototypeOf(input)
+      : null;
+  if (
+    input === null ||
+    typeof input !== "object" ||
+    Array.isArray(input) ||
+    (prototype !== Object.prototype && prototype !== null)
+  ) {
+    throw new TypeError("impactInspectors must be an object");
+  }
+  const unknownCategory = Object.keys(input).find(
+    (category) => !FIELD_DESTROY_IMPACT_CATEGORIES.includes(category),
+  );
+  if (unknownCategory) {
+    throw new TypeError(`unsupported field impact category: ${unknownCategory}`);
+  }
+  return Object.freeze(
+    Object.fromEntries(
+      FIELD_DESTROY_IMPACT_CATEGORIES.map((category) => {
+        const inspector = input[category] ?? (async () => 0);
+        if (typeof inspector !== "function") {
+          throw new TypeError(`impact inspector must be a function: ${category}`);
+        }
+        return [category, inspector];
+      }),
+    ),
+  );
+}
+
+function normalizeImpactCount(value, category) {
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new TypeError(
+      `field impact count must be a non-negative safe integer: ${category}`,
+    );
+  }
+  return value;
+}
+
+function createDestroyImpactToken(report, secret) {
+  return crypto
+    .createHmac("sha256", secret)
+    .update(
+      JSON.stringify({
+        clinicId: report.clinicId,
+        fieldDefinitionId: report.field.id,
+        status: report.field.status,
+        updatedAt: report.field.updatedAt,
+        schemaVersion: report.schemaVersion,
+        counts: report.counts,
+      }),
+    )
+    .digest("hex");
+}
+
+function impactTokensMatch(left, right) {
+  if (
+    typeof left !== "string" ||
+    typeof right !== "string" ||
+    !/^[0-9a-f]{64}$/.test(left) ||
+    !/^[0-9a-f]{64}$/.test(right)
+  ) {
+    return false;
+  }
+  return crypto.timingSafeEqual(Buffer.from(left, "hex"), Buffer.from(right, "hex"));
+}
+
 function deepFreeze(value) {
   if (!value || typeof value !== "object" || Object.isFrozen(value)) return value;
   for (const nestedValue of Object.values(value)) deepFreeze(nestedValue);
@@ -495,6 +729,7 @@ function mapFieldDefinition(row) {
     clinicId: row.clinic_id,
     objectDefinitionId: row.object_definition_id,
     code: row.code,
+    apiName: row.code,
     label: row.label,
     description: row.description,
     dataType: row.data_type,
@@ -502,6 +737,8 @@ function mapFieldDefinition(row) {
     cardinality: row.cardinality,
     defaultConfig: deepFreeze(JSON.parse(row.default_config_json)),
     validation: deepFreeze(JSON.parse(row.validation_json)),
+    isRequired: row.is_required === 1,
+    isUnique: row.is_unique === 1,
     isProtected: row.is_protected === 1,
     status: row.status,
     createdAt: row.created_at,
@@ -509,8 +746,42 @@ function mapFieldDefinition(row) {
   });
 }
 
-export function createFieldDefinitionRegistry(db) {
+export async function normalizeFieldDefinitionValue(
+  definition,
+  value,
+  context = {},
+) {
+  if (!definition || typeof definition !== "object") {
+    throw new TypeError("field definition is required");
+  }
+  const allowNull = definition.isRequired !== true;
+  let normalizedValue;
+  if (BASIC_FIELD_DATA_TYPES.includes(definition.dataType)) {
+    normalizedValue = normalizeBasicFieldValue(
+      definition.dataType,
+      value,
+      definition.validation,
+      { ...context, allowNull },
+    );
+  } else if (EXTENDED_FIELD_DATA_TYPES.includes(definition.dataType)) {
+    normalizedValue = await normalizeExtendedFieldValue(definition.dataType, value, {
+      ...context,
+      cardinality: definition.cardinality,
+      allowNull,
+    });
+  } else {
+    throw new TypeError(`unsupported field data type: ${definition.dataType}`);
+  }
+  if (definition.isRequired === true && isEmptyFieldValue(normalizedValue)) {
+    throw new TypeError(`${definition.dataType} value is required`);
+  }
+  return normalizedValue;
+}
+
+export function createFieldDefinitionRegistry(db, { impactInspectors = {} } = {}) {
   const tenantCaches = new Map();
+  const destroyImpactInspectors = normalizeImpactInspectors(impactInspectors);
+  const destroyImpactSecret = crypto.randomBytes(32);
 
   function getTenantCache(clinicId) {
     let cache = tenantCaches.get(clinicId);
@@ -525,6 +796,40 @@ export function createFieldDefinitionRegistry(db) {
     tenantCaches.delete(requireClinicId(clinicId));
   }
 
+  async function transitionStatus(clinicId, id, fromStatus, toStatus) {
+    const tenantId = requireClinicId(clinicId);
+    const definitionId = requireUuid(id);
+    const result = await db.run(
+      `UPDATE field_definitions
+       SET status = ?, updated_at = CURRENT_TIMESTAMP
+       WHERE clinic_id = ? AND id = ? AND is_protected = 0 AND status = ?`,
+      [toStatus, tenantId, definitionId, fromStatus],
+    );
+    if (result.changes === 0) {
+      const current = await db.get(
+        `SELECT is_protected, status FROM field_definitions
+         WHERE clinic_id = ? AND id = ?`,
+        [tenantId, definitionId],
+      );
+      if (!current) return null;
+      if (current.is_protected === 1) {
+        throw new TypeError("protected field definition lifecycle cannot be changed");
+      }
+      if (current.status === "destroyed") {
+        throw new TypeError("destroyed field definition is terminal");
+      }
+      throw new TypeError(
+        `field definition must be ${fromStatus} before transition to ${toStatus}`,
+      );
+    }
+    invalidateTenant(tenantId);
+    const row = await db.get(
+      "SELECT * FROM field_definitions WHERE clinic_id = ? AND id = ?",
+      [tenantId, definitionId],
+    );
+    return mapFieldDefinition(row);
+  }
+
   return Object.freeze({
     async create(clinicId, input) {
       const tenantId = requireClinicId(clinicId);
@@ -533,6 +838,7 @@ export function createFieldDefinitionRegistry(db) {
         input.objectDefinitionId,
         "objectDefinitionId",
       );
+      const apiName = resolveDefinitionApiName(input, "field");
       const source = input.source;
       const owner = await db.get(
         `SELECT id FROM object_definitions
@@ -565,17 +871,27 @@ export function createFieldDefinitionRegistry(db) {
         },
         "field_registry",
       );
+      const constraints = normalizeFieldConstraints(input, typedConfig, source);
+      const conflict = await db.get(
+        `SELECT id FROM field_definitions
+         WHERE clinic_id = ? AND object_definition_id = ? AND code = ?`,
+        [tenantId, objectDefinitionId, apiName],
+      );
+      if (conflict) {
+        throw new TypeError(`field apiName already exists: ${apiName}`);
+      }
 
       await db.run(
         `INSERT INTO field_definitions
          (id, clinic_id, object_definition_id, code, label, description, data_type,
-          value_source, cardinality, default_config_json, validation_json, is_protected, status)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+          value_source, cardinality, default_config_json, validation_json,
+          is_required, is_unique, is_protected, status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
         [
           id,
           tenantId,
           objectDefinitionId,
-          normalizeCode(input.code),
+          apiName,
           requireText(input.label, "label", 120),
           optionalText(input.description, "description", 2000),
           typedConfig.dataType,
@@ -583,11 +899,9 @@ export function createFieldDefinitionRegistry(db) {
           typedConfig.cardinality,
           normalizeJsonConfig(typedConfig.defaultConfig, "defaultConfig", 8000),
           normalizeJsonConfig(typedConfig.validation, "validation", 16000),
-          requireEnum(
-            input.status || "active",
-            FIELD_DEFINITION_STATUSES,
-            "status",
-          ),
+          constraints.isRequired ? 1 : 0,
+          constraints.isUnique ? 1 : 0,
+          requireInitialFieldStatus(input.status),
         ],
       );
       invalidateTenant(tenantId);
@@ -617,7 +931,7 @@ export function createFieldDefinitionRegistry(db) {
     async getByCode(clinicId, objectDefinitionId, code) {
       const tenantId = requireClinicId(clinicId);
       const ownerId = requireUuid(objectDefinitionId, "objectDefinitionId");
-      const fieldCode = normalizeCode(code);
+      const fieldCode = normalizeDefinitionApiName(code, "field");
       const cache = getTenantCache(tenantId);
       const cacheKey = `${ownerId}:${fieldCode}`;
       if (cache.byObjectAndCode.has(cacheKey)) {
@@ -688,6 +1002,87 @@ export function createFieldDefinitionRegistry(db) {
       );
       if (result.changes !== 0) invalidateTenant(tenantId);
       return result.changes === 0 ? null : this.getById(tenantId, definitionId);
+    },
+
+    async getDestroyImpact(clinicId, id) {
+      const tenantId = requireClinicId(clinicId);
+      const definitionId = requireUuid(id);
+      const row = await db.get(
+        "SELECT * FROM field_definitions WHERE clinic_id = ? AND id = ?",
+        [tenantId, definitionId],
+      );
+      if (!row) return null;
+      const definition = mapFieldDefinition(row);
+      if (definition.isProtected) {
+        throw new TypeError("protected field definition cannot be destroyed");
+      }
+      if (definition.status === "destroyed") {
+        throw new TypeError("destroyed field definition is terminal");
+      }
+      if (definition.status !== "deactivated") {
+        throw new TypeError(
+          "field definition must be deactivated before destroy impact preview",
+        );
+      }
+      const context = Object.freeze({
+        db,
+        clinicId: tenantId,
+        fieldDefinition: definition,
+      });
+      const countEntries = await Promise.all(
+        FIELD_DESTROY_IMPACT_CATEGORIES.map(async (category) => [
+          category,
+          normalizeImpactCount(
+            await destroyImpactInspectors[category](context),
+            category,
+          ),
+        ]),
+      );
+      const counts = Object.freeze(Object.fromEntries(countEntries));
+      const total = Object.values(counts).reduce((sum, count) => sum + count, 0);
+      if (!Number.isSafeInteger(total)) {
+        throw new TypeError("field impact total exceeds safe integer range");
+      }
+      const versionRow = await db.get(
+        "SELECT current_version FROM metadata_schema_versions WHERE clinic_id = ?",
+        [tenantId],
+      );
+      const report = {
+        clinicId: tenantId,
+        field: Object.freeze({
+          id: definition.id,
+          objectDefinitionId: definition.objectDefinitionId,
+          apiName: definition.apiName,
+          label: definition.label,
+          status: definition.status,
+          updatedAt: definition.updatedAt,
+        }),
+        schemaVersion: Number(versionRow?.current_version || 0),
+        counts,
+        total,
+        canDestroy: true,
+      };
+      return Object.freeze({
+        ...report,
+        confirmationToken: createDestroyImpactToken(report, destroyImpactSecret),
+      });
+    },
+
+    async deactivate(clinicId, id) {
+      return transitionStatus(clinicId, id, "active", "deactivated");
+    },
+
+    async restore(clinicId, id) {
+      return transitionStatus(clinicId, id, "deactivated", "active");
+    },
+
+    async destroy(clinicId, id, { confirmationToken } = {}) {
+      const impact = await this.getDestroyImpact(clinicId, id);
+      if (!impact) return null;
+      if (!impactTokensMatch(confirmationToken, impact.confirmationToken)) {
+        throw new TypeError("destroy impact report is missing or stale");
+      }
+      return transitionStatus(clinicId, id, "deactivated", "destroyed");
     },
 
     invalidate(clinicId) {

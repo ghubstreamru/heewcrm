@@ -82,11 +82,20 @@ try {
 
   const customObject = await registry.create(1, {
     type: "custom",
-    code: "lab_result",
+    apiName: "lab_result",
     singularLabel: "Результат анализа",
     pluralLabel: "Результаты анализов",
   });
+  assert.equal(customObject.apiName, "lab_result");
+  assert.equal(customObject.code, customObject.apiName);
   assert.equal(customObject.isProtected, false);
+  const otherTenantCustomObject = await registry.create(2, {
+    type: "custom",
+    apiName: "lab_result",
+    singularLabel: "Результат анализа",
+    pluralLabel: "Результаты анализов",
+  });
+  assert.notEqual(otherTenantCustomObject.id, customObject.id);
   assert.equal(
     await registry.getSchemaVersion(1),
     SYSTEM_OBJECT_MANIFEST.length + 1,
@@ -143,7 +152,35 @@ try {
       singularLabel: "Duplicate",
       pluralLabel: "Duplicates",
     }),
-    /UNIQUE constraint failed/,
+    /apiName already exists: client/,
+  );
+  await assert.rejects(
+    registry.create(1, {
+      type: "custom",
+      apiName: "metadata",
+      singularLabel: "Metadata",
+      pluralLabel: "Metadata",
+    }),
+    /apiName is reserved: metadata/,
+  );
+  await assert.rejects(
+    registry.create(1, {
+      type: "custom",
+      code: "lab_note",
+      apiName: "lab_result",
+      singularLabel: "Конфликт",
+      pluralLabel: "Конфликты",
+    }),
+    /code and apiName must match/,
+  );
+  await assert.rejects(
+    db.run(
+      `INSERT INTO object_definitions
+       (id, clinic_id, definition_type, code, singular_label, plural_label)
+       VALUES ('00000000-0000-4000-8000-000000000001', 1, 'custom',
+               'schema', 'Schema', 'Schemas')`,
+    ),
+    /custom object API name is reserved/,
   );
 
   await db.run("INSERT INTO clinics (id, name) VALUES (3, 'Clinic C')");
@@ -179,6 +216,12 @@ try {
     /protected object definition/,
   );
   await assert.rejects(
+    db.run("UPDATE object_definitions SET status = 'destroyed' WHERE id = ?", [
+      clinicOneClient.id,
+    ]),
+    /protected object definition/,
+  );
+  await assert.rejects(
     db.run("UPDATE object_definitions SET definition_type = 'custom' WHERE id = ?", [
       clinicOneClient.id,
     ]),
@@ -204,7 +247,7 @@ try {
   assert.equal(changes.at(-1).snapshot.singularLabel, "Лабораторный результат");
   assert.equal(
     (await registry.listChanges(2)).length,
-    SYSTEM_OBJECT_MANIFEST.length,
+    SYSTEM_OBJECT_MANIFEST.length + 1,
   );
   await assert.rejects(
     db.run("UPDATE metadata_change_log SET action = 'delete' WHERE clinic_id = 1"),
@@ -231,7 +274,7 @@ try {
   assert.ok(columns.some((column) => column.name === "is_protected"));
   assert.ok(indexes.some((index) => index.name === "idx_object_definitions_registry"));
 
-  console.log(JSON.stringify({ ok: true, checks: 47 }));
+  console.log(JSON.stringify({ ok: true, checks: 58 }));
 } finally {
   await db.close();
 }

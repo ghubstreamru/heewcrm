@@ -1,5 +1,11 @@
 import crypto from "node:crypto";
 import { withTransaction } from "../db/transactions.js";
+import {
+  formatReservedApiNamesForSql,
+  normalizeDefinitionApiName,
+  OBJECT_RESERVED_API_NAMES,
+  resolveDefinitionApiName,
+} from "./api-names.js";
 
 export const OBJECT_DEFINITION_TYPES = Object.freeze(["system", "custom"]);
 export const OBJECT_DEFINITION_STATUSES = Object.freeze([
@@ -113,9 +119,11 @@ export const SYSTEM_CRITICAL_FIELD_MANIFEST = Object.freeze(
   ),
 );
 
-const OBJECT_CODE_PATTERN = /^[a-z][a-z0-9_]{1,62}$/;
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const OBJECT_RESERVED_API_NAMES_SQL = formatReservedApiNamesForSql(
+  OBJECT_RESERVED_API_NAMES,
+);
 
 // ADR 0.7 expand step: this migration adds the tenant-scoped control-plane
 // table without changing any legacy read/write owner. Re-running it is safe;
@@ -154,6 +162,15 @@ export async function initializeObjectDefinitions(db) {
     WHEN NEW.clinic_id <> OLD.clinic_id OR NEW.code <> OLD.code
     BEGIN
       SELECT RAISE(ABORT, 'object definition clinic_id and code are immutable');
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS trg_object_definitions_reserved_api_name_insert
+    BEFORE INSERT ON object_definitions
+    FOR EACH ROW
+    WHEN NEW.definition_type = 'custom'
+      AND NEW.code IN (${OBJECT_RESERVED_API_NAMES_SQL})
+    BEGIN
+      SELECT RAISE(ABORT, 'custom object API name is reserved');
     END;
   `);
 
@@ -314,13 +331,16 @@ export async function initializeObjectDefinitions(db) {
 export async function installSystemObjectDefinitions(db, clinicId) {
   const tenantId = requireClinicId(clinicId);
   for (const definition of SYSTEM_OBJECT_MANIFEST) {
+    const apiName = resolveDefinitionApiName(definition, "object", {
+      allowReserved: true,
+    });
     const existing = await db.get(
       "SELECT definition_type FROM object_definitions WHERE clinic_id = ? AND code = ?",
-      [tenantId, definition.code],
+      [tenantId, apiName],
     );
     if (existing && existing.definition_type !== "system") {
       throw new Error(
-        `System object code is occupied by a non-system definition: ${definition.code}`,
+        `System object code is occupied by a non-system definition: ${apiName}`,
       );
     }
     await db.run(
@@ -348,7 +368,7 @@ export async function installSystemObjectDefinitions(db, clinicId) {
       [
         crypto.randomUUID(),
         tenantId,
-        definition.code,
+        apiName,
         definition.singularLabel,
         definition.pluralLabel,
         definition.icon,
@@ -403,16 +423,6 @@ function optionalText(value, field, maxLength) {
   return normalized;
 }
 
-function normalizeCode(value) {
-  const code = String(value || "").trim().toLowerCase();
-  if (!OBJECT_CODE_PATTERN.test(code)) {
-    throw new TypeError(
-      "code must contain 2-63 lowercase Latin letters, digits or underscores and start with a letter",
-    );
-  }
-  return code;
-}
-
 function mapObjectDefinition(row) {
   if (!row) return null;
   return Object.freeze({
@@ -420,6 +430,7 @@ function mapObjectDefinition(row) {
     clinicId: row.clinic_id,
     type: row.definition_type,
     code: row.code,
+    apiName: row.code,
     singularLabel: row.singular_label,
     pluralLabel: row.plural_label,
     icon: row.icon,
@@ -455,7 +466,7 @@ export function createObjectDefinitionRegistry(db) {
         id,
         clinicId: tenantId,
         type: requireEnum(input.type, OBJECT_DEFINITION_TYPES, "type"),
-        code: normalizeCode(input.code),
+        code: resolveDefinitionApiName(input, "object"),
         singularLabel: requireText(input.singularLabel, "singularLabel", 120),
         pluralLabel: requireText(input.pluralLabel, "pluralLabel", 120),
         icon: optionalText(input.icon, "icon", 120),
@@ -470,6 +481,13 @@ export function createObjectDefinitionRegistry(db) {
         throw new TypeError(
           "system object definitions are installed only from the server manifest",
         );
+      }
+      const conflict = await db.get(
+        "SELECT id FROM object_definitions WHERE clinic_id = ? AND code = ?",
+        [tenantId, definition.code],
+      );
+      if (conflict) {
+        throw new TypeError(`object apiName already exists: ${definition.code}`);
       }
       await db.run(
         `INSERT INTO object_definitions
@@ -509,7 +527,7 @@ export function createObjectDefinitionRegistry(db) {
 
     async getByCode(clinicId, code) {
       const tenantId = requireClinicId(clinicId);
-      const objectCode = normalizeCode(code);
+      const objectCode = normalizeDefinitionApiName(code, "object");
       const cache = getTenantCache(tenantId);
       if (cache.byCode.has(objectCode)) return cache.byCode.get(objectCode);
       const row = await db.get(

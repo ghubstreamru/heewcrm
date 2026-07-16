@@ -38,11 +38,29 @@ assert.deepEqual(longText.defaultConfig, { kind: "none" });
 
 const number = normalizeBasicFieldDefinition({
   dataType: "number",
-  validation: { scale: 3 },
+  validation: { scale: 3, minimum: "-10.250", maximum: "20.500" },
   defaultConfig: { kind: "constant", value: "12.340" },
 });
 assert.equal(number.defaultConfig.value, "12.34");
+assert.equal(number.validation.minimum, "-10.25");
+assert.equal(number.validation.maximum, "20.5");
 assert.equal(normalizeBasicFieldValue("number", "-0.000", number.validation), "0");
+assert.equal(normalizeBasicFieldValue("number", "20.500", number.validation), "20.5");
+assert.throws(
+  () => normalizeBasicFieldValue("number", "20.501", number.validation),
+  /cannot exceed 20.5/,
+);
+assert.throws(
+  () => normalizeBasicFieldValue("number", "-10.251", number.validation),
+  /cannot be less than -10.25/,
+);
+assert.throws(
+  () => normalizeBasicFieldDefinition({
+    dataType: "money",
+    validation: { minimum: "10", maximum: "9.99" },
+  }),
+  /minimum cannot exceed maximum/,
+);
 assert.throws(
   () => normalizeBasicFieldValue("number", "01.2", number.validation),
   /canonical decimal string/,
@@ -54,6 +72,10 @@ assert.throws(
 assert.throws(
   () => normalizeBasicFieldValue("number", 1.2, number.validation),
   /canonical decimal string/,
+);
+assert.throws(
+  () => normalizeBasicFieldValue("number", "1234567890123456", number.validation),
+  /too many digits/,
 );
 
 const money = normalizeBasicFieldDefinition({ dataType: "money" });
@@ -171,4 +193,4 @@ assert.throws(
   /unsupported key/,
 );
 
-console.log(JSON.stringify({ ok: true, checks: 40 }));
+console.log(JSON.stringify({ ok: true, checks: 48 }));
