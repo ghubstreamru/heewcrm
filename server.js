@@ -25,6 +25,11 @@ import {
   installSystemObjectDefinitions,
 } from "./src-server/metadata/object-definitions.js";
 import {
+  initializeFieldDefinitions,
+  initializeSystemFieldDefinitions,
+  installSystemFieldDefinitions,
+} from "./src-server/metadata/field-definitions.js";
+import {
   LEGACY_CLIENT_CUSTOM_FIELD_TYPES,
   validateLegacyClientCustomValuesPayload,
   validateLegacyClientFieldDefinitionPayload,
@@ -1873,7 +1878,9 @@ async function initDb() {
   await initializeAuthSchema();
   await initializeMetadataFeatureFlags(db);
   await initializeObjectDefinitions(db);
+  await initializeFieldDefinitions(db);
   await initializeSystemObjectDefinitions(db);
+  await initializeSystemFieldDefinitions(db);
 
   // Заполнение настроек платформы
   const settingsCount = await db.get("SELECT COUNT(*) as count FROM settings");
@@ -10091,6 +10098,7 @@ app.post("/api/auth/register-owner", async (req, res) => {
       );
       registeredClinicId = clinicResult.lastID;
       await installSystemObjectDefinitions(db, registeredClinicId);
+      await installSystemFieldDefinitions(db, registeredClinicId);
       const accountResult = await db.run(
         "INSERT INTO accounts (username, email, phone, password_hash, name) VALUES (?, ?, ?, ?, ?)",
         [ownerEmail, ownerEmail, phone.trim(), hashedPassword, name.trim()],
@@ -10736,6 +10744,7 @@ app.post("/api/users", requireSuperAdmin, async (req, res) => {
         );
         clinic = { id: result.lastID };
         await installSystemObjectDefinitions(db, clinic.id);
+        await installSystemFieldDefinitions(db, clinic.id);
       }
       clinicId = clinic.id;
     }
@@ -10831,6 +10840,7 @@ app.put("/api/users/:id", requireSuperAdmin, async (req, res) => {
         );
         clinic = { id: result.lastID };
         await installSystemObjectDefinitions(db, clinic.id);
+        await installSystemFieldDefinitions(db, clinic.id);
       }
       clinicId = clinic.id;
     }

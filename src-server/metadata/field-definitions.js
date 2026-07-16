@@ -1,0 +1,701 @@
+import crypto from "node:crypto";
+import { withTransaction } from "../db/transactions.js";
+import {
+  BASIC_FIELD_DATA_TYPES,
+  normalizeBasicFieldDefinition,
+} from "./field-types.js";
+import {
+  EXTENDED_FIELD_DATA_TYPES,
+  normalizeExtendedFieldDefinition,
+} from "./extended-field-types.js";
+import {
+  normalizeFieldValueSource,
+} from "./field-value-sources.js";
+import { SYSTEM_OBJECT_MANIFEST } from "./object-definitions.js";
+
+export const FIELD_DATA_TYPES = Object.freeze([
+  "text",
+  "long_text",
+  "number",
+  "money",
+  "percent",
+  "boolean",
+  "date",
+  "datetime",
+  "select",
+  "multi_select",
+  "phone",
+  "email",
+  "url",
+  "file",
+  "actor",
+  "relation",
+]);
+export { FIELD_VALUE_SOURCES } from "./field-value-sources.js";
+export const FIELD_CARDINALITIES = Object.freeze(["one", "many"]);
+export const FIELD_DEFINITION_STATUSES = Object.freeze([
+  "active",
+  "deactivated",
+  "destroyed",
+]);
+
+export const SYSTEM_FIELD_MANIFEST_VERSION = 1;
+
+const FIELD_PRESENTATION = Object.freeze({
+  id: ["ID", "Стабильный идентификатор записи."],
+  clinic_id: ["Клиника", "Tenant-владелец записи."],
+  branch_id: ["Филиал", "Филиал, связанный с записью."],
+  client_id: ["Клиент", "Клиент, связанный с записью."],
+  pet_id: ["Питомец", "Питомец, связанный с записью."],
+  appointment_id: ["Приём", "Приём, связанный с записью."],
+  invoice_id: ["Счёт", "Счёт, связанный с записью."],
+  account_id: ["Аккаунт", "Аккаунт сотрудника."],
+  full_name: ["ФИО", "Полное имя клиента."],
+  alias: ["Кличка", "Кличка питомца."],
+  starts_at: ["Начало", "Дата и время начала приёма."],
+  total: ["Итого", "Итоговая сумма счёта."],
+  amount: ["Сумма", "Сумма платежа."],
+  role: ["Роль", "Роль сотрудника в клинике."],
+  name: ["Название", "Название записи."],
+  title: ["Заголовок", "Заголовок задачи."],
+  status: ["Статус", "Текущее состояние записи."],
+  created_at: ["Создано", "Дата и время создания записи."],
+  updated_at: ["Обновлено", "Дата и время последнего изменения записи."],
+});
+
+const RELATION_FIELD_CODES = new Set([
+  "branch_id",
+  "client_id",
+  "pet_id",
+  "appointment_id",
+  "invoice_id",
+  "account_id",
+]);
+
+function getSystemFieldDataType(code) {
+  if (RELATION_FIELD_CODES.has(code)) return "relation";
+  if (code === "created_at" || code === "updated_at" || code === "starts_at") {
+    return "datetime";
+  }
+  if (code === "total" || code === "amount") return "money";
+  if (code === "status" || code === "role") return "select";
+  if (code === "id" || code === "clinic_id") return "number";
+  return "text";
+}
+
+export const SYSTEM_FIELD_MANIFEST = Object.freeze(
+  SYSTEM_OBJECT_MANIFEST.flatMap((objectDefinition) =>
+    objectDefinition.criticalFieldCodes.map((code) => {
+      const [label, description] = FIELD_PRESENTATION[code];
+      return Object.freeze({
+        objectCode: objectDefinition.code,
+        code,
+        label,
+        description,
+        dataType: getSystemFieldDataType(code),
+        source: "system",
+        cardinality: "one",
+        defaultConfig: Object.freeze({}),
+        validation: Object.freeze({}),
+      });
+    }),
+  ),
+);
+
+const FIELD_CODE_PATTERN = /^[a-z][a-z0-9_]{1,62}$/;
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+export async function initializeFieldDefinitions(db) {
+  await db.exec(`
+    CREATE TABLE IF NOT EXISTS field_definitions (
+      id TEXT PRIMARY KEY,
+      clinic_id INTEGER NOT NULL REFERENCES clinics(id) ON DELETE CASCADE,
+      object_definition_id TEXT NOT NULL,
+      code TEXT NOT NULL,
+      label TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      data_type TEXT NOT NULL CHECK(data_type IN (
+        'text', 'long_text', 'number', 'money', 'percent', 'boolean', 'date', 'datetime',
+        'select', 'multi_select', 'phone', 'email', 'url', 'file', 'actor', 'relation'
+      )),
+      value_source TEXT NOT NULL CHECK(value_source IN (
+        'system', 'manual', 'dictionary', 'relation', 'formula', 'rollup'
+      )),
+      cardinality TEXT NOT NULL DEFAULT 'one' CHECK(cardinality IN ('one', 'many')),
+      default_config_json TEXT NOT NULL DEFAULT '{}'
+        CHECK(json_valid(default_config_json) AND json_type(default_config_json) = 'object'),
+      validation_json TEXT NOT NULL DEFAULT '{}'
+        CHECK(json_valid(validation_json) AND json_type(validation_json) = 'object'),
+      is_protected INTEGER NOT NULL DEFAULT 0 CHECK(is_protected IN (0, 1)),
+      status TEXT NOT NULL DEFAULT 'active'
+        CHECK(status IN ('active', 'deactivated', 'destroyed')),
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE(clinic_id, object_definition_id, code),
+      UNIQUE(clinic_id, id),
+      FOREIGN KEY(clinic_id, object_definition_id)
+        REFERENCES object_definitions(clinic_id, id) ON DELETE CASCADE,
+      CHECK(length(code) BETWEEN 2 AND 63),
+      CHECK(length(label) BETWEEN 1 AND 120),
+      CHECK(length(description) <= 2000),
+      CHECK(length(default_config_json) <= 8000),
+      CHECK(length(validation_json) <= 16000)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_field_definitions_registry
+      ON field_definitions(clinic_id, object_definition_id, status, label, code);
+
+    CREATE TRIGGER IF NOT EXISTS trg_field_definitions_immutable_identity
+    BEFORE UPDATE OF clinic_id, object_definition_id, code ON field_definitions
+    FOR EACH ROW
+    WHEN NEW.clinic_id <> OLD.clinic_id
+      OR NEW.object_definition_id <> OLD.object_definition_id
+      OR NEW.code <> OLD.code
+    BEGIN
+      SELECT RAISE(ABORT, 'field definition owner and code are immutable');
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS trg_field_definitions_protected_insert
+    BEFORE INSERT ON field_definitions
+    FOR EACH ROW
+    WHEN (NEW.value_source = 'system' AND NEW.is_protected <> 1)
+      OR (NEW.is_protected = 1 AND NEW.value_source <> 'system')
+    BEGIN
+      SELECT RAISE(ABORT, 'field definition protection must be server-owned');
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS trg_field_definitions_protected_update
+    BEFORE UPDATE OF data_type, value_source, cardinality, is_protected, status
+    ON field_definitions
+    FOR EACH ROW
+    WHEN (OLD.is_protected = 1 AND (
+        NEW.data_type <> OLD.data_type
+        OR NEW.value_source <> 'system'
+        OR NEW.cardinality <> OLD.cardinality
+        OR NEW.is_protected <> 1
+        OR NEW.status <> 'active'
+      ))
+      OR (NEW.value_source = 'system' AND NEW.is_protected <> 1)
+      OR (NEW.is_protected = 1 AND NEW.value_source <> 'system')
+    BEGIN
+      SELECT RAISE(ABORT, 'protected field definition cannot be changed destructively');
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS trg_field_definitions_source_contract_insert
+    BEFORE INSERT ON field_definitions
+    FOR EACH ROW
+    WHEN (NEW.value_source = 'manual' AND NEW.data_type = 'relation')
+      OR (NEW.value_source = 'dictionary' AND (
+        (NEW.data_type = 'select' AND NEW.cardinality <> 'one')
+        OR (NEW.data_type = 'multi_select' AND NEW.cardinality <> 'many')
+        OR NEW.data_type NOT IN ('select', 'multi_select')
+      ))
+      OR (NEW.value_source = 'relation' AND NEW.data_type <> 'relation')
+      OR (NEW.value_source = 'formula' AND (
+        NEW.data_type IN ('file', 'actor', 'relation')
+        OR NEW.cardinality <> 'one'
+        OR COALESCE(json_extract(NEW.default_config_json, '$.kind'), 'none') <> 'none'
+      ))
+      OR (NEW.value_source = 'rollup' AND (
+        NEW.data_type NOT IN ('number', 'money', 'percent', 'date', 'datetime')
+        OR NEW.cardinality <> 'one'
+        OR COALESCE(json_extract(NEW.default_config_json, '$.kind'), 'none') <> 'none'
+      ))
+    BEGIN
+      SELECT RAISE(ABORT, 'field definition source contract is invalid');
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS trg_field_definitions_source_contract_update
+    BEFORE UPDATE OF value_source, data_type, cardinality, default_config_json
+    ON field_definitions
+    FOR EACH ROW
+    WHEN (NEW.value_source = 'manual' AND NEW.data_type = 'relation')
+      OR (NEW.value_source = 'dictionary' AND (
+        (NEW.data_type = 'select' AND NEW.cardinality <> 'one')
+        OR (NEW.data_type = 'multi_select' AND NEW.cardinality <> 'many')
+        OR NEW.data_type NOT IN ('select', 'multi_select')
+      ))
+      OR (NEW.value_source = 'relation' AND NEW.data_type <> 'relation')
+      OR (NEW.value_source = 'formula' AND (
+        NEW.data_type IN ('file', 'actor', 'relation')
+        OR NEW.cardinality <> 'one'
+        OR COALESCE(json_extract(NEW.default_config_json, '$.kind'), 'none') <> 'none'
+      ))
+      OR (NEW.value_source = 'rollup' AND (
+        NEW.data_type NOT IN ('number', 'money', 'percent', 'date', 'datetime')
+        OR NEW.cardinality <> 'one'
+        OR COALESCE(json_extract(NEW.default_config_json, '$.kind'), 'none') <> 'none'
+      ))
+    BEGIN
+      SELECT RAISE(ABORT, 'field definition source contract is invalid');
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS trg_field_definitions_protected_delete
+    BEFORE DELETE ON field_definitions
+    FOR EACH ROW
+    WHEN OLD.is_protected = 1
+    BEGIN
+      SELECT RAISE(ABORT, 'protected field definition cannot be deleted');
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS trg_field_definitions_change_insert
+    AFTER INSERT ON field_definitions
+    FOR EACH ROW
+    BEGIN
+      INSERT INTO metadata_schema_versions (clinic_id, current_version, updated_at)
+      VALUES (NEW.clinic_id, 1, CURRENT_TIMESTAMP)
+      ON CONFLICT(clinic_id) DO UPDATE SET
+        current_version = current_version + 1,
+        updated_at = CURRENT_TIMESTAMP;
+      INSERT INTO metadata_change_log
+        (clinic_id, schema_version, entity_type, entity_id, entity_code, action, snapshot_json)
+      SELECT NEW.clinic_id, current_version, 'field', NEW.id, NEW.code, 'create',
+        json_object(
+          'id', NEW.id, 'ownerObjectId', NEW.object_definition_id, 'code', NEW.code,
+          'label', NEW.label, 'description', NEW.description, 'dataType', NEW.data_type,
+          'source', NEW.value_source, 'cardinality', NEW.cardinality,
+          'defaultConfig', json(NEW.default_config_json),
+          'validation', json(NEW.validation_json),
+          'isProtected', json(CASE WHEN NEW.is_protected = 1 THEN 'true' ELSE 'false' END),
+          'status', NEW.status
+        )
+      FROM metadata_schema_versions WHERE clinic_id = NEW.clinic_id;
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS trg_field_definitions_change_update
+    AFTER UPDATE ON field_definitions
+    FOR EACH ROW
+    BEGIN
+      INSERT INTO metadata_schema_versions (clinic_id, current_version, updated_at)
+      VALUES (NEW.clinic_id, 1, CURRENT_TIMESTAMP)
+      ON CONFLICT(clinic_id) DO UPDATE SET
+        current_version = current_version + 1,
+        updated_at = CURRENT_TIMESTAMP;
+      INSERT INTO metadata_change_log
+        (clinic_id, schema_version, entity_type, entity_id, entity_code, action, snapshot_json)
+      SELECT NEW.clinic_id, current_version, 'field', NEW.id, NEW.code, 'update',
+        json_object(
+          'id', NEW.id, 'ownerObjectId', NEW.object_definition_id, 'code', NEW.code,
+          'label', NEW.label, 'description', NEW.description, 'dataType', NEW.data_type,
+          'source', NEW.value_source, 'cardinality', NEW.cardinality,
+          'defaultConfig', json(NEW.default_config_json),
+          'validation', json(NEW.validation_json),
+          'isProtected', json(CASE WHEN NEW.is_protected = 1 THEN 'true' ELSE 'false' END),
+          'status', NEW.status
+        )
+      FROM metadata_schema_versions WHERE clinic_id = NEW.clinic_id;
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS trg_field_definitions_change_delete
+    AFTER DELETE ON field_definitions
+    FOR EACH ROW
+    BEGIN
+      INSERT INTO metadata_schema_versions (clinic_id, current_version, updated_at)
+      VALUES (OLD.clinic_id, 1, CURRENT_TIMESTAMP)
+      ON CONFLICT(clinic_id) DO UPDATE SET
+        current_version = current_version + 1,
+        updated_at = CURRENT_TIMESTAMP;
+      INSERT INTO metadata_change_log
+        (clinic_id, schema_version, entity_type, entity_id, entity_code, action, snapshot_json)
+      SELECT OLD.clinic_id, current_version, 'field', OLD.id, OLD.code, 'delete',
+        json_object(
+          'id', OLD.id, 'ownerObjectId', OLD.object_definition_id, 'code', OLD.code,
+          'label', OLD.label, 'description', OLD.description, 'dataType', OLD.data_type,
+          'source', OLD.value_source, 'cardinality', OLD.cardinality,
+          'defaultConfig', json(OLD.default_config_json),
+          'validation', json(OLD.validation_json),
+          'isProtected', json(CASE WHEN OLD.is_protected = 1 THEN 'true' ELSE 'false' END),
+          'status', OLD.status
+        )
+      FROM metadata_schema_versions WHERE clinic_id = OLD.clinic_id;
+    END;
+  `);
+}
+
+export async function installSystemFieldDefinitions(db, clinicId) {
+  const tenantId = requireClinicId(clinicId);
+  const objects = await db.all(
+    "SELECT id, code FROM object_definitions WHERE clinic_id = ? AND definition_type = 'system'",
+    [tenantId],
+  );
+  const objectIdsByCode = new Map(objects.map((item) => [item.code, item.id]));
+
+  for (const definition of SYSTEM_FIELD_MANIFEST) {
+    const objectDefinitionId = objectIdsByCode.get(definition.objectCode);
+    if (!objectDefinitionId) {
+      throw new Error(`System object definition is missing: ${definition.objectCode}`);
+    }
+    const existing = await db.get(
+      `SELECT value_source, is_protected FROM field_definitions
+       WHERE clinic_id = ? AND object_definition_id = ? AND code = ?`,
+      [tenantId, objectDefinitionId, definition.code],
+    );
+    if (
+      existing &&
+      (existing.value_source !== "system" || existing.is_protected !== 1)
+    ) {
+      throw new Error(
+        `System field code is occupied by a non-system definition: ${definition.objectCode}.${definition.code}`,
+      );
+    }
+
+    let typedConfig = definition;
+    if (BASIC_FIELD_DATA_TYPES.includes(definition.dataType)) {
+      typedConfig = normalizeBasicFieldDefinition(definition, {
+        allowEmptySelectOptions: true,
+      });
+    } else if (EXTENDED_FIELD_DATA_TYPES.includes(definition.dataType)) {
+      typedConfig = normalizeExtendedFieldDefinition(definition);
+    }
+    normalizeFieldValueSource(
+      {
+        source: definition.source,
+        dataType: typedConfig.dataType,
+        cardinality: typedConfig.cardinality,
+        defaultConfig: typedConfig.defaultConfig,
+        isProtected: true,
+      },
+      "system_manifest",
+    );
+    const defaultConfigJson = JSON.stringify(typedConfig.defaultConfig);
+    const validationJson = JSON.stringify(typedConfig.validation);
+    await db.run(
+      `INSERT INTO field_definitions
+       (id, clinic_id, object_definition_id, code, label, description, data_type,
+        value_source, cardinality, default_config_json, validation_json, is_protected, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'system', ?, ?, ?, 1, 'active')
+       ON CONFLICT(clinic_id, object_definition_id, code) DO UPDATE SET
+         label = excluded.label,
+         description = excluded.description,
+         data_type = excluded.data_type,
+         value_source = 'system',
+         cardinality = excluded.cardinality,
+         default_config_json = excluded.default_config_json,
+         validation_json = excluded.validation_json,
+         is_protected = 1,
+         status = 'active',
+         updated_at = CURRENT_TIMESTAMP
+       WHERE field_definitions.value_source = 'system'
+         AND field_definitions.is_protected = 1
+         AND (
+           field_definitions.label <> excluded.label
+           OR field_definitions.description <> excluded.description
+           OR field_definitions.data_type <> excluded.data_type
+           OR field_definitions.cardinality <> excluded.cardinality
+           OR field_definitions.default_config_json <> excluded.default_config_json
+           OR field_definitions.validation_json <> excluded.validation_json
+           OR field_definitions.status <> 'active'
+         )`,
+      [
+        crypto.randomUUID(),
+        tenantId,
+        objectDefinitionId,
+        definition.code,
+        definition.label,
+        definition.description,
+        definition.dataType,
+        typedConfig.cardinality,
+        defaultConfigJson,
+        validationJson,
+      ],
+    );
+  }
+}
+
+export async function initializeSystemFieldDefinitions(db) {
+  const clinics = await db.all("SELECT id FROM clinics ORDER BY id");
+  for (const clinic of clinics) {
+    await withTransaction(db, (tx) =>
+      installSystemFieldDefinitions(tx, Number(clinic.id)),
+    );
+  }
+}
+
+function requireClinicId(clinicId) {
+  if (!Number.isSafeInteger(clinicId) || clinicId <= 0) {
+    throw new TypeError("clinicId must be a positive integer");
+  }
+  return clinicId;
+}
+
+function requireUuid(value, field = "id") {
+  const id = String(value || "").trim().toLowerCase();
+  if (!UUID_PATTERN.test(id)) {
+    throw new TypeError(`${field} must be a canonical UUID`);
+  }
+  return id;
+}
+
+function requireEnum(value, allowed, field) {
+  if (!allowed.includes(value)) {
+    throw new TypeError(`${field} must be one of: ${allowed.join(", ")}`);
+  }
+  return value;
+}
+
+function requireText(value, field, maxLength) {
+  const normalized = String(value || "").trim();
+  if (!normalized || normalized.length > maxLength) {
+    throw new TypeError(`${field} must contain 1-${maxLength} characters`);
+  }
+  return normalized;
+}
+
+function optionalText(value, field, maxLength) {
+  const normalized = String(value || "").trim();
+  if (normalized.length > maxLength) {
+    throw new TypeError(`${field} must contain no more than ${maxLength} characters`);
+  }
+  return normalized;
+}
+
+function normalizeCode(value) {
+  const code = String(value || "").trim().toLowerCase();
+  if (!FIELD_CODE_PATTERN.test(code)) {
+    throw new TypeError(
+      "code must contain 2-63 lowercase Latin letters, digits or underscores and start with a letter",
+    );
+  }
+  return code;
+}
+
+function normalizeJsonConfig(value, field, maxLength) {
+  const config = value ?? {};
+  const prototype = typeof config === "object" ? Object.getPrototypeOf(config) : null;
+  if (
+    typeof config !== "object" ||
+    Array.isArray(config) ||
+    (prototype !== Object.prototype && prototype !== null)
+  ) {
+    throw new TypeError(`${field} must be an object`);
+  }
+  let serialized;
+  try {
+    serialized = JSON.stringify(config);
+  } catch {
+    throw new TypeError(`${field} must be JSON-serializable`);
+  }
+  if (!serialized || serialized.length > maxLength) {
+    throw new TypeError(`${field} must contain no more than ${maxLength} characters`);
+  }
+  return serialized;
+}
+
+function deepFreeze(value) {
+  if (!value || typeof value !== "object" || Object.isFrozen(value)) return value;
+  for (const nestedValue of Object.values(value)) deepFreeze(nestedValue);
+  return Object.freeze(value);
+}
+
+function mapFieldDefinition(row) {
+  if (!row) return null;
+  return Object.freeze({
+    id: row.id,
+    clinicId: row.clinic_id,
+    objectDefinitionId: row.object_definition_id,
+    code: row.code,
+    label: row.label,
+    description: row.description,
+    dataType: row.data_type,
+    source: row.value_source,
+    cardinality: row.cardinality,
+    defaultConfig: deepFreeze(JSON.parse(row.default_config_json)),
+    validation: deepFreeze(JSON.parse(row.validation_json)),
+    isProtected: row.is_protected === 1,
+    status: row.status,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  });
+}
+
+export function createFieldDefinitionRegistry(db) {
+  const tenantCaches = new Map();
+
+  function getTenantCache(clinicId) {
+    let cache = tenantCaches.get(clinicId);
+    if (!cache) {
+      cache = { byId: new Map(), byObjectAndCode: new Map(), lists: new Map() };
+      tenantCaches.set(clinicId, cache);
+    }
+    return cache;
+  }
+
+  function invalidateTenant(clinicId) {
+    tenantCaches.delete(requireClinicId(clinicId));
+  }
+
+  return Object.freeze({
+    async create(clinicId, input) {
+      const tenantId = requireClinicId(clinicId);
+      const id = input.id ? requireUuid(input.id) : crypto.randomUUID();
+      const objectDefinitionId = requireUuid(
+        input.objectDefinitionId,
+        "objectDefinitionId",
+      );
+      const source = input.source;
+      const owner = await db.get(
+        `SELECT id FROM object_definitions
+         WHERE clinic_id = ? AND id = ? AND status <> 'destroyed'`,
+        [tenantId, objectDefinitionId],
+      );
+      if (!owner) throw new TypeError("owner object definition was not found");
+
+      if (input.dataType === "relation") {
+        throw new TypeError(
+          "relation fields are installed only by the relation definition engine",
+        );
+      }
+      const configInput = {
+        dataType: input.dataType,
+        cardinality: input.cardinality,
+        defaultConfig: input.defaultConfig,
+        validation: input.validation,
+      };
+      const typedConfig = BASIC_FIELD_DATA_TYPES.includes(input.dataType)
+        ? normalizeBasicFieldDefinition(configInput)
+        : normalizeExtendedFieldDefinition(configInput);
+      normalizeFieldValueSource(
+        {
+          source,
+          dataType: typedConfig.dataType,
+          cardinality: typedConfig.cardinality,
+          defaultConfig: typedConfig.defaultConfig,
+          isProtected: false,
+        },
+        "field_registry",
+      );
+
+      await db.run(
+        `INSERT INTO field_definitions
+         (id, clinic_id, object_definition_id, code, label, description, data_type,
+          value_source, cardinality, default_config_json, validation_json, is_protected, status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+        [
+          id,
+          tenantId,
+          objectDefinitionId,
+          normalizeCode(input.code),
+          requireText(input.label, "label", 120),
+          optionalText(input.description, "description", 2000),
+          typedConfig.dataType,
+          source,
+          typedConfig.cardinality,
+          normalizeJsonConfig(typedConfig.defaultConfig, "defaultConfig", 8000),
+          normalizeJsonConfig(typedConfig.validation, "validation", 16000),
+          requireEnum(
+            input.status || "active",
+            FIELD_DEFINITION_STATUSES,
+            "status",
+          ),
+        ],
+      );
+      invalidateTenant(tenantId);
+      return this.getById(tenantId, id);
+    },
+
+    async getById(clinicId, id) {
+      const tenantId = requireClinicId(clinicId);
+      const definitionId = requireUuid(id);
+      const cache = getTenantCache(tenantId);
+      if (cache.byId.has(definitionId)) return cache.byId.get(definitionId);
+      const row = await db.get(
+        "SELECT * FROM field_definitions WHERE clinic_id = ? AND id = ?",
+        [tenantId, definitionId],
+      );
+      const definition = mapFieldDefinition(row);
+      cache.byId.set(definitionId, definition);
+      if (definition) {
+        cache.byObjectAndCode.set(
+          `${definition.objectDefinitionId}:${definition.code}`,
+          definition,
+        );
+      }
+      return definition;
+    },
+
+    async getByCode(clinicId, objectDefinitionId, code) {
+      const tenantId = requireClinicId(clinicId);
+      const ownerId = requireUuid(objectDefinitionId, "objectDefinitionId");
+      const fieldCode = normalizeCode(code);
+      const cache = getTenantCache(tenantId);
+      const cacheKey = `${ownerId}:${fieldCode}`;
+      if (cache.byObjectAndCode.has(cacheKey)) {
+        return cache.byObjectAndCode.get(cacheKey);
+      }
+      const row = await db.get(
+        `SELECT * FROM field_definitions
+         WHERE clinic_id = ? AND object_definition_id = ? AND code = ?`,
+        [tenantId, ownerId, fieldCode],
+      );
+      const definition = mapFieldDefinition(row);
+      cache.byObjectAndCode.set(cacheKey, definition);
+      if (definition) cache.byId.set(definition.id, definition);
+      return definition;
+    },
+
+    async listByObject(
+      clinicId,
+      objectDefinitionId,
+      { statuses = FIELD_DEFINITION_STATUSES } = {},
+    ) {
+      const tenantId = requireClinicId(clinicId);
+      const ownerId = requireUuid(objectDefinitionId, "objectDefinitionId");
+      if (!Array.isArray(statuses) || statuses.length === 0) return [];
+      const normalizedStatuses = [
+        ...new Set(
+          statuses.map((status) =>
+            requireEnum(status, FIELD_DEFINITION_STATUSES, "status"),
+          ),
+        ),
+      ].sort();
+      const cache = getTenantCache(tenantId);
+      const cacheKey = `${ownerId}:${normalizedStatuses.join(",")}`;
+      if (cache.lists.has(cacheKey)) return cache.lists.get(cacheKey);
+      const placeholders = normalizedStatuses.map(() => "?").join(", ");
+      const rows = await db.all(
+        `SELECT * FROM field_definitions
+         WHERE clinic_id = ? AND object_definition_id = ?
+           AND status IN (${placeholders})
+         ORDER BY label, code`,
+        [tenantId, ownerId, ...normalizedStatuses],
+      );
+      const definitions = Object.freeze(rows.map(mapFieldDefinition));
+      for (const definition of definitions) {
+        cache.byId.set(definition.id, definition);
+        cache.byObjectAndCode.set(
+          `${definition.objectDefinitionId}:${definition.code}`,
+          definition,
+        );
+      }
+      cache.lists.set(cacheKey, definitions);
+      return definitions;
+    },
+
+    async updatePresentation(clinicId, id, input) {
+      const tenantId = requireClinicId(clinicId);
+      const definitionId = requireUuid(id);
+      const result = await db.run(
+        `UPDATE field_definitions SET
+           label = ?, description = ?, updated_at = CURRENT_TIMESTAMP
+         WHERE clinic_id = ? AND id = ?`,
+        [
+          requireText(input.label, "label", 120),
+          optionalText(input.description, "description", 2000),
+          tenantId,
+          definitionId,
+        ],
+      );
+      if (result.changes !== 0) invalidateTenant(tenantId);
+      return result.changes === 0 ? null : this.getById(tenantId, definitionId);
+    },
+
+    invalidate(clinicId) {
+      invalidateTenant(clinicId);
+    },
+
+    invalidateAll() {
+      tenantCaches.clear();
+    },
+  });
+}

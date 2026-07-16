@@ -6,7 +6,9 @@ import {
   initializeObjectDefinitions,
   initializeSystemObjectDefinitions,
   installSystemObjectDefinitions,
+  SYSTEM_CRITICAL_FIELD_MANIFEST,
   SYSTEM_OBJECT_MANIFEST,
+  SYSTEM_OBJECT_MANIFEST_VERSION,
 } from "../src-server/metadata/object-definitions.js";
 
 const db = await open({ filename: ":memory:", driver: sqlite3.Database });
@@ -16,6 +18,27 @@ try {
   await db.exec(`
     CREATE TABLE clinics (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
     INSERT INTO clinics (id, name) VALUES (1, 'Clinic A'), (2, 'Clinic B');
+    CREATE TABLE object_definitions (
+      id TEXT PRIMARY KEY,
+      clinic_id INTEGER NOT NULL REFERENCES clinics(id) ON DELETE CASCADE,
+      definition_type TEXT NOT NULL CHECK(definition_type IN ('system', 'custom')),
+      code TEXT NOT NULL,
+      singular_label TEXT NOT NULL,
+      plural_label TEXT NOT NULL,
+      icon TEXT NOT NULL DEFAULT '',
+      description TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'active'
+        CHECK(status IN ('active', 'deactivated', 'destroyed')),
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE(clinic_id, code),
+      UNIQUE(clinic_id, id),
+      CHECK(length(code) BETWEEN 2 AND 63),
+      CHECK(length(singular_label) BETWEEN 1 AND 120),
+      CHECK(length(plural_label) BETWEEN 1 AND 120),
+      CHECK(length(icon) <= 120),
+      CHECK(length(description) <= 2000)
+    );
   `);
 
   await initializeObjectDefinitions(db);
@@ -33,6 +56,22 @@ try {
     SYSTEM_OBJECT_MANIFEST.map((item) => item.code).sort(),
   );
   assert.ok(clinicOneObjects.every((item) => item.type === "system"));
+  assert.ok(clinicOneObjects.every((item) => item.isProtected === true));
+  assert.equal(SYSTEM_OBJECT_MANIFEST_VERSION, 2);
+  assert.deepEqual(
+    Object.keys(SYSTEM_CRITICAL_FIELD_MANIFEST).sort(),
+    SYSTEM_OBJECT_MANIFEST.map((item) => item.code).sort(),
+  );
+  assert.ok(
+    Object.values(SYSTEM_CRITICAL_FIELD_MANIFEST).every(
+      (fieldCodes) =>
+        Object.isFrozen(fieldCodes) &&
+        fieldCodes.includes("id") &&
+        fieldCodes.includes("clinic_id"),
+    ),
+  );
+  assert.equal(await registry.getSchemaVersion(1), SYSTEM_OBJECT_MANIFEST.length);
+  assert.equal(await registry.getSchemaVersion(2), SYSTEM_OBJECT_MANIFEST.length);
 
   const clinicOneClient = await registry.getByCode(1, "client");
   const clinicTwoClient = await registry.getByCode(2, "client");
@@ -47,6 +86,11 @@ try {
     singularLabel: "Результат анализа",
     pluralLabel: "Результаты анализов",
   });
+  assert.equal(customObject.isProtected, false);
+  assert.equal(
+    await registry.getSchemaVersion(1),
+    SYSTEM_OBJECT_MANIFEST.length + 1,
+  );
 
   const renamed = await registry.updatePresentation(1, customObject.id, {
     singularLabel: "Лабораторный результат",
@@ -56,6 +100,37 @@ try {
   });
   assert.equal(renamed.code, "lab_result");
   assert.equal(renamed.singularLabel, "Лабораторный результат");
+  assert.ok(Object.isFrozen(renamed));
+  assert.equal(
+    await registry.getSchemaVersion(1),
+    SYSTEM_OBJECT_MANIFEST.length + 2,
+  );
+  await db.run(
+    "UPDATE object_definitions SET plural_label = 'Изменено напрямую' WHERE id = ?",
+    [customObject.id],
+  );
+  assert.equal(
+    (await registry.getByCode(1, "lab_result")).pluralLabel,
+    "Лабораторные результаты",
+  );
+  registry.invalidate(1);
+  assert.equal(
+    (await registry.getByCode(1, "lab_result")).pluralLabel,
+    "Изменено напрямую",
+  );
+  const restoredPresentation = await registry.updatePresentation(
+    1,
+    customObject.id,
+    {
+      singularLabel: "Лабораторный результат",
+      pluralLabel: "Лабораторные результаты",
+      icon: "contact",
+      description: "Изменяемая презентация",
+    },
+  );
+  assert.equal(restoredPresentation.pluralLabel, "Лабораторные результаты");
+  registry.invalidateAll();
+  assert.equal((await registry.getByCode(1, "lab_result")).id, customObject.id);
   assert.equal(await registry.updatePresentation(2, customObject.id, {
     singularLabel: "Leak",
     pluralLabel: "Leaks",
@@ -74,6 +149,7 @@ try {
   await db.run("INSERT INTO clinics (id, name) VALUES (3, 'Clinic C')");
   await installSystemObjectDefinitions(db, 3);
   assert.equal((await registry.list(3)).length, SYSTEM_OBJECT_MANIFEST.length);
+  assert.equal(await registry.getSchemaVersion(3), SYSTEM_OBJECT_MANIFEST.length);
   await assert.rejects(
     registry.create(1, {
       type: "unsupported",
@@ -91,6 +167,54 @@ try {
     /immutable/,
   );
   await assert.rejects(
+    db.run("UPDATE object_definitions SET is_protected = 0 WHERE id = ?", [
+      clinicOneClient.id,
+    ]),
+    /protected object definition/,
+  );
+  await assert.rejects(
+    db.run("UPDATE object_definitions SET status = 'deactivated' WHERE id = ?", [
+      clinicOneClient.id,
+    ]),
+    /protected object definition/,
+  );
+  await assert.rejects(
+    db.run("UPDATE object_definitions SET definition_type = 'custom' WHERE id = ?", [
+      clinicOneClient.id,
+    ]),
+    /type is immutable/,
+  );
+  await assert.rejects(
+    db.run("DELETE FROM object_definitions WHERE id = ?", [clinicOneClient.id]),
+    /protected object definition/,
+  );
+
+  const versionBeforeNoopInstall = await registry.getSchemaVersion(1);
+  await installSystemObjectDefinitions(db, 1);
+  assert.equal(await registry.getSchemaVersion(1), versionBeforeNoopInstall);
+
+  const changes = await registry.listChanges(1);
+  assert.equal(changes.length, versionBeforeNoopInstall);
+  assert.deepEqual(
+    changes.map((change) => change.schemaVersion),
+    Array.from({ length: versionBeforeNoopInstall }, (_, index) => index + 1),
+  );
+  assert.ok(changes.every((change) => change.entityType === "object"));
+  assert.equal(changes.at(-1).entityCode, "lab_result");
+  assert.equal(changes.at(-1).snapshot.singularLabel, "Лабораторный результат");
+  assert.equal(
+    (await registry.listChanges(2)).length,
+    SYSTEM_OBJECT_MANIFEST.length,
+  );
+  await assert.rejects(
+    db.run("UPDATE metadata_change_log SET action = 'delete' WHERE clinic_id = 1"),
+    /append-only/,
+  );
+  await assert.rejects(
+    db.run("DELETE FROM metadata_change_log WHERE clinic_id = 1"),
+    /append-only/,
+  );
+  await assert.rejects(
     db.run("UPDATE object_definitions SET clinic_id = ? WHERE id = ?", [
       2,
       customObject.id,
@@ -103,9 +227,11 @@ try {
   );
   const indexes = await db.all("PRAGMA index_list(object_definitions)");
   assert.match(table.sql, /clinic_id INTEGER NOT NULL/);
+  const columns = await db.all("PRAGMA table_info(object_definitions)");
+  assert.ok(columns.some((column) => column.name === "is_protected"));
   assert.ok(indexes.some((index) => index.name === "idx_object_definitions_registry"));
 
-  console.log(JSON.stringify({ ok: true, checks: 19 }));
+  console.log(JSON.stringify({ ok: true, checks: 47 }));
 } finally {
   await db.close();
 }
