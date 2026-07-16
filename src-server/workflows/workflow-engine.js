@@ -275,6 +275,7 @@ export async function initializeWorkflowEngine(db) {
 export function createWorkflowEngine(db, options = {}) {
   const executeRecordAction = options.executeRecordAction || (async () => { throw problem("Record adapter не настроен", 503); });
   const executeTaskAction = options.executeTaskAction || (async () => { throw problem("Task adapter не настроен", 503); });
+  const executeAiAction = options.executeAiAction || (async () => { throw problem("AI adapter не настроен", 503); });
   const resolveActor = options.resolveActor || (async () => null);
   let timer = null;
   let processingPromise = null;
@@ -390,12 +391,16 @@ export function createWorkflowEngine(db, options = {}) {
     }
     let output;
     try {
-      if (simulate && ["search_record", "create_record", "update_record", "create_task", "notification", "message_draft", "http_request"].includes(node.type)) {
+      if (simulate && ["search_record", "create_record", "update_record", "create_task", "notification", "message_draft", "http_request", "ai_action"].includes(node.type)) {
         output = { simulated: true, type: node.type, input: rendered };
       } else if (["search_record", "create_record", "update_record"].includes(node.type)) {
         output = await executeRecordAction({ clinicId: run.clinic_id, run, node: { ...node, config: rendered }, actor: await resolveActor(run), idempotencyKey: stepKey });
       } else if (node.type === "create_task") {
         output = await executeTaskAction({ clinicId: run.clinic_id, run, config: rendered, actor: await resolveActor(run), idempotencyKey: stepKey });
+      } else if (node.type === "ai_action") {
+        output = await executeAiAction({ clinicId: run.clinic_id, run, config: rendered, actor: await resolveActor(run), idempotencyKey: stepKey });
+      } else if (node.type === "human_approval") {
+        output = { requiresApproval: true, scope: rendered.scope, title: rendered.title };
       } else if (node.type === "notification") {
         const id = crypto.randomUUID();
         await db.run(
@@ -480,6 +485,11 @@ export function createWorkflowEngine(db, options = {}) {
         return;
       }
       outgoing.forEach((edge) => state.queue.push({ nodeId: edge.target, iterationKey: current.iterationKey, item: current.item }));
+      if (node.type === "human_approval" && !simulate) {
+        state.pendingApproval = { nodeId: node.id, scope: output.scope, title: output.title };
+        await db.run("UPDATE workflow_runs SET status='paused',context_json=?,updated_at=CURRENT_TIMESTAMP WHERE id=?", [json(state), row.id]);
+        return;
+      }
       await db.run("UPDATE workflow_runs SET context_json = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?", [json(state), row.id]);
     }
     await db.run(
@@ -590,7 +600,18 @@ export function createWorkflowEngine(db, options = {}) {
       const run = await getRun(clinicId, id);
       if (!run) return null;
       if (action === "pause" && ["queued", "running", "waiting"].includes(run.status)) await db.run("UPDATE workflow_runs SET status = 'paused', updated_at = CURRENT_TIMESTAMP WHERE clinic_id = ? AND id = ?", [clinicId, run.id]);
-      else if (action === "resume" && run.status === "paused") { await db.run("UPDATE workflow_runs SET status = 'queued', next_attempt_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE clinic_id = ? AND id = ?", [clinicId, run.id]); void processQueue(); }
+      else if (action === "resume" && run.status === "paused") {
+        const stored = await db.get("SELECT context_json FROM workflow_runs WHERE clinic_id=? AND id=?", [clinicId, run.id]);
+        if (parseJson(stored?.context_json, {})?.pendingApproval) throw problem("Run ожидает явного approve, обычный resume запрещён", 409);
+        await db.run("UPDATE workflow_runs SET status = 'queued', next_attempt_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE clinic_id = ? AND id = ?", [clinicId, run.id]); void processQueue();
+      }
+      else if (action === "approve" && run.status === "paused") {
+        const stored = await db.get("SELECT context_json FROM workflow_runs WHERE clinic_id=? AND id=?", [clinicId, run.id]);
+        const context = parseJson(stored?.context_json, {});
+        if (!context.pendingApproval) throw problem("Run не ожидает approval", 409);
+        context.approved = [...(context.approved || []), { ...context.pendingApproval, approvedAt: new Date().toISOString() }]; delete context.pendingApproval;
+        await db.run("UPDATE workflow_runs SET status='queued',context_json=?,next_attempt_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE clinic_id=? AND id=?", [json(context), clinicId, run.id]); void processQueue();
+      }
       else if (action === "cancel" && !TERMINAL_STATUSES.has(run.status)) await db.run("UPDATE workflow_runs SET status = 'cancelled', finished_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE clinic_id = ? AND id = ?", [clinicId, run.id]);
       else if (action === "rerun") {
         if (!TERMINAL_STATUSES.has(run.status)) throw problem("Rerun доступен только для завершённого run", 409);

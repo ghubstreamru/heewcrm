@@ -79,6 +79,7 @@ import {
   createWorkflowEngine,
   initializeWorkflowEngine,
 } from "./src-server/workflows/workflow-engine.js";
+import { createAiPlatform, initializeAiPlatform } from "./src-server/ai/platform.js";
 import {
   WORKFLOW_NODE_LABELS,
   WORKFLOW_NODE_TYPES,
@@ -385,6 +386,14 @@ async function ensureClinicAccessRoles(clinicId) {
   await db.run(`INSERT OR IGNORE INTO role_permissions (role_id, permission)
     SELECT id, 'workflow.run' FROM clinic_roles
     WHERE clinic_id=? AND code IN ('owner', 'manager') AND is_system=1`, [clinicId]);
+  for (const [roleCode, aiPermissions] of [
+    ["owner", ["ai.use", "ai.clinical", "ai.builder", "ai.manage"]],
+    ["manager", ["ai.use", "ai.builder", "ai.manage"]],
+    ["doctor", ["ai.use", "ai.clinical"]],
+  ]) {
+    for (const permission of aiPermissions) await db.run(`INSERT OR IGNORE INTO role_permissions (role_id, permission)
+      SELECT id, ? FROM clinic_roles WHERE clinic_id=? AND code=? AND is_system=1`, [permission, clinicId, roleCode]);
+  }
   for (const [code, permissions] of [
     ["owner", ["clients.manager.view", "clients.manager.manage"]],
     ["manager", ["clients.manager.view", "clients.manager.manage"]],
@@ -1882,6 +1891,9 @@ let customObjectService;
 let importJobService;
 let publicApiService;
 let workflowDefinitionService;
+// Deprecated tenant registry handlers remain behind HTTP 410 during expand/contract.
+let aiModelRegistry = null;
+let aiPlatform;
 let workflowEngine;
 
 function workflowAuditContext(run, reason) {
@@ -2243,6 +2255,7 @@ async function initDb() {
   await initializeCustomObjects(db);
   await initializeWorkflowDefinitions(db);
   await initializeWorkflowEngine(db);
+  await initializeAiPlatform(db);
   await initializeImportJobs(db, IMPORT_STAGING_DIR);
   await initializePublicApi(db);
   for (const clinic of await db.all("SELECT id FROM clinics ORDER BY id")) {
@@ -2256,10 +2269,17 @@ async function initDb() {
   layoutDefinitionRegistry = createLayoutDefinitionRegistry(db);
   customObjectService = createCustomObjectService(db);
   workflowDefinitionService = createWorkflowDefinitionService(db);
+  aiPlatform = createAiPlatform(db);
   workflowEngine = createWorkflowEngine(db, {
     resolveActor: resolveWorkflowActor,
     executeRecordAction: executeWorkflowRecordAction,
     executeTaskAction: executeWorkflowTaskAction,
+    executeAiAction: async ({ clinicId, run, config, actor }) => {
+      if (!actor?.permissions?.includes("ai.use")) throw Object.assign(new Error("У автора workflow нет права ai.use"), { status: 403 });
+      return aiPlatform.run({ prompt: config.prompt, modelId: config.modelId || null, purpose: "workflow", correlationId: run.correlation_id }, {
+        clinicId, accountId: actor.account_id, membershipId: actor.membership_id, permissions: actor.permissions,
+      });
+    },
   });
   importJobService = createImportJobService(db, { storageRoot: IMPORT_STAGING_DIR, customObjectService });
   publicApiService = createPublicApiService(db, { customObjectService });
@@ -3227,6 +3247,99 @@ app.get("/api/custom-objects/:code/export", requireClinicUser, async (req, res) 
   res.json(result);
 });
 
+function aiRegistryActor(req, reason) {
+  return {
+    accountId: req.currentUser.account_id,
+    membershipId: req.currentUser.id,
+    reason,
+  };
+}
+
+function aiActor(req) {
+  return {
+    accountId: req.currentUser.account_id,
+    membershipId: req.currentUser.id,
+    clinicId: req.currentUser.clinic_id,
+    permissions: req.currentUser.permissions || [],
+  };
+}
+
+app.get("/api/admin/ai/catalog", ...requireSuperAdmin, async (_req, res, next) => { try { res.json(await aiPlatform.adminCatalog()); } catch (error) { next(error); } });
+app.post("/api/admin/ai/providers", ...requireSuperAdmin, async (req, res, next) => { try { res.status(201).json({ provider: await aiPlatform.saveProvider(req.body, aiActor(req)) }); } catch (error) { next(error); } });
+app.patch("/api/admin/ai/providers/:id", ...requireSuperAdmin, async (req, res, next) => { try { res.json({ provider: await aiPlatform.saveProvider({ ...req.body, id: req.params.id }, aiActor(req)) }); } catch (error) { next(error); } });
+app.post("/api/admin/ai/models", ...requireSuperAdmin, async (req, res, next) => { try { res.status(201).json({ model: await aiPlatform.saveModel(req.body, aiActor(req)) }); } catch (error) { next(error); } });
+app.patch("/api/admin/ai/models/:id", ...requireSuperAdmin, async (req, res, next) => { try { res.json({ model: await aiPlatform.saveModel({ ...req.body, id: req.params.id }, aiActor(req)) }); } catch (error) { next(error); } });
+
+app.get("/api/ai/catalog", ...requireAnyPermission("ai.use", "ai.manage"), async (req, res, next) => { try { res.json(await aiPlatform.tenantCatalog(req.currentUser.clinic_id)); } catch (error) { next(error); } });
+app.put("/api/ai/settings", ...requirePermission("ai.manage"), async (req, res, next) => { try { res.json(await aiPlatform.saveTenantSettings(req.currentUser.clinic_id, req.body, aiActor(req))); } catch (error) { next(error); } });
+app.post("/api/ai/agents", ...requirePermission("ai.manage"), async (req, res, next) => { try { res.status(201).json({ agent: await aiPlatform.saveAgent(req.currentUser.clinic_id, req.body, aiActor(req)) }); } catch (error) { next(error); } });
+app.post("/api/ai/chat", ...requirePermission("ai.use"), async (req, res, next) => { try { res.json(await aiPlatform.run(req.body, aiActor(req))); } catch (error) { next(error); } });
+app.post("/api/ai/builder/preview", ...requirePermission("ai.builder"), async (req, res, next) => { try { res.status(201).json(await aiPlatform.builderDraft(req.body, aiActor(req))); } catch (error) { next(error); } });
+app.post("/api/ai/builder/preview/:id/confirm", ...requirePermission("ai.builder"), async (req, res, next) => { try { res.json(await aiPlatform.confirmBuilderDraft(req.currentUser.clinic_id, req.params.id, aiActor(req))); } catch (error) { next(error); } });
+app.post("/api/ai/clinical/drafts", ...requirePermission("ai.clinical"), async (req, res, next) => { try { res.status(201).json(await aiPlatform.clinicalDraft(req.body, aiActor(req))); } catch (error) { next(error); } });
+app.post("/api/ai/clinical/drafts/:id/confirm", ...requirePermission("ai.clinical"), async (req, res, next) => { try { res.json(await aiPlatform.confirmClinicalDraft(req.currentUser.clinic_id, req.params.id, aiActor(req))); } catch (error) { next(error); } });
+app.post("/api/ai/evaluations", ...requirePermission("ai.manage"), async (req, res, next) => { try { res.status(201).json(await aiPlatform.evaluation(req.currentUser.clinic_id, req.body.modelId)); } catch (error) { next(error); } });
+
+app.all(["/api/ai/registry", "/api/ai/providers", "/api/ai/providers/:id", "/api/ai/providers/:id/lifecycle/:action", "/api/ai/models", "/api/ai/models/:id", "/api/ai/models/:id/lifecycle/:action"], requireSession, (_req, res) => res.status(410).json({ error: "Tenant credentials отключены. Модели публикует супер-администратор платформы." }));
+
+app.get("/api/ai/registry", ...requirePermission("ai.manage"), async (req, res, next) => {
+  try {
+    res.json(await aiModelRegistry.list(req.currentUser.clinic_id, req.query));
+  } catch (error) { next(error); }
+});
+
+app.post("/api/ai/providers", ...requirePermission("ai.manage"), async (req, res, next) => {
+  const reason = requireViewMutationReason(req, res); if (!reason) return;
+  try {
+    const provider = await aiModelRegistry.createProvider(req.currentUser.clinic_id, req.body, aiRegistryActor(req, reason));
+    res.status(201).json({ provider });
+  } catch (error) { next(error); }
+});
+
+app.patch("/api/ai/providers/:id", ...requirePermission("ai.manage"), async (req, res, next) => {
+  const reason = requireViewMutationReason(req, res); if (!reason) return;
+  try {
+    const provider = await aiModelRegistry.updateProvider(req.currentUser.clinic_id, req.params.id, req.body, aiRegistryActor(req, reason));
+    res.json({ provider });
+  } catch (error) { next(error); }
+});
+
+app.post("/api/ai/providers/:id/lifecycle/:action", ...requirePermission("ai.manage"), async (req, res, next) => {
+  if (!["deactivate", "restore"].includes(req.params.action)) return res.status(404).json({ error: "Действие не найдено" });
+  const reason = requireViewMutationReason(req, res); if (!reason) return;
+  if (req.body.confirm !== true) return res.status(400).json({ error: "Требуется явное подтверждение" });
+  try {
+    const provider = await aiModelRegistry.setProviderStatus(req.currentUser.clinic_id, req.params.id, req.params.action === "restore" ? "active" : "deactivated", aiRegistryActor(req, reason));
+    res.json({ provider });
+  } catch (error) { next(error); }
+});
+
+app.post("/api/ai/models", ...requirePermission("ai.manage"), async (req, res, next) => {
+  const reason = requireViewMutationReason(req, res); if (!reason) return;
+  try {
+    const model = await aiModelRegistry.createModel(req.currentUser.clinic_id, req.body, aiRegistryActor(req, reason));
+    res.status(201).json({ model });
+  } catch (error) { next(error); }
+});
+
+app.patch("/api/ai/models/:id", ...requirePermission("ai.manage"), async (req, res, next) => {
+  const reason = requireViewMutationReason(req, res); if (!reason) return;
+  try {
+    const model = await aiModelRegistry.updateModel(req.currentUser.clinic_id, req.params.id, req.body, aiRegistryActor(req, reason));
+    res.json({ model });
+  } catch (error) { next(error); }
+});
+
+app.post("/api/ai/models/:id/lifecycle/:action", ...requirePermission("ai.manage"), async (req, res, next) => {
+  if (!["deactivate", "restore"].includes(req.params.action)) return res.status(404).json({ error: "Действие не найдено" });
+  const reason = requireViewMutationReason(req, res); if (!reason) return;
+  if (req.body.confirm !== true) return res.status(400).json({ error: "Требуется явное подтверждение" });
+  try {
+    const model = await aiModelRegistry.setModelStatus(req.currentUser.clinic_id, req.params.id, req.params.action === "restore" ? "active" : "deactivated", aiRegistryActor(req, reason));
+    res.json({ model });
+  } catch (error) { next(error); }
+});
+
 function workflowRouteError(res, error) {
   const status = Number(error?.status || 500);
   if (status >= 400 && status < 500) {
@@ -3491,6 +3604,15 @@ app.post(
   "/api/workflow-runs/:id/:action",
   ...requirePermission("workflow.manage"),
   async (req, res) => {
+    if (req.params.action === "approve") {
+      const reason = requireViewMutationReason(req, res); if (!reason) return;
+      try {
+        const run = await workflowEngine.controlRun(req.currentUser.clinic_id, req.params.id, "approve", req.body);
+        if (!run) return res.status(404).json({ error: "Workflow run не найден" });
+        await writeAudit(req, "approve", "workflow_run", req.params.id, { reason, humanApproval: true });
+        return res.json({ run });
+      } catch (error) { if (!workflowRouteError(res, error)) throw error; return; }
+    }
     if (!["pause", "resume", "cancel", "rerun"].includes(req.params.action)) return res.status(404).json({ error: "Действие run не найдено" });
     const reason = requireViewMutationReason(req, res);
     if (!reason) return;

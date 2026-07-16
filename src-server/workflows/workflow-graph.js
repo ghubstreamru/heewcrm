@@ -20,6 +20,8 @@ const NODE_TYPES = Object.freeze([
   "iterator",
   "delay",
   "http_request",
+  "ai_action",
+  "human_approval",
 ]);
 
 const SIDE_EFFECT_NODE_TYPES = Object.freeze([
@@ -29,6 +31,7 @@ const SIDE_EFFECT_NODE_TYPES = Object.freeze([
   "notification",
   "message_draft",
   "http_request",
+  "ai_action",
 ]);
 
 const SAFE_RERUN_NODE_TYPES = Object.freeze([
@@ -51,6 +54,8 @@ const NODE_LABELS = Object.freeze({
   iterator: "Итератор",
   delay: "Задержка",
   http_request: "HTTP request",
+  ai_action: "AI action",
+  human_approval: "Подтверждение человеком",
 });
 
 const TRIGGER_LABELS = Object.freeze({
@@ -177,6 +182,17 @@ function normalizeNode(input, position) {
     if (!["GET", "POST", "PUT", "PATCH", "DELETE"].includes(config.method)) throw problem(`Некорректный HTTP method узла ${id}`);
     if (!String(config.url || "").startsWith("https://")) throw problem(`HTTP URL узла ${id} должен использовать HTTPS`);
     if (config.secretId != null && !/^[0-9a-f-]{36}$/i.test(String(config.secretId))) throw problem(`Некорректный secretId узла ${id}`);
+  }
+  if (type === "ai_action") {
+    config.prompt = String(config.prompt || "").trim();
+    if (!config.prompt || config.prompt.length > 20_000) throw problem(`AI action ${id} должен содержать prompt до 20 000 символов`);
+    config.dataClass = String(config.dataClass || "operational");
+    if (!["general", "operational", "personal", "medical", "financial"].includes(config.dataClass)) throw problem(`Некорректный dataClass узла ${id}`);
+  }
+  if (type === "human_approval") {
+    config.scope = String(config.scope || "general");
+    if (!["general", "medical", "financial", "bulk", "destructive"].includes(config.scope)) throw problem(`Некорректный approval scope узла ${id}`);
+    config.title = String(config.title || "Требуется подтверждение").slice(0, 160);
   }
   return {
     id,

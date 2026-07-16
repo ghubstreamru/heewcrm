@@ -11,6 +11,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { toast } from 'sonner';
+import { AiPlatformSettings } from '@/components/admin/ai-platform-settings';
 import { 
   Users, 
   Settings, 
@@ -28,7 +29,8 @@ import {
   UserCircle2, 
   LogOut, 
   ShieldAlert, 
-  Building2 
+  Building2,
+  Bot
 } from 'lucide-react';
 
 interface UserRecord {
@@ -301,6 +303,7 @@ export const SuperAdminDashboard: React.FC = () => {
                 <Settings2 className="h-4 w-4" />
                 Настройки платформы
               </TabsTrigger>
+              <TabsTrigger value="ai" className="data-[state=active]:bg-background data-[state=active]:shadow-sm rounded-lg h-9 px-4 flex items-center gap-2 font-semibold"><Bot className="h-4 w-4"/>AI-платформа</TabsTrigger>
             </TabsList>
 
             <TabsContent value="users" className="m-0">
@@ -427,6 +430,7 @@ export const SuperAdminDashboard: React.FC = () => {
           </TabsContent>
 
           {/* Вкладка: Настройки платформы */}
+          <TabsContent value="ai" className="border-0 p-0 m-0 animate-fade-in"><AiPlatformSettings /></TabsContent>
           <TabsContent value="settings" className="border-0 p-0 m-0 animate-fade-in">
             <form onSubmit={handleSaveSettings} className="space-y-6">
               

@@ -127,7 +127,10 @@ export const PERMISSION_GROUPS = [
       ["schema.manage", "Управление схемой объектов и полей"],
       ["objects.manage", "Управление пользовательскими объектами"],
       ["workflow.manage", "Управление workflow"],
-      ["ai.manage", "Управление AI и агентами"],
+      ["ai.use", "Использование AI-чата"],
+      ["ai.clinical", "AI-черновики для врача"],
+      ["ai.builder", "AI preview для schema и workflow"],
+      ["ai.manage", "Управление AI, лимитами и агентами"],
       ["sensitive_fields.view", "Просмотр чувствительных полей"],
       ["staff.manage", "Сотрудники, роли и полномочия"],
     ],
@@ -139,6 +142,8 @@ export const ALL_PERMISSIONS = PERMISSION_GROUPS.flatMap((group) =>
 );
 
 export const DEFAULT_DOCTOR_PERMISSIONS = [
+  "ai.use",
+  "ai.clinical",
   "appointments.view",
   "appointments.create",
   "appointments.update",

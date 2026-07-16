@@ -11,6 +11,7 @@ import { toast } from "sonner";
 import {
   AlertTriangle,
   BarChart3,
+  Bot,
   Box,
   Building2,
   Boxes,
@@ -77,6 +78,7 @@ import { CustomObjectsSettingsPage } from "@/components/settings/custom-objects-
 import { ImportJobsPage } from "@/components/settings/import-jobs-page";
 import { PublicApiSettingsPage } from "@/components/settings/public-api-settings-page";
 import { WorkflowsSettingsPage } from "@/components/settings/workflows-settings-page";
+import { AiModelsSettingsPage } from "@/components/settings/ai-models-settings-page";
 import { CustomObjectPage } from "@/components/custom-objects/custom-object-page";
 import { MetadataIcon } from "@/components/metadata/metadata-icon";
 import { setClinicTimezone } from "@/lib/clinic-time";
@@ -818,6 +820,7 @@ export const OwnerDashboard: React.FC = () => {
   const customObjectCode = currentPath.match(/^\/objects\/([a-z][a-z0-9_]*)$/)?.[1] || "";
   const isCustomObjectRoute = Boolean(customObjectCode);
   const isVaccinationsRoute = currentPath === "/vaccinations";
+  const isAiRoute = currentPath === "/ai";
   const isSettingsRoute =
     currentPath === "/settings" ||
     currentPath.startsWith("/settings/") ||
@@ -867,6 +870,7 @@ export const OwnerDashboard: React.FC = () => {
       (currentPath === "/settings/api" && permissions.includes("api.manage")) ||
       (currentPath === "/settings/workflows" &&
         (permissions.includes("workflow.manage") || permissions.includes("workflow.run"))) ||
+      (currentPath === "/settings/ai" && permissions.some((permission) => ["ai.use", "ai.clinical", "ai.builder", "ai.manage"].includes(permission))) ||
       (currentPath === "/settings/access" && permissions.includes("staff.manage"));
     const routeAllowed =
       (isDashboardRoute && canViewDashboard) ||
@@ -880,6 +884,7 @@ export const OwnerDashboard: React.FC = () => {
       (isVaccinationsRoute && permissions.includes("vaccinations.view")) ||
       (isBillingRoute && permissions.some((permission) => permission.startsWith("billing."))) ||
       (isCustomObjectRoute && (permissions.includes("objects.manage") || !customObjectsLoaded || customObjects.some((object) => object.code === customObjectCode))) ||
+      (isAiRoute && permissions.some((permission) => ["ai.use", "ai.clinical", "ai.builder", "ai.manage"].includes(permission))) ||
       (isSettingsRoute && canOpenSettings);
 
     if (routeAllowed) return;
@@ -923,6 +928,7 @@ export const OwnerDashboard: React.FC = () => {
     isTasksRoute,
     isTelephonyRoute,
     isSettingsRoute,
+    isAiRoute,
     isVaccinationsRoute,
     customObjectCode,
     customObjects,
@@ -1288,6 +1294,12 @@ export const OwnerDashboard: React.FC = () => {
         </nav>
 
         <div className="border-t border-border p-3">
+          {user?.permissions.some((permission) => ["ai.use", "ai.clinical", "ai.builder", "ai.manage"].includes(permission)) && (
+            <Button variant={isAiRoute ? "secondary" : "ghost"} className="mb-1 w-full justify-start" onClick={() => {
+              sessionStorage.setItem("heew.ai.pageContext", JSON.stringify({ petId: selectedPetId || undefined, clientId: selectedClientId || undefined, appointmentId: selectedAppointmentId || undefined, medicalRecordId: selectedMedicalRecordId || undefined }));
+              navigate("/ai");
+            }}><Bot className="size-4"/>AI-помощник</Button>
+          )}
           {(user?.permissions.includes("documents.manage") ||
             user?.permissions.includes("appointment_reasons.manage") ||
             user?.permissions.includes("resources.manage") ||
@@ -1297,6 +1309,7 @@ export const OwnerDashboard: React.FC = () => {
             user?.permissions.includes("objects.manage") ||
             user?.permissions.includes("workflow.manage") ||
             user?.permissions.includes("workflow.run") ||
+            user?.permissions.includes("ai.manage") ||
             user?.permissions.includes("clinic_settings.manage") ||
             user?.permissions.includes("staff.manage")) && (
             <Button
@@ -1318,10 +1331,12 @@ export const OwnerDashboard: React.FC = () => {
                             ? "/settings/views-layouts"
                           : user?.permissions.includes("objects.manage")
                             ? "/settings/objects"
-                          : user?.permissions.includes("workflow.manage") ||
-                              user?.permissions.includes("workflow.run")
-                            ? "/settings/workflows"
-                          : "/settings/access",
+                           : user?.permissions.includes("workflow.manage") ||
+                               user?.permissions.includes("workflow.run")
+                             ? "/settings/workflows"
+                           : user?.permissions.includes("ai.manage")
+                             ? "/settings/ai"
+                           : "/settings/access",
                 )
               }
             >
@@ -1391,6 +1406,8 @@ export const OwnerDashboard: React.FC = () => {
                   <Stethoscope className="size-4 text-muted-foreground" />
                   Мой рабочий день
                 </div>
+              ) : isAiRoute ? (
+                <div className="flex h-full items-center gap-2 px-4 text-sm font-medium"><Bot className="size-4 text-muted-foreground"/>AI-помощник</div>
               ) : isSettingsRoute ? (
                 <div className="flex h-full items-center gap-2 px-4 text-sm font-medium">
                   <Settings className="size-4 text-muted-foreground" />
@@ -1596,6 +1613,8 @@ export const OwnerDashboard: React.FC = () => {
             <VaccinationsPage navigate={navigate} />
           ) : isCustomObjectRoute ? (
             <CustomObjectPage objectCode={customObjectCode} navigate={navigate} />
+          ) : isAiRoute ? (
+            <AiModelsSettingsPage />
           ) : isSettingsRoute ? (
             <div className="grid min-w-0 gap-6 xl:grid-cols-[260px_minmax(0,1fr)]">
               <Card className="h-fit min-w-0">
@@ -1685,6 +1704,15 @@ export const OwnerDashboard: React.FC = () => {
                           Workflow
                         </button>
                       )}
+                      {user?.permissions.some((permission) => ["ai.use", "ai.clinical", "ai.builder", "ai.manage"].includes(permission)) && (
+                        <button
+                          onClick={() => navigate("/settings/ai")}
+                          className={settingsNavClass(currentPath === "/settings/ai")}
+                        >
+                          <Bot className="size-4 shrink-0" />
+                          AI-модели
+                        </button>
+                      )}
                       {user?.permissions.includes("imports.manage") && (
                         <button
                           onClick={() => navigate("/settings/imports")}
@@ -1753,6 +1781,8 @@ export const OwnerDashboard: React.FC = () => {
                 <CustomObjectsSettingsPage navigate={navigate} />
               ) : currentPath === "/settings/workflows" ? (
                 <WorkflowsSettingsPage />
+              ) : currentPath === "/settings/ai" ? (
+                <AiModelsSettingsPage />
               ) : currentPath === "/settings/imports" ? (
                 <ImportJobsPage />
               ) : currentPath === "/settings/api" ? (
