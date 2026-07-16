@@ -28,6 +28,7 @@ database.sqlite-*
 *.sqlite-journal
 backups/
 storage/clinical/
+storage/imports/
 
 # Editor directories and files
 .vscode/*

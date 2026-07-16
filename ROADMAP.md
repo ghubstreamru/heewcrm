@@ -350,23 +350,31 @@ ADR этапа 6: явный object ACL хранит независимые `vie
 
 ## Этап 7 — импорт, экспорт, API и webhooks
 
+ADR этапа 7: UI import и public REST используют опубликованную metadata schema и общий permission-aware record service. Import package проходит `uploaded → configured → previewed → confirmed → completed/rolled_back`; mapping хранит immutable field/relation codes, update/upsert разрешены только по явно unique ключу, preview не пишет данные, confirmation связывается с checksum файла и конфигурации, а batch хранит before/after snapshots только доступных импортёру полей. Компенсирующий rollback деактивирует созданные записи и восстанавливает обновлённые значения/relations, не выполняя физический DELETE. Bulk update использует тот же preview/confirmation и audit batch ID. Public `/api/v1` аутентифицирует только SHA-256 hash случайного bearer token, связывает service account с tenant role, проверяет scopes поверх object/field ACL, применяет rate/daily quotas и обязательный idempotency key для writes. Webhook subscription хранит secret только в server-encrypted виде, delivery подписывается HMAC-SHA256, имеет event/idempotency ID, SSRF allowlist, retry/backoff и tenant-scoped log. GraphQL на этапе 7 не вводится: до стабилизации REST он увеличит второй permission/query-cost surface без пользовательского результата. Rollback — отключить import/public/webhook routes и workers, отозвать tokens/subscriptions и сохранить additive audit/jobs/batches/deliveries; production SQLite и staging не заменяются.
+
 ### 7.1 Импорт и массовые операции
 
-- [ ] `7.1.1` CSV/XLSX upload как фоновая job.
-- [ ] `7.1.2` Mapping колонок на system/custom fields.
-- [ ] `7.1.3` Импорт relations и пользовательских объектов.
-- [ ] `7.1.4` Unique matching и режим create/update/upsert.
-- [ ] `7.1.5` Dry-run, ошибки по строкам, подтверждение и откат пакета.
-- [ ] `7.1.6` Массовое изменение с preview и audit batch ID.
+- [x] `7.1.1` CSV/XLSX upload как фоновая job.
+  - ADR: исходный файл принимается отдельным permission `imports.manage`, проверяется по extension, MIME, magic/UTF-8 и лимиту 10 МБ, затем сохраняется под случайным server-side именем в tenant-разделенном локальном staging. Персистентная `import_jobs` хранит tenant, SHA-256, статус `queued/processing/completed/failed`, progress, безопасную ошибку, автора и срок хранения 7 дней; in-process worker восстанавливает незавершенные jobs после рестарта и асинхронно извлекает только структуру листов/заголовков без записи CRM-данных. Путь staging никогда не возвращается в DTO. Это первый adapter общей будущей очереди D5.3: при ее появлении API и таблица jobs сохраняются, а исполнитель заменяется. Antivirus/object storage обязательны перед зрелым внешним файловым контуром. Rollback — отключить routes/worker и перестать читать additive-таблицу, сохранив jobs до истечения retention; production-файлы и SQLite автоматически не удалять.
+  - Фактически: добавлены tenant-scoped API загрузки/списка/status, локальный staging вне Git, персистентный worker с восстановлением jobs, безопасный CSV/XLSX structural parser и audit без содержимого строк. Путь staging и исходные строки не возвращаются клиенту; изолированный smoke покрывает CSV, XLSX, malformed input, permission denial, отсутствие пути в DTO/audit и tenant isolation.
+- [x] `7.1.2` Mapping колонок на system/custom fields.
+- [x] `7.1.3` Импорт relations и пользовательских объектов.
+- [x] `7.1.4` Unique matching и режим create/update/upsert.
+- [x] `7.1.5` Dry-run, ошибки по строкам, подтверждение и откат пакета.
+- [x] `7.1.6` Массовое изменение с preview и audit batch ID.
+  - Фактически `7.1.2–7.1.6`: мастер импорта читает одну permission-filtered schema для системных клиентов и пользовательских объектов, сопоставляет колонки с field/relation codes, поддерживает create/update/upsert только по unique field и relation lookup по ID либо разрешенному уникальному ключу. Dry-run повторно читает checksum-bound файл, нормализует типы и показывает create/update/error по строкам без записи; подтверждение выдает audited batch, а rollback деактивирует созданное и восстанавливает затронутые значения/relations. Массовое изменение пользовательских объектов ограничено 200 записями, использует отдельные preview/confirmation и тот же обратимый audit batch. UI содержит loading/empty/error, явные подтверждения и адаптивное сопоставление колонок.
 
 ### 7.2 Публичный контур
 
-- [ ] `7.2.1` Schema-driven REST для объектов и полей.
-- [ ] `7.2.2` OpenAPI, pagination, filters, sorting и idempotency keys.
-- [ ] `7.2.3` Service accounts и scoped API tokens.
-- [ ] `7.2.4` Webhooks create/update/deactivate с подписью, retry и журналом доставки.
-- [ ] `7.2.5` Rate limits, quotas и отзыв токена.
-- [ ] `7.2.6` GraphQL оценить после стабилизации REST; не делать обязательной зависимостью ранних этапов.
+- [x] `7.2.1` Schema-driven REST для объектов и полей.
+- [x] `7.2.2` OpenAPI, pagination, filters, sorting и idempotency keys.
+- [x] `7.2.3` Service accounts и scoped API tokens.
+- [x] `7.2.4` Webhooks create/update/deactivate с подписью, retry и журналом доставки.
+- [x] `7.2.5` Rate limits, quotas и отзыв токена.
+- [x] `7.2.6` GraphQL оценить после стабилизации REST; не делать обязательной зависимостью ранних этапов.
+  - Фактически `7.2.1–7.2.6`: `/api/v1` публикует permission-filtered schema и CRUD/lifecycle пользовательских records, pagination, exact filters, sorting, стабильные error/request IDs и обязательную write-idempotency; OpenAPI доступен без токена. Service account привязан к tenant role, bearer secret показывается один раз и хранится как SHA-256 hash, scopes не расширяют object/field ACL, действуют минутный rate limit, суточная квота и немедленный revoke. Webhook create/update/deactivate events получают HMAC-SHA256 подпись, SSRF-защиту, до пяти попыток с backoff и журнал без secret; secret хранится AES-256-GCM и в production требует отдельный server key. Экран настроек управляет accounts, tokens, subscriptions и deliveries. GraphQL осознанно отложен до стабилизации REST/query-cost политики.
+
+  - Проверено: lint, production build, syntax check, auth (17), permissions (26), clients (68), appointments (80), custom objects (53), import и public API smoke. Browser QA подтвердил владельца, пустые состояния, создание service account и одноразовую выдачу токена, запрет маршрута врачу, ширину 390 px без horizontal overflow и отсутствие console warnings/errors.
 
 Критерий выхода: динамическая схема одинаково доступна UI, импорту и внешнему API.
 

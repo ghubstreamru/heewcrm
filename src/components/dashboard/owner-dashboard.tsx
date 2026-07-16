@@ -21,9 +21,11 @@ import {
   Columns3,
   CreditCard,
   FileText,
+  FileUp,
   FileHeart,
   GripVertical,
   LayoutDashboard,
+  KeyRound,
   ListTodo,
   LogOut,
   Menu,
@@ -71,6 +73,8 @@ import { BillingPage } from "@/components/billing/billing-page";
 import { ClinicPreferencesPage } from "@/components/settings/clinic-preferences-page";
 import { ViewsLayoutsSettingsPage } from "@/components/settings/views-layouts-settings-page";
 import { CustomObjectsSettingsPage } from "@/components/settings/custom-objects-settings-page";
+import { ImportJobsPage } from "@/components/settings/import-jobs-page";
+import { PublicApiSettingsPage } from "@/components/settings/public-api-settings-page";
 import { CustomObjectPage } from "@/components/custom-objects/custom-object-page";
 import { MetadataIcon } from "@/components/metadata/metadata-icon";
 import { setClinicTimezone } from "@/lib/clinic-time";
@@ -857,6 +861,8 @@ export const OwnerDashboard: React.FC = () => {
       (currentPath === "/settings/views-layouts" &&
         (permissions.includes("views.manage") || permissions.includes("layouts.manage"))) ||
       (currentPath === "/settings/objects" && permissions.includes("objects.manage")) ||
+      (currentPath === "/settings/imports" && permissions.includes("imports.manage")) ||
+      (currentPath === "/settings/api" && permissions.includes("api.manage")) ||
       (currentPath === "/settings/access" && permissions.includes("staff.manage"));
     const routeAllowed =
       (isDashboardRoute && canViewDashboard) ||
@@ -1660,6 +1666,24 @@ export const OwnerDashboard: React.FC = () => {
                           Пользовательские объекты
                         </button>
                       )}
+                      {user?.permissions.includes("imports.manage") && (
+                        <button
+                          onClick={() => navigate("/settings/imports")}
+                          className={settingsNavClass(currentPath === "/settings/imports")}
+                        >
+                          <FileUp className="size-4 shrink-0" />
+                          Импорт данных
+                        </button>
+                      )}
+                      {user?.permissions.includes("api.manage") && (
+                        <button
+                          onClick={() => navigate("/settings/api")}
+                          className={settingsNavClass(currentPath === "/settings/api")}
+                        >
+                          <KeyRound className="size-4 shrink-0" />
+                          Public API
+                        </button>
+                      )}
                     </div>
                   </div>
                   <div>
@@ -1708,6 +1732,10 @@ export const OwnerDashboard: React.FC = () => {
                 <ViewsLayoutsSettingsPage />
               ) : currentPath === "/settings/objects" ? (
                 <CustomObjectsSettingsPage navigate={navigate} />
+              ) : currentPath === "/settings/imports" ? (
+                <ImportJobsPage />
+              ) : currentPath === "/settings/api" ? (
+                <PublicApiSettingsPage />
               ) : (
                 <Suspense
                   fallback={

@@ -214,6 +214,7 @@ export async function initializeCustomObjects(db) {
 export function createCustomObjectService(db) {
   const impactSecret = crypto.randomBytes(32);
   const behaviorService = createCustomFieldBehaviorService(db);
+  let recordEventPublisher = async () => {};
 
   async function roleIdForMembership(clinicId, membershipId) {
     const row = await db.get(`SELECT mra.role_id AS roleId FROM membership_role_assignments mra
@@ -224,7 +225,7 @@ export function createCustomObjectService(db) {
 
   async function access(clinicId, objectId, actor) {
     if (actor?.role === "clinic_owner") return { view: true, create: true, update: true, deactivate: true, restore: true, destroy: true, export: true, manage: true, roleId: await roleIdForMembership(clinicId, actor.membershipId), source: "owner" };
-    const roleId = await roleIdForMembership(clinicId, actor?.membershipId);
+    const roleId = actor?.roleId || await roleIdForMembership(clinicId, actor?.membershipId);
     const row = roleId ? await db.get(`SELECT can_view, can_create, can_update, can_deactivate, can_restore, can_destroy, can_export
       FROM custom_object_role_permissions WHERE clinic_id = ? AND object_definition_id = ? AND role_id = ?`, [clinicId, objectId, roleId]) : null;
     if (row) return { view: boolean(row.can_view), create: boolean(row.can_create), update: boolean(row.can_update), deactivate: boolean(row.can_deactivate), restore: boolean(row.can_restore), destroy: boolean(row.can_destroy), export: boolean(row.can_export), manage: false, roleId, source: "object" };
@@ -257,8 +258,8 @@ export function createCustomObjectService(db) {
 
   async function visibleFields(clinicId, objectId, actor, mode = "view") {
     const rows = await db.all(`SELECT * FROM field_definitions WHERE clinic_id = ? AND object_definition_id = ? AND status = 'active' ORDER BY is_protected DESC, created_at, code`, [clinicId, objectId]);
-    if (actor?.role === "clinic_owner") return rows.map(mapField).map((field) => ({ ...field, isMasked: false }));
-    const roleId = await roleIdForMembership(clinicId, actor?.membershipId);
+    if (actor?.role === "clinic_owner" || actor?.roleCode === "owner") return rows.map(mapField).map((field) => ({ ...field, isMasked: false }));
+    const roleId = actor?.roleId || await roleIdForMembership(clinicId, actor?.membershipId);
     if (!roleId) return [];
     const objectAccess = await access(clinicId, objectId, actor);
     const grants = await db.all(`SELECT field_definition_id, can_view, can_update FROM custom_field_role_permissions WHERE clinic_id = ? AND role_id = ?`, [clinicId, roleId]);
@@ -374,6 +375,9 @@ export function createCustomObjectService(db) {
   }
 
   return Object.freeze({
+    setRecordEventPublisher(publisher) {
+      recordEventPublisher = typeof publisher === "function" ? publisher : async () => {};
+    },
     async listObjects(clinicId, actor, { includeInactive = false } = {}) {
       const tenantId = requireClinicId(clinicId);
       const rows = await db.all(`SELECT * FROM object_definitions WHERE clinic_id = ? AND definition_type = 'custom' ${includeInactive ? "" : "AND status = 'active'"} ORDER BY plural_label, code LIMIT 500`, [tenantId]);
@@ -403,6 +407,14 @@ export function createCustomObjectService(db) {
       const finalVisibleCodes = new Set(fields.map((field) => field.code));
       const relations = relationRows.map((relation) => ({ ...relation, code: relation.code.startsWith(`${object.code}_`) ? relation.code.slice(object.code.length + 1) : relation.code })).filter((relation) => finalVisibleCodes.has(relation.code));
       return { object, fields, relations, permissions };
+    },
+
+    async writableSchema(clinicId, code, actor) {
+      const schema = await this.schema(clinicId, code, actor);
+      if (!schema || schema.forbidden) return schema;
+      const writable = await visibleFields(clinicId, schema.object.id, actor, "update");
+      const writableIds = new Set(writable.map((field) => field.id));
+      return { ...schema, fields: schema.fields.filter((field) => writableIds.has(field.id)) };
     },
 
     async createObject(clinicId, input, actor, auditContext) {
@@ -612,7 +624,9 @@ export function createCustomObjectService(db) {
         }
         await writeMetadataSecurityAudit(tx, { context: auditContext, action: isCreate ? "create" : "update", entityType: `custom_record:${schema.object.code}`, entityId: id, schemaVersion: await schemaVersion(tx, clinicId), after: { id, fields: Object.keys(values) } });
       });
-      return this.getRecord(clinicId, code, id, actor);
+      const saved = await this.getRecord(clinicId, code, id, actor);
+      await recordEventPublisher({ clinicId, objectCode: code, recordId: id, eventType: isCreate ? "record.created" : "record.updated", actor, record: saved?.record || null });
+      return saved;
     },
 
     async setRecordStatus(clinicId, code, recordId, status, actor, auditContext) {
@@ -624,7 +638,9 @@ export function createCustomObjectService(db) {
       const result = await db.run("UPDATE custom_object_records SET status=?, updated_at=CURRENT_TIMESTAMP WHERE clinic_id=? AND object_definition_id=? AND id=? AND status=?", [next, clinicId, schema.object.id, requireUuid(recordId), from]);
       if (!result.changes) return null;
       await writeMetadataSecurityAudit(db, { context: auditContext, action: next === "active" ? "restore" : "deactivate", entityType: `custom_record:${schema.object.code}`, entityId: recordId, schemaVersion: await schemaVersion(db, clinicId), after: { status: next } });
-      return this.getRecord(clinicId, code, recordId, actor);
+      const saved = await this.getRecord(clinicId, code, recordId, actor);
+      await recordEventPublisher({ clinicId, objectCode: code, recordId, eventType: next === "active" ? "record.restored" : "record.deactivated", actor, record: saved?.record || null });
+      return saved;
     },
 
     async relationOptions(clinicId, targetCode, actor, search = "", filterContext = {}) {

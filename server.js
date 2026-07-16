@@ -15,6 +15,15 @@ import { createRoleGuards } from "./src-server/middleware/permissions.js";
 import { createSameOriginMiddleware } from "./src-server/middleware/same-origin.js";
 import { initMangoSchema, registerMangoRoutes } from "./src-server/integrations/mango.js";
 import {
+  createImportJobService,
+  initializeImportJobs,
+} from "./src-server/imports/import-jobs.js";
+import {
+  createPublicApiService,
+  initializePublicApi,
+  registerPublicApiRoutes,
+} from "./src-server/public-api/public-api.js";
+import {
   initializeMetadataFeatureFlags,
   loadMetadataFeatureFlags,
   validateMetadataFeatureFlagTransition,
@@ -97,6 +106,9 @@ const SESSION_MAX_AGE_MS = 1000 * 60 * 60 * 24 * 14;
 const BCRYPT_ROUNDS = 12;
 const CLINICAL_MEDIA_DIR = path.resolve(
   process.env.CLINICAL_MEDIA_DIR || "storage/clinical",
+);
+const IMPORT_STAGING_DIR = path.resolve(
+  process.env.IMPORT_STAGING_DIR || "storage/imports",
 );
 
 app.set("trust proxy", 1);
@@ -345,7 +357,7 @@ async function ensureClinicAccessRoles(clinicId) {
       SELECT rp.role_id, ? FROM role_permissions rp JOIN clinic_roles cr ON cr.id=rp.role_id
       WHERE cr.clinic_id=? AND rp.permission=?`, [permission, clinicId, legacyPermission]);
   }
-  for (const permission of ["objects.manage", "schema.manage", "workflow.manage", "ai.manage", "sensitive_fields.view"]) {
+  for (const permission of ["objects.manage", "schema.manage", "workflow.manage", "ai.manage", "sensitive_fields.view", "imports.manage", "api.manage"]) {
     await db.run(`INSERT OR IGNORE INTO role_permissions (role_id, permission)
       SELECT id, ? FROM clinic_roles
       WHERE clinic_id=? AND code IN ('owner', 'manager') AND is_system=1`, [permission, clinicId]);
@@ -1844,6 +1856,8 @@ let relationRegistry;
 let viewDefinitionRegistry;
 let layoutDefinitionRegistry;
 let customObjectService;
+let importJobService;
+let publicApiService;
 
 async function resolveRelationRecord({ clinicId, objectCode, recordId }) {
   if (objectCode === "client") {
@@ -2039,6 +2053,8 @@ async function initDb() {
   await initializeViewDefinitions(db);
   await initializeLayoutDefinitions(db);
   await initializeCustomObjects(db);
+  await initializeImportJobs(db, IMPORT_STAGING_DIR);
+  await initializePublicApi(db);
   for (const clinic of await db.all("SELECT id FROM clinics ORDER BY id")) {
     await backfillClientCustomFields(db, clinic.id);
     await installClientManagerRelation(db, clinic.id);
@@ -2049,6 +2065,13 @@ async function initDb() {
   viewDefinitionRegistry = createViewDefinitionRegistry(db);
   layoutDefinitionRegistry = createLayoutDefinitionRegistry(db);
   customObjectService = createCustomObjectService(db);
+  importJobService = createImportJobService(db, { storageRoot: IMPORT_STAGING_DIR, customObjectService });
+  publicApiService = createPublicApiService(db, { customObjectService });
+  customObjectService.setRecordEventPublisher(publicApiService.enqueueRecordEvent);
+  registerPublicApiRoutes({ app, customObjectService, publicApiService, requirePermission });
+  app.use(apiErrorHandler);
+  importJobService.start();
+  publicApiService.start();
   await initMangoSchema(db);
 }
 
@@ -2435,6 +2458,58 @@ async function requireSession(req, res, next) {
 
 const { requirePermission, requireAnyPermission, requireSuperAdmin, requireClinicUser } =
   createRoleGuards(requireSession);
+
+app.post(
+  "/api/import-jobs",
+  ...requirePermission("imports.manage"),
+  express.raw({ type: () => true, limit: "10mb" }),
+  async (req, res, next) => {
+    try {
+      const job = await importJobService.create(req);
+      res.status(202).json({ job });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
+app.get("/api/import-jobs", ...requirePermission("imports.manage"), async (req, res) => {
+  res.json({ items: await importJobService.list(req.currentUser.clinic_id, req.query.limit) });
+});
+
+app.get("/api/import-jobs/:id", ...requirePermission("imports.manage"), async (req, res) => {
+  const job = await importJobService.get(req.currentUser.clinic_id, req.params.id);
+  if (!job) return res.status(404).json({ error: "Загрузка не найдена" });
+  res.json({ job });
+});
+
+app.get("/api/import-schemas", ...requirePermission("imports.manage"), async (req, res, next) => {
+  try { res.json({ items: await importJobService.schemas(req) }); } catch (error) { next(error); }
+});
+
+app.post("/api/import-jobs/:id/configure", ...requirePermission("imports.manage"), async (req, res, next) => {
+  try { res.json({ job: await importJobService.configure(req, req.params.id, req.body) }); } catch (error) { next(error); }
+});
+
+app.post("/api/import-jobs/:id/preview", ...requirePermission("imports.manage"), async (req, res, next) => {
+  try { res.json(await importJobService.preview(req, req.params.id)); } catch (error) { next(error); }
+});
+
+app.post("/api/import-jobs/:id/confirm", ...requirePermission("imports.manage"), async (req, res, next) => {
+  try { res.json(await importJobService.confirm(req, req.params.id, req.body.confirmationToken)); } catch (error) { next(error); }
+});
+
+app.post("/api/import-batches/:id/rollback", ...requirePermission("imports.manage"), async (req, res, next) => {
+  try { res.json(await importJobService.rollbackBatch(req, req.params.id, req.body.confirm)); } catch (error) { next(error); }
+});
+
+app.post("/api/bulk-operations/preview", ...requirePermission("imports.manage"), async (req, res, next) => {
+  try { res.json(await importJobService.bulkPreview(req, req.body)); } catch (error) { next(error); }
+});
+
+app.post("/api/bulk-operations/:id/confirm", ...requirePermission("imports.manage"), async (req, res, next) => {
+  try { res.json(await importJobService.bulkConfirm(req, req.params.id, req.body.confirmationToken)); } catch (error) { next(error); }
+});
 
 app.post("/api/auth/login", async (req, res) => {
   const { identifier, username, password } = req.body;

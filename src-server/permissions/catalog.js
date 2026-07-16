@@ -111,6 +111,8 @@ export const PERMISSION_GROUPS = [
       ["inventory.view", "Просмотр склада"],
       ["inventory.manage", "Управление складом"],
       ["documents.manage", "Управление документами"],
+      ["imports.manage", "Загрузка и просмотр файлов импорта"],
+      ["api.manage", "Service accounts, API tokens и webhooks"],
       ["audit.view", "Просмотр аудита"],
     ],
   },
