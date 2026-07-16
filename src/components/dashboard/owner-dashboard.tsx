@@ -23,6 +23,7 @@ import {
   FileText,
   FileUp,
   FileHeart,
+  GitBranch,
   GripVertical,
   LayoutDashboard,
   KeyRound,
@@ -75,6 +76,7 @@ import { ViewsLayoutsSettingsPage } from "@/components/settings/views-layouts-se
 import { CustomObjectsSettingsPage } from "@/components/settings/custom-objects-settings-page";
 import { ImportJobsPage } from "@/components/settings/import-jobs-page";
 import { PublicApiSettingsPage } from "@/components/settings/public-api-settings-page";
+import { WorkflowsSettingsPage } from "@/components/settings/workflows-settings-page";
 import { CustomObjectPage } from "@/components/custom-objects/custom-object-page";
 import { MetadataIcon } from "@/components/metadata/metadata-icon";
 import { setClinicTimezone } from "@/lib/clinic-time";
@@ -863,6 +865,8 @@ export const OwnerDashboard: React.FC = () => {
       (currentPath === "/settings/objects" && permissions.includes("objects.manage")) ||
       (currentPath === "/settings/imports" && permissions.includes("imports.manage")) ||
       (currentPath === "/settings/api" && permissions.includes("api.manage")) ||
+      (currentPath === "/settings/workflows" &&
+        (permissions.includes("workflow.manage") || permissions.includes("workflow.run"))) ||
       (currentPath === "/settings/access" && permissions.includes("staff.manage"));
     const routeAllowed =
       (isDashboardRoute && canViewDashboard) ||
@@ -1291,6 +1295,8 @@ export const OwnerDashboard: React.FC = () => {
             user?.permissions.includes("views.manage") ||
             user?.permissions.includes("layouts.manage") ||
             user?.permissions.includes("objects.manage") ||
+            user?.permissions.includes("workflow.manage") ||
+            user?.permissions.includes("workflow.run") ||
             user?.permissions.includes("clinic_settings.manage") ||
             user?.permissions.includes("staff.manage")) && (
             <Button
@@ -1312,6 +1318,9 @@ export const OwnerDashboard: React.FC = () => {
                             ? "/settings/views-layouts"
                           : user?.permissions.includes("objects.manage")
                             ? "/settings/objects"
+                          : user?.permissions.includes("workflow.manage") ||
+                              user?.permissions.includes("workflow.run")
+                            ? "/settings/workflows"
                           : "/settings/access",
                 )
               }
@@ -1666,6 +1675,16 @@ export const OwnerDashboard: React.FC = () => {
                           Пользовательские объекты
                         </button>
                       )}
+                      {(user?.permissions.includes("workflow.manage") ||
+                        user?.permissions.includes("workflow.run")) && (
+                        <button
+                          onClick={() => navigate("/settings/workflows")}
+                          className={settingsNavClass(currentPath === "/settings/workflows")}
+                        >
+                          <GitBranch className="size-4 shrink-0" />
+                          Workflow
+                        </button>
+                      )}
                       {user?.permissions.includes("imports.manage") && (
                         <button
                           onClick={() => navigate("/settings/imports")}
@@ -1732,6 +1751,8 @@ export const OwnerDashboard: React.FC = () => {
                 <ViewsLayoutsSettingsPage />
               ) : currentPath === "/settings/objects" ? (
                 <CustomObjectsSettingsPage navigate={navigate} />
+              ) : currentPath === "/settings/workflows" ? (
+                <WorkflowsSettingsPage />
               ) : currentPath === "/settings/imports" ? (
                 <ImportJobsPage />
               ) : currentPath === "/settings/api" ? (

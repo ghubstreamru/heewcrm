@@ -105,6 +105,7 @@ export const PERMISSION_GROUPS = [
       ["tasks.create", "Создание задач и звонков"],
       ["tasks.manage", "Редактирование и назначение задач"],
       ["tasks.complete", "Завершение задач и звонков"],
+      ["workflow.run", "Ручной запуск опубликованных workflow"],
       ["telephony.view", "Просмотр журнала телефонии"],
       ["telephony.call", "Исходящие звонки через телефонию"],
       ["telephony.manage", "Настройка интеграции телефонии"],

@@ -625,7 +625,19 @@ export function createCustomObjectService(db) {
         await writeMetadataSecurityAudit(tx, { context: auditContext, action: isCreate ? "create" : "update", entityType: `custom_record:${schema.object.code}`, entityId: id, schemaVersion: await schemaVersion(tx, clinicId), after: { id, fields: Object.keys(values) } });
       });
       const saved = await this.getRecord(clinicId, code, id, actor);
-      await recordEventPublisher({ clinicId, objectCode: code, recordId: id, eventType: isCreate ? "record.created" : "record.updated", actor, record: saved?.record || null });
+      await recordEventPublisher({
+        clinicId,
+        objectCode: code,
+        recordId: id,
+        eventId: crypto.randomUUID(),
+        eventType: isCreate ? "record.created" : "record.updated",
+        changedFieldCodes: Object.keys(values),
+        actor,
+        record: saved?.record || null,
+        workflowAncestry: actor.workflowAncestry || [],
+        workflowDepth: actor.workflowDepth || 0,
+        correlationId: actor.correlationId || null,
+      });
       return saved;
     },
 
@@ -639,7 +651,19 @@ export function createCustomObjectService(db) {
       if (!result.changes) return null;
       await writeMetadataSecurityAudit(db, { context: auditContext, action: next === "active" ? "restore" : "deactivate", entityType: `custom_record:${schema.object.code}`, entityId: recordId, schemaVersion: await schemaVersion(db, clinicId), after: { status: next } });
       const saved = await this.getRecord(clinicId, code, recordId, actor);
-      await recordEventPublisher({ clinicId, objectCode: code, recordId, eventType: next === "active" ? "record.restored" : "record.deactivated", actor, record: saved?.record || null });
+      await recordEventPublisher({
+        clinicId,
+        objectCode: code,
+        recordId,
+        eventId: crypto.randomUUID(),
+        eventType: next === "active" ? "record.restored" : "record.deactivated",
+        changedFieldCodes: ["status"],
+        actor,
+        record: saved?.record || null,
+        workflowAncestry: actor.workflowAncestry || [],
+        workflowDepth: actor.workflowDepth || 0,
+        correlationId: actor.correlationId || null,
+      });
       return saved;
     },
 

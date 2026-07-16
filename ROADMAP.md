@@ -382,31 +382,40 @@ ADR этапа 7: UI import и public REST используют опублико
 
 Цель: владелец собирает процессы из безопасных блоков.
 
+ADR этапа 8: опубликованный `workflow_versions.definition_json` является immutable typed DAG (`trigger`, `nodes`, `edges`) на immutable metadata codes; backend проверяет allowlist типов/config, достижимость, topological order, обязательные выходы branch и доступность переменных только из trigger/предыдущих шагов. Исполнение использует active permissions участника, опубликовавшего текущую версию, и общий permission-aware record adapter; потеря роли/прав останавливает run, а не расширяет доступ. Persistent `workflow_runs`/`workflow_run_steps` фиксируют schema/workflow version, correlation/idempotency keys, step input/output/error и состояния queue/retry/wait/pause/cancel/rerun; side effect повторно не выполняется при том же step key, record-updated ancestry/depth защищает от циклов. Test mode использует sample snapshot и симулирует side effects без production writes/HTTP. Publish показывает server-computed diff; rollback создаёт и публикует новую append-only версию из выбранного historical snapshot. Record/field/manual/schedule/signed-webhook triggers сводятся к одному tenant-scoped event envelope; schedule хранится в UTC после расчёта timezone клиники, inbound webhook требует HMAC timestamp/replay protection. HTTP action разрешает только HTTPS public destinations после DNS/redirect checks и получает headers только по ссылке на AES-256-GCM server-side vault secret; raw secret/JS/SQL в graph запрещены. In-process worker восстанавливает queued/running runs после рестарта и является заменяемым adapter будущей внешней очереди. Rollback приложения останавливает worker/routes/UI и возвращает предыдущий commit, сохраняя additive definitions, versions, secrets, runs и logs; production SQLite не заменяется и новые таблицы не удаляются.
+
 ### 8.1 Модель и редактор
 
-- [ ] `8.1.1` `workflow_definitions`, draft/published versions и status.
-- [ ] `8.1.2` Визуальный graph editor с проверкой незамкнутых веток.
-- [ ] `8.1.3` Variable picker из trigger и предыдущих шагов.
-- [ ] `8.1.4` Test mode на sample record без production side effects.
-- [ ] `8.1.5` Publish diff и rollback к предыдущей версии.
+- [x] `8.1.1` `workflow_definitions`, draft/published versions и status.
+  - ADR: стабильная workflow definition хранит tenant, immutable после первой публикации code, presentation и указатели на текущие draft/published snapshots. Содержимое каждой версии хранится отдельно в `workflow_versions`; draft допускает изменение, published snapshot становится append-only. Новая редакция опубликованного workflow создаётся копированием в следующий draft, публикация атомарно переключает текущую published-версию, а deactivation сохраняет всю историю. Миграция только additive и idempotent; rollback приложения отключает новые route/UI, сохраняя таблицы и историю для последующего повторного включения без down/drop. Graph validation, test status, publish diff и rollback версии остаются в `8.1.2–8.1.5` и не меняют эту модель хранения.
+  - Фактически: добавлены tenant-scoped `workflow_definitions`/`workflow_versions`, один изменяемый draft и append-only published history, immutable code после первой публикации, атомарные create/update/start-draft/publish/deactivate/restore, явные подтверждения опасных переходов, audit actor/reason/version snapshots и запрет физического удаления. REST `/api/workflows` защищён `workflow.manage`; экран настроек показывает loading, empty, error, forbidden и deactivated состояния, создаёт и редактирует draft, публикует версию, начинает следующую редакцию и управляет deactivation/restore.
+  - Проверено: lint, production build, syntax check, workflow definitions smoke (34), auth (17), permissions (30), clients (68), appointments (80), `git diff --check`. Browser QA на изолированной копии БД подтвердил owner-сценарий empty → draft v1 → published v1 → draft v2 → deactivated, неизменяемый code, явные confirmation dialogs, ширину 390 px без horizontal overflow и отсутствие console warning/error; отрицательный доступ врача подтверждён API smoke.
+- [x] `8.1.2` Визуальный graph editor с проверкой незамкнутых веток.
+- [x] `8.1.3` Variable picker из trigger и предыдущих шагов.
+- [x] `8.1.4` Test mode на sample record без production side effects.
+- [x] `8.1.5` Publish diff и rollback к предыдущей версии.
 
 ### 8.2 Triggers
 
-- [ ] `8.2.1` Record created/updated/deactivated.
-- [ ] `8.2.2` Изменение выбранных полей.
-- [ ] `8.2.3` Manual global/single/bulk action.
-- [ ] `8.2.4` Schedule в часовом поясе клиники.
-- [ ] `8.2.5` Подписанный webhook.
+- [x] `8.2.1` Record created/updated/deactivated.
+- [x] `8.2.2` Изменение выбранных полей.
+- [x] `8.2.3` Manual global/single/bulk action.
+- [x] `8.2.4` Schedule в часовом поясе клиники.
+- [x] `8.2.5` Подписанный webhook.
 
 ### 8.3 Actions и выполнение
 
-- [ ] `8.3.1` Search/create/update record.
-- [ ] `8.3.2` Create task, notification и message draft.
-- [ ] `8.3.3` Filter, branch, iterator и delay.
-- [ ] `8.3.4` HTTP request через хранилище секретов и allowlist политики.
-- [ ] `8.3.5` Queue, retries, idempotency и защита от циклов.
-- [ ] `8.3.6` Run log по шагам, входам, выходам, ошибкам и стоимости.
-- [ ] `8.3.7` Pause, cancel и rerun с выбранного безопасного шага.
+- [x] `8.3.1` Search/create/update record.
+- [x] `8.3.2` Create task, notification и message draft.
+- [x] `8.3.3` Filter, branch, iterator и delay.
+- [x] `8.3.4` HTTP request через хранилище секретов и allowlist политики.
+- [x] `8.3.5` Queue, retries, idempotency и защита от циклов.
+- [x] `8.3.6` Run log по шагам, входам, выходам, ошибкам и стоимости.
+- [x] `8.3.7` Pause, cancel и rerun с выбранного безопасного шага.
+
+  - Фактически `8.1.2–8.3.7`: typed DAG editor валидирует типы/config, достижимость, циклы, обязательные branch/iterator выходы и ссылки только на trigger/предыдущие шаги; variable picker вставляет разрешённые пути. Test mode сохраняет draft и исполняет его в simulation run без writes/HTTP, publish показывает server diff, rollback создаёт новую append-only published version. Tenant-scoped event envelope поддерживает record lifecycle, selected fields, manual global/single/bulk, clinic-timezone schedule и HMAC webhook с timestamp/replay protection. Исполнитель реализует permission-aware search/create/update, task/notification/message draft, filter/branch/iterator/delay и HTTPS action через encrypted vault, DNS/redirect SSRF checks и production allowlist. Persistent queue восстанавливается после restart, применяет retry backoff, idempotency/loop protection, step input/output/error/attempt/cost logs, pause/cancel/resume и safe-step rerun. `workflow.run` отдельно от `workflow.manage` даёт ограниченной роли только каталог и запуск published manual actions без editor, run logs или secrets.
+
+  - Проверено: lint, production build, syntax checks, workflows (47), auth (17), permissions (34), clients (68), appointments (80), custom objects (53), public API и tasks (13). Browser QA на изолированной БД подтвердил создание, test/publish/manual run и step log владельцем; врач с `workflow.run` увидел только manual action и поставил run в очередь; административные вкладки скрыты, API-denial покрыт smoke. На ширине 390 px нет horizontal overflow, свежих console warning/error нет.
 
 Критерий выхода: процесс «новый VIP-клиент → задача менеджеру → черновик сообщения» создается без кода и полностью аудируется.
 

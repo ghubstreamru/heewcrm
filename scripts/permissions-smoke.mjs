@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { copyFile, mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -38,9 +39,9 @@ async function request(url, options = {}, cookie = "") {
   const response = await fetch(`${baseUrl}${url}`, { ...options, headers });
   return { response, body: await response.json().catch(() => ({})) };
 }
-const json = (method, body) => ({
+const json = (method, body, headers = {}) => ({
   method,
-  headers: { "Content-Type": "application/json" },
+  headers: { "Content-Type": "application/json", ...headers },
   body: JSON.stringify(body),
 });
 async function login(identifier, password) {
@@ -118,7 +119,11 @@ try {
   const ownerDashboard = await request("/api/owner/dashboard", {}, ownerCookie);
   if (!ownerDashboard.response.ok)
     throw new Error("Owner dashboard permission failed");
-  const doctorDashboard = await request("/api/owner/dashboard", {}, doctorCookie);
+  const doctorDashboard = await request(
+    "/api/owner/dashboard",
+    {},
+    doctorCookie,
+  );
   if (
     doctorDashboard.response.status !== 403 ||
     doctorDashboard.body.permission !== "dashboard.manage"
@@ -127,12 +132,110 @@ try {
   const ownerViews = await request("/api/metadata/views", {}, ownerCookie);
   if (!ownerViews.response.ok || !Array.isArray(ownerViews.body.items))
     throw new Error("Owner views.manage access failed");
-  const ownerLayoutTargets = await request("/api/metadata/layout-targets", {}, ownerCookie);
-  if (!ownerLayoutTargets.response.ok || !Array.isArray(ownerLayoutTargets.body.roles) || !Array.isArray(ownerLayoutTargets.body.branches))
+  const ownerLayoutTargets = await request(
+    "/api/metadata/layout-targets",
+    {},
+    ownerCookie,
+  );
+  if (
+    !ownerLayoutTargets.response.ok ||
+    !Array.isArray(ownerLayoutTargets.body.roles) ||
+    !Array.isArray(ownerLayoutTargets.body.branches)
+  )
     throw new Error("Owner layouts.manage target access failed");
-  const doctorLayoutTargets = await request("/api/metadata/layout-targets", {}, doctorCookie);
-  if (doctorLayoutTargets.response.status !== 403 || doctorLayoutTargets.body.permission !== "layouts.manage")
+  const doctorLayoutTargets = await request(
+    "/api/metadata/layout-targets",
+    {},
+    doctorCookie,
+  );
+  if (
+    doctorLayoutTargets.response.status !== 403 ||
+    doctorLayoutTargets.body.permission !== "layouts.manage"
+  )
     throw new Error("Doctor layouts.manage target denial failed");
+  const ownerWorkflows = await request("/api/workflows", {}, ownerCookie);
+  if (!ownerWorkflows.response.ok || !Array.isArray(ownerWorkflows.body.items))
+    throw new Error("Owner workflow.manage read failed");
+  const doctorWorkflows = await request("/api/workflows", {}, doctorCookie);
+  if (
+    doctorWorkflows.response.status !== 403 ||
+    doctorWorkflows.body.permission !== "workflow.manage"
+  )
+    throw new Error("Doctor workflow.manage denial failed");
+  const createdWorkflow = await request(
+    "/api/workflows",
+    json("POST", {
+      code: "permission_smoke_workflow",
+      name: "Workflow permission smoke",
+      definition: {
+        schemaVersion: 1,
+        trigger: { type: "manual", config: { scope: "global" } },
+        nodes: [
+          {
+            id: "notify",
+            type: "notification",
+            name: "Smoke",
+            position: { x: 0, y: 0 },
+            config: { title: "Smoke", body: "Permission check" },
+          },
+        ],
+        edges: [],
+      },
+      reason: "Verify workflow owner permission",
+    }),
+    ownerCookie,
+  );
+  if (
+    createdWorkflow.response.status !== 201 ||
+    createdWorkflow.body.workflow?.draftVersion?.number !== 1
+  )
+    throw new Error(
+      `Owner workflow create failed: ${JSON.stringify(createdWorkflow.body)}`,
+    );
+  const publishedWorkflow = await request(
+    `/api/workflows/${createdWorkflow.body.workflow.id}/publish`,
+    json("POST", {
+      confirm: true,
+      reason: "Verify workflow publish lifecycle",
+    }),
+    ownerCookie,
+  );
+  if (
+    !publishedWorkflow.response.ok ||
+    publishedWorkflow.body.workflow?.status !== "published"
+  )
+    throw new Error(
+      `Owner workflow publish failed: ${JSON.stringify(publishedWorkflow.body)}`,
+    );
+  const ownerRuns = await request("/api/workflow-runs", {}, ownerCookie);
+  if (!ownerRuns.response.ok || !Array.isArray(ownerRuns.body.items))
+    throw new Error("Owner workflow run log access failed");
+  const doctorRuns = await request("/api/workflow-runs", {}, doctorCookie);
+  if (
+    doctorRuns.response.status !== 403 ||
+    doctorRuns.body.permission !== "workflow.manage"
+  )
+    throw new Error("Doctor workflow run log denial failed");
+  const doctorSecrets = await request(
+    "/api/workflow-secrets",
+    {},
+    doctorCookie,
+  );
+  if (
+    doctorSecrets.response.status !== 403 ||
+    doctorSecrets.body.permission !== "workflow.manage"
+  )
+    throw new Error("Doctor workflow vault denial failed");
+  const doctorActionsDenied = await request(
+    "/api/workflow-actions",
+    {},
+    doctorCookie,
+  );
+  if (
+    doctorActionsDenied.response.status !== 403 ||
+    doctorActionsDenied.body.permission !== "workflow.run"
+  )
+    throw new Error("Doctor workflow.run denial failed");
   const fixtureDb = await open({
     filename: path.join(tempDir, "database.sqlite"),
     driver: sqlite3.Database,
@@ -151,7 +254,50 @@ try {
        WHERE a.email = 'owner@ibolit.ru' AND m.role = 'clinic_owner' LIMIT 1
      ) AND cr.status = 'active' ORDER BY cr.id LIMIT 1`,
   );
+  await fixtureDb.run(
+    `INSERT OR IGNORE INTO role_permissions (role_id, permission)
+     SELECT cr.id, 'workflow.run' FROM clinic_roles cr
+     JOIN memberships m ON m.clinic_id = cr.clinic_id
+     JOIN accounts a ON a.id = m.account_id
+     WHERE a.email = 'owner@ibolit.ru' AND m.role = 'clinic_owner'
+       AND cr.code = 'doctor'`,
+  );
   await fixtureDb.close();
+  const doctorActions = await request(
+    "/api/workflow-actions",
+    {},
+    doctorCookie,
+  );
+  if (
+    !doctorActions.response.ok ||
+    !doctorActions.body.items?.some(
+      (item) => item.id === createdWorkflow.body.workflow.id,
+    )
+  )
+    throw new Error("Doctor workflow.run action catalog failed");
+  const doctorManualRun = await request(
+    `/api/workflows/${createdWorkflow.body.workflow.id}/run`,
+    json(
+      "POST",
+      { input: { source: "permission-smoke" } },
+      { "Idempotency-Key": randomUUID() },
+    ),
+    doctorCookie,
+  );
+  if (doctorManualRun.response.status !== 202 || !doctorManualRun.body.run?.id)
+    throw new Error(
+      `Doctor workflow.run execution failed: ${JSON.stringify(doctorManualRun.body)}`,
+    );
+  const doctorRunsStillDenied = await request(
+    "/api/workflow-runs",
+    {},
+    doctorCookie,
+  );
+  if (
+    doctorRunsStillDenied.response.status !== 403 ||
+    doctorRunsStillDenied.body.permission !== "workflow.manage"
+  )
+    throw new Error("workflow.run unexpectedly exposed workflow run logs");
   const foreignRoleDenied = await request(
     `/api/clinic/roles/${foreignRole?.id}`,
     json("PUT", {
@@ -180,16 +326,32 @@ try {
     createdView.response.status !== 201 ||
     createdView.body.view?.ownerMembershipId !== ownerMember.id
   )
-    throw new Error(`Owner view create failed: ${JSON.stringify(createdView.body)}`);
+    throw new Error(
+      `Owner view create failed: ${JSON.stringify(createdView.body)}`,
+    );
   const doctorViews = await request("/api/metadata/views", {}, doctorCookie);
-  if (!doctorViews.response.ok || !doctorViews.body.items?.some((view) => view.id === createdView.body.view.id))
+  if (
+    !doctorViews.response.ok ||
+    !doctorViews.body.items?.some(
+      (view) => view.id === createdView.body.view.id,
+    )
+  )
     throw new Error("Doctor shared view read failed");
   const doctorSharedCreate = await request(
     "/api/metadata/views",
-    json("POST", { objectId: clientObject?.id, type: "table", visibility: "shared", name: "Forbidden shared", reason: "Negative permission test" }),
+    json("POST", {
+      objectId: clientObject?.id,
+      type: "table",
+      visibility: "shared",
+      name: "Forbidden shared",
+      reason: "Negative permission test",
+    }),
     doctorCookie,
   );
-  if (doctorSharedCreate.response.status !== 403 || doctorSharedCreate.body.permission !== "views.manage")
+  if (
+    doctorSharedCreate.response.status !== 403 ||
+    doctorSharedCreate.body.permission !== "views.manage"
+  )
     throw new Error("Doctor shared views.manage denial failed");
   const doctorWorkday = await request("/api/doctor/workday", {}, doctorCookie);
   if (
@@ -201,7 +363,11 @@ try {
   const ownerWorkday = await request("/api/doctor/workday", {}, ownerCookie);
   if (ownerWorkday.response.status !== 403)
     throw new Error("Owner doctor workday denial failed");
-  const doctorInvoices = await request("/api/billing/invoices", {}, doctorCookie);
+  const doctorInvoices = await request(
+    "/api/billing/invoices",
+    {},
+    doctorCookie,
+  );
   if (
     doctorInvoices.response.status !== 403 ||
     doctorInvoices.body.permission !== "billing.invoices.view"
@@ -233,11 +399,19 @@ try {
   if (created.response.status !== 201)
     throw new Error(`Role create failed: ${JSON.stringify(created.body)}`);
   const customRoleId = created.body.id;
-  const accessAfterCreate = await request("/api/clinic/access", {}, ownerCookie);
-  const customRole = accessAfterCreate.body.roles.find((role) => role.id === customRoleId);
+  const accessAfterCreate = await request(
+    "/api/clinic/access",
+    {},
+    ownerCookie,
+  );
+  const customRole = accessAfterCreate.body.roles.find(
+    (role) => role.id === customRoleId,
+  );
   if (
     !customRole?.objectDefaults?.view ||
-    Object.entries(customRole.objectDefaults).some(([key, value]) => key !== "view" && value)
+    Object.entries(customRole.objectDefaults).some(
+      ([key, value]) => key !== "view" && value,
+    )
   )
     throw new Error("Custom role object defaults persistence failed");
   const assigned = await request(
@@ -321,10 +495,14 @@ try {
     !audit.body.items.some(
       (item) =>
         item.entityType === "membership" && item.action === "assign_role",
+    ) ||
+    !audit.body.items.some(
+      (item) =>
+        item.entityType === "workflow_definition" && item.action === "update",
     )
   )
     throw new Error("Permission audit failed");
-  console.log("Permissions smoke passed: 26 checks.");
+  console.log("Permissions smoke passed: 34 checks.");
 } finally {
   server.kill();
   await new Promise((resolve) => server.once("exit", resolve));

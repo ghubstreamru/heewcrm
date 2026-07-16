@@ -72,6 +72,21 @@ import {
   initializeCustomObjects,
 } from "./src-server/metadata/custom-objects.js";
 import {
+  createWorkflowDefinitionService,
+  initializeWorkflowDefinitions,
+} from "./src-server/workflows/workflow-definitions.js";
+import {
+  createWorkflowEngine,
+  initializeWorkflowEngine,
+} from "./src-server/workflows/workflow-engine.js";
+import {
+  WORKFLOW_NODE_LABELS,
+  WORKFLOW_NODE_TYPES,
+  WORKFLOW_TRIGGER_LABELS,
+  WORKFLOW_TRIGGER_TYPES,
+  workflowVariables,
+} from "./src-server/workflows/workflow-graph.js";
+import {
   LEGACY_CLIENT_CUSTOM_FIELD_TYPES,
   validateLegacyClientCustomValuesPayload,
   validateLegacyClientFieldDefinitionPayload,
@@ -112,7 +127,12 @@ const IMPORT_STAGING_DIR = path.resolve(
 );
 
 app.set("trust proxy", 1);
-app.use(express.json({ limit: "36mb" }));
+app.use(express.json({
+  limit: "36mb",
+  verify: (req, _res, buffer) => {
+    if (req.originalUrl?.startsWith("/api/workflow-hooks/")) req.rawBody = buffer.toString("utf8");
+  },
+}));
 app.use(express.urlencoded({ extended: false, limit: "1mb" }));
 app.use(createSameOriginMiddleware({ isProduction: IS_PRODUCTION }));
 
@@ -362,6 +382,9 @@ async function ensureClinicAccessRoles(clinicId) {
       SELECT id, ? FROM clinic_roles
       WHERE clinic_id=? AND code IN ('owner', 'manager') AND is_system=1`, [permission, clinicId]);
   }
+  await db.run(`INSERT OR IGNORE INTO role_permissions (role_id, permission)
+    SELECT id, 'workflow.run' FROM clinic_roles
+    WHERE clinic_id=? AND code IN ('owner', 'manager') AND is_system=1`, [clinicId]);
   for (const [code, permissions] of [
     ["owner", ["clients.manager.view", "clients.manager.manage"]],
     ["manager", ["clients.manager.view", "clients.manager.manage"]],
@@ -1858,6 +1881,171 @@ let layoutDefinitionRegistry;
 let customObjectService;
 let importJobService;
 let publicApiService;
+let workflowDefinitionService;
+let workflowEngine;
+
+function workflowAuditContext(run, reason) {
+  return {
+    clinicId: run.clinic_id,
+    accountId: run.actor?.account_id,
+    membershipId: run.actor?.membership_id,
+    reason,
+    correlationId: run.correlation_id,
+  };
+}
+
+async function resolveWorkflowActor(run) {
+  const version = await db.get(
+    "SELECT published_by_membership_id FROM workflow_versions WHERE clinic_id = ? AND id = ?",
+    [run.clinic_id, run.workflow_version_id],
+  );
+  const actor = version?.published_by_membership_id
+    ? await getMembershipById(version.published_by_membership_id)
+    : null;
+  if (!actor || actor.clinic_id !== run.clinic_id || actor.is_banned === 1 || actor.account_is_banned === 1) {
+    throw Object.assign(new Error("Публикатор workflow больше не имеет активного доступа"), { status: 403 });
+  }
+  return actor;
+}
+
+function workflowActorShape(actor, run) {
+  return {
+    accountId: actor.account_id,
+    membershipId: actor.membership_id,
+    role: actor.role,
+    branchId: actor.branch_id || null,
+    permissions: actor.permissions || [],
+    workflowAncestry: parseJsonArray(run.ancestry_json),
+    workflowDepth: Number(run.depth || 0),
+    correlationId: run.correlation_id,
+  };
+}
+
+function parseJsonArray(value) {
+  try { const parsed = JSON.parse(value || "[]"); return Array.isArray(parsed) ? parsed : []; }
+  catch { return []; }
+}
+
+async function publishWorkflowRecordEvent(req, { objectCode, recordId, eventType, record, changedFieldCodes = [] }) {
+  const event = {
+    clinicId: req.currentUser.clinic_id,
+    objectCode,
+    recordId,
+    eventId: crypto.randomUUID(),
+    eventType,
+    changedFieldCodes,
+    actor: customObjectActor(req),
+    record,
+    correlationId: req.correlationId || null,
+  };
+  await Promise.all([publicApiService.enqueueRecordEvent(event), workflowEngine.enqueueRecordEvent(event)]);
+}
+
+async function executeWorkflowRecordAction({ clinicId, run, node, actor }) {
+  const actionActor = workflowActorShape(actor, run);
+  const config = node.config || {};
+  if (config.objectCode === "client") {
+    const permission = node.type === "search_record" ? "clients.view" : node.type === "create_record" ? "clients.create" : "clients.update";
+    if (!(actor.permissions || []).includes(permission)) throw Object.assign(new Error(`Нет права ${permission}`), { status: 403 });
+    if (node.type === "search_record") {
+      const query = `%${String(config.search || "").trim()}%`;
+      const items = await db.all(
+        `SELECT id, full_name, phone, email, status, created_at, updated_at FROM clients
+         WHERE clinic_id = ? AND status = ? AND (full_name LIKE ? OR phone LIKE ? OR email LIKE ?)
+         ORDER BY full_name LIMIT ?`,
+        [clinicId, config.status === "deactivated" ? "archived" : "active", query, query, query, Math.min(100, Number(config.limit) || 20)],
+      );
+      return { items, total: items.length };
+    }
+    const values = config.values && typeof config.values === "object" ? config.values : {};
+    const allowed = ["full_name", "phone", "email", "notes", "source", "discount"];
+    const unknown = Object.keys(values).find((key) => !allowed.includes(key));
+    if (unknown) throw Object.assign(new Error(`Поле client.${unknown} недоступно workflow`), { status: 400 });
+    let recordId;
+    if (node.type === "create_record") {
+      const fullName = String(values.full_name || "").trim();
+      if (!fullName) throw Object.assign(new Error("client.full_name обязательно"), { status: 400 });
+      const created = await db.run(
+        `INSERT INTO clients (clinic_id, full_name, phone, email, notes, source, discount, status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'active')`,
+        [clinicId, fullName, values.phone || "", values.email || "", values.notes || "", values.source || "", Number(values.discount) || 0],
+      );
+      recordId = created.lastID;
+    } else {
+      recordId = Number(config.recordId);
+      if (!Number.isInteger(recordId) || recordId <= 0) throw Object.assign(new Error("Некорректный client recordId"), { status: 400 });
+      const existing = await db.get("SELECT * FROM clients WHERE clinic_id = ? AND id = ? AND status = 'active'", [clinicId, recordId]);
+      if (!existing) throw Object.assign(new Error("Клиент не найден"), { status: 404 });
+      const next = Object.fromEntries(allowed.map((key) => [key, values[key] === undefined ? existing[key] : values[key]]));
+      await db.run(
+        `UPDATE clients SET full_name = ?, phone = ?, email = ?, notes = ?, source = ?, discount = ?, updated_at = CURRENT_TIMESTAMP
+         WHERE clinic_id = ? AND id = ?`,
+        [next.full_name, next.phone, next.email, next.notes, next.source, Number(next.discount) || 0, clinicId, recordId],
+      );
+    }
+    const record = await db.get("SELECT id, full_name, phone, email, notes, source, discount, status, created_at, updated_at FROM clients WHERE clinic_id = ? AND id = ?", [clinicId, recordId]);
+    await db.run(
+      `INSERT INTO audit_log (clinic_id, account_id, membership_id, action, entity_type, entity_id, payload)
+       VALUES (?, ?, ?, ?, 'client', ?, ?)`,
+      [clinicId, actor.account_id, actor.membership_id, node.type === "create_record" ? "create" : "update", recordId,
+        JSON.stringify({ workflowRunId: run.id, changedFieldCodes: Object.keys(values), correlationId: run.correlation_id })],
+    );
+    const event = {
+      clinicId, objectCode: "client", recordId, eventId: crypto.randomUUID(),
+      eventType: node.type === "create_record" ? "record.created" : "record.updated",
+      changedFieldCodes: Object.keys(values), actor: actionActor, record,
+      workflowAncestry: actionActor.workflowAncestry, workflowDepth: actionActor.workflowDepth,
+      correlationId: run.correlation_id,
+    };
+    await Promise.all([publicApiService.enqueueRecordEvent(event), workflowEngine.enqueueRecordEvent(event)]);
+    return record;
+  }
+  if (node.type === "search_record") {
+    const result = await customObjectService.listRecords(clinicId, config.objectCode, actionActor, {
+      search: config.search || "", status: config.status || "active", limit: config.limit || 20,
+    });
+    if (!result || result.forbidden) throw Object.assign(new Error("Нет доступа к поиску записей"), { status: 403 });
+    return { items: result.items, total: result.items.length };
+  }
+  const recordId = config.recordId == null ? null : String(config.recordId);
+  const result = await customObjectService.saveRecord(
+    clinicId,
+    config.objectCode,
+    node.type === "update_record" ? recordId : null,
+    { values: config.values || {}, relations: config.relations || {}, position: config.position },
+    actionActor,
+    workflowAuditContext({ ...run, actor }, `${node.type} из workflow ${run.workflow_definition_id}`),
+  );
+  if (!result || result.forbidden) throw Object.assign(new Error("Нет доступа к изменению записи"), { status: 403 });
+  return result.record || result;
+}
+
+async function executeWorkflowTaskAction({ clinicId, run, config, actor }) {
+  if (!(actor.permissions || []).includes("tasks.create")) throw Object.assign(new Error("Нет права tasks.create"), { status: 403 });
+  const assigneeId = config.assigneeMembershipId ? Number(config.assigneeMembershipId) : null;
+  if (assigneeId) {
+    const assignee = await db.get("SELECT id FROM memberships WHERE clinic_id = ? AND id = ? AND is_banned = 0", [clinicId, assigneeId]);
+    if (!assignee) throw Object.assign(new Error("Исполнитель задачи не найден в клинике"), { status: 400 });
+  }
+  const created = await withTransaction(db, async (tx) => {
+    const result = await tx.run(
+      `INSERT INTO clinic_tasks
+       (clinic_id, task_type, title, description, priority, status, assignee_membership_id, due_at,
+        client_id, pet_id, appointment_id, medical_record_id, created_by_account_id)
+       VALUES (?, ?, ?, ?, ?, 'new', ?, ?, ?, ?, ?, ?, ?)`,
+      [clinicId, config.taskType === "call" ? "call" : "task", String(config.title || "Задача workflow").slice(0, 200),
+        String(config.description || "").slice(0, 5000), config.priority || "normal", assigneeId,
+        config.dueAt || null, config.clientId || null, config.petId || null, config.appointmentId || null,
+        config.medicalRecordId || null, actor.account_id],
+    );
+    await tx.run(
+      "INSERT INTO clinic_task_history (clinic_id, task_id, action, to_status, actor_account_id, note) VALUES (?, ?, 'create', 'new', ?, ?)",
+      [clinicId, result.lastID, actor.account_id, `Workflow run ${run.id}`],
+    );
+    return result;
+  });
+  return { id: created.lastID, status: "new" };
+}
 
 async function resolveRelationRecord({ clinicId, objectCode, recordId }) {
   if (objectCode === "client") {
@@ -2053,6 +2241,8 @@ async function initDb() {
   await initializeViewDefinitions(db);
   await initializeLayoutDefinitions(db);
   await initializeCustomObjects(db);
+  await initializeWorkflowDefinitions(db);
+  await initializeWorkflowEngine(db);
   await initializeImportJobs(db, IMPORT_STAGING_DIR);
   await initializePublicApi(db);
   for (const clinic of await db.all("SELECT id FROM clinics ORDER BY id")) {
@@ -2065,13 +2255,25 @@ async function initDb() {
   viewDefinitionRegistry = createViewDefinitionRegistry(db);
   layoutDefinitionRegistry = createLayoutDefinitionRegistry(db);
   customObjectService = createCustomObjectService(db);
+  workflowDefinitionService = createWorkflowDefinitionService(db);
+  workflowEngine = createWorkflowEngine(db, {
+    resolveActor: resolveWorkflowActor,
+    executeRecordAction: executeWorkflowRecordAction,
+    executeTaskAction: executeWorkflowTaskAction,
+  });
   importJobService = createImportJobService(db, { storageRoot: IMPORT_STAGING_DIR, customObjectService });
   publicApiService = createPublicApiService(db, { customObjectService });
-  customObjectService.setRecordEventPublisher(publicApiService.enqueueRecordEvent);
+  customObjectService.setRecordEventPublisher(async (event) => {
+    await Promise.all([
+      publicApiService.enqueueRecordEvent(event),
+      workflowEngine.enqueueRecordEvent(event),
+    ]);
+  });
   registerPublicApiRoutes({ app, customObjectService, publicApiService, requirePermission });
   app.use(apiErrorHandler);
   importJobService.start();
   publicApiService.start();
+  workflowEngine.start();
   await initMangoSchema(db);
 }
 
@@ -3024,6 +3226,367 @@ app.get("/api/custom-objects/:code/export", requireClinicUser, async (req, res) 
   res.setHeader("Content-Disposition", `attachment; filename=heew-${req.params.code}.json`);
   res.json(result);
 });
+
+function workflowRouteError(res, error) {
+  const status = Number(error?.status || 500);
+  if (status >= 400 && status < 500) {
+    res.status(status).json({ error: error.message });
+    return true;
+  }
+  return false;
+}
+
+app.get(
+  "/api/workflows/catalog",
+  ...requirePermission("workflow.manage"),
+  (_req, res) => res.json({
+    schemaVersion: 1,
+    triggers: WORKFLOW_TRIGGER_TYPES.map((type) => ({ type, label: WORKFLOW_TRIGGER_LABELS[type] })),
+    nodes: WORKFLOW_NODE_TYPES.map((type) => ({ type, label: WORKFLOW_NODE_LABELS[type] })),
+  }),
+);
+
+app.get(
+  "/api/workflows",
+  ...requirePermission("workflow.manage"),
+  async (req, res) => {
+    try {
+      res.json(await workflowDefinitionService.list(req.currentUser.clinic_id, req.query));
+    } catch (error) {
+      if (!workflowRouteError(res, error)) throw error;
+    }
+  },
+);
+
+app.post(
+  "/api/workflows",
+  ...requirePermission("workflow.manage"),
+  async (req, res) => {
+    const reason = requireViewMutationReason(req, res);
+    if (!reason) return;
+    try {
+      const workflow = await workflowDefinitionService.create(
+        req.currentUser.clinic_id,
+        req.body,
+        metadataAuditContext(req, reason),
+      );
+      res.status(201).json({ workflow });
+    } catch (error) {
+      if (!workflowRouteError(res, error)) throw error;
+    }
+  },
+);
+
+app.get(
+  "/api/workflows/:id",
+  ...requirePermission("workflow.manage"),
+  async (req, res) => {
+    try {
+      const workflow = await workflowDefinitionService.get(
+        req.currentUser.clinic_id,
+        req.params.id,
+      );
+      if (!workflow) return res.status(404).json({ error: "Workflow не найден" });
+      res.json({ workflow });
+    } catch (error) {
+      if (!workflowRouteError(res, error)) throw error;
+    }
+  },
+);
+
+app.put(
+  "/api/workflows/:id/draft",
+  ...requirePermission("workflow.manage"),
+  async (req, res) => {
+    const reason = requireViewMutationReason(req, res);
+    if (!reason) return;
+    try {
+      const workflow = await workflowDefinitionService.updateDraft(
+        req.currentUser.clinic_id,
+        req.params.id,
+        req.body,
+        metadataAuditContext(req, reason),
+      );
+      if (!workflow) return res.status(404).json({ error: "Workflow не найден" });
+      res.json({ workflow });
+    } catch (error) {
+      if (!workflowRouteError(res, error)) throw error;
+    }
+  },
+);
+
+app.post(
+  "/api/workflows/:id/draft",
+  ...requirePermission("workflow.manage"),
+  async (req, res) => {
+    const reason = requireViewMutationReason(req, res);
+    if (!reason) return;
+    try {
+      const workflow = await workflowDefinitionService.startDraft(
+        req.currentUser.clinic_id,
+        req.params.id,
+        metadataAuditContext(req, reason),
+      );
+      if (!workflow) return res.status(404).json({ error: "Workflow не найден" });
+      res.status(201).json({ workflow });
+    } catch (error) {
+      if (!workflowRouteError(res, error)) throw error;
+    }
+  },
+);
+
+app.post(
+  "/api/workflows/:id/publish",
+  ...requirePermission("workflow.manage"),
+  async (req, res) => {
+    const reason = requireViewMutationReason(req, res);
+    if (!reason) return;
+    if (req.body.confirm !== true) {
+      return res.status(400).json({ error: "Требуется явное подтверждение публикации" });
+    }
+    try {
+      const workflow = await workflowDefinitionService.publish(
+        req.currentUser.clinic_id,
+        req.params.id,
+        metadataAuditContext(req, reason),
+      );
+      if (!workflow) return res.status(404).json({ error: "Workflow не найден" });
+      res.json({ workflow });
+    } catch (error) {
+      if (!workflowRouteError(res, error)) throw error;
+    }
+  },
+);
+
+app.get(
+  "/api/workflows/:id/publish-preview",
+  ...requirePermission("workflow.manage"),
+  async (req, res) => {
+    try {
+      const preview = await workflowDefinitionService.publishPreview(req.currentUser.clinic_id, req.params.id);
+      if (!preview) return res.status(404).json({ error: "Workflow не найден" });
+      res.json(preview);
+    } catch (error) { if (!workflowRouteError(res, error)) throw error; }
+  },
+);
+
+app.get(
+  "/api/workflows/:id/variables",
+  ...requirePermission("workflow.manage"),
+  async (req, res) => {
+    try {
+      const workflow = await workflowDefinitionService.get(req.currentUser.clinic_id, req.params.id);
+      if (!workflow) return res.status(404).json({ error: "Workflow не найден" });
+      const definition = workflow.draftVersion?.definition || workflow.publishedVersion?.definition;
+      if (!definition) return res.json({ variables: {} });
+      let objectFields = [];
+      const objectCode = definition.trigger?.config?.objectCode;
+      if (objectCode) {
+        const schema = await customObjectService.schema(req.currentUser.clinic_id, objectCode, customObjectActor(req));
+        if (schema && !schema.forbidden) objectFields = schema.fields || [];
+      }
+      res.json({ variables: workflowVariables(definition, { objectFields }) });
+    } catch (error) { if (!workflowRouteError(res, error)) throw error; }
+  },
+);
+
+app.post(
+  "/api/workflows/:id/test",
+  ...requirePermission("workflow.manage"),
+  async (req, res) => {
+    const reason = requireViewMutationReason(req, res);
+    if (!reason) return;
+    try {
+      const workflow = await workflowDefinitionService.get(req.currentUser.clinic_id, req.params.id);
+      if (!workflow) return res.status(404).json({ error: "Workflow не найден" });
+      const result = await workflowEngine.testDraft(req.currentUser.clinic_id, workflow, req.body.sample || {});
+      const storedResult = {
+        ok: result.ok,
+        runId: result.run?.id || null,
+        error: result.error || null,
+        steps: (result.run?.steps || []).map((step) => ({ nodeId: step.nodeId, nodeType: step.nodeType, status: step.status, error: step.error })),
+      };
+      await workflowDefinitionService.markTestResult(
+        req.currentUser.clinic_id, req.params.id, storedResult, metadataAuditContext(req, reason),
+      );
+      res.status(result.ok ? 200 : 422).json(result);
+    } catch (error) { if (!workflowRouteError(res, error)) throw error; }
+  },
+);
+
+app.post(
+  "/api/workflows/:id/rollback",
+  ...requirePermission("workflow.manage"),
+  async (req, res) => {
+    const reason = requireViewMutationReason(req, res);
+    if (!reason) return;
+    if (req.body.confirm !== true) return res.status(400).json({ error: "Требуется явное подтверждение rollback" });
+    try {
+      const workflow = await workflowDefinitionService.rollback(
+        req.currentUser.clinic_id, req.params.id, req.body.versionNumber, metadataAuditContext(req, reason),
+      );
+      if (!workflow) return res.status(404).json({ error: "Workflow не найден" });
+      res.json({ workflow });
+    } catch (error) { if (!workflowRouteError(res, error)) throw error; }
+  },
+);
+
+app.post(
+  "/api/workflows/:id/run",
+  ...requirePermission("workflow.run"),
+  async (req, res) => {
+    try {
+      const run = await workflowEngine.manualRun(
+        req.currentUser.clinic_id, req.params.id, req.body,
+        { membershipId: req.currentUser.id, correlationId: req.correlationId },
+        req.get("Idempotency-Key"),
+      );
+      if (!run) return res.status(404).json({ error: "Published workflow не найден" });
+      await writeAudit(req, "run", "workflow_definition", req.params.id, { runId: run.id, triggerType: "manual" });
+      res.status(202).json({ run });
+    } catch (error) { if (!workflowRouteError(res, error)) throw error; }
+  },
+);
+
+app.get(
+  "/api/workflow-actions",
+  ...requirePermission("workflow.run"),
+  async (req, res) => {
+    try {
+      const result = await workflowDefinitionService.list(req.currentUser.clinic_id, { status: "published", limit: 200 });
+      res.json({ items: result.items.filter((workflow) => workflow.publishedVersion?.definition.trigger?.type === "manual").map((workflow) => ({
+        id: workflow.id,
+        code: workflow.code,
+        name: workflow.name,
+        description: workflow.description,
+        scope: workflow.publishedVersion.definition.trigger.config.scope,
+        objectCode: workflow.publishedVersion.definition.trigger.config.objectCode || null,
+      })) });
+    } catch (error) { if (!workflowRouteError(res, error)) throw error; }
+  },
+);
+
+app.get(
+  "/api/workflow-runs",
+  ...requirePermission("workflow.manage"),
+  async (req, res) => {
+    try { res.json(await workflowEngine.listRuns(req.currentUser.clinic_id, req.query)); }
+    catch (error) { if (!workflowRouteError(res, error)) throw error; }
+  },
+);
+
+app.get(
+  "/api/workflow-runs/:id",
+  ...requirePermission("workflow.manage"),
+  async (req, res) => {
+    try {
+      const run = await workflowEngine.getRun(req.currentUser.clinic_id, req.params.id);
+      if (!run) return res.status(404).json({ error: "Workflow run не найден" });
+      res.json({ run });
+    } catch (error) { if (!workflowRouteError(res, error)) throw error; }
+  },
+);
+
+app.post(
+  "/api/workflow-runs/:id/:action",
+  ...requirePermission("workflow.manage"),
+  async (req, res) => {
+    if (!["pause", "resume", "cancel", "rerun"].includes(req.params.action)) return res.status(404).json({ error: "Действие run не найдено" });
+    const reason = requireViewMutationReason(req, res);
+    if (!reason) return;
+    try {
+      const run = await workflowEngine.controlRun(req.currentUser.clinic_id, req.params.id, req.params.action, req.body);
+      if (!run) return res.status(404).json({ error: "Workflow run не найден" });
+      await writeAudit(req, req.params.action, "workflow_run", req.params.id, { nodeId: req.body.nodeId || null, reason });
+      res.json({ run });
+    } catch (error) { if (!workflowRouteError(res, error)) throw error; }
+  },
+);
+
+app.get(
+  "/api/workflow-secrets",
+  ...requirePermission("workflow.manage"),
+  async (req, res) => res.json({ items: await workflowEngine.listSecrets(req.currentUser.clinic_id) }),
+);
+
+app.post(
+  "/api/workflow-secrets",
+  ...requirePermission("workflow.manage"),
+  async (req, res) => {
+    const reason = requireViewMutationReason(req, res);
+    if (!reason) return;
+    try {
+      const secret = await workflowEngine.createSecret(req.currentUser.clinic_id, req.body, { membershipId: req.currentUser.id });
+      await writeAudit(req, "create", "workflow_secret", secret.id, { name: secret.name, reason });
+      res.status(201).json({ secret });
+    } catch (error) { if (!workflowRouteError(res, error)) throw error; }
+  },
+);
+
+app.post(
+  "/api/workflow-secrets/:id/deactivate",
+  ...requirePermission("workflow.manage"),
+  async (req, res) => {
+    const reason = requireViewMutationReason(req, res);
+    if (!reason) return;
+    if (req.body.confirm !== true) return res.status(400).json({ error: "Требуется подтверждение" });
+    try {
+      if (!await workflowEngine.deactivateSecret(req.currentUser.clinic_id, req.params.id)) return res.status(404).json({ error: "Secret не найден" });
+      await writeAudit(req, "deactivate", "workflow_secret", req.params.id, { reason });
+      res.json({ ok: true });
+    } catch (error) { if (!workflowRouteError(res, error)) throw error; }
+  },
+);
+
+app.post(
+  "/api/workflows/:id/webhook-endpoint",
+  ...requirePermission("workflow.manage"),
+  async (req, res) => {
+    const reason = requireViewMutationReason(req, res);
+    if (!reason) return;
+    try {
+      const endpoint = await workflowEngine.ensureWebhookEndpoint(req.currentUser.clinic_id, req.params.id);
+      if (!endpoint) return res.status(404).json({ error: "Published workflow не найден" });
+      await writeAudit(req, "create", "workflow_webhook_endpoint", endpoint.id, { workflowId: req.params.id, reason });
+      res.status(201).json({ endpoint });
+    } catch (error) { if (!workflowRouteError(res, error)) throw error; }
+  },
+);
+
+app.post("/api/workflow-hooks/:id", async (req, res) => {
+  try {
+    const rawBody = req.rawBody || JSON.stringify(req.body ?? {});
+    const run = await workflowEngine.receiveWebhook(req.params.id, rawBody, req.headers);
+    res.status(202).json({ accepted: true, runId: run.id });
+  } catch (error) { if (!workflowRouteError(res, error)) throw error; }
+});
+
+app.post(
+  "/api/workflows/:id/lifecycle/:action",
+  ...requirePermission("workflow.manage"),
+  async (req, res) => {
+    if (!["deactivate", "restore"].includes(req.params.action)) {
+      return res.status(404).json({ error: "Действие workflow не найдено" });
+    }
+    const reason = requireViewMutationReason(req, res);
+    if (!reason) return;
+    if (req.body.confirm !== true) {
+      return res.status(400).json({ error: "Требуется явное подтверждение" });
+    }
+    try {
+      const workflow = await workflowDefinitionService.setActive(
+        req.currentUser.clinic_id,
+        req.params.id,
+        req.params.action === "restore",
+        metadataAuditContext(req, reason),
+      );
+      if (!workflow) return res.status(404).json({ error: "Workflow не найден" });
+      res.json({ workflow });
+    } catch (error) {
+      if (!workflowRouteError(res, error)) throw error;
+    }
+  },
+);
 
 app.get(
   "/api/metadata/views",
@@ -10345,6 +10908,13 @@ app.post(
       result.lastID,
     );
     await attachClientManager(req, createdClient);
+    await publishWorkflowRecordEvent(req, {
+      objectCode: "client",
+      recordId: result.lastID,
+      eventType: "record.created",
+      record: createdClient,
+      changedFieldCodes: Object.keys(req.body).map((key) => key.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`)),
+    });
     res.status(201).json({
       client: createdClient,
     });
@@ -10741,6 +11311,13 @@ app.put(
     await writeAudit(req, "update", "client", existing.id, { fullName });
     const updatedClient = await getClientRecord(req.currentUser.clinic_id, existing.id);
     await attachClientManager(req, updatedClient);
+    await publishWorkflowRecordEvent(req, {
+      objectCode: "client",
+      recordId: existing.id,
+      eventType: "record.updated",
+      record: updatedClient,
+      changedFieldCodes: Object.keys(req.body).map((key) => key.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`)),
+    });
     res.json({
       client: updatedClient,
     });
@@ -10761,6 +11338,10 @@ app.post(
       ["archived", client.id, req.currentUser.clinic_id],
     );
     await writeAudit(req, "archive", "client", client.id);
+    await publishWorkflowRecordEvent(req, {
+      objectCode: "client", recordId: client.id, eventType: "record.deactivated",
+      record: { ...client, status: "archived" }, changedFieldCodes: ["status"],
+    });
     res.json({ success: true });
   },
 );
@@ -10779,6 +11360,10 @@ app.post(
       ["active", client.id, req.currentUser.clinic_id],
     );
     await writeAudit(req, "restore", "client", client.id);
+    await publishWorkflowRecordEvent(req, {
+      objectCode: "client", recordId: client.id, eventType: "record.restored",
+      record: { ...client, status: "active" }, changedFieldCodes: ["status"],
+    });
     res.json({ success: true });
   },
 );

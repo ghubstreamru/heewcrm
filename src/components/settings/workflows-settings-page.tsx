@@ -1,0 +1,1947 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  AlertCircle,
+  Archive,
+  Beaker,
+  CheckCircle2,
+  ChevronRight,
+  CirclePause,
+  CirclePlay,
+  GitBranch,
+  KeyRound,
+  Loader2,
+  Pencil,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Save,
+  ShieldX,
+  Square,
+  Trash2,
+  Workflow as WorkflowIcon,
+} from "lucide-react";
+import { toast } from "sonner";
+import { useAuth } from "@/context/auth-context";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Textarea } from "@/components/ui/textarea";
+import { cn } from "@/lib/utils";
+
+type WorkflowStatus = "draft" | "published" | "deactivated";
+type Trigger = { type: string; config: Record<string, unknown> } | null;
+type Node = {
+  id: string;
+  type: string;
+  name: string;
+  position: { x: number; y: number };
+  config: Record<string, unknown>;
+};
+type Edge = {
+  id: string;
+  source: string;
+  target: string;
+  sourceHandle: string;
+};
+type Graph = {
+  schemaVersion: 1;
+  trigger: Trigger;
+  nodes: Node[];
+  edges: Edge[];
+};
+type WorkflowVersion = {
+  id: string;
+  number: number;
+  status: "draft" | "published";
+  createdAt: string;
+  publishedAt: string | null;
+  testStatus: "not_tested" | "passed" | "failed";
+  testedAt: string | null;
+  definition: Graph;
+};
+type Workflow = {
+  id: string;
+  code: string;
+  name: string;
+  description: string;
+  status: WorkflowStatus;
+  draftVersion: WorkflowVersion | null;
+  publishedVersion: WorkflowVersion | null;
+  versions: WorkflowVersion[];
+  updatedAt: string;
+};
+type WorkflowList = { items: Workflow[]; total: number };
+type WorkflowAction = {
+  id: string;
+  code: string;
+  name: string;
+  description: string;
+  scope: "global" | "single" | "bulk";
+  objectCode: string | null;
+};
+type CatalogItem = { type: string; label: string };
+type Catalog = { triggers: CatalogItem[]; nodes: CatalogItem[] };
+type RunStep = {
+  id: string;
+  nodeId: string;
+  nodeType: string;
+  status: string;
+  attempt: number;
+  cost: number;
+  error: string | null;
+  startedAt: string | null;
+  finishedAt: string | null;
+  input: unknown;
+  output: unknown;
+};
+type WorkflowRun = {
+  id: string;
+  workflowId: string;
+  workflowVersion: number;
+  triggerType: string;
+  status: string;
+  totalCost: number;
+  error: string | null;
+  createdAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+  steps?: RunStep[];
+};
+type Secret = { id: string; name: string; status: string; createdAt: string };
+type PublishPreview = {
+  diff: {
+    triggerChanged: boolean;
+    summary: { added: number; removed: number; changed: number };
+    edgesChanged: boolean;
+  };
+};
+type ConfirmAction = { workflow: Workflow; action: "deactivate" | "restore" };
+
+const EMPTY_GRAPH: Graph = {
+  schemaVersion: 1,
+  trigger: null,
+  nodes: [],
+  edges: [],
+};
+const STATUS_LABEL: Record<WorkflowStatus, string> = {
+  draft: "Черновик",
+  published: "Опубликован",
+  deactivated: "Деактивирован",
+};
+const RUN_LABEL: Record<string, string> = {
+  queued: "В очереди",
+  running: "Выполняется",
+  waiting: "Ожидает",
+  paused: "Приостановлен",
+  cancelled: "Отменён",
+  succeeded: "Успешно",
+  failed: "Ошибка",
+};
+
+async function api<T>(url: string, options?: RequestInit): Promise<T> {
+  const response = await fetch(url, {
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    ...options,
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok)
+    throw new Error(payload.error || "Операция с workflow не выполнена");
+  return payload;
+}
+
+function formatDate(value?: string | null) {
+  return value
+    ? new Intl.DateTimeFormat("ru-RU", {
+        dateStyle: "short",
+        timeStyle: "short",
+      }).format(new Date(value))
+    : "—";
+}
+
+function JsonEditor({
+  id,
+  value,
+  onChange,
+  rows = 5,
+}: {
+  id: string;
+  value: Record<string, unknown>;
+  onChange: (value: Record<string, unknown>) => void;
+  rows?: number;
+}) {
+  const [text, setText] = useState(() => JSON.stringify(value, null, 2));
+  useEffect(() => setText(JSON.stringify(value, null, 2)), [value]);
+  return (
+    <Textarea
+      id={id}
+      rows={rows}
+      className="font-mono text-xs"
+      value={text}
+      onChange={(event) => {
+        setText(event.target.value);
+        try {
+          const parsed = JSON.parse(event.target.value);
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed))
+            onChange(parsed);
+        } catch {
+          /* keep invalid draft visible */
+        }
+      }}
+    />
+  );
+}
+
+export function WorkflowsSettingsPage() {
+  const { user } = useAuth();
+  const canManage = user?.permissions.includes("workflow.manage") ?? false;
+  const canRun = user?.permissions.includes("workflow.run") ?? false;
+  const [tab, setTab] = useState("definitions");
+  const [workflows, setWorkflows] = useState<Workflow[]>([]);
+  const [actions, setActions] = useState<WorkflowAction[]>([]);
+  const [catalog, setCatalog] = useState<Catalog>({ triggers: [], nodes: [] });
+  const [runs, setRuns] = useState<WorkflowRun[]>([]);
+  const [secrets, setSecrets] = useState<Secret[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [formOpen, setFormOpen] = useState(false);
+  const [editor, setEditor] = useState<Workflow | null>(null);
+  const [graph, setGraph] = useState<Graph>(EMPTY_GRAPH);
+  const [selectedNode, setSelectedNode] = useState("");
+  const [form, setForm] = useState({ name: "", code: "", description: "" });
+  const [confirmAction, setConfirmAction] = useState<ConfirmAction | null>(
+    null,
+  );
+  const [publishPreview, setPublishPreview] = useState<{
+    workflow: Workflow;
+    preview: PublishPreview;
+  } | null>(null);
+  const [testOpen, setTestOpen] = useState(false);
+  const [testSample, setTestSample] = useState(
+    '{\n  "record": {\n    "id": "sample-record",\n    "values": {}\n  }\n}',
+  );
+  const [runDetail, setRunDetail] = useState<WorkflowRun | null>(null);
+  const [secretOpen, setSecretOpen] = useState(false);
+  const [secretForm, setSecretForm] = useState({
+    name: "",
+    headers: '{\n  "Authorization": "Bearer …"\n}',
+  });
+  const [manualWorkflow, setManualWorkflow] = useState<{
+    id: string;
+    name: string;
+  } | null>(null);
+  const [manualPayload, setManualPayload] = useState('{\n  "input": {}\n}');
+  const [webhookEndpoint, setWebhookEndpoint] = useState<{
+    id: string;
+    secret: string | null;
+  } | null>(null);
+  const [variablePath, setVariablePath] = useState("trigger.record.id");
+
+  const load = useCallback(async () => {
+    if (!canManage && !canRun) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    try {
+      if (!canManage) {
+        const actionData = await api<{ items: WorkflowAction[] }>(
+          "/api/workflow-actions",
+        );
+        setActions(actionData.items);
+        setError("");
+        return;
+      }
+      const [definitions, catalogData, runData, secretData] = await Promise.all(
+        [
+          api<WorkflowList>("/api/workflows"),
+          api<Catalog>("/api/workflows/catalog"),
+          api<{ items: WorkflowRun[] }>("/api/workflow-runs?limit=100"),
+          api<{ items: Secret[] }>("/api/workflow-secrets"),
+        ],
+      );
+      setWorkflows(definitions.items);
+      setCatalog(catalogData);
+      setRuns(runData.items);
+      setSecrets(secretData.items);
+      setError("");
+    } catch (caught) {
+      setError(
+        caught instanceof Error
+          ? caught.message
+          : "Не удалось загрузить workflow",
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, [canManage, canRun]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+  const selected = graph.nodes.find((node) => node.id === selectedNode) || null;
+  const selectedIndex = graph.nodes.findIndex(
+    (node) => node.id === selectedNode,
+  );
+  const availableVariables = [
+    "trigger.eventType",
+    "trigger.record.id",
+    "trigger.record.values",
+    "trigger.records",
+    "trigger.input",
+    ...graph.nodes
+      .slice(0, Math.max(0, selectedIndex))
+      .map((node) => `steps.${node.id}.output`),
+    ...(selected?.type === "iterator" ? ["item"] : []),
+  ];
+  const catalogLabel = (type: string) =>
+    catalog.nodes.find((item) => item.type === type)?.label || type;
+  const stats = useMemo(
+    () => ({
+      published: workflows.filter((item) => item.status === "published").length,
+      drafts: workflows.filter((item) => item.draftVersion).length,
+      failures: runs.filter((item) => item.status === "failed").length,
+    }),
+    [runs, workflows],
+  );
+
+  const perform = async (operation: () => Promise<void>) => {
+    setBusy(true);
+    try {
+      await operation();
+    } catch (caught) {
+      toast.error(
+        caught instanceof Error ? caught.message : "Операция не выполнена",
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openCreate = () => {
+    setForm({ name: "", code: "", description: "" });
+    setFormOpen(true);
+  };
+  const createWorkflow = () =>
+    void perform(async () => {
+      await api("/api/workflows", {
+        method: "POST",
+        body: JSON.stringify({ ...form, reason: "Создание workflow" }),
+      });
+      setFormOpen(false);
+      toast.success("Workflow создан как draft");
+      await load();
+    });
+  const openEditor = (workflow: Workflow) => {
+    setEditor(workflow);
+    setGraph(structuredClone(workflow.draftVersion?.definition || EMPTY_GRAPH));
+    setSelectedNode(workflow.draftVersion?.definition.nodes[0]?.id || "");
+  };
+  const saveDraft = () =>
+    editor &&
+    void perform(async () => {
+      await api(`/api/workflows/${editor.id}/draft`, {
+        method: "PUT",
+        body: JSON.stringify({
+          definition: graph,
+          reason: "Редактирование графа workflow",
+        }),
+      });
+      toast.success("Draft-граф сохранён");
+      setEditor(null);
+      await load();
+    });
+  const startDraft = (workflow: Workflow) =>
+    void perform(async () => {
+      await api(`/api/workflows/${workflow.id}/draft`, {
+        method: "POST",
+        body: JSON.stringify({ reason: "Новая draft-версия workflow" }),
+      });
+      await load();
+      toast.success("Новая draft-версия создана");
+    });
+  const addNode = (type: string) => {
+    const id = `${type}_${Date.now().toString(36)}`;
+    const defaults: Record<string, Record<string, unknown>> = {
+      search_record: { objectCode: "client", limit: 20 },
+      create_record: { objectCode: "client", values: {} },
+      update_record: {
+        objectCode: "client",
+        recordId: "{{trigger.record.id}}",
+        values: {},
+      },
+      create_task: { title: "Задача workflow", priority: "normal" },
+      notification: { title: "Workflow", body: "" },
+      message_draft: { channel: "sms", recipient: "", body: "" },
+      filter: {
+        condition: { left: "{{trigger.record.id}}", operator: "exists" },
+      },
+      branch: {
+        condition: { left: "{{trigger.record.id}}", operator: "exists" },
+      },
+      iterator: { items: "{{trigger.records}}" },
+      delay: { seconds: 60 },
+      http_request: {
+        method: "POST",
+        url: "https://example.com/webhook",
+        body: {},
+      },
+    };
+    setGraph((current) => ({
+      ...current,
+      nodes: [
+        ...current.nodes,
+        {
+          id,
+          type,
+          name: catalogLabel(type),
+          position: { x: current.nodes.length * 260, y: 80 },
+          config: defaults[type] || {},
+        },
+      ],
+    }));
+    setSelectedNode(id);
+  };
+  const removeNode = (id: string) => {
+    setGraph((current) => ({
+      ...current,
+      nodes: current.nodes.filter((node) => node.id !== id),
+      edges: current.edges.filter(
+        (edge) => edge.source !== id && edge.target !== id,
+      ),
+    }));
+    setSelectedNode("");
+  };
+  const addEdge = () => {
+    if (graph.nodes.length < 2)
+      return toast.error("Для связи нужны минимум два узла");
+    const source = selected || graph.nodes[graph.nodes.length - 2];
+    const target =
+      graph.nodes.find(
+        (node) =>
+          node.id !== source.id &&
+          !graph.edges.some(
+            (edge) => edge.source === source.id && edge.target === node.id,
+          ),
+      ) || graph.nodes[graph.nodes.length - 1];
+    const handle = ["branch", "filter"].includes(source.type)
+      ? "true"
+      : source.type === "iterator"
+        ? "item"
+        : "success";
+    setGraph((current) => ({
+      ...current,
+      edges: [
+        ...current.edges,
+        {
+          id: `edge_${Date.now().toString(36)}`,
+          source: source.id,
+          target: target.id,
+          sourceHandle: handle,
+        },
+      ],
+    }));
+  };
+  const previewPublish = (workflow: Workflow) =>
+    void perform(async () => {
+      const preview = await api<PublishPreview>(
+        `/api/workflows/${workflow.id}/publish-preview`,
+      );
+      setPublishPreview({ workflow, preview });
+    });
+  const publish = () =>
+    publishPreview &&
+    void perform(async () => {
+      await api(`/api/workflows/${publishPreview.workflow.id}/publish`, {
+        method: "POST",
+        body: JSON.stringify({
+          confirm: true,
+          reason: `Публикация workflow v${publishPreview.workflow.draftVersion?.number}`,
+        }),
+      });
+      setPublishPreview(null);
+      toast.success("Workflow опубликован");
+      await load();
+    });
+  const testWorkflow = () =>
+    editor &&
+    void perform(async () => {
+      let sample;
+      try {
+        sample = JSON.parse(testSample);
+      } catch {
+        throw new Error("Test payload должен быть валидным JSON");
+      }
+      await api(`/api/workflows/${editor.id}/draft`, {
+        method: "PUT",
+        body: JSON.stringify({
+          definition: graph,
+          reason: "Сохранение draft перед test mode",
+        }),
+      });
+      const result = await api<{ ok: boolean; run: WorkflowRun }>(
+        `/api/workflows/${editor.id}/test`,
+        {
+          method: "POST",
+          body: JSON.stringify({ sample, reason: "Test mode workflow" }),
+        },
+      );
+      toast.success(
+        `Test mode: ${result.run.steps?.length || 0} шагов, side effects симулированы`,
+      );
+      setTestOpen(false);
+      await load();
+    });
+  const lifecycle = () =>
+    confirmAction &&
+    void perform(async () => {
+      const { workflow, action } = confirmAction;
+      await api(`/api/workflows/${workflow.id}/lifecycle/${action}`, {
+        method: "POST",
+        body: JSON.stringify({
+          confirm: true,
+          reason:
+            action === "deactivate"
+              ? "Деактивация workflow"
+              : "Восстановление workflow",
+        }),
+      });
+      setConfirmAction(null);
+      await load();
+    });
+  const rollback = (workflow: Workflow, version: WorkflowVersion) =>
+    void perform(async () => {
+      await api(`/api/workflows/${workflow.id}/rollback`, {
+        method: "POST",
+        body: JSON.stringify({
+          confirm: true,
+          versionNumber: version.number,
+          reason: `Rollback на snapshot v${version.number}`,
+        }),
+      });
+      toast.success(`Snapshot v${version.number} опубликован новой версией`);
+      await load();
+    });
+  const loadRun = (id: string) =>
+    void perform(async () => {
+      const result = await api<{ run: WorkflowRun }>(
+        `/api/workflow-runs/${id}`,
+      );
+      setRunDetail(result.run);
+    });
+  const controlRun = (run: WorkflowRun, action: string) =>
+    void perform(async () => {
+      await api(`/api/workflow-runs/${run.id}/${action}`, {
+        method: "POST",
+        body: JSON.stringify({ reason: `${action} workflow run` }),
+      });
+      await load();
+    });
+  const createSecret = () =>
+    void perform(async () => {
+      let headers;
+      try {
+        headers = JSON.parse(secretForm.headers);
+      } catch {
+        throw new Error("Headers должны быть валидным JSON-объектом");
+      }
+      await api("/api/workflow-secrets", {
+        method: "POST",
+        body: JSON.stringify({
+          name: secretForm.name,
+          headers,
+          reason: "Добавление workflow secret",
+        }),
+      });
+      setSecretOpen(false);
+      setSecretForm({ name: "", headers: "{}" });
+      toast.success("Secret зашифрован в server-side vault");
+      await load();
+    });
+
+  const insertVariable = () => {
+    if (!selected) return;
+    const token = `{{${variablePath}}}`;
+    setGraph((current) => ({
+      ...current,
+      nodes: current.nodes.map((node) => {
+        if (node.id !== selected.id) return node;
+        const config = { ...node.config };
+        if (typeof config.body === "string")
+          config.body = `${config.body}${config.body ? " " : ""}${token}`;
+        else if (config.condition && typeof config.condition === "object")
+          config.condition = { ...config.condition, left: token };
+        else if (node.type === "iterator") config.items = token;
+        else if (node.type === "update_record") config.recordId = token;
+        else if (node.type === "create_task") config.title = token;
+        else config.search = token;
+        return { ...node, config };
+      }),
+    }));
+  };
+  const runManual = () =>
+    manualWorkflow &&
+    void perform(async () => {
+      let payload;
+      try {
+        payload = JSON.parse(manualPayload);
+      } catch {
+        throw new Error("Manual payload должен быть валидным JSON");
+      }
+      await api(`/api/workflows/${manualWorkflow.id}/run`, {
+        method: "POST",
+        headers: { "Idempotency-Key": crypto.randomUUID() },
+        body: JSON.stringify(payload),
+      });
+      setManualWorkflow(null);
+      if (canManage) setTab("runs");
+      toast.success("Manual run поставлен в очередь");
+      await load();
+    });
+  const createWebhookEndpoint = (workflow: Workflow) =>
+    void perform(async () => {
+      const result = await api<{
+        endpoint: { id: string; secret: string | null };
+      }>(`/api/workflows/${workflow.id}/webhook-endpoint`, {
+        method: "POST",
+        body: JSON.stringify({ reason: "Создание signed webhook endpoint" }),
+      });
+      setWebhookEndpoint(result.endpoint);
+    });
+
+  if (!canManage && !canRun)
+    return (
+      <Card>
+        <CardContent className="flex min-h-64 flex-col items-center justify-center gap-3 text-center">
+          <ShieldX className="size-8 text-muted-foreground" />
+          <div>
+            <p className="font-medium">Workflow недоступны</p>
+            <p className="text-sm text-muted-foreground">
+              Требуется полномочие workflow.manage или workflow.run.
+            </p>
+          </div>
+        </CardContent>
+      </Card>
+    );
+  if (!canManage) {
+    if (loading && !actions.length)
+      return (
+        <Card>
+          <CardContent className="flex min-h-64 items-center justify-center gap-2">
+            <Loader2 className="size-4 animate-spin" />
+            Загрузка доступных действий…
+          </CardContent>
+        </Card>
+      );
+    if (error && !actions.length)
+      return (
+        <Card>
+          <CardContent className="flex min-h-64 flex-col items-center justify-center gap-3 text-center">
+            <AlertCircle className="size-7 text-destructive" />
+            <p>{error}</p>
+            <Button variant="outline" onClick={() => void load()}>
+              <RefreshCw />
+              Повторить
+            </Button>
+          </CardContent>
+        </Card>
+      );
+    return (
+      <div className="min-w-0 space-y-4">
+        <Card>
+          <CardHeader>
+            <CardTitle>Действия workflow</CardTitle>
+            <CardDescription>
+              Ручной запуск опубликованных процессов, доступных вашей роли.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            {!actions.length ? (
+              <div className="rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground">
+                Нет опубликованных manual workflow.
+              </div>
+            ) : (
+              <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+                {actions.map((action) => (
+                  <Card key={action.id} className="shadow-none">
+                    <CardHeader>
+                      <CardTitle className="text-base">{action.name}</CardTitle>
+                      <CardDescription>
+                        {action.description || action.code}
+                      </CardDescription>
+                    </CardHeader>
+                    <CardContent className="flex items-center justify-between gap-3">
+                      <span className="rounded-full bg-muted px-2.5 py-1 text-xs text-muted-foreground">
+                        {action.scope}
+                        {action.objectCode ? ` · ${action.objectCode}` : ""}
+                      </span>
+                      <Button
+                        size="sm"
+                        onClick={() => setManualWorkflow(action)}
+                      >
+                        <CirclePlay />
+                        Запустить
+                      </Button>
+                    </CardContent>
+                  </Card>
+                ))}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+        <Dialog
+          open={Boolean(manualWorkflow)}
+          onOpenChange={(open) => !open && setManualWorkflow(null)}
+        >
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>Manual run · {manualWorkflow?.name}</DialogTitle>
+              <DialogDescription>
+                Для single передайте record, для bulk — records (до 100). Global
+                scope может использовать только input.
+              </DialogDescription>
+            </DialogHeader>
+            <Textarea
+              aria-label="Manual payload JSON"
+              rows={12}
+              className="font-mono text-xs"
+              value={manualPayload}
+              onChange={(event) => setManualPayload(event.target.value)}
+            />
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setManualWorkflow(null)}>
+                Отмена
+              </Button>
+              <Button onClick={runManual} disabled={busy}>
+                <CirclePlay />
+                Поставить в очередь
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      </div>
+    );
+  }
+  if (loading && !workflows.length)
+    return (
+      <Card>
+        <CardContent className="flex min-h-64 items-center justify-center gap-2">
+          <Loader2 className="size-4 animate-spin" />
+          Загрузка workflow…
+        </CardContent>
+      </Card>
+    );
+  if (error && !workflows.length)
+    return (
+      <Card>
+        <CardContent className="flex min-h-64 flex-col items-center justify-center gap-3 text-center">
+          <AlertCircle className="size-7 text-destructive" />
+          <p>{error}</p>
+          <Button variant="outline" onClick={() => void load()}>
+            <RefreshCw />
+            Повторить
+          </Button>
+        </CardContent>
+      </Card>
+    );
+
+  return (
+    <div className="min-w-0 space-y-4">
+      <Card>
+        <CardHeader className="gap-3 sm:flex-row sm:items-start sm:justify-between">
+          <div>
+            <CardTitle>Workflow automation</CardTitle>
+            <CardDescription>
+              Версионируемые процессы, журнал исполнения и server-side secrets.
+            </CardDescription>
+          </div>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => void load()}
+            disabled={loading}
+          >
+            <RefreshCw className={loading ? "animate-spin" : ""} />
+            Обновить
+          </Button>
+        </CardHeader>
+        <CardContent>
+          <div className="grid gap-2 sm:grid-cols-3">
+            <Metric label="Опубликовано" value={stats.published} />
+            <Metric label="Есть draft" value={stats.drafts} />
+            <Metric
+              label="Ошибок runs"
+              value={stats.failures}
+              danger={stats.failures > 0}
+            />
+          </div>
+        </CardContent>
+      </Card>
+      {error && (
+        <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">
+          {error}
+        </div>
+      )}
+      <Tabs value={tab} onValueChange={(value) => setTab(String(value))}>
+        <TabsList className="max-w-full overflow-x-auto">
+          <TabsTrigger value="definitions">
+            <WorkflowIcon />
+            Definitions
+          </TabsTrigger>
+          <TabsTrigger value="runs">
+            <CirclePlay />
+            Runs
+          </TabsTrigger>
+          <TabsTrigger value="secrets">
+            <KeyRound />
+            Secrets
+          </TabsTrigger>
+        </TabsList>
+        <TabsContent value="definitions" className="space-y-3">
+          <div className="flex justify-end">
+            <Button onClick={openCreate}>
+              <Plus />
+              Создать workflow
+            </Button>
+          </div>
+          {!workflows.length ? (
+            <Empty
+              icon={<GitBranch />}
+              title="Workflow пока нет"
+              text="Создайте draft, настройте trigger и граф, проверьте test mode и опубликуйте."
+              action={
+                <Button onClick={openCreate}>
+                  <Plus />
+                  Создать workflow
+                </Button>
+              }
+            />
+          ) : (
+            workflows.map((workflow) => (
+              <Card
+                key={workflow.id}
+                className={cn(
+                  workflow.status === "deactivated" && "bg-muted/30",
+                )}
+              >
+                <CardHeader className="gap-3 lg:flex-row lg:items-start lg:justify-between">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <CardTitle className="text-base">
+                        {workflow.name}
+                      </CardTitle>
+                      <Badge status={workflow.status} />
+                      {workflow.draftVersion?.testStatus === "passed" && (
+                        <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-xs text-emerald-800">
+                          Test passed
+                        </span>
+                      )}
+                    </div>
+                    <CardDescription className="mt-1 break-words">
+                      {workflow.description || "Без описания"}
+                    </CardDescription>
+                    <code className="mt-2 inline-block rounded bg-muted px-2 py-1 text-xs">
+                      {workflow.code}
+                    </code>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {workflow.draftVersion &&
+                      workflow.status !== "deactivated" && (
+                        <>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => openEditor(workflow)}
+                          >
+                            <Pencil />
+                            Редактор v{workflow.draftVersion.number}
+                          </Button>
+                          <Button
+                            size="sm"
+                            onClick={() => previewPublish(workflow)}
+                          >
+                            <CheckCircle2 />
+                            Publish
+                          </Button>
+                        </>
+                      )}
+                    {workflow.status === "published" &&
+                      workflow.publishedVersion?.definition.trigger?.type ===
+                        "manual" && (
+                        <Button
+                          size="sm"
+                          onClick={() => setManualWorkflow(workflow)}
+                        >
+                          <CirclePlay />
+                          Запустить
+                        </Button>
+                      )}
+                    {workflow.status === "published" &&
+                      workflow.publishedVersion?.definition.trigger?.type ===
+                        "webhook" && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => createWebhookEndpoint(workflow)}
+                        >
+                          <KeyRound />
+                          Webhook endpoint
+                        </Button>
+                      )}
+                    {workflow.status === "published" &&
+                      !workflow.draftVersion && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => startDraft(workflow)}
+                        >
+                          <GitBranch />
+                          Новая версия
+                        </Button>
+                      )}
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() =>
+                        setConfirmAction({
+                          workflow,
+                          action:
+                            workflow.status === "deactivated"
+                              ? "restore"
+                              : "deactivate",
+                        })
+                      }
+                    >
+                      {workflow.status === "deactivated" ? (
+                        <RotateCcw />
+                      ) : (
+                        <Archive />
+                      )}
+                      {workflow.status === "deactivated"
+                        ? "Восстановить"
+                        : "Деактивировать"}
+                    </Button>
+                  </div>
+                </CardHeader>
+                <CardContent className="space-y-3">
+                  <div className="grid gap-2 sm:grid-cols-3">
+                    <Info
+                      label="Published"
+                      value={
+                        workflow.publishedVersion
+                          ? `v${workflow.publishedVersion.number} · ${formatDate(workflow.publishedVersion.publishedAt)}`
+                          : "Ещё нет"
+                      }
+                    />
+                    <Info
+                      label="Draft"
+                      value={
+                        workflow.draftVersion
+                          ? `v${workflow.draftVersion.number} · ${workflow.draftVersion.testStatus}`
+                          : "Нет изменений"
+                      }
+                    />
+                    <Info
+                      label="Последнее изменение"
+                      value={formatDate(workflow.updatedAt)}
+                    />
+                  </div>
+                  {workflow.versions.length > 1 && (
+                    <details className="rounded-lg border p-3">
+                      <summary className="cursor-pointer font-medium">
+                        История версий ({workflow.versions.length})
+                      </summary>
+                      <div className="mt-3 space-y-2">
+                        {workflow.versions.map((version) => (
+                          <div
+                            key={version.id}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/40 p-2"
+                          >
+                            <span>
+                              v{version.number} · {version.status} ·{" "}
+                              {formatDate(
+                                version.publishedAt || version.createdAt,
+                              )}
+                            </span>
+                            {version.status === "published" &&
+                              version.id !== workflow.publishedVersion?.id &&
+                              !workflow.draftVersion &&
+                              workflow.status !== "deactivated" && (
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() => rollback(workflow, version)}
+                                >
+                                  <RotateCcw />
+                                  Rollback
+                                </Button>
+                              )}
+                          </div>
+                        ))}
+                      </div>
+                    </details>
+                  )}
+                </CardContent>
+              </Card>
+            ))
+          )}
+        </TabsContent>
+        <TabsContent value="runs">
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Журнал запусков</CardTitle>
+              <CardDescription>
+                Schema/workflow version, retries и пошаговый execution log.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              {!runs.length ? (
+                <Empty
+                  icon={<CirclePlay />}
+                  title="Запусков пока нет"
+                  text="Runs появятся после manual, event, schedule или signed webhook trigger."
+                />
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[760px] text-sm">
+                    <thead>
+                      <tr className="border-b text-left text-muted-foreground">
+                        <th className="p-2">Создан</th>
+                        <th className="p-2">Workflow</th>
+                        <th className="p-2">Trigger</th>
+                        <th className="p-2">Статус</th>
+                        <th className="p-2">Действия</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {runs.map((run) => (
+                        <tr key={run.id} className="border-b">
+                          <td className="p-2">{formatDate(run.createdAt)}</td>
+                          <td className="p-2">
+                            <code>{run.workflowId.slice(0, 8)}</code> · v
+                            {run.workflowVersion}
+                          </td>
+                          <td className="p-2">{run.triggerType}</td>
+                          <td className="p-2">
+                            <RunBadge status={run.status} />
+                            {run.error && (
+                              <p className="mt-1 max-w-xs truncate text-xs text-destructive">
+                                {run.error}
+                              </p>
+                            )}
+                          </td>
+                          <td className="p-2">
+                            <div className="flex gap-1">
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => loadRun(run.id)}
+                              >
+                                Log
+                              </Button>
+                              {["queued", "running", "waiting"].includes(
+                                run.status,
+                              ) && (
+                                <Button
+                                  size="icon-sm"
+                                  variant="ghost"
+                                  aria-label="Приостановить"
+                                  onClick={() => controlRun(run, "pause")}
+                                >
+                                  <CirclePause />
+                                </Button>
+                              )}
+                              {run.status === "paused" && (
+                                <Button
+                                  size="icon-sm"
+                                  variant="ghost"
+                                  aria-label="Продолжить"
+                                  onClick={() => controlRun(run, "resume")}
+                                >
+                                  <CirclePlay />
+                                </Button>
+                              )}
+                              {!["cancelled", "succeeded", "failed"].includes(
+                                run.status,
+                              ) && (
+                                <Button
+                                  size="icon-sm"
+                                  variant="ghost"
+                                  aria-label="Отменить"
+                                  onClick={() => controlRun(run, "cancel")}
+                                >
+                                  <Square />
+                                </Button>
+                              )}
+                              {["cancelled", "succeeded", "failed"].includes(
+                                run.status,
+                              ) && (
+                                <Button
+                                  size="icon-sm"
+                                  variant="ghost"
+                                  aria-label="Повторить"
+                                  onClick={() => controlRun(run, "rerun")}
+                                >
+                                  <RotateCcw />
+                                </Button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        </TabsContent>
+        <TabsContent value="secrets">
+          <Card>
+            <CardHeader className="gap-3 sm:flex-row sm:items-start sm:justify-between">
+              <div>
+                <CardTitle className="text-base">Server-side vault</CardTitle>
+                <CardDescription>
+                  Значения зашифрованы и никогда не возвращаются API.
+                </CardDescription>
+              </div>
+              <Button onClick={() => setSecretOpen(true)}>
+                <Plus />
+                Добавить secret
+              </Button>
+            </CardHeader>
+            <CardContent>
+              {!secrets.length ? (
+                <Empty
+                  icon={<KeyRound />}
+                  title="Secrets пока нет"
+                  text="Добавьте HTTP headers для внешнего action. Workflow хранит только secretId."
+                />
+              ) : (
+                <div className="space-y-2">
+                  {secrets.map((secret) => (
+                    <div
+                      key={secret.id}
+                      className="flex items-center justify-between rounded-lg border p-3"
+                    >
+                      <div>
+                        <p className="font-medium">{secret.name}</p>
+                        <p className="text-xs text-muted-foreground">
+                          {secret.status} · {formatDate(secret.createdAt)}
+                        </p>
+                      </div>
+                      {secret.status === "active" && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() =>
+                            void perform(async () => {
+                              await api(
+                                `/api/workflow-secrets/${secret.id}/deactivate`,
+                                {
+                                  method: "POST",
+                                  body: JSON.stringify({
+                                    confirm: true,
+                                    reason: "Деактивация workflow secret",
+                                  }),
+                                },
+                              );
+                              await load();
+                            })
+                          }
+                        >
+                          <Archive />
+                          Деактивировать
+                        </Button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        </TabsContent>
+      </Tabs>
+
+      <Dialog open={formOpen} onOpenChange={setFormOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Новый workflow</DialogTitle>
+            <DialogDescription>
+              Создаётся безопасный draft v1. Код станет immutable после
+              публикации.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4">
+            <Field label="Название" id="workflow-name">
+              <Input
+                id="workflow-name"
+                value={form.name}
+                onChange={(event) =>
+                  setForm((current) => ({
+                    ...current,
+                    name: event.target.value,
+                  }))
+                }
+              />
+            </Field>
+            <Field label="Immutable code" id="workflow-code">
+              <Input
+                id="workflow-code"
+                value={form.code}
+                onChange={(event) =>
+                  setForm((current) => ({
+                    ...current,
+                    code: event.target.value
+                      .toLowerCase()
+                      .replace(/[^a-z0-9_]/g, ""),
+                  }))
+                }
+              />
+            </Field>
+            <Field label="Описание" id="workflow-description">
+              <Textarea
+                id="workflow-description"
+                value={form.description}
+                onChange={(event) =>
+                  setForm((current) => ({
+                    ...current,
+                    description: event.target.value,
+                  }))
+                }
+              />
+            </Field>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setFormOpen(false)}>
+              Отмена
+            </Button>
+            <Button
+              disabled={busy || !form.name || form.code.length < 3}
+              onClick={createWorkflow}
+            >
+              {busy && <Loader2 className="animate-spin" />}Создать draft
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={Boolean(editor)}
+        onOpenChange={(open) => !open && setEditor(null)}
+      >
+        <DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-[1100px]">
+          <DialogHeader>
+            <DialogTitle>Graph editor · {editor?.name}</DialogTitle>
+            <DialogDescription>
+              Trigger и actions используют immutable metadata codes. Test mode
+              не выполняет side effects.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-4 lg:grid-cols-[240px_minmax(0,1fr)_300px]">
+            <div className="space-y-3">
+              <p className="text-sm font-medium">Trigger</p>
+              <select
+                aria-label="Тип trigger"
+                className="h-9 w-full rounded-lg border bg-background px-2 text-sm"
+                value={graph.trigger?.type || ""}
+                onChange={(event) =>
+                  setGraph((current) => ({
+                    ...current,
+                    trigger: event.target.value
+                      ? {
+                          type: event.target.value,
+                          config:
+                            event.target.value === "manual"
+                              ? { scope: "global" }
+                              : event.target.value === "schedule"
+                                ? {
+                                    timezone: "Europe/Moscow",
+                                    cadence: "daily",
+                                    hour: 9,
+                                    minute: 0,
+                                    weekday: 1,
+                                  }
+                                : event.target.value === "webhook"
+                                  ? { schema: {} }
+                                  : { objectCode: "client" },
+                        }
+                      : null,
+                  }))
+                }
+              >
+                <option value="">Выберите trigger</option>
+                {catalog.triggers.map((item) => (
+                  <option key={item.type} value={item.type}>
+                    {item.label}
+                  </option>
+                ))}
+              </select>
+              {graph.trigger && (
+                <JsonEditor
+                  id="trigger-config"
+                  value={graph.trigger.config}
+                  onChange={(config) =>
+                    setGraph((current) => ({
+                      ...current,
+                      trigger: current.trigger
+                        ? { ...current.trigger, config }
+                        : null,
+                    }))
+                  }
+                />
+              )}
+              <p className="text-sm font-medium">Actions</p>
+              <div className="grid gap-1">
+                {catalog.nodes.map((item) => (
+                  <Button
+                    key={item.type}
+                    size="sm"
+                    variant="outline"
+                    className="justify-start"
+                    onClick={() => addNode(item.type)}
+                  >
+                    <Plus />
+                    {item.label}
+                  </Button>
+                ))}
+              </div>
+            </div>
+            <div className="min-w-0 space-y-3">
+              <div className="flex items-center justify-between">
+                <p className="font-medium">Граф</p>
+                <Button size="sm" variant="outline" onClick={addEdge}>
+                  <GitBranch />
+                  Добавить связь
+                </Button>
+              </div>
+              <div className="min-h-56 overflow-x-auto rounded-xl border bg-muted/20 p-4">
+                <div className="flex min-w-max items-center gap-2">
+                  {graph.nodes.length ? (
+                    graph.nodes.map((node, index) => (
+                      <div key={node.id} className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedNode(node.id)}
+                          className={cn(
+                            "w-48 rounded-lg border bg-background p-3 text-left shadow-sm outline-none focus-visible:ring-2",
+                            selectedNode === node.id &&
+                              "border-primary ring-2 ring-primary/20",
+                          )}
+                        >
+                          <span className="text-xs text-muted-foreground">
+                            {catalogLabel(node.type)}
+                          </span>
+                          <span className="mt-1 block truncate font-medium">
+                            {node.name}
+                          </span>
+                          <code className="mt-2 block truncate text-[11px]">
+                            {node.id}
+                          </code>
+                        </button>
+                        {index < graph.nodes.length - 1 && (
+                          <ChevronRight className="text-muted-foreground" />
+                        )}
+                      </div>
+                    ))
+                  ) : (
+                    <div className="flex w-full flex-col items-center justify-center py-12 text-center text-muted-foreground">
+                      <WorkflowIcon className="mb-2 size-7" />
+                      <p>Добавьте первый action из палитры</p>
+                    </div>
+                  )}
+                </div>
+              </div>
+              <div className="rounded-lg border p-3">
+                <p className="mb-2 font-medium">Связи</p>
+                {!graph.edges.length ? (
+                  <p className="text-sm text-muted-foreground">
+                    Связей пока нет. У каждого publishable graph должен быть
+                    один root и достижимые nodes.
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {graph.edges.map((edge) => (
+                      <div
+                        key={edge.id}
+                        className="grid items-center gap-2 rounded-md bg-muted/40 p-2 sm:grid-cols-[1fr_110px_1fr_auto]"
+                      >
+                        <select
+                          aria-label="Источник связи"
+                          className="h-8 rounded border bg-background px-2"
+                          value={edge.source}
+                          onChange={(event) =>
+                            setGraph((current) => ({
+                              ...current,
+                              edges: current.edges.map((item) =>
+                                item.id === edge.id
+                                  ? { ...item, source: event.target.value }
+                                  : item,
+                              ),
+                            }))
+                          }
+                        >
+                          {graph.nodes.map((node) => (
+                            <option key={node.id} value={node.id}>
+                              {node.name}
+                            </option>
+                          ))}
+                        </select>
+                        <select
+                          aria-label="Выход связи"
+                          className="h-8 rounded border bg-background px-2"
+                          value={edge.sourceHandle}
+                          onChange={(event) =>
+                            setGraph((current) => ({
+                              ...current,
+                              edges: current.edges.map((item) =>
+                                item.id === edge.id
+                                  ? {
+                                      ...item,
+                                      sourceHandle: event.target.value,
+                                    }
+                                  : item,
+                              ),
+                            }))
+                          }
+                        >
+                          <option value="success">success</option>
+                          <option value="true">true</option>
+                          <option value="false">false</option>
+                          <option value="item">item</option>
+                          <option value="done">done</option>
+                        </select>
+                        <select
+                          aria-label="Цель связи"
+                          className="h-8 rounded border bg-background px-2"
+                          value={edge.target}
+                          onChange={(event) =>
+                            setGraph((current) => ({
+                              ...current,
+                              edges: current.edges.map((item) =>
+                                item.id === edge.id
+                                  ? { ...item, target: event.target.value }
+                                  : item,
+                              ),
+                            }))
+                          }
+                        >
+                          {graph.nodes.map((node) => (
+                            <option key={node.id} value={node.id}>
+                              {node.name}
+                            </option>
+                          ))}
+                        </select>
+                        <Button
+                          size="icon-sm"
+                          variant="ghost"
+                          aria-label="Удалить связь"
+                          onClick={() =>
+                            setGraph((current) => ({
+                              ...current,
+                              edges: current.edges.filter(
+                                (item) => item.id !== edge.id,
+                              ),
+                            }))
+                          }
+                        >
+                          <Trash2 />
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+            <div className="space-y-3 rounded-xl border p-3">
+              {selected ? (
+                <>
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <p className="font-medium">Настройка action</p>
+                      <p className="text-xs text-muted-foreground">
+                        {catalogLabel(selected.type)}
+                      </p>
+                    </div>
+                    <Button
+                      size="icon-sm"
+                      variant="ghost"
+                      aria-label="Удалить action"
+                      onClick={() => removeNode(selected.id)}
+                    >
+                      <Trash2 />
+                    </Button>
+                  </div>
+                  <Field label="Название" id="node-name">
+                    <Input
+                      id="node-name"
+                      value={selected.name}
+                      onChange={(event) =>
+                        setGraph((current) => ({
+                          ...current,
+                          nodes: current.nodes.map((node) =>
+                            node.id === selected.id
+                              ? { ...node, name: event.target.value }
+                              : node,
+                          ),
+                        }))
+                      }
+                    />
+                  </Field>
+                  <Field label="Immutable node id" id="node-id">
+                    <Input id="node-id" value={selected.id} disabled />
+                  </Field>
+                  <Field label="Конфигурация JSON" id="node-config">
+                    <JsonEditor
+                      id="node-config"
+                      rows={12}
+                      value={selected.config}
+                      onChange={(config) =>
+                        setGraph((current) => ({
+                          ...current,
+                          nodes: current.nodes.map((node) =>
+                            node.id === selected.id
+                              ? { ...node, config }
+                              : node,
+                          ),
+                        }))
+                      }
+                    />
+                  </Field>
+                  <div className="rounded-lg bg-muted/50 p-2 text-xs text-muted-foreground">
+                    <p className="font-medium text-foreground">Variables</p>
+                    <div className="mt-2 flex gap-2">
+                      <select
+                        aria-label="Доступная variable"
+                        className="h-8 min-w-0 flex-1 rounded-md border bg-background px-2 font-mono"
+                        value={variablePath}
+                        onChange={(event) =>
+                          setVariablePath(event.target.value)
+                        }
+                      >
+                        {availableVariables.map((path) => (
+                          <option key={path} value={path}>
+                            {path}
+                          </option>
+                        ))}
+                      </select>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={insertVariable}
+                      >
+                        Вставить
+                      </Button>
+                    </div>
+                    <p className="mt-1">
+                      Future-step references и циклы блокируются
+                      backend-валидацией.
+                    </p>
+                  </div>
+                </>
+              ) : (
+                <div className="flex min-h-48 items-center justify-center text-center text-sm text-muted-foreground">
+                  Выберите action в графе
+                </div>
+              )}
+            </div>
+          </div>
+          <DialogFooter className="flex-wrap">
+            <Button
+              variant="outline"
+              onClick={() => setTestOpen(true)}
+              disabled={!graph.nodes.length}
+            >
+              <Beaker />
+              Test mode
+            </Button>
+            <Button variant="outline" onClick={() => setEditor(null)}>
+              Закрыть
+            </Button>
+            <Button onClick={saveDraft} disabled={busy}>
+              <Save />
+              Сохранить draft
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={testOpen} onOpenChange={setTestOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Test mode</DialogTitle>
+            <DialogDescription>
+              Выполнит граф с sample payload;
+              create/update/task/notification/message/HTTP будут только
+              симулированы.
+            </DialogDescription>
+          </DialogHeader>
+          <Textarea
+            rows={14}
+            className="font-mono text-xs"
+            value={testSample}
+            onChange={(event) => setTestSample(event.target.value)}
+          />
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setTestOpen(false)}>
+              Отмена
+            </Button>
+            <Button onClick={testWorkflow} disabled={busy}>
+              <Beaker />
+              Запустить тест
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      <AlertDialog
+        open={Boolean(publishPreview)}
+        onOpenChange={(open) => !open && setPublishPreview(null)}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              Опубликовать immutable snapshot?
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {publishPreview && (
+                <>
+                  Trigger:{" "}
+                  {publishPreview.preview.diff.triggerChanged
+                    ? "изменён"
+                    : "без изменений"}
+                  ; nodes: +{publishPreview.preview.diff.summary.added} / −
+                  {publishPreview.preview.diff.summary.removed} / Δ
+                  {publishPreview.preview.diff.summary.changed}; edges:{" "}
+                  {publishPreview.preview.diff.edgesChanged
+                    ? "изменены"
+                    : "без изменений"}
+                  . Runs будут использовать права текущего публикатора.
+                </>
+              )}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Отмена</AlertDialogCancel>
+            <AlertDialogAction onClick={publish}>
+              Опубликовать
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+      <AlertDialog
+        open={Boolean(confirmAction)}
+        onOpenChange={(open) => !open && setConfirmAction(null)}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {confirmAction?.action === "deactivate"
+                ? "Деактивировать workflow?"
+                : "Восстановить workflow?"}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {confirmAction?.action === "deactivate"
+                ? "Новые события перестанут создавать runs. Версии и журналы сохранятся."
+                : "Последняя published-версия снова начнёт принимать события."}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Отмена</AlertDialogCancel>
+            <AlertDialogAction
+              variant={
+                confirmAction?.action === "deactivate"
+                  ? "destructive"
+                  : "default"
+              }
+              onClick={lifecycle}
+            >
+              {confirmAction?.action === "deactivate"
+                ? "Деактивировать"
+                : "Восстановить"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+      <Dialog
+        open={Boolean(runDetail)}
+        onOpenChange={(open) => !open && setRunDetail(null)}
+      >
+        <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-3xl">
+          <DialogHeader>
+            <DialogTitle>Execution log</DialogTitle>
+            <DialogDescription>
+              {runDetail?.id} · workflow v{runDetail?.workflowVersion} ·
+              стоимость {runDetail?.totalCost || 0}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2">
+            {runDetail?.steps?.map((step, index) => (
+              <details
+                key={step.id}
+                className="rounded-lg border p-3"
+                open={step.status === "failed"}
+              >
+                <summary className="cursor-pointer font-medium">
+                  {index + 1}. {step.nodeId} · {step.status} · attempt{" "}
+                  {step.attempt} · cost {step.cost}
+                </summary>
+                {step.error && (
+                  <p className="mt-2 text-sm text-destructive">{step.error}</p>
+                )}
+                <pre className="mt-2 max-h-52 overflow-auto rounded bg-muted p-2 text-xs">
+                  {JSON.stringify(
+                    { input: step.input, output: step.output },
+                    null,
+                    2,
+                  )}
+                </pre>
+              </details>
+            ))}
+          </div>
+        </DialogContent>
+      </Dialog>
+      <Dialog open={secretOpen} onOpenChange={setSecretOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Новый workflow secret</DialogTitle>
+            <DialogDescription>
+              После сохранения значения нельзя прочитать через API. Для ротации
+              создайте новый secret и обновите secretId в draft.
+            </DialogDescription>
+          </DialogHeader>
+          <Field label="Название" id="secret-name">
+            <Input
+              id="secret-name"
+              value={secretForm.name}
+              onChange={(event) =>
+                setSecretForm((current) => ({
+                  ...current,
+                  name: event.target.value,
+                }))
+              }
+            />
+          </Field>
+          <Field label="HTTP headers JSON" id="secret-headers">
+            <Textarea
+              id="secret-headers"
+              rows={8}
+              className="font-mono text-xs"
+              value={secretForm.headers}
+              onChange={(event) =>
+                setSecretForm((current) => ({
+                  ...current,
+                  headers: event.target.value,
+                }))
+              }
+            />
+          </Field>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setSecretOpen(false)}>
+              Отмена
+            </Button>
+            <Button onClick={createSecret} disabled={!secretForm.name || busy}>
+              <KeyRound />
+              Зашифровать
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      <Dialog
+        open={Boolean(manualWorkflow)}
+        onOpenChange={(open) => !open && setManualWorkflow(null)}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Manual run · {manualWorkflow?.name}</DialogTitle>
+            <DialogDescription>
+              Для single передайте record, для bulk — records (до 100). Global
+              scope может использовать только input.
+            </DialogDescription>
+          </DialogHeader>
+          <Textarea
+            aria-label="Manual payload JSON"
+            rows={12}
+            className="font-mono text-xs"
+            value={manualPayload}
+            onChange={(event) => setManualPayload(event.target.value)}
+          />
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setManualWorkflow(null)}>
+              Отмена
+            </Button>
+            <Button onClick={runManual} disabled={busy}>
+              <CirclePlay />
+              Поставить в очередь
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      <Dialog
+        open={Boolean(webhookEndpoint)}
+        onOpenChange={(open) => !open && setWebhookEndpoint(null)}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Signed webhook endpoint</DialogTitle>
+            <DialogDescription>
+              Подписывайте строку timestamp.rawBody HMAC-SHA256 и передавайте
+              X-Heew-Timestamp и X-Heew-Signature. Secret показывается только
+              при создании.
+            </DialogDescription>
+          </DialogHeader>
+          <Field label="Endpoint URL" id="webhook-url">
+            <Input
+              id="webhook-url"
+              readOnly
+              value={
+                webhookEndpoint
+                  ? `${window.location.origin}/api/workflow-hooks/${webhookEndpoint.id}`
+                  : ""
+              }
+            />
+          </Field>
+          <Field label="One-time secret" id="webhook-secret">
+            <Input
+              id="webhook-secret"
+              readOnly
+              value={webhookEndpoint?.secret || "Уже был показан ранее"}
+            />
+          </Field>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
+
+function Metric({
+  label,
+  value,
+  danger,
+}: {
+  label: string;
+  value: number;
+  danger?: boolean;
+}) {
+  return (
+    <div className="rounded-lg border bg-muted/20 p-3">
+      <p className="text-xs text-muted-foreground">{label}</p>
+      <p
+        className={cn(
+          "mt-1 text-xl font-semibold",
+          danger && "text-destructive",
+        )}
+      >
+        {value}
+      </p>
+    </div>
+  );
+}
+function Info({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="rounded-lg border p-3">
+      <p className="text-xs text-muted-foreground">{label}</p>
+      <p className="mt-1 break-words font-medium">{value}</p>
+    </div>
+  );
+}
+function Badge({ status }: { status: WorkflowStatus }) {
+  return (
+    <span
+      className={cn(
+        "rounded-full border px-2 py-0.5 text-xs font-medium",
+        status === "published"
+          ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+          : status === "draft"
+            ? "border-amber-200 bg-amber-50 text-amber-800"
+            : "border-zinc-200 bg-zinc-100 text-zinc-700",
+      )}
+    >
+      {STATUS_LABEL[status]}
+    </span>
+  );
+}
+function RunBadge({ status }: { status: string }) {
+  return (
+    <span
+      className={cn(
+        "rounded-full px-2 py-1 text-xs",
+        status === "succeeded"
+          ? "bg-emerald-100 text-emerald-800"
+          : status === "failed"
+            ? "bg-red-100 text-red-800"
+            : status === "running"
+              ? "bg-sky-100 text-sky-800"
+              : "bg-muted text-muted-foreground",
+      )}
+    >
+      {RUN_LABEL[status] || status}
+    </span>
+  );
+}
+function Empty({
+  icon,
+  title,
+  text,
+  action,
+}: {
+  icon: React.ReactNode;
+  title: string;
+  text: string;
+  action?: React.ReactNode;
+}) {
+  return (
+    <div className="flex min-h-52 flex-col items-center justify-center gap-3 text-center">
+      <span className="flex size-11 items-center justify-center rounded-full bg-muted text-muted-foreground">
+        {icon}
+      </span>
+      <div>
+        <p className="font-medium">{title}</p>
+        <p className="mt-1 max-w-lg text-sm text-muted-foreground">{text}</p>
+      </div>
+      {action}
+    </div>
+  );
+}
+function Field({
+  label,
+  id,
+  children,
+}: {
+  label: string;
+  id: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="space-y-2">
+      <Label htmlFor={id}>{label}</Label>
+      {children}
+    </div>
+  );
+}

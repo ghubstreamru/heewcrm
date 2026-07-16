@@ -10,6 +10,23 @@ const tempDir = await mkdtemp(path.join(os.tmpdir(), "heew-tasks-smoke-"));
 const databasePath = path.join(tempDir, "database.sqlite");
 await copyFile(process.env.TASKS_SMOKE_DATABASE || path.join(projectRoot, "database.sqlite"), databasePath);
 const fixture = await open({ filename: databasePath, driver: sqlite3.Database });
+const medicalContext = await fixture.get(
+  `SELECT a.id AS appointment_id, a.clinic_id, a.canonical_client_id AS client_id, a.pet_id,
+          COALESCE(a.doctor_name, '') AS doctor_name
+   FROM clinic_appointments a
+   JOIN clients c ON c.id = a.canonical_client_id AND c.clinic_id = a.clinic_id
+   JOIN pets p ON p.id = a.pet_id AND p.clinic_id = a.clinic_id
+   WHERE a.canonical_client_id IS NOT NULL AND a.pet_id IS NOT NULL
+   ORDER BY a.id LIMIT 1`,
+);
+if (medicalContext && !(await fixture.get("SELECT id FROM medical_records WHERE admission_id = ?", [medicalContext.appointment_id]))) {
+  await fixture.run(
+    `INSERT INTO medical_records
+       (clinic_id, client_id, pet_id, admission_id, doctor_name, complaint, diagnosis, status)
+     VALUES (?, ?, ?, ?, ?, 'Smoke fixture', '', 'draft')`,
+    [medicalContext.clinic_id, medicalContext.client_id, medicalContext.pet_id, medicalContext.appointment_id, medicalContext.doctor_name],
+  );
+}
 const foreignClient = await fixture.get(
   `SELECT c.id FROM clients c
    WHERE c.clinic_id <> (SELECT clinic_id FROM memberships WHERE username = 'owner@ibolit.ru' LIMIT 1)
