@@ -15,6 +15,21 @@ import { createRoleGuards } from "./src-server/middleware/permissions.js";
 import { createSameOriginMiddleware } from "./src-server/middleware/same-origin.js";
 import { initMangoSchema, registerMangoRoutes } from "./src-server/integrations/mango.js";
 import {
+  initializeMetadataFeatureFlags,
+  loadMetadataFeatureFlags,
+  validateMetadataFeatureFlagTransition,
+} from "./src-server/features/metadata-flags.js";
+import {
+  initializeObjectDefinitions,
+  initializeSystemObjectDefinitions,
+  installSystemObjectDefinitions,
+} from "./src-server/metadata/object-definitions.js";
+import {
+  LEGACY_CLIENT_CUSTOM_FIELD_TYPES,
+  validateLegacyClientCustomValuesPayload,
+  validateLegacyClientFieldDefinitionPayload,
+} from "./src-server/legacy/client-custom-fields-contract.js";
+import {
   ALL_PERMISSIONS,
   DEFAULT_DOCTOR_PERMISSIONS,
   PERMISSION_GROUPS,
@@ -31,6 +46,8 @@ const HOST = process.env.HOST || "127.0.0.1";
 const IS_PRODUCTION = process.env.NODE_ENV === "production";
 const DEMO_MODE =
   process.env.NODE_ENV === "test" || process.env.HEEW_DEMO_MODE === "1";
+const METADATA_FEATURES_KILL_SWITCH_ACTIVE =
+  process.env.HEEW_METADATA_KILL_SWITCH === "1";
 const SESSION_COOKIE = "heew_session";
 const SESSION_MAX_AGE_MS = 1000 * 60 * 60 * 24 * 14;
 const BCRYPT_ROUNDS = 12;
@@ -647,6 +664,33 @@ async function initializeClientSchema() {
     CREATE INDEX IF NOT EXISTS idx_clients_clinic_email ON clients(clinic_id, lower(email));
     CREATE INDEX IF NOT EXISTS idx_clients_branch ON clients(primary_branch_id);
 
+    CREATE TABLE IF NOT EXISTS client_custom_fields (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      clinic_id INTEGER NOT NULL REFERENCES clinics(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      field_type TEXT NOT NULL DEFAULT 'text' CHECK(field_type IN ('text', 'number', 'date', 'boolean', 'select')),
+      options_json TEXT NOT NULL DEFAULT '[]',
+      created_by_account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE(clinic_id, name)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_client_custom_fields_clinic
+      ON client_custom_fields(clinic_id, id);
+
+    CREATE TABLE IF NOT EXISTS client_custom_field_values (
+      clinic_id INTEGER NOT NULL REFERENCES clinics(id) ON DELETE CASCADE,
+      client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+      field_id INTEGER NOT NULL REFERENCES client_custom_fields(id) ON DELETE CASCADE,
+      value_text TEXT NOT NULL DEFAULT '',
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY(client_id, field_id)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_client_custom_field_values_field
+      ON client_custom_field_values(clinic_id, field_id, client_id);
+
     CREATE TABLE IF NOT EXISTS pets (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       clinic_id INTEGER NOT NULL REFERENCES clinics(id) ON DELETE CASCADE,
@@ -940,6 +984,7 @@ async function initializeClientSchema() {
     );
     CREATE INDEX IF NOT EXISTS idx_table_preferences_user ON user_table_preferences(account_id, clinic_id, page_key);
   `);
+
 
   const systemTemplates = await db.get(
     "SELECT COUNT(*) AS count FROM document_templates WHERE is_system = 1",
@@ -1826,6 +1871,9 @@ async function initDb() {
 
   await initializeLegacyOperationalSchema();
   await initializeAuthSchema();
+  await initializeMetadataFeatureFlags(db);
+  await initializeObjectDefinitions(db);
+  await initializeSystemObjectDefinitions(db);
 
   // Заполнение настроек платформы
   const settingsCount = await db.get("SELECT COUNT(*) as count FROM settings");
@@ -2443,6 +2491,120 @@ async function writeAudit(req, action, entityType, entityId, payload = {}) {
     ],
   );
 }
+
+async function findFeatureFlagClinic(subdomain) {
+  const normalized = String(subdomain || "").trim().toLowerCase();
+  if (!/^[a-z0-9-]+$/.test(normalized)) return null;
+  return db.get(
+    "SELECT id, subdomain, name FROM clinics WHERE lower(subdomain) = ?",
+    [normalized],
+  );
+}
+
+app.get("/api/feature-flags", requireClinicUser, async (req, res) => {
+  const state = await loadMetadataFeatureFlags(db, req.currentUser.clinic_id, {
+    globallyDisabled: METADATA_FEATURES_KILL_SWITCH_ACTIVE,
+  });
+  res.json({
+    version: 1,
+    globallyDisabled: state.globallyDisabled,
+    flags: state.flags,
+  });
+});
+
+app.get(
+  "/api/admin/clinics/:subdomain/feature-flags",
+  requireSuperAdmin,
+  async (req, res) => {
+    const clinic = await findFeatureFlagClinic(req.params.subdomain);
+    if (!clinic) return res.status(404).json({ error: "Клиника не найдена" });
+    const state = await loadMetadataFeatureFlags(db, clinic.id, {
+      globallyDisabled: METADATA_FEATURES_KILL_SWITCH_ACTIVE,
+    });
+    res.json({ version: 1, clinic, ...state });
+  },
+);
+
+app.put(
+  "/api/admin/clinics/:subdomain/feature-flags/:code",
+  requireSuperAdmin,
+  async (req, res) => {
+    if (typeof req.body.enabled !== "boolean") {
+      return res.status(400).json({ error: "enabled должен быть boolean" });
+    }
+    if (req.body.confirm !== true) {
+      return res.status(400).json({ error: "Требуется явное подтверждение" });
+    }
+    const reason = String(req.body.reason || "").trim().slice(0, 500);
+    if (reason.length < 10) {
+      return res.status(400).json({ error: "Укажите причину длиной не менее 10 символов" });
+    }
+
+    const clinic = await findFeatureFlagClinic(req.params.subdomain);
+    if (!clinic) return res.status(404).json({ error: "Клиника не найдена" });
+    const current = await loadMetadataFeatureFlags(db, clinic.id);
+    const transitionError = validateMetadataFeatureFlagTransition(
+      current,
+      String(req.params.code),
+      req.body.enabled,
+    );
+    if (transitionError) {
+      return res.status(transitionError.status).json({ error: transitionError.error });
+    }
+
+    const previous = current.items.find((item) => item.code === req.params.code);
+    if (previous.storedEnabled === req.body.enabled) {
+      const state = await loadMetadataFeatureFlags(db, clinic.id, {
+        globallyDisabled: METADATA_FEATURES_KILL_SWITCH_ACTIVE,
+      });
+      return res.json({ changed: false, clinic, ...state });
+    }
+
+    await withTransaction(db, async (tx) => {
+      await tx.run(
+        `INSERT INTO clinic_feature_flags
+         (clinic_id, flag_code, enabled, reason, updated_by_account_id, updated_at)
+         VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+         ON CONFLICT(clinic_id, flag_code) DO UPDATE SET
+           enabled = excluded.enabled,
+           reason = excluded.reason,
+           updated_by_account_id = excluded.updated_by_account_id,
+           updated_at = CURRENT_TIMESTAMP`,
+        [
+          clinic.id,
+          req.params.code,
+          Number(req.body.enabled),
+          reason,
+          req.currentUser.account_id,
+        ],
+      );
+      await tx.run(
+        `INSERT INTO audit_log
+         (clinic_id, account_id, membership_id, action, entity_type, entity_id, payload)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [
+          clinic.id,
+          req.currentUser.account_id,
+          req.currentUser.id,
+          req.body.enabled ? "enable" : "disable",
+          "feature_flag",
+          req.params.code,
+          JSON.stringify({
+            previousEnabled: previous.storedEnabled,
+            enabled: req.body.enabled,
+            reason,
+            globalKillSwitchActive: METADATA_FEATURES_KILL_SWITCH_ACTIVE,
+          }),
+        ],
+      );
+    });
+
+    const state = await loadMetadataFeatureFlags(db, clinic.id, {
+      globallyDisabled: METADATA_FEATURES_KILL_SWITCH_ACTIVE,
+    });
+    res.json({ changed: true, clinic, ...state });
+  },
+);
 
 function normalizePermissionList(value) {
   if (!Array.isArray(value)) return [];
@@ -3582,7 +3744,7 @@ async function validateBranchAccess(req, branchId) {
 }
 
 async function getClientRecord(clinicId, clientId) {
-  return db.get(
+  const client = await db.get(
     `SELECT
        c.id, c.full_name AS fullName, c.first_name AS firstName, c.last_name AS lastName,
        c.middle_name AS middleName, c.phone, c.home_phone AS homePhone, c.work_phone AS workPhone,
@@ -3612,6 +3774,8 @@ async function getClientRecord(clinicId, clientId) {
      WHERE c.id = ? AND c.clinic_id = ?`,
     [Number(clientId), clinicId],
   );
+  if (client) client.customValues = await getClientCustomValues(clinicId, client.id);
+  return client;
 }
 
 async function updateExtendedClientFields(clinicId, clientId, body) {
@@ -3635,6 +3799,110 @@ async function updateExtendedClientFields(clinicId, clientId, body) {
       Number(Boolean(body.consentPersonalData)),Number(Boolean(body.consentMarketing)),Number(clientId),Number(clinicId),
     ],
   );
+}
+
+const CLIENT_CUSTOM_FIELD_TYPES = new Set(LEGACY_CLIENT_CUSTOM_FIELD_TYPES);
+
+function parseCustomFieldOptions(value) {
+  const source = Array.isArray(value) ? value : [];
+  return [...new Set(source.map((item) => String(item || "").trim()).filter(Boolean))].slice(0, 30);
+}
+
+function parseCustomFieldJson(value, fallback = []) {
+  try {
+    const parsed = JSON.parse(String(value || ""));
+    return Array.isArray(parsed) ? parsed : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function normalizeCustomFieldValue(field, value) {
+  if (value === null || value === undefined || value === "") return "";
+  if (field.field_type === "boolean")
+    return value === true || value === 1 || value === "1" || value === "true" ? "1" : "0";
+  if (field.field_type === "number") {
+    const number = Number(value);
+    if (!Number.isFinite(number)) throw new Error(`Поле «${field.name}» должно содержать число`);
+    return String(number);
+  }
+  if (field.field_type === "date") {
+    const date = String(value).trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error(`Поле «${field.name}» должно содержать дату`);
+    return date;
+  }
+  const text = String(value).trim().slice(0, 2000);
+  if (field.field_type === "select") {
+    const options = parseCustomFieldJson(field.options_json, []);
+    if (text && !options.includes(text)) throw new Error(`Недопустимое значение поля «${field.name}»`);
+  }
+  return text;
+}
+
+async function getClientCustomFields(clinicId) {
+  const fields = await db.all(
+    `SELECT id, name, field_type AS fieldType, options_json AS optionsJson,
+       created_at AS createdAt
+     FROM client_custom_fields WHERE clinic_id = ? ORDER BY id`,
+    [clinicId],
+  );
+  return fields.map((field) => ({
+    ...field,
+    options: parseCustomFieldJson(field.optionsJson, []),
+    optionsJson: undefined,
+  }));
+}
+
+async function getClientCustomValues(clinicId, clientId) {
+  const rows = await db.all(
+    `SELECT field_id AS fieldId, value_text AS value
+     FROM client_custom_field_values WHERE clinic_id = ? AND client_id = ?`,
+    [clinicId, Number(clientId)],
+  );
+  return Object.fromEntries(rows.map((row) => [String(row.fieldId), row.value]));
+}
+
+async function validateClientCustomValues(clinicId, customValues) {
+  const payloadError = validateLegacyClientCustomValuesPayload(customValues);
+  if (payloadError) throw new Error(payloadError);
+  if (!customValues || typeof customValues !== "object" || Array.isArray(customValues)) return;
+  const fields = await db.all(
+    "SELECT id, name, field_type, options_json FROM client_custom_fields WHERE clinic_id = ?",
+    [clinicId],
+  );
+  const fieldMap = new Map(fields.map((field) => [String(field.id), field]));
+  for (const [fieldId, rawValue] of Object.entries(customValues)) {
+    const field = fieldMap.get(String(fieldId));
+    if (!field) throw new Error("Пользовательское поле клиента не найдено");
+    normalizeCustomFieldValue(field, rawValue);
+  }
+}
+
+async function updateClientCustomValues(clinicId, clientId, customValues) {
+  if (!customValues || typeof customValues !== "object" || Array.isArray(customValues)) return;
+  const fields = await db.all(
+    "SELECT id, name, field_type, options_json FROM client_custom_fields WHERE clinic_id = ?",
+    [clinicId],
+  );
+  const fieldMap = new Map(fields.map((field) => [String(field.id), field]));
+  for (const [fieldId, rawValue] of Object.entries(customValues)) {
+    const field = fieldMap.get(String(fieldId));
+    if (!field) throw new Error("Пользовательское поле клиента не найдено");
+    const value = normalizeCustomFieldValue(field, rawValue);
+    if (!value) {
+      await db.run(
+        "DELETE FROM client_custom_field_values WHERE clinic_id = ? AND client_id = ? AND field_id = ?",
+        [clinicId, Number(clientId), field.id],
+      );
+      continue;
+    }
+    await db.run(
+      `INSERT INTO client_custom_field_values (clinic_id, client_id, field_id, value_text)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(client_id, field_id) DO UPDATE SET value_text = excluded.value_text, updated_at = CURRENT_TIMESTAMP`,
+      [clinicId, Number(clientId), field.id, value],
+    );
+  }
 }
 
 async function updateExtendedPetFields(clinicId, petId, body) {
@@ -8286,6 +8554,121 @@ app.get(
   },
 );
 
+app.get(
+  "/api/client-fields",
+  requirePermission("clients.view"),
+  async (req, res) => {
+    res.json({ items: await getClientCustomFields(req.currentUser.clinic_id) });
+  },
+);
+
+app.post(
+  "/api/client-fields",
+  requirePermission("clients.manage"),
+  async (req, res) => {
+    const contractError = validateLegacyClientFieldDefinitionPayload(
+      req.body,
+      "create",
+    );
+    if (contractError) return res.status(400).json({ error: contractError });
+    const name = String(req.body.name || "").trim().slice(0, 80);
+    const fieldType = CLIENT_CUSTOM_FIELD_TYPES.has(String(req.body.fieldType))
+      ? String(req.body.fieldType)
+      : "text";
+    const options = parseCustomFieldOptions(req.body.options);
+    if (!name) return res.status(400).json({ error: "Укажите название поля" });
+    if (fieldType === "select" && options.length < 2)
+      return res.status(400).json({ error: "Добавьте минимум два варианта выбора" });
+    const duplicate = await db.get(
+      "SELECT id FROM client_custom_fields WHERE clinic_id = ? AND lower(name) = lower(?)",
+      [req.currentUser.clinic_id, name],
+    );
+    if (duplicate) return res.status(409).json({ error: "Поле с таким названием уже существует" });
+    const result = await db.run(
+      `INSERT INTO client_custom_fields
+       (clinic_id, name, field_type, options_json, created_by_account_id)
+       VALUES (?, ?, ?, ?, ?)`,
+      [
+        req.currentUser.clinic_id,
+        name,
+        fieldType,
+        JSON.stringify(fieldType === "select" ? options : []),
+        req.currentUser.account_id,
+      ],
+    );
+    await writeAudit(req, "create", "client_custom_field", result.lastID, {
+      name,
+      fieldType,
+    });
+    const field = (await getClientCustomFields(req.currentUser.clinic_id)).find(
+      (item) => item.id === result.lastID,
+    );
+    res.status(201).json({ field });
+  },
+);
+
+app.put(
+  "/api/client-fields/:id",
+  requirePermission("clients.manage"),
+  async (req, res) => {
+    const contractError = validateLegacyClientFieldDefinitionPayload(
+      req.body,
+      "update",
+    );
+    if (contractError) return res.status(400).json({ error: contractError });
+    const field = await db.get(
+      "SELECT * FROM client_custom_fields WHERE id = ? AND clinic_id = ?",
+      [Number(req.params.id), req.currentUser.clinic_id],
+    );
+    if (!field) return res.status(404).json({ error: "Поле не найдено" });
+    const name = String(req.body.name || "").trim().slice(0, 80);
+    const options = parseCustomFieldOptions(req.body.options);
+    if (!name) return res.status(400).json({ error: "Укажите название поля" });
+    if (field.field_type === "select" && options.length < 2)
+      return res.status(400).json({ error: "Добавьте минимум два варианта выбора" });
+    const duplicate = await db.get(
+      "SELECT id FROM client_custom_fields WHERE clinic_id = ? AND lower(name) = lower(?) AND id != ?",
+      [req.currentUser.clinic_id, name, field.id],
+    );
+    if (duplicate) return res.status(409).json({ error: "Поле с таким названием уже существует" });
+    await db.run(
+      `UPDATE client_custom_fields SET name = ?, options_json = ?, updated_at = CURRENT_TIMESTAMP
+       WHERE id = ?`,
+      [name, JSON.stringify(field.field_type === "select" ? options : []), field.id],
+    );
+    await writeAudit(req, "update", "client_custom_field", field.id, { name });
+    const updated = (await getClientCustomFields(req.currentUser.clinic_id)).find(
+      (item) => item.id === field.id,
+    );
+    res.json({ field: updated });
+  },
+);
+
+app.delete(
+  "/api/client-fields/:id",
+  requirePermission("clients.manage"),
+  async (req, res) => {
+    const field = await db.get(
+      "SELECT id, name, field_type AS fieldType FROM client_custom_fields WHERE id = ? AND clinic_id = ?",
+      [Number(req.params.id), req.currentUser.clinic_id],
+    );
+    if (!field) return res.status(404).json({ error: "Поле не найдено" });
+    const values = await db.get(
+      "SELECT COUNT(*) AS count FROM client_custom_field_values WHERE clinic_id = ? AND field_id = ?",
+      [req.currentUser.clinic_id, field.id],
+    );
+    await db.run(
+      "DELETE FROM client_custom_fields WHERE id = ? AND clinic_id = ?",
+      [field.id, req.currentUser.clinic_id],
+    );
+    await writeAudit(req, "delete", "client_custom_field", field.id, {
+      name: field.name,
+      valuesRemoved: Number(values.count),
+    });
+    res.json({ success: true, valuesRemoved: Number(values.count) });
+  },
+);
+
 app.get("/api/clients", requirePermission("clients.view"), async (req, res) => {
   const canViewFinance = req.currentUser.permissions.includes(
     "billing.invoices.view",
@@ -8428,7 +8811,8 @@ app.get("/api/clients", requirePermission("clients.view"), async (req, res) => {
   );
   const items = await db.all(
     `SELECT
-       c.id, c.full_name AS fullName, c.phone, c.email, c.status, c.vip,
+       c.id, c.full_name AS fullName, c.phone, c.email, c.city, c.source,
+       c.client_type AS clientType, c.discount, c.status, c.vip,
        c.in_blacklist AS inBlacklist, c.created_at AS createdAt,
        COALESCE(b.name, '') AS branchName,
        COALESCE((SELECT GROUP_CONCAT(p.alias, ', ') FROM pets p WHERE p.client_id = c.id AND p.status != 'archived'), '') AS petNames,
@@ -8442,6 +8826,23 @@ app.get("/api/clients", requirePermission("clients.view"), async (req, res) => {
      LIMIT ? OFFSET ?`,
     [...params, limit, offset],
   );
+
+  if (items.length) {
+    const placeholders = items.map(() => "?").join(",");
+    const values = await db.all(
+      `SELECT client_id AS clientId, field_id AS fieldId, value_text AS value
+       FROM client_custom_field_values
+       WHERE clinic_id = ? AND client_id IN (${placeholders})`,
+      [req.currentUser.clinic_id, ...items.map((item) => item.id)],
+    );
+    const byClient = new Map();
+    for (const value of values) {
+      const customValues = byClient.get(value.clientId) || {};
+      customValues[String(value.fieldId)] = value.value;
+      byClient.set(value.clientId, customValues);
+    }
+    for (const item of items) item.customValues = byClient.get(item.id) || {};
+  }
 
   res.json({ items, total: Number(total.count), limit, offset });
 });
@@ -8814,6 +9215,15 @@ app.post(
     if (req.body.primaryBranchId && !branch)
       return res.status(400).json({ error: "Филиал не найден" });
 
+    try {
+      await validateClientCustomValues(
+        req.currentUser.clinic_id,
+        req.body.customValues,
+      );
+    } catch (error) {
+      return res.status(400).json({ error: error.message });
+    }
+
     const phoneNormalized = normalizePhone(phone);
     if (!req.body.allowDuplicate && (phoneNormalized || email)) {
       const duplicate = await db.get(
@@ -8878,6 +9288,19 @@ app.post(
       result.lastID,
       req.body,
     );
+    try {
+      await updateClientCustomValues(
+        req.currentUser.clinic_id,
+        result.lastID,
+        req.body.customValues,
+      );
+    } catch (error) {
+      await db.run("DELETE FROM clients WHERE id = ? AND clinic_id = ?", [
+        result.lastID,
+        req.currentUser.clinic_id,
+      ]);
+      return res.status(400).json({ error: error.message });
+    }
     await writeAudit(req, "create", "client", result.lastID, { fullName });
     res.status(201).json({
       client: await getClientRecord(req.currentUser.clinic_id, result.lastID),
@@ -9188,6 +9611,15 @@ app.put(
     if (req.body.primaryBranchId && !branch)
       return res.status(400).json({ error: "Филиал не найден" });
 
+    try {
+      await validateClientCustomValues(
+        req.currentUser.clinic_id,
+        req.body.customValues,
+      );
+    } catch (error) {
+      return res.status(400).json({ error: error.message });
+    }
+
     await db.run(
       `UPDATE clients SET primary_branch_id = ?, full_name = ?, first_name = ?, last_name = ?, middle_name = ?,
        phone = ?, phone_normalized = ?, home_phone = ?, work_phone = ?, email = ?, city = ?, address = ?,
@@ -9232,6 +9664,15 @@ app.put(
       existing.id,
       req.body,
     );
+    try {
+      await updateClientCustomValues(
+        req.currentUser.clinic_id,
+        existing.id,
+        req.body.customValues,
+      );
+    } catch (error) {
+      return res.status(400).json({ error: error.message });
+    }
     await writeAudit(req, "update", "client", existing.id, { fullName });
     res.json({
       client: await getClientRecord(req.currentUser.clinic_id, existing.id),
@@ -9649,6 +10090,7 @@ app.post("/api/auth/register-owner", async (req, res) => {
         ],
       );
       registeredClinicId = clinicResult.lastID;
+      await installSystemObjectDefinitions(db, registeredClinicId);
       const accountResult = await db.run(
         "INSERT INTO accounts (username, email, phone, password_hash, name) VALUES (?, ?, ?, ?, ?)",
         [ownerEmail, ownerEmail, phone.trim(), hashedPassword, name.trim()],
@@ -10293,6 +10735,7 @@ app.post("/api/users", requireSuperAdmin, async (req, res) => {
           [targetSubdomain, `Клиника ${targetSubdomain}`],
         );
         clinic = { id: result.lastID };
+        await installSystemObjectDefinitions(db, clinic.id);
       }
       clinicId = clinic.id;
     }
@@ -10387,6 +10830,7 @@ app.put("/api/users/:id", requireSuperAdmin, async (req, res) => {
           [targetSubdomain, `Клиника ${targetSubdomain}`],
         );
         clinic = { id: result.lastID };
+        await installSystemObjectDefinitions(db, clinic.id);
       }
       clinicId = clinic.id;
     }

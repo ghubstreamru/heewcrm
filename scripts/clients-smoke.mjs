@@ -7,7 +7,12 @@ import PizZip from 'pizzip';
 const projectRoot = path.resolve(import.meta.dirname, '..');
 const tempDir = await mkdtemp(path.join(os.tmpdir(), 'heew-clients-smoke-'));
 const sourceDatabase = process.env.CLIENTS_SMOKE_DATABASE || path.join(projectRoot, 'database.sqlite');
-await copyFile(sourceDatabase, path.join(tempDir, 'database.sqlite'));
+try {
+  await copyFile(sourceDatabase, path.join(tempDir, 'database.sqlite'));
+} catch (error) {
+  if (process.env.CLIENTS_SMOKE_DATABASE || error?.code !== 'ENOENT') throw error;
+  // A clean checkout has no local database. NODE_ENV=test seeds the isolated database.
+}
 
 const port = 5100;
 const baseUrl = `http://127.0.0.1:${port}`;
@@ -106,6 +111,39 @@ try {
   const contacts = await request(`/api/clients/${legacyClient.id}/contacts`, {}, ownerCookie);
   if (!admissions.response.ok || !invoices.response.ok || !payments.response.ok || !medical.response.ok || !contacts.response.ok) throw new Error('Related history API failed');
 
+  const contractField = await request('/api/client-fields', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Номер договора', fieldType: 'text' })
+  }, ownerCookie);
+  const segmentField = await request('/api/client-fields', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Сегмент', fieldType: 'select', options: ['Стандарт', 'Премиум'] })
+  }, ownerCookie);
+  if (!contractField.response.ok || !segmentField.response.ok) throw new Error('Client custom field creation failed');
+  const fields = await request('/api/client-fields', {}, ownerCookie);
+  if (!fields.response.ok || fields.body.items.length < 2) throw new Error('Client custom field list failed');
+
+  const unsupportedFieldDefinition = await request('/api/client-fields', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
+      name: 'Legacy relation', fieldType: 'text', relationTarget: 'membership'
+    })
+  }, ownerCookie);
+  if (unsupportedFieldDefinition.response.status !== 400) throw new Error('Legacy custom field contract accepted an unsupported property');
+
+  const unsupportedFieldType = await request('/api/client-fields', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Legacy formula', fieldType: 'formula' })
+  }, ownerCookie);
+  if (unsupportedFieldType.response.status !== 400) throw new Error('Legacy custom field contract accepted an unsupported type');
+
+  const fieldTypeMutation = await request(`/api/client-fields/${contractField.body.field.id}`, {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Номер договора', fieldType: 'number', options: [] })
+  }, ownerCookie);
+  if (fieldTypeMutation.response.status !== 400) throw new Error('Legacy custom field type mutation was not blocked');
+
+  const fieldsAfterRejectedChanges = await request('/api/client-fields', {}, ownerCookie);
+  const unchangedContractField = fieldsAfterRejectedChanges.body.items.find((item) => item.id === contractField.body.field.id);
+  if (fieldsAfterRejectedChanges.body.items.length !== fields.body.items.length || unchangedContractField?.fieldType !== 'text') {
+    throw new Error('Rejected legacy custom field changes modified definitions');
+  }
+
   const created = await request('/api/clients', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
       fullName: 'Тестовый Клиент', phone: '+7 999 000-11-22', email: 'client-smoke@heew.test',
@@ -116,12 +154,29 @@ try {
       preferredContactTime: 'После 18:00', country: 'Россия', region: 'Московская область', district: 'Центральный',
       building: '2', entrance: '3', floor: '4', emergencyContactName: 'Контакт Smoke', emergencyContactPhone: '+79990000000',
       emergencyContactRelation: 'Супруг', journalNumber: 'J-SMOKE', labNumber: 'L-SMOKE', loyaltyCardNumber: 'LOYAL-SMOKE',
-      occupation: 'Врач', organizationName: 'ООО Smoke', organizationInn: '7700000000', consentPersonalData: true, consentMarketing: true
+      occupation: 'Врач', organizationName: 'ООО Smoke', organizationInn: '7700000000', consentPersonalData: true, consentMarketing: true,
+      customValues: { [contractField.body.field.id]: 'DOG-2026-1', [segmentField.body.field.id]: 'Премиум' }
     })
   }, ownerCookie);
   if (!created.response.ok) throw new Error(`Client creation failed: ${JSON.stringify(created.body)}`);
   const clientId = created.body.client.id;
   if (created.body.client.journalNumber !== 'J-SMOKE' || created.body.client.preferredContact !== 'messenger' || !created.body.client.consentPersonalData) throw new Error('Extended client fields failed');
+  if (created.body.client.customValues[String(contractField.body.field.id)] !== 'DOG-2026-1') throw new Error('Client custom field value failed');
+
+  const structuredCustomValue = await request(`/api/clients/${clientId}`, {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
+      fullName: 'Тестовый Клиент', phone: '+7 999 000-11-22', email: 'client-smoke@heew.test',
+      customValues: { [contractField.body.field.id]: { relationId: 1 } }
+    })
+  }, ownerCookie);
+  if (structuredCustomValue.response.status !== 400) throw new Error('Legacy custom field accepted a structured value');
+
+  const invalidCustomValuesContainer = await request('/api/clients', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
+      fullName: 'Некорректный контейнер', phone: '+7 999 000-11-23', customValues: []
+    })
+  }, ownerCookie);
+  if (invalidCustomValuesContainer.response.status !== 400) throw new Error('Legacy custom fields accepted an array value container');
 
   const duplicate = await request('/api/clients', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ fullName: 'Дубль', phone: '+7 999 000-11-22' })
@@ -133,10 +188,13 @@ try {
       fullName: 'Обновленный Клиент', phone: '+7 999 000-11-22', email: 'client-smoke@heew.test',
       homePhone: '123-45-67', workPhone: '765-43-21', primaryBranchId: branches.body.items[1].id,
       clientType: 'temporary', passportSeries: '4500', passportNumber: '123456', passportIssuedBy: 'Тестовый орган',
-      passportIssuedAt: '2020-01-02', discount: 5, vip: true
+      passportIssuedAt: '2020-01-02', discount: 5, vip: true,
+      customValues: { [contractField.body.field.id]: 'DOG-2026-2', [segmentField.body.field.id]: 'Стандарт' }
     })
   }, ownerCookie);
   if (!updated.response.ok || updated.body.client.fullName !== 'Обновленный Клиент' || updated.body.client.clientType !== 'temporary' || updated.body.client.passportNumber !== '123456') throw new Error('Client update failed');
+  const listWithCustomFields = await request('/api/clients?query=Обновленный', {}, ownerCookie);
+  if (listWithCustomFields.body.items[0]?.customValues?.[String(segmentField.body.field.id)] !== 'Стандарт') throw new Error('Custom fields are missing in clients table API');
 
   const pet = await request(`/api/clients/${clientId}/pets`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ alias: 'Тестик', type: 'Собака', breed: 'Шпиц', sex: 'male', weight: '4.2' })
@@ -205,6 +263,8 @@ try {
   if (forbidden.response.status !== 403) throw new Error('Client portal role guard failed');
 
   const doctorCookie = await login('anna@ibolit.ru', 'doctor123');
+  const forbiddenFieldDelete = await request(`/api/client-fields/${contractField.body.field.id}`, { method: 'DELETE' }, doctorCookie);
+  if (forbiddenFieldDelete.response.status !== 403) throw new Error('Doctor custom field delete guard failed');
   const forbiddenArchive = await request(`/api/clients/${clientId}/archive`, { method: 'POST' }, doctorCookie);
   if (forbiddenArchive.response.status !== 403) throw new Error('Doctor archive role guard failed');
 
@@ -217,7 +277,12 @@ try {
   const activeAfterRestore = await request('/api/clients?query=Обновленный&status=active', {}, ownerCookie);
   if (activeAfterRestore.body.total !== 1) throw new Error('Restored client is not active');
 
-  console.log(JSON.stringify({ ok: true, migratedClients: migrated.body.total, checks: 46 }));
+  const deletedField = await request(`/api/client-fields/${contractField.body.field.id}`, { method: 'DELETE' }, ownerCookie);
+  if (!deletedField.response.ok || deletedField.body.valuesRemoved !== 1) throw new Error('Custom field deletion failed');
+  const detailAfterFieldDelete = await request(`/api/clients/${clientId}`, {}, ownerCookie);
+  if (String(contractField.body.field.id) in detailAfterFieldDelete.body.client.customValues) throw new Error('Deleted custom field value is still present');
+
+  console.log(JSON.stringify({ ok: true, migratedClients: migrated.body.total, checks: 60 }));
 } finally {
   server.kill();
   await new Promise((resolve) => server.once('exit', resolve));

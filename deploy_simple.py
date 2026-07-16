@@ -20,7 +20,7 @@ shutil.copytree('package.json', 'dist/package.json', dirs_exist_ok=True)
 shutil.copytree('tsconfig.json', 'dist/tsconfig.json', dirs_exist_ok=True)
 
 # Copy critical files
-for f in ['bun.lockb', 'VADE.md', 'AGENTS.md', 'AI_WORKLOG.md', 'ROADMAP.md', 'COMPETITIVE_GAP_BACKLOG.md', 'DASHBOARD_METRICS.md', 'NEXT_SESSION_PLAN.md', 'VETMANAGER_FUNCTIONAL_DOCUMENTATION.md']:
+for f in ['bun.lockb', 'VADE.md', 'README.md', 'AGENTS.md', 'ROADMAP.md']:
     if os.path.exists(f):
         shutil.copy2(f, os.path.join('dist', f))
 

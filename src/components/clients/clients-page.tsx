@@ -26,6 +26,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   SquarePen,
+  Trash2,
   UserRound,
   Users,
   X,
@@ -87,6 +88,20 @@ interface ClientListItem {
   status: "active" | "archived";
   vip: number;
   inBlacklist: number;
+  city: string;
+  source: string;
+  clientType: "permanent" | "temporary";
+  discount: number;
+  createdAt: string;
+  customValues: Record<string, string>;
+}
+
+interface ClientCustomField {
+  id: number;
+  name: string;
+  fieldType: "text" | "number" | "date" | "boolean" | "select";
+  options: string[];
+  createdAt: string;
 }
 
 interface ClientRecord extends ClientListItem {
@@ -289,6 +304,7 @@ interface ClientFormState {
   inBlacklist: boolean;
   consentPersonalData: boolean;
   consentMarketing: boolean;
+  customValues: Record<string, string>;
 }
 
 interface PetFormState {
@@ -353,6 +369,7 @@ const emptyClientForm: ClientFormState = {
   unsubscribe: false,
   inBlacklist: false,
   consentPersonalData: false, consentMarketing: false,
+  customValues: {},
 };
 
 const emptyPetForm: PetFormState = {
@@ -929,12 +946,14 @@ function ClientFormDialog({
   open,
   onOpenChange,
   branches,
+  customFields,
   initial,
   onSaved,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   branches: Branch[];
+  customFields: ClientCustomField[];
   initial?: ClientRecord | null;
   onSaved: (client: ClientRecord) => void;
 }) {
@@ -993,6 +1012,7 @@ function ClientFormDialog({
             inBlacklist: Boolean(initial.inBlacklist),
             consentPersonalData: Boolean(initial.consentPersonalData),
             consentMarketing: Boolean(initial.consentMarketing),
+            customValues: initial.customValues || {},
           }
         : emptyClientForm,
     );
@@ -1222,6 +1242,50 @@ function ClientFormDialog({
                 />
               </Field>
             </div>
+            {customFields.length > 0 && (
+              <div className="sm:col-span-2 mt-2 border-t pt-5">
+                <h3 className="text-sm font-semibold">Поля клиники</h3>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Дополнительные данные, настроенные для карточек клиентов.
+                </p>
+              </div>
+            )}
+            {customFields.map((field) => {
+              const value = form.customValues[String(field.id)] || "";
+              const setValue = (next: string) =>
+                update("customValues", {
+                  ...form.customValues,
+                  [String(field.id)]: next,
+                });
+              return (
+                <Field key={field.id} label={field.name}>
+                  {field.fieldType === "boolean" ? (
+                    <div className="flex h-10 items-center justify-between rounded-md border px-3">
+                      <span className="text-sm text-muted-foreground">
+                        {value === "1" ? "Да" : "Нет"}
+                      </span>
+                      <Switch checked={value === "1"} onCheckedChange={(checked) => setValue(checked ? "1" : "0")} />
+                    </div>
+                  ) : field.fieldType === "date" ? (
+                    <DatePicker value={value} onChange={setValue} />
+                  ) : field.fieldType === "select" ? (
+                    <Select value={value || "none"} onValueChange={(next) => next && setValue(next === "none" ? "" : next)}>
+                      <SelectTrigger className="w-full"><SelectValue>{value || "Не выбрано"}</SelectValue></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="none">Не выбрано</SelectItem>
+                        {field.options.map((option) => <SelectItem key={option} value={option}>{option}</SelectItem>)}
+                      </SelectContent>
+                    </Select>
+                  ) : (
+                    <Input
+                      type={field.fieldType === "number" ? "number" : "text"}
+                      value={value}
+                      onChange={(event) => setValue(event.target.value)}
+                    />
+                  )}
+                </Field>
+              );
+            })}
             <label className="flex items-center gap-2 text-sm">
               <Switch
                 checked={form.vip}
@@ -1769,6 +1833,126 @@ function InlineClientFilters({
   );
 }
 
+function ClientFieldsDialog({
+  open,
+  onOpenChange,
+  fields,
+  onChanged,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  fields: ClientCustomField[];
+  onChanged: () => Promise<void>;
+}) {
+  const [name, setName] = useState("");
+  const [fieldType, setFieldType] = useState<ClientCustomField["fieldType"]>("text");
+  const [options, setOptions] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [deleting, setDeleting] = useState<ClientCustomField | null>(null);
+
+  const createField = async () => {
+    setSaving(true);
+    try {
+      await api("/api/client-fields", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name,
+          fieldType,
+          options: options.split("\n").map((item) => item.trim()).filter(Boolean),
+        }),
+      });
+      setName("");
+      setOptions("");
+      setFieldType("text");
+      await onChanged();
+      toast.success("Поле клиента добавлено");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Не удалось добавить поле");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const deleteField = async () => {
+    if (!deleting) return;
+    setSaving(true);
+    try {
+      await api(`/api/client-fields/${deleting.id}`, { method: "DELETE" });
+      setDeleting(null);
+      await onChanged();
+      toast.success("Поле и его значения удалены");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Не удалось удалить поле");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <>
+      <Dialog open={open} onOpenChange={onOpenChange}>
+        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>Поля клиентов</DialogTitle>
+            <DialogDescription>
+              Добавляйте данные, нужные именно вашей клинике. Системные поля защищены, а созданные здесь можно удалить.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-4 rounded-lg border bg-muted/20 p-4 sm:grid-cols-[1fr_180px]">
+            <Field label="Название поля"><Input value={name} onChange={(event) => setName(event.target.value)} placeholder="Например, номер договора" /></Field>
+            <Field label="Тип данных">
+              <Select value={fieldType} onValueChange={(value) => setFieldType(value as ClientCustomField["fieldType"])}>
+                <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="text">Текст</SelectItem>
+                  <SelectItem value="number">Число</SelectItem>
+                  <SelectItem value="date">Дата</SelectItem>
+                  <SelectItem value="boolean">Да / нет</SelectItem>
+                  <SelectItem value="select">Выбор из списка</SelectItem>
+                </SelectContent>
+              </Select>
+            </Field>
+            {fieldType === "select" && (
+              <div className="sm:col-span-2">
+                <Field label="Варианты — по одному в строке">
+                  <Textarea value={options} onChange={(event) => setOptions(event.target.value)} placeholder={"Первый вариант\nВторой вариант"} />
+                </Field>
+              </div>
+            )}
+            <div className="sm:col-span-2 flex justify-end">
+              <Button onClick={createField} disabled={saving || !name.trim() || (fieldType === "select" && options.split("\n").filter((item) => item.trim()).length < 2)}>
+                <Plus className="size-4" />Добавить поле
+              </Button>
+            </div>
+          </div>
+          <div className="space-y-2">
+            <div>
+              <h3 className="text-sm font-semibold">Пользовательские поля</h3>
+              <p className="text-xs text-muted-foreground">Они появятся в форме клиента и в настройках колонок таблицы.</p>
+            </div>
+            {fields.length === 0 ? (
+              <div className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">Дополнительных полей пока нет</div>
+            ) : fields.map((field) => (
+              <div key={field.id} className="flex items-center gap-3 rounded-lg border p-3">
+                <div className="min-w-0 flex-1"><p className="truncate text-sm font-medium">{field.name}</p><p className="text-xs text-muted-foreground">{{ text: "Текст", number: "Число", date: "Дата", boolean: "Да / нет", select: "Выбор из списка" }[field.fieldType]}</p></div>
+                <Button size="icon-sm" variant="ghost" className="text-destructive" aria-label={`Удалить поле ${field.name}`} onClick={() => setDeleting(field)}><Trash2 className="size-4" /></Button>
+              </div>
+            ))}
+          </div>
+          <DialogFooter><Button variant="outline" onClick={() => onOpenChange(false)}>Закрыть</Button></DialogFooter>
+        </DialogContent>
+      </Dialog>
+      <Dialog open={Boolean(deleting)} onOpenChange={(next) => !next && setDeleting(null)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader><DialogTitle>Удалить поле «{deleting?.name}»?</DialogTitle><DialogDescription>Поле и все заполненные значения клиентов будут удалены без возможности восстановления. Системные данные клиента не изменятся.</DialogDescription></DialogHeader>
+          <DialogFooter><Button variant="outline" onClick={() => setDeleting(null)}>Отмена</Button><Button variant="destructive" disabled={saving} onClick={deleteField}>Удалить поле</Button></DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
 export const ClientsPage: React.FC<ClientsPageProps> = ({
   clientId,
   onOpenClient,
@@ -1797,25 +1981,34 @@ export const ClientsPage: React.FC<ClientsPageProps> = ({
   const [clientDialogOpen, setClientDialogOpen] = useState(false);
   const [editingClient, setEditingClient] = useState<ClientRecord | null>(null);
   const [columnsOpen, setColumnsOpen] = useState(false);
-  type ColumnId = "client" | "contacts" | "pets" | "branch" | "lastVisit" | "debt";
-  const columnOptions: Array<{ id: ColumnId; label: string }> = [
-    { id: "client", label: "Клиент" },
-    { id: "contacts", label: "Контакты" },
-    { id: "pets", label: "Питомцы" },
-    { id: "branch", label: "Филиал" },
-    { id: "lastVisit", label: "Последний визит" },
-    ...(canViewFinance ? [{ id: "debt" as ColumnId, label: "Долг" }] : []),
+  const [fieldsOpen, setFieldsOpen] = useState(false);
+  const [customFields, setCustomFields] = useState<ClientCustomField[]>([]);
+  type ColumnId = string;
+  const columnOptions: Array<{ id: ColumnId; label: string; group: "Основные" | "Дополнительные" | "Поля клиники" }> = [
+    { id: "client", label: "Клиент", group: "Основные" },
+    { id: "phone", label: "Телефон", group: "Основные" },
+    { id: "email", label: "Email", group: "Основные" },
+    { id: "pets", label: "Питомцы", group: "Основные" },
+    { id: "branch", label: "Филиал", group: "Основные" },
+    { id: "lastVisit", label: "Последний визит", group: "Основные" },
+    { id: "city", label: "Город", group: "Дополнительные" },
+    { id: "clientType", label: "Тип клиента", group: "Дополнительные" },
+    { id: "source", label: "Источник", group: "Дополнительные" },
+    { id: "discount", label: "Скидка", group: "Дополнительные" },
+    { id: "status", label: "Статус", group: "Дополнительные" },
+    { id: "createdAt", label: "Дата создания", group: "Дополнительные" },
+    ...(canViewFinance ? [{ id: "debt", label: "Долг", group: "Основные" as const }] : []),
+    ...customFields.map((field) => ({ id: `custom:${field.id}`, label: field.name, group: "Поля клиники" as const })),
   ];
   const [visibleColumns, setVisibleColumns] = useState<ColumnId[]>(() => {
     try {
-      return JSON.parse(
-        localStorage.getItem("heew_clients_columns") || "[]",
-      ).filter((id: ColumnId) => columnOptions.some((item) => item.id === id))
-        .length
-        ? JSON.parse(localStorage.getItem("heew_clients_columns") || "[]")
-        : columnOptions.map((item) => item.id);
+      const stored = JSON.parse(localStorage.getItem("heew_clients_columns") || "[]") as string[];
+      const migrated = stored.flatMap((id) => id === "contacts" ? ["phone", "email"] : [id]);
+      return migrated.length
+        ? [...new Set(migrated)]
+        : ["client", "phone", "email", "pets", "branch", "lastVisit", ...(canViewFinance ? ["debt"] : [])];
     } catch {
-      return columnOptions.map((item) => item.id);
+      return ["client", "phone", "email", "pets", "branch", "lastVisit", ...(canViewFinance ? ["debt"] : [])];
     }
   });
   const toggleColumn = (id: ColumnId) =>
@@ -1837,6 +2030,21 @@ export const ClientsPage: React.FC<ClientsPageProps> = ({
       toast.error(
         error instanceof Error ? error.message : "Не удалось загрузить филиалы",
       );
+    }
+  }, []);
+
+  const loadCustomFields = useCallback(async () => {
+    try {
+      const fields = (await api<{ items: ClientCustomField[] }>("/api/client-fields")).items;
+      setCustomFields(fields);
+      const validCustomColumns = new Set(fields.map((field) => `custom:${field.id}`));
+      setVisibleColumns((current) => {
+        const next = current.filter((id) => !id.startsWith("custom:") || validCustomColumns.has(id));
+        if (next.length !== current.length) localStorage.setItem("heew_clients_columns", JSON.stringify(next));
+        return next;
+      });
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Не удалось загрузить поля клиентов");
     }
   }, []);
 
@@ -1882,7 +2090,8 @@ export const ClientsPage: React.FC<ClientsPageProps> = ({
 
   useEffect(() => {
     loadBranches();
-  }, [loadBranches]);
+    loadCustomFields();
+  }, [loadBranches, loadCustomFields]);
   useEffect(() => {
     const timer = window.setTimeout(() => {
       setDebouncedQuery(query);
@@ -1978,6 +2187,7 @@ export const ClientsPage: React.FC<ClientsPageProps> = ({
       <ClientDetails
         clientId={clientId}
         branches={branches}
+        customFields={customFields}
         onBack={onBackToList}
         onOpenPet={onOpenPet}
         onNavigate={onNavigate}
@@ -2053,6 +2263,12 @@ export const ClientsPage: React.FC<ClientsPageProps> = ({
           <SlidersHorizontal className="size-4" />
           Настроить таблицу
         </Button>
+        {canManage && (
+          <Button variant="outline" onClick={() => setFieldsOpen(true)}>
+            <Plus className="size-4" />
+            Поля клиентов
+          </Button>
+        )}
         <SavedViews
           pageKey="clients"
           currentFilters={filters}
@@ -2061,7 +2277,7 @@ export const ClientsPage: React.FC<ClientsPageProps> = ({
           currentSortDirection={direction}
           onApply={(view) => {
             setFilters(view.filters as ClientFilters);
-            setVisibleColumns(view.columns_list as ColumnId[]);
+            setVisibleColumns((view.columns_list as ColumnId[]).flatMap((id) => id === "contacts" ? ["phone", "email"] : [id]));
             if (view.sort_field) setSort(view.sort_field);
             if (view.sort_direction) setDirection(view.sort_direction);
           }}
@@ -2165,9 +2381,8 @@ export const ClientsPage: React.FC<ClientsPageProps> = ({
                 {visibleColumns.includes("client") && (
                   <th className="px-4 py-3">Клиент</th>
                 )}
-                {visibleColumns.includes("contacts") && (
-                  <th className="hidden px-4 py-3 sm:table-cell">Контакты</th>
-                )}
+                {visibleColumns.includes("phone") && <th className="px-4 py-3">Телефон</th>}
+                {visibleColumns.includes("email") && <th className="hidden px-4 py-3 sm:table-cell">Email</th>}
                 {visibleColumns.includes("pets") && (
                   <th className="hidden px-4 py-3 md:table-cell">Питомцы</th>
                 )}
@@ -2180,13 +2395,20 @@ export const ClientsPage: React.FC<ClientsPageProps> = ({
                 {canViewFinance && visibleColumns.includes("debt") && (
                   <th className="hidden px-4 py-3 text-right md:table-cell">Долг</th>
                 )}
+                {visibleColumns.includes("city") && <th className="px-4 py-3">Город</th>}
+                {visibleColumns.includes("clientType") && <th className="px-4 py-3">Тип</th>}
+                {visibleColumns.includes("source") && <th className="px-4 py-3">Источник</th>}
+                {visibleColumns.includes("discount") && <th className="px-4 py-3 text-right">Скидка</th>}
+                {visibleColumns.includes("status") && <th className="px-4 py-3">Статус</th>}
+                {visibleColumns.includes("createdAt") && <th className="px-4 py-3">Создан</th>}
+                {customFields.filter((field) => visibleColumns.includes(`custom:${field.id}`)).map((field) => <th key={field.id} className="px-4 py-3">{field.name}</th>)}
               </tr>
             </thead>
             <tbody>
               {loading ? (
                 <tr>
                   <td
-                    colSpan={7}
+                    colSpan={visibleColumns.length + 1}
                     className="h-40 text-center text-muted-foreground"
                   >
                     Загрузка клиентов…
@@ -2195,7 +2417,7 @@ export const ClientsPage: React.FC<ClientsPageProps> = ({
               ) : items.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={7}
+                    colSpan={visibleColumns.length + 1}
                     className="h-40 text-center text-muted-foreground"
                   >
                     Клиенты не найдены
@@ -2253,14 +2475,8 @@ export const ClientsPage: React.FC<ClientsPageProps> = ({
                         </div>
                       </td>
                     )}
-                    {visibleColumns.includes("contacts") && (
-                      <td className="hidden px-4 py-3 sm:table-cell">
-                        <p>{client.phone || "—"}</p>
-                        <p className="text-xs text-muted-foreground">
-                          {client.email}
-                        </p>
-                      </td>
-                    )}
+                    {visibleColumns.includes("phone") && <td className="px-4 py-3 whitespace-nowrap">{client.phone || "—"}</td>}
+                    {visibleColumns.includes("email") && <td className="hidden px-4 py-3 sm:table-cell">{client.email || "—"}</td>}
                     {visibleColumns.includes("pets") && (
                       <td className="hidden px-4 py-3 md:table-cell">{client.petNames || "—"}</td>
                     )}
@@ -2282,6 +2498,16 @@ export const ClientsPage: React.FC<ClientsPageProps> = ({
                         {formatMoney(client.debt)}
                       </td>
                     )}
+                    {visibleColumns.includes("city") && <td className="px-4 py-3">{client.city || "—"}</td>}
+                    {visibleColumns.includes("clientType") && <td className="px-4 py-3">{client.clientType === "temporary" ? "Временный" : "Постоянный"}</td>}
+                    {visibleColumns.includes("source") && <td className="px-4 py-3">{client.source || "—"}</td>}
+                    {visibleColumns.includes("discount") && <td className="px-4 py-3 text-right">{client.discount ? `${client.discount}%` : "—"}</td>}
+                    {visibleColumns.includes("status") && <td className="px-4 py-3">{client.status === "archived" ? "Архив" : "Активен"}</td>}
+                    {visibleColumns.includes("createdAt") && <td className="px-4 py-3 whitespace-nowrap">{formatDate(client.createdAt)}</td>}
+                    {customFields.filter((field) => visibleColumns.includes(`custom:${field.id}`)).map((field) => {
+                      const value = client.customValues?.[String(field.id)] || "";
+                      return <td key={field.id} className="px-4 py-3">{field.fieldType === "boolean" ? (value === "1" ? "Да" : "Нет") : field.fieldType === "date" ? formatDate(value) : value || "—"}</td>;
+                    })}
                   </tr>
                 ))
               )}
@@ -2321,30 +2547,28 @@ export const ClientsPage: React.FC<ClientsPageProps> = ({
               Настройка сохранится на этом устройстве.
             </DialogDescription>
           </DialogHeader>
-          <div className="space-y-2">
-            {columnOptions.map((column) => (
-              <button
-                key={column.id}
-                onClick={() => toggleColumn(column.id)}
-                className="flex w-full items-center justify-between rounded-lg border p-3 text-left text-sm hover:bg-muted/40"
-              >
-                <span>{column.label}</span>
-                <Switch
-                  checked={visibleColumns.includes(column.id)}
-                  onCheckedChange={() => toggleColumn(column.id)}
-                />
-              </button>
-            ))}
+          <div className="max-h-[60vh] space-y-4 overflow-y-auto pr-1">
+            {(["Основные", "Дополнительные", "Поля клиники"] as const).map((group) => {
+              const options = columnOptions.filter((column) => column.group === group);
+              if (!options.length) return null;
+              return <section key={group} className="space-y-2"><h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{group}</h3>{options.map((column) => (
+                <div key={column.id} className="flex w-full items-center justify-between rounded-lg border p-3 text-left text-sm">
+                  <span>{column.label}</span><Switch aria-label={`Показывать колонку ${column.label}`} checked={visibleColumns.includes(column.id)} onCheckedChange={() => toggleColumn(column.id)} />
+                </div>
+              ))}</section>;
+            })}
           </div>
           <DialogFooter>
             <Button onClick={() => setColumnsOpen(false)}>Готово</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      <ClientFieldsDialog open={fieldsOpen} onOpenChange={setFieldsOpen} fields={customFields} onChanged={async () => { await loadCustomFields(); await loadClients(); }} />
       <ClientFormDialog
         open={clientDialogOpen}
         onOpenChange={setClientDialogOpen}
         branches={branches}
+        customFields={customFields}
         initial={editingClient}
         onSaved={(client) => {
           loadClients();
@@ -2358,12 +2582,14 @@ export const ClientsPage: React.FC<ClientsPageProps> = ({
 function ClientDetails({
   clientId,
   branches,
+  customFields,
   onBack,
   onOpenPet,
   onNavigate,
 }: {
   clientId: number;
   branches: Branch[];
+  customFields: ClientCustomField[];
   onBack: () => void;
   onOpenPet: (id: number) => void;
   onNavigate: (path:string)=>void;
@@ -2687,6 +2913,14 @@ function ClientDetails({
                 : "Переместить в архив"}
             </Button>
           </Panel>
+          {customFields.length > 0 && (
+            <Panel title="Поля клиники">
+              {customFields.map((field) => {
+                const value = client.customValues?.[String(field.id)] || "";
+                return <Info key={field.id} label={field.name} value={field.fieldType === "boolean" ? (value === "1" ? "Да" : "Нет") : field.fieldType === "date" && value ? formatDate(value) : value} />;
+              })}
+            </Panel>
+          )}
         </div>
       )}
       {tab === "pets" && (
@@ -2840,6 +3074,7 @@ function ClientDetails({
         open={clientDialogOpen}
         onOpenChange={setClientDialogOpen}
         branches={branches}
+        customFields={customFields}
         initial={client}
         onSaved={(updated) => setClient(updated)}
       />

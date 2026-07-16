@@ -17,8 +17,7 @@ auth.mjs
 .env.*
 !.env.example
 
-# Local production access and machine-specific agent instructions
-AGENTS.md
+# Local production access and machine-specific secrets
 .ssh_pass.*
 
 # Local and production data must never be committed
