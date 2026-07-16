@@ -345,6 +345,11 @@ async function ensureClinicAccessRoles(clinicId) {
       SELECT rp.role_id, ? FROM role_permissions rp JOIN clinic_roles cr ON cr.id=rp.role_id
       WHERE cr.clinic_id=? AND rp.permission=?`, [permission, clinicId, legacyPermission]);
   }
+  for (const permission of ["objects.manage", "schema.manage", "workflow.manage", "ai.manage", "sensitive_fields.view"]) {
+    await db.run(`INSERT OR IGNORE INTO role_permissions (role_id, permission)
+      SELECT id, ? FROM clinic_roles
+      WHERE clinic_id=? AND code IN ('owner', 'manager') AND is_system=1`, [permission, clinicId]);
+  }
   for (const [code, permissions] of [
     ["owner", ["clients.manager.view", "clients.manager.manage"]],
     ["manager", ["clients.manager.view", "clients.manager.manage"]],
