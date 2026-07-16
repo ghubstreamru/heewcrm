@@ -127,6 +127,7 @@ export const PERMISSION_GROUPS = [
       ["schema.manage", "Управление схемой объектов и полей"],
       ["objects.manage", "Управление пользовательскими объектами"],
       ["workflow.manage", "Управление workflow"],
+      ["workflow.advanced", "Расширенный редактор workflow (codes, JSON, HTTP и secrets)"],
       ["ai.use", "Использование AI-чата"],
       ["ai.clinical", "AI-черновики для врача"],
       ["ai.builder", "AI preview для schema и workflow"],

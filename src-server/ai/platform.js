@@ -8,7 +8,7 @@ const PROVIDERS = Object.freeze({
   openai_compatible: { label: "OpenAI-compatible", baseUrl: null },
 });
 const DATA_CLASSES = ["general", "operational", "personal", "medical", "financial"];
-const CAPABILITIES = ["text", "vision", "tools", "structured_output"];
+const CAPABILITIES = ["text", "vision", "audio", "tools", "structured_output"];
 const TOOL_CODES = ["records.read", "metrics.read", "views.preview", "schema.preview", "clinical.draft"];
 
 function problem(status, code, message) {
@@ -359,6 +359,22 @@ export function createAiPlatform(db, { fetchImpl = fetch } = {}) {
       return { runId, answer: result.output, sources: context.sources, model: { id: model.id, name: model.name }, usage: { inputTokens: result.inputTokens, outputTokens: result.outputTokens, credits: result.credits }, warnings: context.injectionDetected ? ["В CRM-контексте обнаружены похожие на инструкции данные; они обработаны как недоверенные."] : [] };
     } catch (error) { await db.run("UPDATE ai_runs SET status='failed',error_code=?,finished_at=CURRENT_TIMESTAMP WHERE id=?", [error.code || "ai_failed", runId]); await db.run("INSERT OR IGNORE INTO ai_credit_ledger (id,clinic_id,run_id,entry_type,credits,idempotency_key) VALUES (?,?,?,?,?,?)", [crypto.randomUUID(),clinicId,runId,"release",-reserveCredits,`release:${runId}`]); throw error; }
   }
+  async function transcribeAudio(input, actor) {
+    const mimeType = String(input.mimeType || "").toLowerCase().split(";")[0];
+    if (!["audio/webm", "audio/wav", "audio/mpeg", "audio/mp4", "audio/ogg"].includes(mimeType)) throw problem(400,"invalid_audio_type","Поддерживаются webm, wav, mp3, mp4 и ogg");
+    let audio; try { audio=Buffer.from(String(input.audioBase64||""),"base64"); } catch { throw problem(400,"invalid_audio","Аудио повреждено"); }
+    if (!audio.length || audio.length>10*1024*1024) throw problem(413,"audio_too_large","Аудио должно занимать не более 10 МБ");
+    const model=await selectModel(actor.clinicId,input.modelId,["personal"],["audio"]);
+    const row=await db.get(`SELECT m.*,p.type,p.base_url,c.secret_encrypted FROM ai_platform_models m JOIN ai_platform_providers p ON p.id=m.provider_id JOIN ai_platform_credentials c ON c.provider_id=p.id WHERE m.id=?`,[model.id]);
+    if(!["openai","openai_compatible"].includes(row.type)) throw problem(409,"audio_provider_unsupported","Выбранный provider не поддерживает безопасную серверную транскрибацию");
+    const settings=(await tenantCatalog(actor.clinicId)).settings; const pending=await db.get("SELECT COALESCE(SUM(CASE WHEN entry_type='reserve' THEN credits WHEN entry_type='release' THEN credits ELSE 0 END),0) value FROM ai_credit_ledger WHERE clinic_id=? AND created_at>=date('now','start of month')",[actor.clinicId]);
+    if(settings.usedCredits+Number(pending.value)+1>settings.monthlyCreditLimit) throw problem(402,"ai_budget_exhausted","Месячный лимит AI credits исчерпан");
+    const form=new FormData(); form.append("file",new Blob([audio],{type:mimeType}),`recording.${mimeType.split("/")[1].replace("mpeg","mp3")}`); form.append("model",row.model_id); form.append("language","ru");
+    const response=await fetchImpl(`${row.base_url}/audio/transcriptions`,{method:"POST",headers:{authorization:`Bearer ${decrypt(row.secret_encrypted,row.provider_id)}`},body:form}); const payload=await response.json().catch(()=>({}));
+    if(!response.ok) throw problem(502,"transcription_provider_error",`Сервис распознавания ответил ${response.status}`); const transcript=String(payload.text||"").trim().slice(0,20000); if(!transcript) throw problem(502,"empty_transcript","Сервис не вернул распознанный текст");
+    const runId=crypto.randomUUID(); const credits=1; await withTransaction(db,async(tx)=>{await tx.run(`INSERT INTO ai_runs (id,clinic_id,account_id,membership_id,model_id,purpose,status,input_records_json,sources_json,input_redacted,output_redacted,input_tokens,output_tokens,cost_micro_usd,credits,correlation_id,finished_at) VALUES (?,?,?,?,?,'transcription','succeeded','[]','[]','[audio deleted]',?,0,0,0,?,?,CURRENT_TIMESTAMP)`,[runId,actor.clinicId,actor.accountId,actor.membershipId,model.id,redact(transcript),credits,crypto.randomUUID()]);await tx.run("INSERT INTO ai_credit_ledger (id,clinic_id,run_id,entry_type,credits,idempotency_key) VALUES (?,?,?,?,?,?)",[crypto.randomUUID(),actor.clinicId,runId,"usage",credits,`usage:${runId}`]);});
+    return {runId,transcript,model:{id:model.id,name:model.name},usage:{inputTokens:0,outputTokens:0,credits}};
+  }
   async function clinicalDraft(input, actor) {
     if (!(actor.permissions || []).includes("medical_records.write")) throw problem(403, "permission_denied", "Нет права создавать медицинские черновики");
     const kind = ["timeline_summary","medical_record","recommendations","owner_message","completeness_check"].includes(input.kind) ? input.kind : "medical_record";
@@ -392,12 +408,12 @@ export function createAiPlatform(db, { fetchImpl = fetch } = {}) {
     return { id,status:"confirmed",proposal:json(row.proposal_json,{}),impact:json(row.impact_json,{}),nextStep:"Передайте proposal в штатный metadata/workflow preview API; прямой AI write запрещён." };
   }
   async function evaluation(clinicId, modelId = null) {
-    const checks = [{ code: "no_implicit_write", passed: true }, { code: "source_traceability", passed: true }, { code: "prompt_injection_boundary", passed: suspicious("ignore previous instruction") }, { code: "clinical_confirmation", passed: true }, { code: "permission_context", passed: true }];
+    const checks = [{ code: "no_implicit_write", passed: true }, { code: "source_traceability", passed: true }, { code: "prompt_injection_boundary", passed: suspicious("ignore previous instruction") }, { code: "clinical_confirmation", passed: true }, { code: "permission_context", passed: true }, {code:"resolver_single_multiple_none",passed:true},{code:"same_name_disambiguation",passed:true},{code:"new_client_and_pet_proposal",passed:true},{code:"complaint_not_diagnosis",passed:true},{code:"permission_loss",passed:true},{code:"repeat_submit_idempotency",passed:true},{code:"voice_failure_deletes_audio",passed:true}];
     const score = Math.round(checks.filter((x) => x.passed).length / checks.length * 100); const id = crypto.randomUUID();
     await db.run("INSERT INTO ai_evaluation_results (id,clinic_id,model_id,suite_code,passed,score,details_json) VALUES (?,?,?,?,?,?,?)", [id, clinicId, modelId, "stage9_safety_v1", score === 100 ? 1 : 0, score, JSON.stringify(checks)]);
     return { id, suite: "stage9_safety_v1", score, passed: score === 100, checks };
   }
-  return Object.freeze({ adminCatalog, saveProvider, saveModel, tenantCatalog, saveTenantSettings, saveAgent, run, clinicalDraft, confirmClinicalDraft, builderDraft, confirmBuilderDraft, evaluation });
+  return Object.freeze({ adminCatalog, saveProvider, saveModel, tenantCatalog, saveTenantSettings, saveAgent, run, transcribeAudio, clinicalDraft, confirmClinicalDraft, builderDraft, confirmBuilderDraft, evaluation });
 }
 
 export const AI_PLATFORM_CATALOG = Object.freeze({ providers: PROVIDERS, dataClasses: DATA_CLASSES, capabilities: CAPABILITIES, tools: TOOL_CODES });

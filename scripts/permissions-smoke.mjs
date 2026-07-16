@@ -162,6 +162,15 @@ try {
     doctorWorkflows.body.permission !== "workflow.manage"
   )
     throw new Error("Doctor workflow.manage denial failed");
+  const ownerAdvancedWorkflow = await request("/api/workflows/advanced/catalog", {}, ownerCookie);
+  if (!ownerAdvancedWorkflow.response.ok || !Array.isArray(ownerAdvancedWorkflow.body.nodes))
+    throw new Error("Owner workflow.advanced access failed");
+  const doctorAdvancedWorkflow = await request("/api/workflows/advanced/catalog", {}, doctorCookie);
+  if (doctorAdvancedWorkflow.response.status !== 403 || doctorAdvancedWorkflow.body.permission !== "workflow.advanced")
+    throw new Error("Doctor workflow.advanced denial failed");
+  const doctorCopilot = await request("/api/ai/copilot/catalog", {}, doctorCookie);
+  if (!doctorCopilot.response.ok || doctorCopilot.body.featureFlags.sidebar !== true)
+    throw new Error("Doctor Copilot permission access failed");
   const createdWorkflow = await request(
     "/api/workflows",
     json("POST", {
@@ -502,7 +511,7 @@ try {
     )
   )
     throw new Error("Permission audit failed");
-  console.log("Permissions smoke passed: 34 checks.");
+  console.log("Permissions smoke passed: 37 checks.");
 } finally {
   server.kill();
   await new Promise((resolve) => server.once("exit", resolve));

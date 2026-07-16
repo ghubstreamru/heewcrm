@@ -79,7 +79,10 @@ import {
   createWorkflowEngine,
   initializeWorkflowEngine,
 } from "./src-server/workflows/workflow-engine.js";
+import { workflowRecipeCatalog } from "./src-server/workflows/workflow-recipes.js";
 import { createAiPlatform, initializeAiPlatform } from "./src-server/ai/platform.js";
+import { createCopilot, initializeCopilot } from "./src-server/ai/copilot.js";
+import { validateDomainCommand } from "./src-server/domain/domain-commands.js";
 import {
   WORKFLOW_NODE_LABELS,
   WORKFLOW_NODE_TYPES,
@@ -378,7 +381,7 @@ async function ensureClinicAccessRoles(clinicId) {
       SELECT rp.role_id, ? FROM role_permissions rp JOIN clinic_roles cr ON cr.id=rp.role_id
       WHERE cr.clinic_id=? AND rp.permission=?`, [permission, clinicId, legacyPermission]);
   }
-  for (const permission of ["objects.manage", "schema.manage", "workflow.manage", "ai.manage", "sensitive_fields.view", "imports.manage", "api.manage"]) {
+  for (const permission of ["objects.manage", "schema.manage", "workflow.manage", "workflow.advanced", "ai.manage", "sensitive_fields.view", "imports.manage", "api.manage"]) {
     await db.run(`INSERT OR IGNORE INTO role_permissions (role_id, permission)
       SELECT id, ? FROM clinic_roles
       WHERE clinic_id=? AND code IN ('owner', 'manager') AND is_system=1`, [permission, clinicId]);
@@ -390,6 +393,7 @@ async function ensureClinicAccessRoles(clinicId) {
     ["owner", ["ai.use", "ai.clinical", "ai.builder", "ai.manage"]],
     ["manager", ["ai.use", "ai.builder", "ai.manage"]],
     ["doctor", ["ai.use", "ai.clinical"]],
+    ["registrar", ["ai.use"]],
   ]) {
     for (const permission of aiPermissions) await db.run(`INSERT OR IGNORE INTO role_permissions (role_id, permission)
       SELECT id, ? FROM clinic_roles WHERE clinic_id=? AND code=? AND is_system=1`, [permission, clinicId, roleCode]);
@@ -1894,6 +1898,7 @@ let workflowDefinitionService;
 // Deprecated tenant registry handlers remain behind HTTP 410 during expand/contract.
 let aiModelRegistry = null;
 let aiPlatform;
+let copilot;
 let workflowEngine;
 
 function workflowAuditContext(run, reason) {
@@ -1957,7 +1962,7 @@ async function executeWorkflowRecordAction({ clinicId, run, node, actor }) {
   const actionActor = workflowActorShape(actor, run);
   const config = node.config || {};
   if (config.objectCode === "client") {
-    const permission = node.type === "search_record" ? "clients.view" : node.type === "create_record" ? "clients.create" : "clients.update";
+    const permission = node.type === "search_record" ? "clients.view" : "clients.manage";
     if (!(actor.permissions || []).includes(permission)) throw Object.assign(new Error(`Нет права ${permission}`), { status: 403 });
     if (node.type === "search_record") {
       const query = `%${String(config.search || "").trim()}%`;
@@ -1969,18 +1974,20 @@ async function executeWorkflowRecordAction({ clinicId, run, node, actor }) {
       );
       return { items, total: items.length };
     }
-    const values = config.values && typeof config.values === "object" ? config.values : {};
-    const allowed = ["full_name", "phone", "email", "notes", "source", "discount"];
+    const rawValues = config.values && typeof config.values === "object" ? config.values : {};
+    const values = { ...rawValues, ...(rawValues.notes !== undefined && rawValues.note === undefined ? { note: rawValues.notes } : {}) };
+    delete values.notes;
+    const allowed = ["full_name", "phone", "email", "note", "source", "discount"];
     const unknown = Object.keys(values).find((key) => !allowed.includes(key));
     if (unknown) throw Object.assign(new Error(`Поле client.${unknown} недоступно workflow`), { status: 400 });
     let recordId;
     if (node.type === "create_record") {
-      const fullName = String(values.full_name || "").trim();
-      if (!fullName) throw Object.assign(new Error("client.full_name обязательно"), { status: 400 });
+      const normalized = validateDomainCommand({ type: "client.create", values: { fullName: values.full_name, phone: values.phone, email: values.email, note: values.note } }, { permissions: actor.permissions || [] });
+      const fullName = normalized.values.fullName;
       const created = await db.run(
-        `INSERT INTO clients (clinic_id, full_name, phone, email, notes, source, discount, status)
+        `INSERT INTO clients (clinic_id, full_name, phone, email, note, source, discount, status)
          VALUES (?, ?, ?, ?, ?, ?, ?, 'active')`,
-        [clinicId, fullName, values.phone || "", values.email || "", values.notes || "", values.source || "", Number(values.discount) || 0],
+        [clinicId, fullName, normalized.values.phone, normalized.values.email, normalized.values.note, values.source || "", Number(values.discount) || 0],
       );
       recordId = created.lastID;
     } else {
@@ -1990,12 +1997,12 @@ async function executeWorkflowRecordAction({ clinicId, run, node, actor }) {
       if (!existing) throw Object.assign(new Error("Клиент не найден"), { status: 404 });
       const next = Object.fromEntries(allowed.map((key) => [key, values[key] === undefined ? existing[key] : values[key]]));
       await db.run(
-        `UPDATE clients SET full_name = ?, phone = ?, email = ?, notes = ?, source = ?, discount = ?, updated_at = CURRENT_TIMESTAMP
+        `UPDATE clients SET full_name = ?, phone = ?, email = ?, note = ?, source = ?, discount = ?, updated_at = CURRENT_TIMESTAMP
          WHERE clinic_id = ? AND id = ?`,
-        [next.full_name, next.phone, next.email, next.notes, next.source, Number(next.discount) || 0, clinicId, recordId],
+        [next.full_name, next.phone, next.email, next.note, next.source, Number(next.discount) || 0, clinicId, recordId],
       );
     }
-    const record = await db.get("SELECT id, full_name, phone, email, notes, source, discount, status, created_at, updated_at FROM clients WHERE clinic_id = ? AND id = ?", [clinicId, recordId]);
+    const record = await db.get("SELECT id, full_name, phone, email, note, source, discount, status, created_at, updated_at FROM clients WHERE clinic_id = ? AND id = ?", [clinicId, recordId]);
     await db.run(
       `INSERT INTO audit_log (clinic_id, account_id, membership_id, action, entity_type, entity_id, payload)
        VALUES (?, ?, ?, ?, 'client', ?, ?)`,
@@ -2034,6 +2041,7 @@ async function executeWorkflowRecordAction({ clinicId, run, node, actor }) {
 
 async function executeWorkflowTaskAction({ clinicId, run, config, actor }) {
   if (!(actor.permissions || []).includes("tasks.create")) throw Object.assign(new Error("Нет права tasks.create"), { status: 403 });
+  const normalizedCommand = validateDomainCommand({ type: "task.create", values: { title: config.title || "Задача workflow", description: config.description || "", dueAt: config.dueAt || null, priority: config.priority || "normal", clientId: config.clientId || null, petId: config.petId || null } }, { permissions: actor.permissions || [] });
   const assigneeId = config.assigneeMembershipId ? Number(config.assigneeMembershipId) : null;
   if (assigneeId) {
     const assignee = await db.get("SELECT id FROM memberships WHERE clinic_id = ? AND id = ? AND is_banned = 0", [clinicId, assigneeId]);
@@ -2045,9 +2053,9 @@ async function executeWorkflowTaskAction({ clinicId, run, config, actor }) {
        (clinic_id, task_type, title, description, priority, status, assignee_membership_id, due_at,
         client_id, pet_id, appointment_id, medical_record_id, created_by_account_id)
        VALUES (?, ?, ?, ?, ?, 'new', ?, ?, ?, ?, ?, ?, ?)`,
-      [clinicId, config.taskType === "call" ? "call" : "task", String(config.title || "Задача workflow").slice(0, 200),
-        String(config.description || "").slice(0, 5000), config.priority || "normal", assigneeId,
-        config.dueAt || null, config.clientId || null, config.petId || null, config.appointmentId || null,
+      [clinicId, config.taskType === "call" ? "call" : "task", normalizedCommand.values.title,
+        normalizedCommand.values.description, normalizedCommand.values.priority, assigneeId,
+        normalizedCommand.values.dueAt, normalizedCommand.values.clientId, normalizedCommand.values.petId, config.appointmentId || null,
         config.medicalRecordId || null, actor.account_id],
     );
     await tx.run(
@@ -2256,6 +2264,7 @@ async function initDb() {
   await initializeWorkflowDefinitions(db);
   await initializeWorkflowEngine(db);
   await initializeAiPlatform(db);
+  await initializeCopilot(db);
   await initializeImportJobs(db, IMPORT_STAGING_DIR);
   await initializePublicApi(db);
   for (const clinic of await db.all("SELECT id FROM clinics ORDER BY id")) {
@@ -2270,6 +2279,7 @@ async function initDb() {
   customObjectService = createCustomObjectService(db);
   workflowDefinitionService = createWorkflowDefinitionService(db);
   aiPlatform = createAiPlatform(db);
+  copilot = createCopilot(db, { transcribeAudio: (input, actor) => aiPlatform.transcribeAudio(input, actor) });
   workflowEngine = createWorkflowEngine(db, {
     resolveActor: resolveWorkflowActor,
     executeRecordAction: executeWorkflowRecordAction,
@@ -2928,6 +2938,7 @@ function metadataAuditContext(req, reason) {
     accountId: req.currentUser.account_id,
     membershipId: req.currentUser.id,
     reason,
+    permissions: req.currentUser.permissions || [],
   };
 }
 
@@ -3261,6 +3272,9 @@ function aiActor(req) {
     membershipId: req.currentUser.id,
     clinicId: req.currentUser.clinic_id,
     permissions: req.currentUser.permissions || [],
+    role: req.currentUser.role,
+    name: req.currentUser.name,
+    branchId: req.currentUser.branch_id || null,
   };
 }
 
@@ -3279,6 +3293,14 @@ app.post("/api/ai/builder/preview/:id/confirm", ...requirePermission("ai.builder
 app.post("/api/ai/clinical/drafts", ...requirePermission("ai.clinical"), async (req, res, next) => { try { res.status(201).json(await aiPlatform.clinicalDraft(req.body, aiActor(req))); } catch (error) { next(error); } });
 app.post("/api/ai/clinical/drafts/:id/confirm", ...requirePermission("ai.clinical"), async (req, res, next) => { try { res.json(await aiPlatform.confirmClinicalDraft(req.currentUser.clinic_id, req.params.id, aiActor(req))); } catch (error) { next(error); } });
 app.post("/api/ai/evaluations", ...requirePermission("ai.manage"), async (req, res, next) => { try { res.status(201).json(await aiPlatform.evaluation(req.currentUser.clinic_id, req.body.modelId)); } catch (error) { next(error); } });
+
+app.get("/api/ai/copilot/catalog", ...requirePermission("ai.use"), async (req,res,next)=>{try{res.json(copilot.catalog(aiActor(req)));}catch(error){next(error);}});
+app.get("/api/ai/copilot/conversations", ...requirePermission("ai.use"), async (req,res,next)=>{try{res.json(await copilot.list(aiActor(req)));}catch(error){next(error);}});
+app.post("/api/ai/copilot/conversations", ...requirePermission("ai.use"), async (req,res,next)=>{try{res.status(201).json({conversation:await copilot.create(req.body,aiActor(req))});}catch(error){next(error);}});
+app.get("/api/ai/copilot/conversations/:id", ...requirePermission("ai.use"), async (req,res,next)=>{try{res.json({conversation:await copilot.get(req.params.id,aiActor(req))});}catch(error){next(error);}});
+app.post("/api/ai/copilot/conversations/:id/messages", ...requirePermission("ai.use"), async (req,res,next)=>{try{res.status(201).json(await copilot.message(req.params.id,req.body,aiActor(req)));}catch(error){next(error);}});
+app.post("/api/ai/copilot/proposals/:id/confirm", ...requirePermission("ai.use"), async (req,res,next)=>{try{res.json(await copilot.confirm(req.params.id,{...req.body,idempotencyKey:req.get("Idempotency-Key")||req.body.idempotencyKey},aiActor(req)));}catch(error){next(error);}});
+app.post("/api/ai/copilot/transcriptions", ...requirePermission("ai.use"), express.json({limit:"1mb"}), async (req,res,next)=>{try{res.status(201).json(await copilot.transcribe(req.body,aiActor(req)));}catch(error){next(error);}});
 
 app.all(["/api/ai/registry", "/api/ai/providers", "/api/ai/providers/:id", "/api/ai/providers/:id/lifecycle/:action", "/api/ai/models", "/api/ai/models/:id", "/api/ai/models/:id/lifecycle/:action"], requireSession, (_req, res) => res.status(410).json({ error: "Tenant credentials отключены. Модели публикует супер-администратор платформы." }));
 
@@ -3352,6 +3374,18 @@ function workflowRouteError(res, error) {
 app.get(
   "/api/workflows/catalog",
   ...requirePermission("workflow.manage"),
+  (req, res) => res.json({
+    schemaVersion: 1,
+    triggers: WORKFLOW_TRIGGER_TYPES.map((type) => ({ type, label: WORKFLOW_TRIGGER_LABELS[type] })),
+    nodes: WORKFLOW_NODE_TYPES.map((type) => ({ type, label: WORKFLOW_NODE_LABELS[type] })),
+    recipe: workflowRecipeCatalog(req.currentUser.permissions || []),
+    advancedAllowed: (req.currentUser.permissions || []).includes("workflow.advanced"),
+  }),
+);
+
+app.get(
+  "/api/workflows/advanced/catalog",
+  ...requirePermission("workflow.advanced"),
   (_req, res) => res.json({
     schemaVersion: 1,
     triggers: WORKFLOW_TRIGGER_TYPES.map((type) => ({ type, label: WORKFLOW_TRIGGER_LABELS[type] })),

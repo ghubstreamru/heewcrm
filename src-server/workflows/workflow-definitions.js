@@ -5,6 +5,7 @@ import {
   writeMetadataSecurityAudit,
 } from "../metadata/security-audit.js";
 import { normalizeWorkflowGraph, workflowDiff } from "./workflow-graph.js";
+import { compileWorkflowRecipe, normalizeWorkflowRecipe } from "./workflow-recipes.js";
 
 const WORKFLOW_STATUSES = new Set(["draft", "published", "deactivated"]);
 const WORKFLOW_VERSION_STATUSES = new Set(["draft", "published"]);
@@ -77,6 +78,8 @@ function mapVersion(row, { includeContent = true } = {}) {
     testResult: parseJson(row.test_result_json, null),
   };
   if (includeContent) version.definition = parseJson(row.definition_json);
+  version.recipe = row.recipe_json ? parseJson(row.recipe_json, null) : null;
+  version.presentation = row.presentation_json ? parseJson(row.presentation_json, null) : null;
   return version;
 }
 
@@ -132,6 +135,8 @@ export async function initializeWorkflowDefinitions(db) {
       version_number INTEGER NOT NULL CHECK (version_number > 0),
       status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'published')),
       definition_json TEXT NOT NULL DEFAULT '{}',
+      recipe_json TEXT CHECK (recipe_json IS NULL OR json_valid(recipe_json)),
+      presentation_json TEXT CHECK (presentation_json IS NULL OR json_valid(presentation_json)),
       created_by_membership_id INTEGER NOT NULL REFERENCES memberships(id) ON DELETE RESTRICT,
       published_by_membership_id INTEGER REFERENCES memberships(id) ON DELETE RESTRICT,
       published_at DATETIME,
@@ -226,6 +231,8 @@ export async function initializeWorkflowDefinitions(db) {
   if (!names.has("test_status")) await db.exec("ALTER TABLE workflow_versions ADD COLUMN test_status TEXT NOT NULL DEFAULT 'not_tested'");
   if (!names.has("tested_at")) await db.exec("ALTER TABLE workflow_versions ADD COLUMN tested_at DATETIME");
   if (!names.has("test_result_json")) await db.exec("ALTER TABLE workflow_versions ADD COLUMN test_result_json TEXT");
+  if (!names.has("recipe_json")) await db.exec("ALTER TABLE workflow_versions ADD COLUMN recipe_json TEXT");
+  if (!names.has("presentation_json")) await db.exec("ALTER TABLE workflow_versions ADD COLUMN presentation_json TEXT");
 }
 
 export function createWorkflowDefinitionService(db) {
@@ -290,7 +297,8 @@ export function createWorkflowDefinitionService(db) {
       const normalizedCode = code(input.code);
       const normalizedName = text(input.name, "Название");
       const description = text(input.description, "Описание", 1000, { optional: true });
-      const content = versionContent(input.definition);
+      const compiled = input.recipe ? compileWorkflowRecipe(input.recipe, { permissions: auditContext?.permissions || [] }) : null;
+      const content = versionContent(compiled?.graph || input.definition);
       const id = crypto.randomUUID();
       const versionId = crypto.randomUUID();
       try {
@@ -303,9 +311,9 @@ export function createWorkflowDefinitionService(db) {
           );
           await tx.run(
             `INSERT INTO workflow_versions
-               (id, clinic_id, workflow_definition_id, version_number, definition_json, created_by_membership_id)
-             VALUES (?, ?, ?, 1, ?, ?)`,
-            [versionId, tenantId, id, content.serialized, context.membershipId],
+               (id, clinic_id, workflow_definition_id, version_number, definition_json, recipe_json, presentation_json, created_by_membership_id)
+             VALUES (?, ?, ?, 1, ?, ?, ?, ?)`,
+            [versionId, tenantId, id, content.serialized, compiled ? JSON.stringify(compiled.recipe) : null, compiled ? JSON.stringify({ mode: "sentence", schemaVersion: 1 }) : null, context.membershipId],
           );
           await tx.run(
             "UPDATE workflow_definitions SET draft_version_id = ? WHERE clinic_id = ? AND id = ?",
@@ -337,9 +345,8 @@ export function createWorkflowDefinitionService(db) {
       if (before.publishedVersion && normalizedCode !== before.code) {
         throw problem("Код опубликованного workflow нельзя изменить", 409);
       }
-      const content = input.definition === undefined
-        ? null
-        : versionContent(input.definition);
+      const compiled = input.recipe === undefined ? null : compileWorkflowRecipe(input.recipe, { permissions: auditContext?.permissions || [] });
+      const content = compiled ? versionContent(compiled.graph) : input.definition === undefined ? null : versionContent(input.definition);
       try {
         await withTransaction(db, async (tx) => {
           await tx.run(
@@ -350,10 +357,10 @@ export function createWorkflowDefinitionService(db) {
           );
           if (content) {
             await tx.run(
-              `UPDATE workflow_versions SET definition_json = ?, test_status = 'not_tested',
+              `UPDATE workflow_versions SET definition_json = ?, recipe_json = ?, presentation_json = ?, test_status = 'not_tested',
                  tested_at = NULL, test_result_json = NULL, updated_at = CURRENT_TIMESTAMP
                WHERE clinic_id = ? AND id = ? AND status = 'draft'`,
-              [content.serialized, tenantId, before.draftVersion.id],
+              [content.serialized, compiled ? JSON.stringify(compiled.recipe) : null, compiled ? JSON.stringify({ mode: "sentence", schemaVersion: 1 }) : null, tenantId, before.draftVersion.id],
             );
           }
           await audit(tx, context, "update", before.id, before, await get(tenantId, before.id));
@@ -380,10 +387,11 @@ export function createWorkflowDefinitionService(db) {
       await withTransaction(db, async (tx) => {
         await tx.run(
           `INSERT INTO workflow_versions
-             (id, clinic_id, workflow_definition_id, version_number, definition_json, created_by_membership_id)
-           VALUES (?, ?, ?, ?, ?, ?)`,
+             (id, clinic_id, workflow_definition_id, version_number, definition_json, recipe_json, presentation_json, created_by_membership_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
           [versionId, tenantId, before.id, nextNumber,
-            JSON.stringify(before.publishedVersion.definition), context.membershipId],
+            JSON.stringify(before.publishedVersion.definition), before.publishedVersion.recipe ? JSON.stringify(normalizeWorkflowRecipe(before.publishedVersion.recipe)) : null,
+            before.publishedVersion.presentation ? JSON.stringify(before.publishedVersion.presentation) : null, context.membershipId],
         );
         await tx.run(
           `UPDATE workflow_definitions SET draft_version_id = ?, version = version + 1,
@@ -469,10 +477,11 @@ export function createWorkflowDefinitionService(db) {
       await withTransaction(db, async (tx) => {
         await tx.run(
           `INSERT INTO workflow_versions
-             (id, clinic_id, workflow_definition_id, version_number, definition_json,
+             (id, clinic_id, workflow_definition_id, version_number, definition_json, recipe_json, presentation_json,
               created_by_membership_id, test_status, tested_at, test_result_json)
-           VALUES (?, ?, ?, ?, ?, ?, 'passed', CURRENT_TIMESTAMP, ?)`,
-          [versionId, tenantId, before.id, nextNumber, JSON.stringify(target.definition), context.membershipId,
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'passed', CURRENT_TIMESTAMP, ?)`,
+          [versionId, tenantId, before.id, nextNumber, JSON.stringify(target.definition), target.recipe ? JSON.stringify(target.recipe) : null,
+            target.presentation ? JSON.stringify(target.presentation) : null, context.membershipId,
             JSON.stringify({ ok: true, rollbackFromVersion: target.number })],
         );
         await tx.run(

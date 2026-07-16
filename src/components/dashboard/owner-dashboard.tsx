@@ -87,6 +87,7 @@ import { DoctorWorkdayPage } from "@/components/dashboard/doctor-workday-page";
 import { TasksPage } from "@/components/tasks/tasks-page";
 import { TelephonyPage } from "@/components/telephony/telephony-page";
 import { IncomingCallPanel } from "@/components/telephony/incoming-call-panel";
+import { CopilotSidebar } from "@/components/ai/copilot-sidebar";
 const PrintTemplatesPage = lazy(() =>
   import("@/components/documents/print-templates-page").then((module) => ({
     default: module.PrintTemplatesPage,
@@ -820,7 +821,6 @@ export const OwnerDashboard: React.FC = () => {
   const customObjectCode = currentPath.match(/^\/objects\/([a-z][a-z0-9_]*)$/)?.[1] || "";
   const isCustomObjectRoute = Boolean(customObjectCode);
   const isVaccinationsRoute = currentPath === "/vaccinations";
-  const isAiRoute = currentPath === "/ai";
   const isSettingsRoute =
     currentPath === "/settings" ||
     currentPath.startsWith("/settings/") ||
@@ -884,7 +884,6 @@ export const OwnerDashboard: React.FC = () => {
       (isVaccinationsRoute && permissions.includes("vaccinations.view")) ||
       (isBillingRoute && permissions.some((permission) => permission.startsWith("billing."))) ||
       (isCustomObjectRoute && (permissions.includes("objects.manage") || !customObjectsLoaded || customObjects.some((object) => object.code === customObjectCode))) ||
-      (isAiRoute && permissions.some((permission) => ["ai.use", "ai.clinical", "ai.builder", "ai.manage"].includes(permission))) ||
       (isSettingsRoute && canOpenSettings);
 
     if (routeAllowed) return;
@@ -928,7 +927,6 @@ export const OwnerDashboard: React.FC = () => {
     isTasksRoute,
     isTelephonyRoute,
     isSettingsRoute,
-    isAiRoute,
     isVaccinationsRoute,
     customObjectCode,
     customObjects,
@@ -1294,12 +1292,6 @@ export const OwnerDashboard: React.FC = () => {
         </nav>
 
         <div className="border-t border-border p-3">
-          {user?.permissions.some((permission) => ["ai.use", "ai.clinical", "ai.builder", "ai.manage"].includes(permission)) && (
-            <Button variant={isAiRoute ? "secondary" : "ghost"} className="mb-1 w-full justify-start" onClick={() => {
-              sessionStorage.setItem("heew.ai.pageContext", JSON.stringify({ petId: selectedPetId || undefined, clientId: selectedClientId || undefined, appointmentId: selectedAppointmentId || undefined, medicalRecordId: selectedMedicalRecordId || undefined }));
-              navigate("/ai");
-            }}><Bot className="size-4"/>AI-помощник</Button>
-          )}
           {(user?.permissions.includes("documents.manage") ||
             user?.permissions.includes("appointment_reasons.manage") ||
             user?.permissions.includes("resources.manage") ||
@@ -1406,8 +1398,6 @@ export const OwnerDashboard: React.FC = () => {
                   <Stethoscope className="size-4 text-muted-foreground" />
                   Мой рабочий день
                 </div>
-              ) : isAiRoute ? (
-                <div className="flex h-full items-center gap-2 px-4 text-sm font-medium"><Bot className="size-4 text-muted-foreground"/>AI-помощник</div>
               ) : isSettingsRoute ? (
                 <div className="flex h-full items-center gap-2 px-4 text-sm font-medium">
                   <Settings className="size-4 text-muted-foreground" />
@@ -1613,8 +1603,6 @@ export const OwnerDashboard: React.FC = () => {
             <VaccinationsPage navigate={navigate} />
           ) : isCustomObjectRoute ? (
             <CustomObjectPage objectCode={customObjectCode} navigate={navigate} />
-          ) : isAiRoute ? (
-            <AiModelsSettingsPage />
           ) : isSettingsRoute ? (
             <div className="grid min-w-0 gap-6 xl:grid-cols-[260px_minmax(0,1fr)]">
               <Card className="h-fit min-w-0">
@@ -1851,6 +1839,8 @@ export const OwnerDashboard: React.FC = () => {
           )}
         </main>
       </div>
+
+      {user?.permissions.includes("ai.use") && <CopilotSidebar route={currentPath} navigate={navigate} />}
 
       <Dialog open={isWidgetDialogOpen} onOpenChange={setIsWidgetDialogOpen}>
         <DialogContent className="sm:max-w-2xl">

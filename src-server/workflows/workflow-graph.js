@@ -22,6 +22,7 @@ const NODE_TYPES = Object.freeze([
   "http_request",
   "ai_action",
   "human_approval",
+  "end",
 ]);
 
 const SIDE_EFFECT_NODE_TYPES = Object.freeze([
@@ -56,6 +57,7 @@ const NODE_LABELS = Object.freeze({
   http_request: "HTTP request",
   ai_action: "AI action",
   human_approval: "Подтверждение человеком",
+  end: "Завершить сценарий",
 });
 
 const TRIGGER_LABELS = Object.freeze({
