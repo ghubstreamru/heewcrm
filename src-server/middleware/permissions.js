@@ -17,9 +17,19 @@ export function createRoleGuards(requireSession) {
     }];
   }
 
+  function requireAnyPermission(...permissions) {
+    return [requireSession, (req, res, next) => {
+      if (!permissions.some((permission) => req.currentUser.permissions?.includes(permission))) {
+        return res.status(403).json({ error: 'Недостаточно прав для этого действия', permissions });
+      }
+      return next();
+    }];
+  }
+
   return {
     requireRoles,
     requirePermission,
+    requireAnyPermission,
     requireSuperAdmin: requireRoles('super_admin'),
     requireClinicUser: requireRoles('clinic_owner', 'doctor'),
     requireClinicOwner: requireRoles('clinic_owner')

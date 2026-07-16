@@ -334,13 +334,17 @@ Twenty используется как ориентир платформенно
 - [x] `6.1` Global defaults для всех объектов роли.
   - ADR: глобальные object defaults хранятся tenant-scoped по immutable `clinic_role` и задают `view/create/update/deactivate/restore/destroy`. Они применяются только как fallback для динамических объектов: владелец всегда имеет полный server-enforced доступ, явный object/field grant имеет приоритет, затем действует global default, иначе deny. Существующие точечные ACL не перезаписываются; новые объекты наследуют defaults без массового backfill. Поля наследуют глобальные `view/update` только пока для объекта/поля нет явного ACL, поэтому скрытые значения не попадают в DTO. `destroy` сохраняется для общего контракта, но не создаёт физический DELETE записей и не обходит `objects.manage`/protected lifecycle. Изменения атомарны с ролью, tenant-validated и аудируются; rollback — прекратить чтение fallback-таблицы, сохранив additive настройки и существующие ACL.
   - Фактически: добавлены идемпотентная таблица global defaults, атомарное сохранение вместе с ролью и tenant-scoped audit; runtime динамических объектов применяет безопасный приоритет owner → explicit ACL → role defaults → deny, включая раздельные deactivate/restore и наследование видимости полей без утечки скрытых значений. Экран ролей показывает шесть доступных действий, предупреждает о destroy, сохраняет настройки и имеет loading/error/retry состояния. Permission smoke покрывает 26 сценариев, custom objects — 40; browser QA подтверждает владельца, запрет врача, сохранение после reload, ширину 390 px и чистую console.
-- [ ] `6.2` Object permissions: see, create, edit, deactivate, restore, destroy.
-- [ ] `6.3` Field permissions: see, edit, no access.
-- [ ] `6.4` Отдельные permissions управления schema, views, layouts, workflow и AI.
-- [ ] `6.5` Маскирование чувствительных полей в UI, API, export, audit payload и AI context.
-- [ ] `6.6` Проверка permissions для related records и rollups.
-- [ ] `6.7` Подготовить record-level policies; включать их только после формализации владельца записи, филиала и команды.
-- [ ] `6.8` Permission simulator «что увидит эта роль».
+- [x] `6.2` Object permissions: see, create, edit, deactivate, restore, destroy.
+- [x] `6.3` Field permissions: see, edit, no access.
+- [x] `6.4` Отдельные permissions управления schema, views, layouts, workflow и AI.
+- [x] `6.5` Маскирование чувствительных полей в UI, API, export, audit payload и AI context.
+- [x] `6.6` Проверка permissions для related records и rollups.
+- [x] `6.7` Подготовить record-level policies; включать их только после формализации владельца записи, филиала и команды.
+- [x] `6.8` Permission simulator «что увидит эта роль».
+
+ADR этапа 6: явный object ACL хранит независимые `view/create/update/deactivate/restore/destroy/export`; field ACL нормализован в закрытый tri-state `none/view/edit`, где edit всегда включает view. Чувствительность является свойством опубликованного field definition, а право `sensitive_fields.view` снимает маску; без него один permission-aware redaction boundary используется API/export и подготовкой AI context, audit записывает только codes измененных полей. Formula с недоступной зависимостью исключается, related option/default и rollup проверяют право на целевой объект/поле до чтения. Control plane разделен на `schema.manage`, `views.manage`, `layouts.manage`, `workflow.manage`, `ai.manage`; `objects.manage` остается compatibility alias на период миграции. Additive `record_access_policies` допускает только выключенное состояние и режим `all`: включение запрещено DB constraint до отдельного ADR о record owner, branch и team. Rollback — перестать читать новые ACL-колонки/маску и compatibility permissions, сохранив additive данные; удаление колонок и таблицы не требуется.
+
+Фактически: UI прав объекта показывает шесть lifecycle-действий и export, поля настраиваются как «нет доступа / просмотр / просмотр и изменение», sensitive-поля отмечаются в builder и не предзаполняются скрытым значением. Backend маскирует значение и производные state payload, не экспортирует no-access поля, блокирует relation options и rollup при отсутствии прав. Экран роли получил симулятор эффективного источника ACL, действий, доступных/маскированных полей и явно отключенной record policy. Custom objects smoke покрывает 53 сценария, включая tenant isolation, независимый restore, маску API/export/AI, запрет related records и tenant-scoped simulator; базовые permission/auth/client/appointment проверки и browser QA владельца, пустого simulator, ширины 390 px и console прошли.
 
 Критерий выхода: динамические объекты и поля не ослабляют текущую backend-защиту.
 

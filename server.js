@@ -335,6 +335,16 @@ async function ensureClinicAccessRoles(clinicId) {
      WHERE clinic_id = ? AND code IN ('owner', 'manager')`,
     [clinicId],
   );
+  for (const [permission, legacyPermission] of [
+    ["schema.manage", "objects.manage"],
+    ["workflow.manage", "objects.manage"],
+    ["ai.manage", "objects.manage"],
+    ["sensitive_fields.view", "objects.manage"],
+  ]) {
+    await db.run(`INSERT OR IGNORE INTO role_permissions (role_id, permission)
+      SELECT rp.role_id, ? FROM role_permissions rp JOIN clinic_roles cr ON cr.id=rp.role_id
+      WHERE cr.clinic_id=? AND rp.permission=?`, [permission, clinicId, legacyPermission]);
+  }
   for (const [code, permissions] of [
     ["owner", ["clients.manager.view", "clients.manager.manage"]],
     ["manager", ["clients.manager.view", "clients.manager.manage"]],
@@ -2418,7 +2428,7 @@ async function requireSession(req, res, next) {
   }
 }
 
-const { requirePermission, requireSuperAdmin, requireClinicUser } =
+const { requirePermission, requireAnyPermission, requireSuperAdmin, requireClinicUser } =
   createRoleGuards(requireSession);
 
 app.post("/api/auth/login", async (req, res) => {
@@ -2625,6 +2635,7 @@ function customObjectActor(req) {
     membershipId: req.currentUser.id,
     role: req.currentUser.role,
     branchId: req.currentUser.branch_id || null,
+    permissions: req.currentUser.permissions || [],
   };
 }
 
@@ -2769,11 +2780,11 @@ function customObjectError(res, error) {
 }
 
 app.get("/api/custom-objects", requireClinicUser, async (req, res) => {
-  const includeInactive = req.query.includeInactive === "true" && req.currentUser.permissions.includes("objects.manage");
+  const includeInactive = req.query.includeInactive === "true" && (req.currentUser.permissions.includes("schema.manage") || req.currentUser.permissions.includes("objects.manage"));
   res.json({ items: await customObjectService.listObjects(req.currentUser.clinic_id, customObjectActor(req), { includeInactive }) });
 });
 
-app.post("/api/custom-objects", ...requirePermission("objects.manage"), async (req, res) => {
+app.post("/api/custom-objects", ...requireAnyPermission("schema.manage", "objects.manage"), async (req, res) => {
   const reason = requireViewMutationReason(req, res);
   if (!reason) return;
   try {
@@ -2782,7 +2793,7 @@ app.post("/api/custom-objects", ...requirePermission("objects.manage"), async (r
   } catch (error) { if (!customObjectError(res, error)) throw error; }
 });
 
-app.post("/api/custom-objects/import", ...requirePermission("objects.manage"), async (req, res) => {
+app.post("/api/custom-objects/import", ...requireAnyPermission("schema.manage", "objects.manage"), async (req, res) => {
   const reason = requireViewMutationReason(req, res);
   if (!reason) return;
   try {
@@ -2792,13 +2803,13 @@ app.post("/api/custom-objects/import", ...requirePermission("objects.manage"), a
 });
 
 app.get("/api/custom-objects/:code", requireClinicUser, async (req, res) => {
-  const schema = await customObjectService.schema(req.currentUser.clinic_id, req.params.code, customObjectActor(req), { includeInactive: req.currentUser.permissions.includes("objects.manage") });
+  const schema = await customObjectService.schema(req.currentUser.clinic_id, req.params.code, customObjectActor(req), { includeInactive: req.currentUser.permissions.includes("schema.manage") || req.currentUser.permissions.includes("objects.manage") });
   if (!schema) return res.status(404).json({ error: "Объект не найден" });
   if (schema.forbidden) return res.status(403).json({ error: "Недостаточно прав для просмотра объекта" });
   res.json(schema);
 });
 
-app.post("/api/custom-objects/:code/fields", ...requirePermission("objects.manage"), async (req, res) => {
+app.post("/api/custom-objects/:code/fields", ...requireAnyPermission("schema.manage", "objects.manage"), async (req, res) => {
   const reason = requireViewMutationReason(req, res); if (!reason) return;
   try {
     const field = await customObjectService.addField(req.currentUser.clinic_id, req.params.code, req.body, customObjectActor(req), metadataAuditContext(req, reason));
@@ -2808,7 +2819,7 @@ app.post("/api/custom-objects/:code/fields", ...requirePermission("objects.manag
   } catch (error) { if (!customObjectError(res, error)) throw error; }
 });
 
-app.post("/api/custom-objects/:code/relations", ...requirePermission("objects.manage"), async (req, res) => {
+app.post("/api/custom-objects/:code/relations", ...requireAnyPermission("schema.manage", "objects.manage"), async (req, res) => {
   const reason = requireViewMutationReason(req, res); if (!reason) return;
   try {
     const relation = await customObjectService.addRelation(req.currentUser.clinic_id, req.params.code, req.body, customObjectActor(req), metadataAuditContext(req, reason));
@@ -2818,14 +2829,14 @@ app.post("/api/custom-objects/:code/relations", ...requirePermission("objects.ma
   } catch (error) { if (!customObjectError(res, error)) throw error; }
 });
 
-app.get("/api/custom-objects/:code/behaviors", ...requirePermission("objects.manage"), async (req, res) => {
+app.get("/api/custom-objects/:code/behaviors", ...requireAnyPermission("schema.manage", "objects.manage"), async (req, res) => {
   const result = await customObjectService.behaviorConfiguration(req.currentUser.clinic_id, req.params.code, customObjectActor(req));
   if (!result) return res.status(404).json({ error: "Объект не найден" });
   if (result.forbidden) return res.status(403).json({ error: "Недостаточно прав" });
   res.json(result);
 });
 
-app.put("/api/custom-objects/:code/fields/:fieldCode/behavior", ...requirePermission("objects.manage"), async (req, res) => {
+app.put("/api/custom-objects/:code/fields/:fieldCode/behavior", ...requireAnyPermission("schema.manage", "objects.manage"), async (req, res) => {
   const reason = requireViewMutationReason(req, res); if (!reason) return;
   try {
     const result = await customObjectService.saveFieldBehavior(req.currentUser.clinic_id, req.params.code, req.params.fieldCode, req.body, customObjectActor(req), metadataAuditContext(req, reason));
@@ -2894,14 +2905,14 @@ app.post("/api/custom-objects/:code/relation-options/:targetCode", requireClinic
   res.json({ items: await customObjectService.relationOptions(req.currentUser.clinic_id, req.params.targetCode, customObjectActor(req), req.body.search, { sourceCode: req.params.code, fieldCode: req.body.fieldCode, values: req.body.values }) });
 });
 
-app.get("/api/custom-objects/:code/permissions", ...requirePermission("objects.manage"), async (req, res) => {
+app.get("/api/custom-objects/:code/permissions", ...requireAnyPermission("schema.manage", "objects.manage"), async (req, res) => {
   const result = await customObjectService.permissions(req.currentUser.clinic_id, req.params.code, customObjectActor(req));
   if (!result) return res.status(404).json({ error: "Объект не найден" });
   if (result.forbidden) return res.status(403).json({ error: "Недостаточно прав" });
   res.json(result);
 });
 
-app.put("/api/custom-objects/:code/permissions", ...requirePermission("objects.manage"), async (req, res) => {
+app.put("/api/custom-objects/:code/permissions", ...requireAnyPermission("schema.manage", "objects.manage"), async (req, res) => {
   const reason = requireViewMutationReason(req, res); if (!reason) return;
   const result = await customObjectService.savePermissions(req.currentUser.clinic_id, req.params.code, req.body, customObjectActor(req), metadataAuditContext(req, reason));
   if (!result) return res.status(404).json({ error: "Объект не найден" });
@@ -2909,7 +2920,14 @@ app.put("/api/custom-objects/:code/permissions", ...requirePermission("objects.m
   res.json(result);
 });
 
-app.post("/api/custom-objects/:code/lifecycle/:action", ...requirePermission("objects.manage"), async (req, res) => {
+app.get("/api/clinic/permission-simulator/:roleId", ...requirePermission("staff.manage"), async (req, res) => {
+  const result = await customObjectService.simulatePermissions(req.currentUser.clinic_id, req.params.roleId, customObjectActor(req));
+  if (!result) return res.status(404).json({ error: "Роль не найдена в этой клинике" });
+  if (result.forbidden) return res.status(403).json({ error: "Недостаточно прав" });
+  res.json(result);
+});
+
+app.post("/api/custom-objects/:code/lifecycle/:action", ...requireAnyPermission("schema.manage", "objects.manage"), async (req, res) => {
   const reason = requireViewMutationReason(req, res); if (!reason) return;
   if (req.params.action !== "impact" && req.body.confirm !== true) return res.status(400).json({ error: "Требуется явное подтверждение" });
   try {

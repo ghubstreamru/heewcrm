@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { open } from "sqlite";
 import sqlite3 from "sqlite3";
+import { sanitizeForAiContext } from "../src-server/permissions/data-redaction.js";
 
 const projectRoot = path.resolve(import.meta.dirname, "..");
 const tempDir = await mkdtemp(path.join(os.tmpdir(), "heew-custom-objects-smoke-"));
@@ -50,7 +51,7 @@ const insuranceDefinition = {
     { code: "case_number", label: "Номер случая", dataType: "text", isRequired: true, isUnique: true },
     { code: "incident_date", label: "Дата события", dataType: "date", isRequired: true },
     { code: "claim_status", label: "Статус", dataType: "select", isRequired: true, validation: { options: [{ code: "new", label: "Новый" }, { code: "closed", label: "Закрыт" }] } },
-    { code: "description", label: "Описание", dataType: "long_text" },
+    { code: "description", label: "Описание", dataType: "long_text", isSensitive: true },
   ],
   relations: [
     { code: "client", label: "Клиент", reverseLabel: "Страховые случаи", targetObjectCode: "client", isRequired: true },
@@ -59,6 +60,7 @@ const insuranceDefinition = {
 };
 
 try {
+  assert.deepEqual(sanitizeForAiContext({ values: { public: "ok", secret: "raw" } }, [{ code: "public" }, { code: "secret", isSensitive: true }], false).values, { public: "ok", secret: "••••" });
   await waitForServer();
   const ownerCookie = await login("owner@ibolit.ru", "owner123");
   const doctorCookie = await login("anna@ibolit.ru", "doctor123");
@@ -104,6 +106,7 @@ try {
   const permissions = await request("/api/custom-objects/insurance_case/permissions", {}, ownerCookie);
   const doctorRole = permissions.body.roles.find((role) => role.code === "doctor");
   const caseNumberField = permissions.body.fields.find((field) => field.code === "case_number");
+  const descriptionField = permissions.body.fields.find((field) => field.code === "description");
   const accessSettings = await request("/api/clinic/access", {}, ownerCookie);
   const doctorAccessRole = accessSettings.body.roles.find((role) => role.code === "doctor");
   const globalGrant = await request(`/api/clinic/roles/${doctorRole.id}`, json("PUT", {
@@ -134,18 +137,43 @@ try {
   assert.equal(inheritedRestore.response.status, 200);
   const grant = await request("/api/custom-objects/insurance_case/permissions", json("PUT", {
     reason: "Custom object least privilege smoke",
-    objectGrants: [{ roleId: doctorRole.id, canView: true, canCreate: false, canUpdate: false, canDeactivate: false, canExport: false }],
-    fieldGrants: [{ roleId: doctorRole.id, fieldId: caseNumberField.id, canView: true, canUpdate: false }],
+    objectGrants: [{ roleId: doctorRole.id, canView: true, canCreate: false, canUpdate: false, canDeactivate: false, canRestore: true, canDestroy: false, canExport: true }],
+    fieldGrants: [
+      { roleId: doctorRole.id, fieldId: caseNumberField.id, access: "view" },
+      { roleId: doctorRole.id, fieldId: descriptionField.id, access: "view" },
+    ],
   }), ownerCookie);
   assert.equal(grant.response.status, 200);
   const doctorList = await request("/api/custom-objects/insurance_case/records", {}, doctorCookie);
   assert.equal(doctorList.response.status, 200);
-  assert.deepEqual(doctorList.body.fields.map((field) => field.code), ["case_number"]);
-  assert.deepEqual(Object.keys(doctorList.body.items[0].values), ["case_number"]);
+  assert.deepEqual(doctorList.body.fields.map((field) => field.code).sort(), ["case_number", "description"]);
+  assert.equal(doctorList.body.items[0].values.description, "••••");
+  assert.equal(JSON.stringify(doctorList.body).includes("Первичное обращение"), false);
   assert.equal(doctorList.body.relations.length, 0);
   assert.equal(doctorList.body.permissions.source, "object");
   const deniedCreate = await request("/api/custom-objects/insurance_case/records", json("POST", { values: { case_number: "DENIED" } }), doctorCookie);
   assert.equal(deniedCreate.response.status, 403);
+  const doctorExport = await request("/api/custom-objects/insurance_case/export?includeData=true", {}, doctorCookie);
+  assert.equal(doctorExport.response.status, 200);
+  assert.equal(doctorExport.body.records[0].values.description, "••••");
+  const simulation = await request(`/api/clinic/permission-simulator/${doctorRole.id}`, {}, ownerCookie);
+  assert.equal(simulation.response.status, 200);
+  const simulatedObject = simulation.body.items.find((item) => item.object.code === "insurance_case");
+  assert.equal(simulatedObject.permissions.restore, true);
+  assert.equal(simulatedObject.permissions.deactivate, false);
+  assert.equal(simulatedObject.fields.find((field) => field.code === "description").masked, true);
+  assert.equal(simulatedObject.recordPolicy.enabled, false);
+  const otherTenantSimulation = await request("/api/clinic/permission-simulator/999999", {}, ownerCookie);
+  assert.equal(otherTenantSimulation.response.status, 404);
+  const removeClientAccess = await request(`/api/clinic/roles/${doctorRole.id}`, json("PUT", {
+    name: doctorAccessRole.name,
+    description: doctorAccessRole.description,
+    permissions: doctorAccessRole.permissions.filter((permission) => permission !== "clients.view"),
+    objectDefaults: { view: true, create: false, update: false, deactivate: false, restore: true, destroy: false },
+  }), ownerCookie);
+  assert.equal(removeClientAccess.response.status, 200);
+  const deniedRelationOptions = await request("/api/custom-objects/insurance_case/relation-options/client", {}, doctorCookie);
+  assert.deepEqual(deniedRelationOptions.body.items, []);
 
   const exported = await request("/api/custom-objects/insurance_case/export?includeData=true", {}, ownerCookie);
   assert.equal(exported.response.status, 200);
@@ -166,7 +194,7 @@ try {
   const destroy = await request("/api/custom-objects/imported_case/lifecycle/destroy", json("POST", { confirm: true, confirmationToken: impact.body.confirmationToken, reason: "Lifecycle smoke destroy" }), ownerCookie);
   assert.equal(destroy.body.status, "destroyed");
 
-  console.log("Custom objects smoke passed: 40 checks.");
+  console.log("Custom objects smoke passed: 53 checks.");
 } finally {
   server.kill();
   await new Promise((resolve) => server.once("exit", resolve));

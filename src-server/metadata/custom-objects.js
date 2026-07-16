@@ -8,6 +8,7 @@ import {
   initializeCustomFieldBehaviors,
 } from "./custom-field-behaviors.js";
 import { evaluateExpression } from "./expressions.js";
+import { redactSensitiveFieldValues } from "../permissions/data-redaction.js";
 
 const BASIC_DATA_TYPES = new Set(["text", "long_text", "number", "money", "percent", "boolean", "date", "datetime", "select", "multi_select"]);
 const DATA_TYPES = new Set([...BASIC_DATA_TYPES, "phone", "email", "url"]);
@@ -63,7 +64,7 @@ function mapField(row) {
     id: row.id, code: row.code, label: row.label, description: row.description,
     dataType: row.data_type, cardinality: row.cardinality, valueSource: row.value_source,
     validation: parseJson(row.validation_json), isRequired: boolean(row.is_required),
-    isUnique: boolean(row.is_unique), isProtected: boolean(row.is_protected), status: row.status,
+    isUnique: boolean(row.is_unique), isProtected: boolean(row.is_protected), isSensitive: boolean(row.is_sensitive), status: row.status,
   };
 }
 
@@ -175,6 +176,19 @@ export async function initializeCustomObjects(db) {
       PRIMARY KEY(clinic_id, field_definition_id, role_id),
       FOREIGN KEY(clinic_id, field_definition_id) REFERENCES field_definitions(clinic_id, id) ON DELETE RESTRICT
     );
+    CREATE TABLE IF NOT EXISTS record_access_policies (
+      clinic_id INTEGER NOT NULL REFERENCES clinics(id) ON DELETE CASCADE,
+      object_definition_id TEXT NOT NULL,
+      role_id INTEGER NOT NULL REFERENCES clinic_roles(id) ON DELETE CASCADE,
+      enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled = 0),
+      policy_mode TEXT NOT NULL DEFAULT 'all' CHECK(policy_mode = 'all'),
+      prepared_owner_field_code TEXT,
+      prepared_branch_field_code TEXT,
+      prepared_team_field_code TEXT,
+      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY(clinic_id, object_definition_id, role_id),
+      FOREIGN KEY(clinic_id, object_definition_id) REFERENCES object_definitions(clinic_id, id) ON DELETE RESTRICT
+    );
 
     CREATE TRIGGER IF NOT EXISTS trg_custom_records_no_delete BEFORE DELETE ON custom_object_records BEGIN
       SELECT RAISE(ABORT, 'custom records cannot be physically deleted');
@@ -189,6 +203,11 @@ export async function initializeCustomObjects(db) {
     CREATE TRIGGER IF NOT EXISTS trg_custom_object_definition_no_delete BEFORE DELETE ON object_definitions
     WHEN OLD.definition_type = 'custom' BEGIN SELECT RAISE(ABORT, 'custom object definitions cannot be physically deleted'); END;
   `);
+  const objectPermissionColumns = new Set((await db.all("PRAGMA table_info(custom_object_role_permissions)")).map((row) => row.name));
+  if (!objectPermissionColumns.has("can_restore")) await db.exec("ALTER TABLE custom_object_role_permissions ADD COLUMN can_restore INTEGER NOT NULL DEFAULT 0 CHECK(can_restore IN (0,1))");
+  if (!objectPermissionColumns.has("can_destroy")) await db.exec("ALTER TABLE custom_object_role_permissions ADD COLUMN can_destroy INTEGER NOT NULL DEFAULT 0 CHECK(can_destroy IN (0,1))");
+  const fieldColumns = new Set((await db.all("PRAGMA table_info(field_definitions)")).map((row) => row.name));
+  if (!fieldColumns.has("is_sensitive")) await db.exec("ALTER TABLE field_definitions ADD COLUMN is_sensitive INTEGER NOT NULL DEFAULT 0 CHECK(is_sensitive IN (0,1))");
   await initializeCustomFieldBehaviors(db);
 }
 
@@ -206,12 +225,24 @@ export function createCustomObjectService(db) {
   async function access(clinicId, objectId, actor) {
     if (actor?.role === "clinic_owner") return { view: true, create: true, update: true, deactivate: true, restore: true, destroy: true, export: true, manage: true, roleId: await roleIdForMembership(clinicId, actor.membershipId), source: "owner" };
     const roleId = await roleIdForMembership(clinicId, actor?.membershipId);
-    const row = roleId ? await db.get(`SELECT can_view, can_create, can_update, can_deactivate, can_export
+    const row = roleId ? await db.get(`SELECT can_view, can_create, can_update, can_deactivate, can_restore, can_destroy, can_export
       FROM custom_object_role_permissions WHERE clinic_id = ? AND object_definition_id = ? AND role_id = ?`, [clinicId, objectId, roleId]) : null;
-    if (row) return { view: boolean(row.can_view), create: boolean(row.can_create), update: boolean(row.can_update), deactivate: boolean(row.can_deactivate), restore: boolean(row.can_deactivate), destroy: false, export: boolean(row.can_export), manage: false, roleId, source: "object" };
+    if (row) return { view: boolean(row.can_view), create: boolean(row.can_create), update: boolean(row.can_update), deactivate: boolean(row.can_deactivate), restore: boolean(row.can_restore), destroy: boolean(row.can_destroy), export: boolean(row.can_export), manage: false, roleId, source: "object" };
     const defaults = roleId ? await db.get(`SELECT can_view, can_create, can_update, can_deactivate, can_restore, can_destroy
       FROM role_object_defaults WHERE clinic_id = ? AND role_id = ?`, [clinicId, roleId]) : null;
     return { view: boolean(defaults?.can_view), create: boolean(defaults?.can_create), update: boolean(defaults?.can_update), deactivate: boolean(defaults?.can_deactivate), restore: boolean(defaults?.can_restore), destroy: boolean(defaults?.can_destroy), export: false, manage: false, roleId, source: "global" };
+  }
+
+  const canViewSensitive = (actor) => actor?.role === "clinic_owner" || actor?.permissions?.includes("sensitive_fields.view");
+  const systemTargetPermission = (code) => code === "client" ? "clients.view" : code === "pet" ? "pets.view" : null;
+
+  async function canViewTarget(clinicId, targetCode, actor, fieldCode = null) {
+    const systemPermission = systemTargetPermission(targetCode);
+    if (systemPermission) return actor?.role === "clinic_owner" || actor?.permissions?.includes(systemPermission);
+    const target = await objectByCode(clinicId, targetCode);
+    if (!target || !(await access(clinicId, target.id, actor)).view) return false;
+    if (!fieldCode) return true;
+    return (await visibleFields(clinicId, target.id, actor)).some((field) => field.code === fieldCode && !field.isMasked);
   }
 
   async function buildExpressionContext(clinicId, actor) {
@@ -226,7 +257,7 @@ export function createCustomObjectService(db) {
 
   async function visibleFields(clinicId, objectId, actor, mode = "view") {
     const rows = await db.all(`SELECT * FROM field_definitions WHERE clinic_id = ? AND object_definition_id = ? AND status = 'active' ORDER BY is_protected DESC, created_at, code`, [clinicId, objectId]);
-    if (actor?.role === "clinic_owner") return rows.map(mapField);
+    if (actor?.role === "clinic_owner") return rows.map(mapField).map((field) => ({ ...field, isMasked: false }));
     const roleId = await roleIdForMembership(clinicId, actor?.membershipId);
     if (!roleId) return [];
     const objectAccess = await access(clinicId, objectId, actor);
@@ -236,7 +267,14 @@ export function createCustomObjectService(db) {
     return rows.filter((row) => {
       const grant = byId.get(row.id);
       return grant ? boolean(grant[mode === "update" ? "can_update" : "can_view"]) : inherited;
-    }).map(mapField);
+    }).map(mapField).map((field) => ({ ...field, isMasked: field.isSensitive && !canViewSensitive(actor) }));
+  }
+
+  async function canReadRollup(clinicId, config, actor) {
+    const target = await db.get("SELECT code FROM object_definitions WHERE clinic_id=? AND id=? AND status='active'", [clinicId, config.targetObjectId]);
+    if (!target || !(await canViewTarget(clinicId, target.code, actor, config.targetFieldCode))) return false;
+    const field = await db.get("SELECT is_sensitive FROM field_definitions WHERE clinic_id=? AND object_definition_id=? AND code=? AND status='active'", [clinicId, config.targetObjectId, config.targetFieldCode]);
+    return !boolean(field?.is_sensitive) || canViewSensitive(actor);
   }
 
   async function objectByCode(clinicId, code, { includeInactive = false } = {}) {
@@ -244,8 +282,9 @@ export function createCustomObjectService(db) {
     return mapObject(row);
   }
 
-  async function relatedDefaultValue(clinicId, relation, targetId, fieldCode) {
+  async function relatedDefaultValue(clinicId, relation, targetId, fieldCode, actor) {
     if (!targetId) return null;
+    if (!(await canViewTarget(clinicId, relation.targetObjectCode, actor, fieldCode))) return null;
     if (relation.targetObjectCode === "client" && ["full_name", "status"].includes(fieldCode)) {
       const row = await db.get(`SELECT ${fieldCode} AS value FROM clients WHERE clinic_id=? AND id=? AND status='active'`, [clinicId, Number(targetId)]);
       return row?.value ?? null;
@@ -278,11 +317,11 @@ export function createCustomObjectService(db) {
       : { cardinality: "one", defaultConfig: { kind: "none" }, validation: {} };
     await tx.run(`INSERT INTO field_definitions
       (id, clinic_id, object_definition_id, code, label, description, data_type, value_source, cardinality,
-       default_config_json, validation_json, is_required, is_unique, is_protected, status)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'active')`, [id, clinicId, objectId, code,
+       default_config_json, validation_json, is_required, is_unique, is_protected, is_sensitive, status)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'active')`, [id, clinicId, objectId, code,
       requireText(input.label, "field.label"), optionalText(input.description, "field.description"), dataType,
       valueSource, normalized.cardinality,
-      JSON.stringify(normalized.defaultConfig), JSON.stringify(normalized.validation), input.isRequired === true ? 1 : 0, input.isUnique === true ? 1 : 0]);
+      JSON.stringify(normalized.defaultConfig), JSON.stringify(normalized.validation), input.isRequired === true ? 1 : 0, input.isUnique === true ? 1 : 0, input.isSensitive === true ? 1 : 0]);
     if (input.isUnique === true) await tx.run("INSERT INTO custom_field_behaviors (clinic_id, field_definition_id, is_indexed) VALUES (?, ?, 1)", [clinicId, id]);
     return id;
   }
@@ -353,7 +392,7 @@ export function createCustomObjectService(db) {
       if (!permissions.view && !permissions.manage) return { forbidden: true, object };
       const rawFields = await visibleFields(clinicId, object.id, actor);
       const behaviorByCode = await behaviorService.list(clinicId, object.id);
-      const visibleCodes = new Set(rawFields.map((field) => field.code));
+      const visibleCodes = new Set(rawFields.filter((field) => !field.isMasked).map((field) => field.code));
       const fields = rawFields
         .filter((field) => field.valueSource !== "formula" || [...expressionFieldCodes(behaviorByCode[field.code]?.formulaExpression)].every((dependency) => visibleCodes.has(dependency)))
         .map((field) => ({ ...field, behavior: behaviorByCode[field.code] }));
@@ -454,10 +493,12 @@ export function createCustomObjectService(db) {
         if (schemaFieldCodes.has("created_at")) item.values.created_at = item.createdAt;
         if (schemaFieldCodes.has("updated_at")) item.values.updated_at = item.updatedAt;
         if (schemaFieldCodes.has("position")) item.values.position = item.position;
-        const computed = await behaviorService.computeRecord(clinicId, schema.object.id, item.id, schema.fields, behaviorByCode, item.values, expressionContext);
+        const computed = await behaviorService.computeRecord(clinicId, schema.object.id, item.id, schema.fields, behaviorByCode, item.values, expressionContext, { canReadRelatedField: (config) => canReadRollup(clinicId, config, actor) });
         item.values = computed.values;
         item.explanations = computed.explanations;
         item.fieldStates = behaviorService.evaluateForm(schema.fields, behaviorByCode, item.values, expressionContext).states;
+        item.values = redactSensitiveFieldValues(item.values, schema.fields, canViewSensitive(actor));
+        for (const field of schema.fields) if (field.isMasked && item.fieldStates[field.code]) item.fieldStates[field.code].defaultValue = null;
       }
       const query = String(search || "").trim().toLocaleLowerCase("ru");
       if (query) items = items.filter((item) => Object.values(item.values).some((value) => String(value ?? "").toLocaleLowerCase("ru").includes(query)));
@@ -497,7 +538,7 @@ export function createCustomObjectService(db) {
           if (values[field.code] !== undefined || config?.kind !== "relation_field") continue;
           const relation = schema.relations.find((item) => item.code === config.relationCode);
           const targetId = input?.relations?.[config.relationCode];
-          const defaultValue = relation ? await relatedDefaultValue(clinicId, relation, targetId, config.fieldCode) : null;
+          const defaultValue = relation ? await relatedDefaultValue(clinicId, relation, targetId, config.fieldCode, actor) : null;
           if (defaultValue !== null) values[field.code] = defaultValue;
         }
         evaluated = behaviorService.evaluateForm(schema.fields, behaviorByCode, values, expressionContext);
@@ -552,6 +593,7 @@ export function createCustomObjectService(db) {
           const targetId = input.relations[relation.code];
           await tx.run("UPDATE relation_values SET status='deactivated', deactivated_at=CURRENT_TIMESTAMP, deactivated_by_account_id=? WHERE clinic_id=? AND relation_definition_id=? AND source_record_id=? AND status='active'", [actor.accountId || null, clinicId, relation.id, id]);
           if (targetId) {
+            if (!(await canViewTarget(clinicId, relation.targetObjectCode, actor))) throw new TypeError(`Связанный объект «${relation.targetLabel}» недоступен`);
             const targetObject = await tx.get("SELECT definition_type, code FROM object_definitions WHERE clinic_id = ? AND code = ? AND status = 'active'", [clinicId, relation.targetObjectCode]);
             const target = targetObject?.definition_type === "custom"
               ? await tx.get("SELECT id FROM custom_object_records WHERE clinic_id = ? AND id = ? AND status='active'", [clinicId, String(targetId)])
@@ -562,7 +604,7 @@ export function createCustomObjectService(db) {
             const optionFilter = relationField?.behavior?.optionFilterExpression;
             if (optionFilter) {
               const targetFields = {};
-              for (const fieldCode of expressionTargetFieldCodes(optionFilter)) targetFields[fieldCode] = await relatedDefaultValue(clinicId, relation, targetId, fieldCode);
+              for (const fieldCode of expressionTargetFieldCodes(optionFilter)) targetFields[fieldCode] = await relatedDefaultValue(clinicId, relation, targetId, fieldCode, actor);
               if (!evaluateExpression(optionFilter, { fields: evaluated.values, targetFields, context: expressionContext })) throw new TypeError(`Связанная запись «${relation.targetLabel}» недоступна по условию`);
             }
             await tx.run(`INSERT INTO relation_values (id, clinic_id, relation_definition_id, source_record_id, target_record_id, created_by_account_id) VALUES (?, ?, ?, ?, ?, ?)`, [crypto.randomUUID(), clinicId, relation.id, id, String(targetId), actor.accountId || null]);
@@ -587,6 +629,7 @@ export function createCustomObjectService(db) {
 
     async relationOptions(clinicId, targetCode, actor, search = "", filterContext = {}) {
       const code = String(targetCode || "").trim().toLowerCase();
+      if (!(await canViewTarget(clinicId, code, actor))) return [];
       const query = `%${String(search || "").trim()}%`;
       let items;
       if (code === "client") items = (await db.all("SELECT id, full_name AS label FROM clients WHERE clinic_id=? AND status='active' AND full_name LIKE ? ORDER BY full_name LIMIT 100", [clinicId, query])).map((item) => ({ ...item, id: String(item.id) }));
@@ -606,7 +649,7 @@ export function createCustomObjectService(db) {
           const filtered = [];
           for (const item of items) {
             const targetFields = {};
-            for (const fieldCode of expressionTargetFieldCodes(filter)) targetFields[fieldCode] = await relatedDefaultValue(clinicId, relation, item.id, fieldCode);
+            for (const fieldCode of expressionTargetFieldCodes(filter)) targetFields[fieldCode] = await relatedDefaultValue(clinicId, relation, item.id, fieldCode, actor);
             if (evaluateExpression(filter, { fields: filterContext.values || {}, targetFields, context })) filtered.push(item);
           }
           items = filtered;
@@ -658,10 +701,10 @@ export function createCustomObjectService(db) {
         const config = field.behavior?.defaultConfig;
         if (values[field.code] !== undefined && values[field.code] !== null && values[field.code] !== "" || config?.kind !== "relation_field") continue;
         const relation = schema.relations.find((item) => item.code === config.relationCode);
-        const defaultValue = relation ? await relatedDefaultValue(clinicId, relation, input?.relations?.[config.relationCode], config.fieldCode) : null;
+        const defaultValue = relation ? await relatedDefaultValue(clinicId, relation, input?.relations?.[config.relationCode], config.fieldCode, actor) : null;
         if (defaultValue !== null) values[field.code] = defaultValue;
       }
-      const computed = await behaviorService.computeRecord(clinicId, schema.object.id, input?.recordId || null, schema.fields, behaviorByCode, values, context);
+      const computed = await behaviorService.computeRecord(clinicId, schema.object.id, input?.recordId || null, schema.fields, behaviorByCode, values, context, { canReadRelatedField: (config) => canReadRollup(clinicId, config, actor) });
       evaluated = behaviorService.evaluateForm(schema.fields, behaviorByCode, computed.values, context);
       const selectOptions = {};
       for (const field of schema.fields.filter((item) => ["select", "multi_select"].includes(item.dataType))) {
@@ -681,7 +724,14 @@ export function createCustomObjectService(db) {
         db.all("SELECT * FROM field_definitions WHERE clinic_id=? AND object_definition_id=? AND status='active' ORDER BY is_protected DESC, label", [clinicId, object.id]),
         db.all(`SELECT p.* FROM custom_field_role_permissions p JOIN field_definitions f ON f.clinic_id=p.clinic_id AND f.id=p.field_definition_id WHERE p.clinic_id=? AND f.object_definition_id=?`, [clinicId, object.id]),
       ]);
-      return { object, roles, objectGrants, fields: fieldRows.map(mapField), fieldGrants };
+      return {
+        object,
+        roles,
+        objectGrants,
+        fields: fieldRows.map(mapField),
+        fieldGrants: fieldGrants.map((grant) => ({ ...grant, access: boolean(grant.can_update) ? "edit" : boolean(grant.can_view) ? "view" : "none" })),
+        recordPolicy: { enabled: false, mode: "all", reason: "Политики уровня записи подготовлены, но отключены до формализации владельца записи, филиала и команды." },
+      };
     },
 
     async savePermissions(clinicId, code, input, actor, auditContext) {
@@ -690,18 +740,47 @@ export function createCustomObjectService(db) {
       const roleIds = new Set(snapshot.roles.filter((role) => role.code !== "owner").map((role) => role.id));
       await withTransaction(db, async (tx) => {
         for (const grant of Array.isArray(input.objectGrants) ? input.objectGrants : []) if (roleIds.has(Number(grant.roleId))) {
-          await tx.run(`INSERT INTO custom_object_role_permissions (clinic_id, object_definition_id, role_id, can_view, can_create, can_update, can_deactivate, can_export)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(clinic_id, object_definition_id, role_id) DO UPDATE SET can_view=excluded.can_view, can_create=excluded.can_create, can_update=excluded.can_update, can_deactivate=excluded.can_deactivate, can_export=excluded.can_export`,
-            [clinicId, snapshot.object.id, Number(grant.roleId), grant.canView ? 1 : 0, grant.canCreate ? 1 : 0, grant.canUpdate ? 1 : 0, grant.canDeactivate ? 1 : 0, grant.canExport ? 1 : 0]);
+          await tx.run(`INSERT INTO custom_object_role_permissions (clinic_id, object_definition_id, role_id, can_view, can_create, can_update, can_deactivate, can_restore, can_destroy, can_export)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(clinic_id, object_definition_id, role_id) DO UPDATE SET can_view=excluded.can_view, can_create=excluded.can_create, can_update=excluded.can_update, can_deactivate=excluded.can_deactivate, can_restore=excluded.can_restore, can_destroy=excluded.can_destroy, can_export=excluded.can_export`,
+            [clinicId, snapshot.object.id, Number(grant.roleId), grant.canView ? 1 : 0, grant.canCreate ? 1 : 0, grant.canUpdate ? 1 : 0, grant.canDeactivate ? 1 : 0, grant.canRestore ? 1 : 0, grant.canDestroy ? 1 : 0, grant.canExport ? 1 : 0]);
         }
         const fieldIds = new Set(snapshot.fields.map((field) => field.id));
         for (const grant of Array.isArray(input.fieldGrants) ? input.fieldGrants : []) if (roleIds.has(Number(grant.roleId)) && fieldIds.has(grant.fieldId)) {
+          const fieldAccess = ["none", "view", "edit"].includes(grant.access) ? grant.access : grant.canUpdate ? "edit" : grant.canView ? "view" : "none";
           await tx.run(`INSERT INTO custom_field_role_permissions (clinic_id, field_definition_id, role_id, can_view, can_update) VALUES (?, ?, ?, ?, ?)
-            ON CONFLICT(clinic_id, field_definition_id, role_id) DO UPDATE SET can_view=excluded.can_view, can_update=excluded.can_update`, [clinicId, grant.fieldId, Number(grant.roleId), grant.canView ? 1 : 0, grant.canUpdate ? 1 : 0]);
+            ON CONFLICT(clinic_id, field_definition_id, role_id) DO UPDATE SET can_view=excluded.can_view, can_update=excluded.can_update`, [clinicId, grant.fieldId, Number(grant.roleId), fieldAccess === "none" ? 0 : 1, fieldAccess === "edit" ? 1 : 0]);
         }
         await writeMetadataSecurityAudit(tx, { context: auditContext, action: "update", entityType: "metadata_custom_permissions", entityId: snapshot.object.id, schemaVersion: await schemaVersion(tx, clinicId), after: { roleCount: roleIds.size } });
       });
       return this.permissions(clinicId, code, actor);
+    },
+
+    async simulatePermissions(clinicId, roleId, actor) {
+      const tenantId = requireClinicId(clinicId);
+      const role = await db.get("SELECT id, code, name FROM clinic_roles WHERE clinic_id=? AND id=? AND status='active'", [tenantId, Number(roleId)]);
+      if (!role) return null;
+      if (actor?.role !== "clinic_owner" && !actor?.permissions?.includes("staff.manage")) return { forbidden: true };
+      const permissions = (await db.all("SELECT permission FROM role_permissions WHERE role_id=?", [role.id])).map((row) => row.permission);
+      const objects = await db.all("SELECT * FROM object_definitions WHERE clinic_id=? AND definition_type='custom' AND status<>'destroyed' ORDER BY plural_label", [tenantId]);
+      const items = [];
+      for (const row of objects) {
+        const explicit = await db.get("SELECT * FROM custom_object_role_permissions WHERE clinic_id=? AND object_definition_id=? AND role_id=?", [tenantId, row.id, role.id]);
+        const defaults = await db.get("SELECT * FROM role_object_defaults WHERE clinic_id=? AND role_id=?", [tenantId, role.id]);
+        const effective = role.code === "owner"
+          ? { view: true, create: true, update: true, deactivate: true, restore: true, destroy: true, export: true, source: "owner" }
+          : explicit ? { view: boolean(explicit.can_view), create: boolean(explicit.can_create), update: boolean(explicit.can_update), deactivate: boolean(explicit.can_deactivate), restore: boolean(explicit.can_restore), destroy: boolean(explicit.can_destroy), export: boolean(explicit.can_export), source: "object" }
+            : { view: boolean(defaults?.can_view), create: boolean(defaults?.can_create), update: boolean(defaults?.can_update), deactivate: boolean(defaults?.can_deactivate), restore: boolean(defaults?.can_restore), destroy: boolean(defaults?.can_destroy), export: false, source: "global" };
+        const fields = await db.all("SELECT * FROM field_definitions WHERE clinic_id=? AND object_definition_id=? AND status='active' ORDER BY label", [tenantId, row.id]);
+        const grants = new Map((await db.all("SELECT * FROM custom_field_role_permissions WHERE clinic_id=? AND role_id=?", [tenantId, role.id])).map((grant) => [grant.field_definition_id, grant]));
+        items.push({ object: mapObject(row), permissions: effective, fields: fields.map((fieldRow) => {
+          const field = mapField(fieldRow);
+          const grant = grants.get(field.id);
+          const inherited = effective.source === "global";
+          const accessMode = grant ? boolean(grant.can_update) ? "edit" : boolean(grant.can_view) ? "view" : "none" : inherited && effective.update ? "edit" : inherited && effective.view ? "view" : "none";
+          return { id: field.id, code: field.code, label: field.label, access: accessMode, sensitive: field.isSensitive, masked: field.isSensitive && !permissions.includes("sensitive_fields.view") && role.code !== "owner" };
+        }), recordPolicy: { enabled: false, mode: "all" } });
+      }
+      return { role, controlPlane: Object.fromEntries(["schema.manage", "views.manage", "layouts.manage", "workflow.manage", "ai.manage", "sensitive_fields.view"].map((code) => [code, role.code === "owner" || permissions.includes(code)])), items };
     },
 
     async lifecycle(clinicId, code, action, input, actor, auditContext) {
@@ -736,10 +815,10 @@ export function createCustomObjectService(db) {
     async exportObject(clinicId, code, actor, includeData = false) {
       const schema = await this.schema(requireClinicId(clinicId), code, actor, { includeInactive: true });
       if (!schema || schema.forbidden || (!schema.permissions.export && !schema.permissions.manage)) return { forbidden: true };
-      const fields = (await db.all("SELECT * FROM field_definitions WHERE clinic_id=? AND object_definition_id=? AND is_protected=0 AND status='active' ORDER BY created_at", [clinicId, schema.object.id])).map(mapField);
+      const fields = schema.fields.filter((field) => !field.isProtected);
       const behaviorByCode = await behaviorService.list(clinicId, schema.object.id);
       const relations = await db.all(`SELECT r.code, r.source_label AS label, r.target_label AS reverseLabel, target.code AS targetObjectCode FROM relation_definitions r JOIN object_definitions target ON target.clinic_id=r.clinic_id AND target.id=r.target_object_definition_id WHERE r.clinic_id=? AND r.source_object_definition_id=? AND r.status='active'`, [clinicId, schema.object.id]);
-      const envelope = { format: "heew.custom-object", version: 1, exportedAt: new Date().toISOString(), object: { code: schema.object.code, singularLabel: schema.object.singularLabel, pluralLabel: schema.object.pluralLabel, icon: schema.object.icon, description: schema.object.description }, fields: fields.filter((field) => field.valueSource !== "relation").map(({ code: fieldCode, label, description, dataType, cardinality, valueSource, validation, isRequired, isUnique }) => ({ code: fieldCode, label, description, dataType, cardinality, valueSource, validation, isRequired, isUnique, behavior: behaviorByCode[fieldCode] })), relations: relations.map(({ code: relationCode, ...relation }) => ({ ...relation, code: relationCode.replace(`${schema.object.code}_`, "") })) };
+      const envelope = { format: "heew.custom-object", version: 1, exportedAt: new Date().toISOString(), object: { code: schema.object.code, singularLabel: schema.object.singularLabel, pluralLabel: schema.object.pluralLabel, icon: schema.object.icon, description: schema.object.description }, fields: fields.filter((field) => field.valueSource !== "relation").map(({ code: fieldCode, label, description, dataType, cardinality, valueSource, validation, isRequired, isUnique, isSensitive, isMasked }) => ({ code: fieldCode, label, description, dataType, cardinality, valueSource, validation, isRequired, isUnique, isSensitive, masked: isMasked, behavior: behaviorByCode[fieldCode] })), relations: relations.map(({ code: relationCode, ...relation }) => ({ ...relation, code: relationCode.replace(`${schema.object.code}_`, "") })) };
       if (includeData) {
         const [active, deactivated] = await Promise.all([
           this.listRecords(clinicId, code, actor, { status: "active", limit: 200 }),

@@ -243,7 +243,7 @@ export function createCustomFieldBehaviorService(db) {
       return { values: nextValues, states };
     },
 
-    async computeRecord(clinicId, objectId, recordId, fieldRows, behaviorByCode, baseValues, context) {
+    async computeRecord(clinicId, objectId, recordId, fieldRows, behaviorByCode, baseValues, context, options = {}) {
       const values = { ...baseValues };
       const explanations = {};
       const formulaFields = fieldRows.filter((field) => (field.value_source || field.valueSource) === "formula");
@@ -262,6 +262,11 @@ export function createCustomFieldBehaviorService(db) {
       for (const field of fieldRows.filter((item) => (item.value_source || item.valueSource) === "rollup")) {
         const config = behaviorByCode[field.code]?.rollupConfig;
         if (!config || !recordId) { values[field.code] = config?.aggregate === "count" ? 0 : null; continue; }
+        if (options.canReadRelatedField && !(await options.canReadRelatedField(config))) {
+          values[field.code] = null;
+          explanations[field.code] = { kind: "rollup", restricted: true };
+          continue;
+        }
         const rows = await db.all(`SELECT rv.${config.direction === "incoming" ? "source_record_id" : "target_record_id"} AS related_id
           FROM relation_values rv WHERE rv.clinic_id=? AND rv.relation_definition_id=? AND rv.${config.direction === "incoming" ? "target_record_id" : "source_record_id"}=? AND rv.status='active'`,
           [clinicId, config.relationId, String(recordId)]);
