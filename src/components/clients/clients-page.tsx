@@ -71,6 +71,7 @@ import { useAuth } from "@/context/auth-context";
 import { formatClinicDate } from "@/lib/clinic-time";
 import { TaskCreateDialog } from "@/components/tasks/task-create-dialog";
 import { domainLabel } from "@/lib/domain-labels";
+import { DATA_TYPE_LABELS, metadataLabel } from "@/lib/metadata-labels";
 
 interface Branch {
   id: number;
@@ -1919,7 +1920,7 @@ function ClientFieldsDialog({
             <Field label="Название поля"><Input value={name} onChange={(event) => setName(event.target.value)} placeholder="Например, номер договора" /></Field>
             <Field label="Тип данных">
               <Select value={fieldType} onValueChange={(value) => setFieldType(value as ClientCustomField["fieldType"])}>
-                <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+                <SelectTrigger className="w-full"><SelectValue>{metadataLabel(DATA_TYPE_LABELS, fieldType)}</SelectValue></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="text">Текст</SelectItem>
                   <SelectItem value="number">Число</SelectItem>

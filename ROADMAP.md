@@ -291,15 +291,19 @@ Twenty используется как ориентир платформенно
 
 Цель: клиника создает полноценную CRM-сущность без разработчика.
 
-- [ ] `4.1` Мастер объекта: singular/plural labels, code, icon, description.
-- [ ] `4.2` Автоматические system fields: id, createdAt, updatedAt, createdBy, position.
-- [ ] `4.3` Общий tenant-scoped storage для записей пользовательских объектов.
-- [ ] `4.4` Таблица, карточка, формы, поиск и navigation сразу после создания.
-- [ ] `4.5` Relations между custom и system/custom objects.
-- [ ] `4.6` Object-level и field-level permissions.
-- [ ] `4.7` Deactivate/restore/destroy объекта с impact report.
-- [ ] `4.8` Первый эталонный объект «Страховой случай» со связью на клиента и питомца.
-- [ ] `4.9` Экспорт и импорт определения объекта без данных и вместе с данными.
+- ADR 4.0: пользовательские записи хранятся в общем tenant-scoped контуре `custom_object_records` → `custom_object_record_values`, где запись имеет UUID, lifecycle, автора, position и timestamps, а значения — типизированные слоты с единственным владельцем записи. Определения остаются в общих `object_definitions`/`field_definitions`; relations продолжают использовать `relation_definitions`/`relation_values`, поэтому custom↔system и custom↔custom не получают отдельного формата связей. Динамические object/field ACL хранятся по `clinic_role`, owner имеет server-enforced полный доступ, а API удаляет недоступные поля из DTO до сериализации. Создание объекта атомарно устанавливает защищённые system fields, стартовый view/layout и ACL; destroy возможен только после deactivate и подписанного impact report, физический DELETE записей и definitions запрещён. Экспорт имеет versioned JSON envelope и по выбору включает записи; импорт сначала валидирует весь envelope и создаёт новый объект без перезаписи существующего кода. Rollback — отключить navigation/API custom objects, сохранив definitions, records и audit; production SQLite не заменяется.
+
+- [x] `4.1` Мастер объекта: singular/plural labels, code, icon, description.
+- [x] `4.2` Автоматические system fields: id, createdAt, updatedAt, createdBy, position.
+- [x] `4.3` Общий tenant-scoped storage для записей пользовательских объектов.
+- [x] `4.4` Таблица, карточка, формы, поиск и navigation сразу после создания.
+- [x] `4.5` Relations между custom и system/custom objects.
+- [x] `4.6` Object-level и field-level permissions.
+- [x] `4.7` Deactivate/restore/destroy объекта с impact report.
+- [x] `4.8` Первый эталонный объект «Страховой случай» со связью на клиента и питомца.
+- [x] `4.9` Экспорт и импорт определения объекта без данных и вместе с данными.
+
+Фактически: реализованы общий типизированный storage, API и UI полного lifecycle пользовательских объектов, встроенный набор Lucide-иконок, relations, ACL с редактированием DTO по полям, эталон «Страховой случай» и versioned import/export. Изолированный smoke-тест покрывает 24 сценария; browser QA подтверждает работу владельца, запрет для врача, русские labels и адаптивность мастера на ширине 390 px.
 
 Критерий выхода: владелец самостоятельно создает и использует «Страховые случаи» без изменения кода Heew.
 

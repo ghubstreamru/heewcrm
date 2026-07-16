@@ -59,6 +59,10 @@ import {
   installSystemLayouts,
 } from "./src-server/metadata/layout-definitions.js";
 import {
+  createCustomObjectService,
+  initializeCustomObjects,
+} from "./src-server/metadata/custom-objects.js";
+import {
   LEGACY_CLIENT_CUSTOM_FIELD_TYPES,
   validateLegacyClientCustomValuesPayload,
   validateLegacyClientFieldDefinitionPayload,
@@ -1818,6 +1822,7 @@ let db;
 let relationRegistry;
 let viewDefinitionRegistry;
 let layoutDefinitionRegistry;
+let customObjectService;
 
 async function resolveRelationRecord({ clinicId, objectCode, recordId }) {
   if (objectCode === "client") {
@@ -1836,11 +1841,22 @@ async function resolveRelationRecord({ clinicId, objectCode, recordId }) {
     return row ? { exists: true, clinicId: row.clinicId,
       status: row.isBanned === 0 ? "active" : "deactivated" } : null;
   }
+  const customObject = await db.get(
+    "SELECT id FROM object_definitions WHERE clinic_id = ? AND code = ? AND definition_type = 'custom' AND status = 'active'",
+    [clinicId, objectCode],
+  );
+  if (customObject) {
+    const row = await db.get(
+      "SELECT clinic_id AS clinicId, status FROM custom_object_records WHERE clinic_id = ? AND object_definition_id = ? AND id = ?",
+      [clinicId, customObject.id, String(recordId)],
+    );
+    return row ? { exists: true, clinicId: row.clinicId, status: row.status } : null;
+  }
   throw new TypeError(`relation record adapter is not registered: ${objectCode}`);
 }
 
 async function initDb() {
-  db = await openDatabase();
+  db = await openDatabase(process.env.DATABASE_PATH || undefined);
 
   // Проверяем схему старой таблицы (миграция для добавления subdomain)
   const tableInfo = await db.all("PRAGMA table_info(users)");
@@ -2000,6 +2016,7 @@ async function initDb() {
   await initializeRelationDefinitions(db);
   await initializeViewDefinitions(db);
   await initializeLayoutDefinitions(db);
+  await initializeCustomObjects(db);
   for (const clinic of await db.all("SELECT id FROM clinics ORDER BY id")) {
     await backfillClientCustomFields(db, clinic.id);
     await installClientManagerRelation(db, clinic.id);
@@ -2009,6 +2026,7 @@ async function initDb() {
   relationRegistry = createRelationRegistry(db, { resolveRecord: resolveRelationRecord });
   viewDefinitionRegistry = createViewDefinitionRegistry(db);
   layoutDefinitionRegistry = createLayoutDefinitionRegistry(db);
+  customObjectService = createCustomObjectService(db);
   await initMangoSchema(db);
 }
 
@@ -2594,6 +2612,14 @@ function metadataAuditContext(req, reason) {
   };
 }
 
+function customObjectActor(req) {
+  return {
+    accountId: req.currentUser.account_id,
+    membershipId: req.currentUser.id,
+    role: req.currentUser.role,
+  };
+}
+
 async function findFeatureFlagClinic(subdomain) {
   const normalized = String(subdomain || "").trim().toLowerCase();
   if (!/^[a-z0-9-]+$/.test(normalized)) return null;
@@ -2683,6 +2709,20 @@ app.get(
   requireSession,
   async (req, res) => {
     const objectCode = String(req.params.objectCode || "").trim().toLowerCase();
+    const customSchema = await customObjectService.schema(
+      req.currentUser.clinic_id,
+      objectCode,
+      customObjectActor(req),
+    );
+    if (customSchema?.forbidden) return res.status(403).json({ error: "Недостаточно прав для просмотра объекта" });
+    if (customSchema) {
+      const views = await viewDefinitionRegistry.list(req.currentUser.clinic_id, {
+        objectId: customSchema.object.id,
+        membershipId: req.currentUser.id,
+        includeAll: false,
+      });
+      return res.json({ ...customSchema, views });
+    }
     const permission = VIEW_OBJECT_PERMISSIONS[objectCode];
     if (permission && !req.currentUser.permissions.includes(permission)) {
       return res.status(403).json({ error: "Недостаточно прав для этого действия", permission });
@@ -2711,6 +2751,143 @@ app.get(
     res.json({ object, fields, views });
   },
 );
+
+function customObjectError(res, error) {
+  if (error instanceof TypeError) {
+    res.status(400).json({ error: error.message });
+    return true;
+  }
+  return false;
+}
+
+app.get("/api/custom-objects", requireClinicUser, async (req, res) => {
+  const includeInactive = req.query.includeInactive === "true" && req.currentUser.permissions.includes("objects.manage");
+  res.json({ items: await customObjectService.listObjects(req.currentUser.clinic_id, customObjectActor(req), { includeInactive }) });
+});
+
+app.post("/api/custom-objects", ...requirePermission("objects.manage"), async (req, res) => {
+  const reason = requireViewMutationReason(req, res);
+  if (!reason) return;
+  try {
+    const object = await customObjectService.createObject(req.currentUser.clinic_id, req.body, customObjectActor(req), metadataAuditContext(req, reason));
+    res.status(201).json({ object });
+  } catch (error) { if (!customObjectError(res, error)) throw error; }
+});
+
+app.post("/api/custom-objects/import", ...requirePermission("objects.manage"), async (req, res) => {
+  const reason = requireViewMutationReason(req, res);
+  if (!reason) return;
+  try {
+    const object = await customObjectService.importObject(req.currentUser.clinic_id, req.body.definition, customObjectActor(req), metadataAuditContext(req, reason));
+    res.status(201).json({ object });
+  } catch (error) { if (!customObjectError(res, error)) throw error; }
+});
+
+app.get("/api/custom-objects/:code", requireClinicUser, async (req, res) => {
+  const schema = await customObjectService.schema(req.currentUser.clinic_id, req.params.code, customObjectActor(req), { includeInactive: req.currentUser.permissions.includes("objects.manage") });
+  if (!schema) return res.status(404).json({ error: "Объект не найден" });
+  if (schema.forbidden) return res.status(403).json({ error: "Недостаточно прав для просмотра объекта" });
+  res.json(schema);
+});
+
+app.post("/api/custom-objects/:code/fields", ...requirePermission("objects.manage"), async (req, res) => {
+  const reason = requireViewMutationReason(req, res); if (!reason) return;
+  try {
+    const field = await customObjectService.addField(req.currentUser.clinic_id, req.params.code, req.body, customObjectActor(req), metadataAuditContext(req, reason));
+    if (!field) return res.status(404).json({ error: "Объект не найден" });
+    if (field.forbidden) return res.status(403).json({ error: "Недостаточно прав" });
+    res.status(201).json({ field });
+  } catch (error) { if (!customObjectError(res, error)) throw error; }
+});
+
+app.post("/api/custom-objects/:code/relations", ...requirePermission("objects.manage"), async (req, res) => {
+  const reason = requireViewMutationReason(req, res); if (!reason) return;
+  try {
+    const relation = await customObjectService.addRelation(req.currentUser.clinic_id, req.params.code, req.body, customObjectActor(req), metadataAuditContext(req, reason));
+    if (!relation) return res.status(404).json({ error: "Объект не найден" });
+    if (relation.forbidden) return res.status(403).json({ error: "Недостаточно прав" });
+    res.status(201).json({ relation });
+  } catch (error) { if (!customObjectError(res, error)) throw error; }
+});
+
+app.get("/api/custom-objects/:code/records", requireClinicUser, async (req, res) => {
+  const result = await customObjectService.listRecords(req.currentUser.clinic_id, req.params.code, customObjectActor(req), req.query);
+  if (!result) return res.status(404).json({ error: "Объект не найден" });
+  if (result.forbidden) return res.status(403).json({ error: "Недостаточно прав для просмотра объекта" });
+  res.json(result);
+});
+
+app.post("/api/custom-objects/:code/records", requireClinicUser, async (req, res) => {
+  try {
+    const result = await customObjectService.saveRecord(req.currentUser.clinic_id, req.params.code, null, req.body, customObjectActor(req), metadataAuditContext(req, "Создание записи пользовательского объекта"));
+    if (!result) return res.status(404).json({ error: "Объект не найден" });
+    if (result.forbidden) return res.status(403).json({ error: "Недостаточно прав для создания записи" });
+    res.status(201).json(result);
+  } catch (error) { if (!customObjectError(res, error)) throw error; }
+});
+
+app.get("/api/custom-objects/:code/records/:id", requireClinicUser, async (req, res) => {
+  const result = await customObjectService.getRecord(req.currentUser.clinic_id, req.params.code, req.params.id, customObjectActor(req));
+  if (!result) return res.status(404).json({ error: "Запись не найдена" });
+  if (result.forbidden) return res.status(403).json({ error: "Недостаточно прав" });
+  res.json(result);
+});
+
+app.put("/api/custom-objects/:code/records/:id", requireClinicUser, async (req, res) => {
+  try {
+    const result = await customObjectService.saveRecord(req.currentUser.clinic_id, req.params.code, req.params.id, req.body, customObjectActor(req), metadataAuditContext(req, "Изменение записи пользовательского объекта"));
+    if (!result) return res.status(404).json({ error: "Запись не найдена" });
+    if (result.forbidden) return res.status(403).json({ error: "Недостаточно прав для изменения записи" });
+    res.json(result);
+  } catch (error) { if (!customObjectError(res, error)) throw error; }
+});
+
+app.put("/api/custom-objects/:code/records/:id/status", requireClinicUser, async (req, res) => {
+  if (req.body.confirm !== true) return res.status(400).json({ error: "Требуется явное подтверждение" });
+  try {
+    const result = await customObjectService.setRecordStatus(req.currentUser.clinic_id, req.params.code, req.params.id, req.body.status, customObjectActor(req), metadataAuditContext(req, req.body.status === "active" ? "Восстановление записи" : "Деактивация записи"));
+    if (!result) return res.status(404).json({ error: "Запись не найдена" });
+    if (result.forbidden) return res.status(403).json({ error: "Недостаточно прав" });
+    res.json(result);
+  } catch (error) { if (!customObjectError(res, error)) throw error; }
+});
+
+app.get("/api/custom-objects/:code/relation-options/:targetCode", requireClinicUser, async (req, res) => {
+  res.json({ items: await customObjectService.relationOptions(req.currentUser.clinic_id, req.params.targetCode, customObjectActor(req), req.query.search) });
+});
+
+app.get("/api/custom-objects/:code/permissions", ...requirePermission("objects.manage"), async (req, res) => {
+  const result = await customObjectService.permissions(req.currentUser.clinic_id, req.params.code, customObjectActor(req));
+  if (!result) return res.status(404).json({ error: "Объект не найден" });
+  if (result.forbidden) return res.status(403).json({ error: "Недостаточно прав" });
+  res.json(result);
+});
+
+app.put("/api/custom-objects/:code/permissions", ...requirePermission("objects.manage"), async (req, res) => {
+  const reason = requireViewMutationReason(req, res); if (!reason) return;
+  const result = await customObjectService.savePermissions(req.currentUser.clinic_id, req.params.code, req.body, customObjectActor(req), metadataAuditContext(req, reason));
+  if (!result) return res.status(404).json({ error: "Объект не найден" });
+  if (result.forbidden) return res.status(403).json({ error: "Недостаточно прав" });
+  res.json(result);
+});
+
+app.post("/api/custom-objects/:code/lifecycle/:action", ...requirePermission("objects.manage"), async (req, res) => {
+  const reason = requireViewMutationReason(req, res); if (!reason) return;
+  if (req.params.action !== "impact" && req.body.confirm !== true) return res.status(400).json({ error: "Требуется явное подтверждение" });
+  try {
+    const result = await customObjectService.lifecycle(req.currentUser.clinic_id, req.params.code, req.params.action, req.body, customObjectActor(req), metadataAuditContext(req, reason));
+    if (!result) return res.status(404).json({ error: "Объект не найден" });
+    if (result.forbidden) return res.status(403).json({ error: "Недостаточно прав" });
+    res.json(result);
+  } catch (error) { if (!customObjectError(res, error)) throw error; }
+});
+
+app.get("/api/custom-objects/:code/export", requireClinicUser, async (req, res) => {
+  const result = await customObjectService.exportObject(req.currentUser.clinic_id, req.params.code, customObjectActor(req), req.query.includeData === "true");
+  if (!result || result.forbidden) return res.status(result ? 403 : 404).json({ error: result ? "Недостаточно прав" : "Объект не найден" });
+  res.setHeader("Content-Disposition", `attachment; filename=heew-${req.params.code}.json`);
+  res.json(result);
+});
 
 app.get(
   "/api/metadata/views",

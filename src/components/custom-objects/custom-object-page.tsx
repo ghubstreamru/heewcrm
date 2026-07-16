@@ -1,0 +1,106 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Archive, Loader2, Plus, RotateCcw, Search } from "lucide-react";
+import { toast } from "sonner";
+import { UniversalRecordView } from "@/components/metadata/universal-record-view";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
+import { Textarea } from "@/components/ui/textarea";
+import { DATA_TYPE_LABELS, metadataLabel } from "@/lib/metadata-labels";
+import { MetadataIcon } from "@/components/metadata/metadata-icon";
+
+interface CustomField {
+  id: string; code: string; label: string; description: string; dataType: string; valueSource: string;
+  validation: { options?: Array<{ code: string; label: string; status?: string }> };
+  isRequired: boolean; isProtected: boolean;
+}
+interface CustomRelation { id: string; code: string; label: string; targetObjectCode: string; targetLabel: string }
+interface CustomRecord { id: string; status: string; position: number; createdAt: string; updatedAt: string; values: Record<string, unknown>; relations: Record<string, string> }
+interface ObjectResult {
+  object: { id: string; code: string; singularLabel: string; pluralLabel: string; icon: string; description: string };
+  fields: CustomField[]; relations: CustomRelation[]; items: CustomRecord[];
+  permissions: { view: boolean; create: boolean; update: boolean; deactivate: boolean };
+}
+
+async function api<T>(url: string, options?: RequestInit): Promise<T> {
+  const response = await fetch(url, { credentials: "same-origin", headers: { "Content-Type": "application/json", ...options?.headers }, ...options });
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(body.error || "Не удалось выполнить запрос");
+  return body;
+}
+
+function FieldEditor({ field, value, onChange }: { field: CustomField; value: unknown; onChange: (value: unknown) => void }) {
+  if (field.dataType === "boolean") return <div className="flex h-9 items-center"><Switch checked={value === true} onCheckedChange={onChange} /></div>;
+  if (["select", "multi_select"].includes(field.dataType)) {
+    const selected = Array.isArray(value) ? value : value ? [String(value)] : [];
+    if (field.dataType === "multi_select") return <div className="flex flex-wrap gap-2 rounded-md border p-2">{(field.validation.options || []).filter((item) => item.status !== "deactivated").map((option) => <label key={option.code} className="flex items-center gap-1.5 text-sm"><input type="checkbox" checked={selected.includes(option.code)} onChange={(event) => onChange(event.target.checked ? [...selected, option.code] : selected.filter((code) => code !== option.code))} />{option.label}</label>)}</div>;
+    return <Select value={String(value || "none")} onValueChange={(next) => onChange(next === "none" ? null : next)}><SelectTrigger><SelectValue>{field.validation.options?.find((option) => option.code === value)?.label || "Не выбрано"}</SelectValue></SelectTrigger><SelectContent><SelectItem value="none">Не выбрано</SelectItem>{(field.validation.options || []).filter((item) => item.status !== "deactivated").map((option) => <SelectItem key={option.code} value={option.code}>{option.label}</SelectItem>)}</SelectContent></Select>;
+  }
+  if (field.dataType === "long_text") return <Textarea value={String(value || "")} onChange={(event) => onChange(event.target.value)} rows={4} />;
+  const type = field.dataType === "date" ? "date" : field.dataType === "datetime" ? "datetime-local" : ["number", "money", "percent"].includes(field.dataType) ? "number" : field.dataType === "email" ? "email" : field.dataType === "url" ? "url" : "text";
+  return <Input type={type} step={["number", "money", "percent"].includes(field.dataType) ? "any" : undefined} value={String(value ?? "")} onChange={(event) => onChange(event.target.value)} />;
+}
+
+export function CustomObjectPage({ objectCode, navigate }: { objectCode: string; navigate: (path: string) => void }) {
+  const [result, setResult] = useState<ObjectResult | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [search, setSearch] = useState("");
+  const [showArchived, setShowArchived] = useState(false);
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [editing, setEditing] = useState<CustomRecord | null>(null);
+  const [values, setValues] = useState<Record<string, unknown>>({});
+  const [relations, setRelations] = useState<Record<string, string>>({});
+  const [relationOptions, setRelationOptions] = useState<Record<string, Array<{ id: string; label: string }>>>({});
+  const [saving, setSaving] = useState(false);
+
+  const load = useCallback(async () => {
+    setLoading(true); setError("");
+    try {
+      const data = await api<ObjectResult>(`/api/custom-objects/${objectCode}/records?status=${showArchived ? "deactivated" : "active"}&search=${encodeURIComponent(search)}`);
+      setResult(data);
+    } catch (nextError) { setError(nextError instanceof Error ? nextError.message : "Не удалось загрузить записи"); }
+    finally { setLoading(false); }
+  }, [objectCode, search, showArchived]);
+  useEffect(() => { load(); }, [load]);
+
+  const editableFields = useMemo(() => result?.fields.filter((field) => !field.isProtected && field.valueSource !== "relation") || [], [result]);
+  const openEditor = async (record?: CustomRecord) => {
+    if (!result) return;
+    setEditing(record || null); setValues(record?.values || {}); setRelations(record?.relations || {}); setEditorOpen(true);
+    const entries = await Promise.all(result.relations.map(async (relation) => [relation.code, (await api<{ items: Array<{ id: string; label: string }> }>(`/api/custom-objects/${objectCode}/relation-options/${relation.targetObjectCode}`)).items] as const));
+    setRelationOptions(Object.fromEntries(entries));
+  };
+  const save = async () => {
+    setSaving(true);
+    try {
+      const normalizedValues = { ...values };
+      for (const field of editableFields) if (field.dataType === "datetime" && normalizedValues[field.code]) normalizedValues[field.code] = new Date(String(normalizedValues[field.code])).toISOString();
+      await api(`/api/custom-objects/${objectCode}/records${editing ? `/${editing.id}` : ""}`, { method: editing ? "PUT" : "POST", body: JSON.stringify({ values: normalizedValues, relations, position: editing?.position || 0 }) });
+      toast.success(editing ? "Запись сохранена" : "Запись создана"); setEditorOpen(false); await load();
+    } catch (nextError) { toast.error(nextError instanceof Error ? nextError.message : "Не удалось сохранить запись"); }
+    finally { setSaving(false); }
+  };
+  const changeStatus = async (record: CustomRecord) => {
+    const next = record.status === "active" ? "deactivated" : "active";
+    try {
+      await api(`/api/custom-objects/${objectCode}/records/${record.id}/status`, { method: "PUT", body: JSON.stringify({ status: next, confirm: true }) });
+      toast.success(next === "active" ? "Запись восстановлена" : "Запись деактивирована"); setEditorOpen(false); await load();
+    } catch (nextError) { toast.error(nextError instanceof Error ? nextError.message : "Не удалось изменить статус"); }
+  };
+
+  if (error) return <div className="rounded-xl border border-destructive/30 bg-destructive/5 p-8 text-center"><h1 className="font-semibold">Раздел недоступен</h1><p className="mt-1 text-sm text-muted-foreground">{error}</p><Button className="mt-4" variant="outline" onClick={load}>Повторить</Button></div>;
+  if (!result) return <div className="flex h-64 items-center justify-center text-sm text-muted-foreground"><Loader2 className="mr-2 size-4 animate-spin" />Загрузка объекта…</div>;
+
+  const primaryField = editableFields.find((field) => ["text", "phone", "email"].includes(field.dataType)) || editableFields[0];
+  return <div className="space-y-4">
+    <div className="flex flex-wrap items-start justify-between gap-3"><div><div className="flex items-center gap-2"><span className="flex size-8 items-center justify-center rounded-lg bg-muted"><MetadataIcon code={result.object.icon} className="size-5" /></span><h1 className="text-xl font-semibold">{result.object.pluralLabel}</h1></div><p className="mt-1 text-sm text-muted-foreground">{result.object.description || `Записи объекта «${result.object.singularLabel}»`}</p></div>{result.permissions.create && !showArchived && <Button onClick={() => openEditor()}><Plus />Создать</Button>}</div>
+    <div className="flex flex-wrap gap-2"><div className="relative min-w-64 flex-1"><Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" /><Input className="pl-9" value={search} onChange={(event) => setSearch(event.target.value)} placeholder={`Поиск: ${result.object.pluralLabel.toLocaleLowerCase("ru")}`} /></div><Button variant={showArchived ? "secondary" : "outline"} onClick={() => setShowArchived((value) => !value)}>{showArchived ? <RotateCcw /> : <Archive />}{showArchived ? "Активные записи" : "Деактивированные"}</Button></div>
+    <UniversalRecordView objectCode={objectCode} records={result.items} loading={loading} error={error} defaultColumnCodes={editableFields.slice(0, 6).map((field) => field.code)} primaryFieldCode={primaryField?.code || "id"} valueMap={(record) => ({ ...record.values, id: record.id, created_at: record.createdAt, updated_at: record.updatedAt })} onOpenRecord={(record) => openEditor(record)} emptyTitle={showArchived ? "Деактивированных записей нет" : `Пока нет записей «${result.object.pluralLabel}»`} />
+    <Dialog open={editorOpen} onOpenChange={setEditorOpen}><DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl"><DialogHeader><DialogTitle>{editing ? result.object.singularLabel : `Новый объект: ${result.object.singularLabel.toLocaleLowerCase("ru")}`}</DialogTitle><DialogDescription>{editing ? `ID ${editing.id}` : "Заполните данные. Обязательные поля отмечены звёздочкой."}</DialogDescription></DialogHeader><div className="grid gap-4 sm:grid-cols-2">{editableFields.map((field) => <div key={field.id} className={field.dataType === "long_text" ? "sm:col-span-2" : ""}><Label>{field.label}{field.isRequired ? " *" : ""}</Label><div className="mt-1.5"><FieldEditor field={field} value={values[field.code]} onChange={(value) => setValues((current) => ({ ...current, [field.code]: value }))} /></div>{field.description && <p className="mt-1 text-xs text-muted-foreground">{field.description}</p>}<p className="sr-only">{metadataLabel(DATA_TYPE_LABELS, field.dataType)}</p></div>)}{result.relations.map((relation) => <div key={relation.id}><Label>{relation.label}{result.fields.find((field) => field.code === relation.code)?.isRequired ? " *" : ""}</Label><Select value={relations[relation.code] || "none"} onValueChange={(value) => setRelations((current) => ({ ...current, [relation.code]: value === "none" ? "" : String(value) }))}><SelectTrigger className="mt-1.5"><SelectValue>{relationOptions[relation.code]?.find((item) => item.id === relations[relation.code])?.label || "Не выбрано"}</SelectValue></SelectTrigger><SelectContent><SelectItem value="none">Не выбрано</SelectItem>{(relationOptions[relation.code] || []).map((item) => <SelectItem key={item.id} value={item.id}>{item.label}</SelectItem>)}</SelectContent></Select></div>)}</div><DialogFooter className="flex-wrap sm:justify-between">{editing && result.permissions.deactivate ? <Button variant="outline" className={editing.status === "active" ? "text-destructive" : ""} onClick={() => changeStatus(editing)}>{editing.status === "active" ? <Archive /> : <RotateCcw />}{editing.status === "active" ? "Деактивировать" : "Восстановить"}</Button> : <span />}<div className="flex gap-2"><Button variant="outline" onClick={() => setEditorOpen(false)}>Закрыть</Button>{(!editing || (result.permissions.update && editing.status === "active")) && <Button onClick={save} disabled={saving}>{saving && <Loader2 className="animate-spin" />}Сохранить</Button>}</div></DialogFooter></DialogContent></Dialog>
+    <button type="button" className="sr-only" onClick={() => navigate(`/objects/${objectCode}`)}>Обновить адрес раздела</button>
+  </div>;
+}

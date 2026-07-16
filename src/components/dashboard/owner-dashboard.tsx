@@ -12,6 +12,7 @@ import {
   AlertTriangle,
   BarChart3,
   Building2,
+  Boxes,
   CalendarDays,
   Check,
   ChevronDown,
@@ -68,6 +69,9 @@ import { MedicalRecordsPage } from "@/components/medical/medical-records-page";
 import { BillingPage } from "@/components/billing/billing-page";
 import { ClinicPreferencesPage } from "@/components/settings/clinic-preferences-page";
 import { ViewsLayoutsSettingsPage } from "@/components/settings/views-layouts-settings-page";
+import { CustomObjectsSettingsPage } from "@/components/settings/custom-objects-settings-page";
+import { CustomObjectPage } from "@/components/custom-objects/custom-object-page";
+import { MetadataIcon } from "@/components/metadata/metadata-icon";
 import { setClinicTimezone } from "@/lib/clinic-time";
 import { VaccinationsPage } from "@/components/vaccinations/vaccinations-page";
 import { DoctorWorkdayPage } from "@/components/dashboard/doctor-workday-page";
@@ -791,6 +795,8 @@ export const OwnerDashboard: React.FC = () => {
   const [renameValue, setRenameValue] = useState("");
   const [draggedWidgetId, setDraggedWidgetId] = useState<WidgetId | null>(null);
   const [currentPath, setCurrentPath] = useState(window.location.pathname);
+  const [customObjects, setCustomObjects] = useState<Array<{ code: string; pluralLabel: string; icon: string }>>([]);
+  const [customObjectsLoaded, setCustomObjectsLoaded] = useState(false);
   const profileMenuRef = useRef<HTMLDivElement>(null);
   const isClientsRoute =
     currentPath === "/clients" || currentPath.startsWith("/clients/");
@@ -802,6 +808,8 @@ export const OwnerDashboard: React.FC = () => {
   const isTasksRoute = currentPath === "/tasks" || currentPath.startsWith("/tasks/");
   const isTelephonyRoute = currentPath === "/telephony";
   const isBillingRoute = currentPath === "/billing";
+  const customObjectCode = currentPath.match(/^\/objects\/([a-z][a-z0-9_]*)$/)?.[1] || "";
+  const isCustomObjectRoute = Boolean(customObjectCode);
   const isVaccinationsRoute = currentPath === "/vaccinations";
   const isSettingsRoute =
     currentPath === "/settings" ||
@@ -847,6 +855,7 @@ export const OwnerDashboard: React.FC = () => {
         permissions.includes("telephony.manage")) ||
       (currentPath === "/settings/views-layouts" &&
         (permissions.includes("views.manage") || permissions.includes("layouts.manage"))) ||
+      (currentPath === "/settings/objects" && permissions.includes("objects.manage")) ||
       (currentPath === "/settings/access" && permissions.includes("staff.manage"));
     const routeAllowed =
       (isDashboardRoute && canViewDashboard) ||
@@ -859,6 +868,7 @@ export const OwnerDashboard: React.FC = () => {
       (isTelephonyRoute && permissions.includes("telephony.view")) ||
       (isVaccinationsRoute && permissions.includes("vaccinations.view")) ||
       (isBillingRoute && permissions.some((permission) => permission.startsWith("billing."))) ||
+      (isCustomObjectRoute && (permissions.includes("objects.manage") || !customObjectsLoaded || customObjects.some((object) => object.code === customObjectCode))) ||
       (isSettingsRoute && canOpenSettings);
 
     if (routeAllowed) return;
@@ -897,11 +907,15 @@ export const OwnerDashboard: React.FC = () => {
     isDashboardRoute,
     isDoctorWorkdayRoute,
     isMedicalRoute,
+    isCustomObjectRoute,
     isPetsRoute,
     isTasksRoute,
     isTelephonyRoute,
     isSettingsRoute,
     isVaccinationsRoute,
+    customObjectCode,
+    customObjects,
+    customObjectsLoaded,
     user,
   ]);
 
@@ -921,6 +935,15 @@ export const OwnerDashboard: React.FC = () => {
       .then((data) => data?.timezone && setClinicTimezone(data.timezone))
       .catch(() => {});
   }, [user?.id]);
+
+  useEffect(() => {
+    if (!user) return;
+    fetch("/api/custom-objects", { credentials: "same-origin" })
+      .then((response) => response.ok ? response.json() : { items: [] })
+      .then((data) => setCustomObjects(Array.isArray(data.items) ? data.items : []))
+      .catch(() => setCustomObjects([]))
+      .finally(() => setCustomObjectsLoaded(true));
+  }, [currentPath, user]);
 
   useEffect(() => {
     if (!isProfileMenuOpen) return;
@@ -1232,6 +1255,21 @@ export const OwnerDashboard: React.FC = () => {
               Финансы
             </button>
           )}
+          {customObjects.map((object) => (
+            <button
+              key={object.code}
+              onClick={() => navigate(`/objects/${object.code}`)}
+              className={cn(
+                "flex h-9 w-full items-center gap-2 rounded-lg px-3 text-sm font-medium",
+                customObjectCode === object.code
+                  ? "bg-zinc-900 text-white"
+                  : "text-muted-foreground hover:bg-muted hover:text-foreground",
+              )}
+            >
+              <MetadataIcon code={object.icon} />
+              <span className="truncate">{object.pluralLabel}</span>
+            </button>
+          ))}
           <button onClick={()=>toast.info("Модуль «Склад» готовится к запуску",{description:"Раздел останется в основной навигации и откроется после завершения учёта партий и остатков."})} className="flex h-9 w-full items-center gap-2 rounded-lg px-3 text-sm font-medium text-muted-foreground hover:bg-muted hover:text-foreground">
             <Package className="size-4" />
             Склад
@@ -1245,6 +1283,7 @@ export const OwnerDashboard: React.FC = () => {
             user?.permissions.includes("telephony.manage") ||
             user?.permissions.includes("views.manage") ||
             user?.permissions.includes("layouts.manage") ||
+            user?.permissions.includes("objects.manage") ||
             user?.permissions.includes("clinic_settings.manage") ||
             user?.permissions.includes("staff.manage")) && (
             <Button
@@ -1264,6 +1303,8 @@ export const OwnerDashboard: React.FC = () => {
                             ? "/settings/telephony"
                           : user?.permissions.includes("views.manage") || user?.permissions.includes("layouts.manage")
                             ? "/settings/views-layouts"
+                          : user?.permissions.includes("objects.manage")
+                            ? "/settings/objects"
                           : "/settings/access",
                 )
               }
@@ -1323,6 +1364,11 @@ export const OwnerDashboard: React.FC = () => {
                 <div className="flex h-full items-center gap-2 px-4 text-sm font-medium">
                   <Syringe className="size-4 text-muted-foreground" />
                   Вакцинации
+                </div>
+              ) : isCustomObjectRoute ? (
+                <div className="flex h-full items-center gap-2 px-4 text-sm font-medium">
+                  <Boxes className="size-4 text-muted-foreground" />
+                  {customObjects.find((object) => object.code === customObjectCode)?.pluralLabel || "Пользовательский объект"}
                 </div>
               ) : isDoctorWorkdayRoute ? (
                 <div className="flex h-full items-center gap-2 px-4 text-sm font-medium">
@@ -1532,6 +1578,8 @@ export const OwnerDashboard: React.FC = () => {
             <BillingPage />
           ) : isVaccinationsRoute ? (
             <VaccinationsPage navigate={navigate} />
+          ) : isCustomObjectRoute ? (
+            <CustomObjectPage objectCode={customObjectCode} navigate={navigate} />
           ) : isSettingsRoute ? (
             <div className="grid min-w-0 gap-6 xl:grid-cols-[260px_minmax(0,1fr)]">
               <Card className="h-fit min-w-0">
@@ -1602,6 +1650,15 @@ export const OwnerDashboard: React.FC = () => {
                           Представления и макеты
                         </button>
                       )}
+                      {user?.permissions.includes("objects.manage") && (
+                        <button
+                          onClick={() => navigate("/settings/objects")}
+                          className={settingsNavClass(currentPath === "/settings/objects")}
+                        >
+                          <Boxes className="size-4" />
+                          Пользовательские объекты
+                        </button>
+                      )}
                     </div>
                   </div>
                   <div>
@@ -1648,6 +1705,8 @@ export const OwnerDashboard: React.FC = () => {
                 <TelephonyPage settingsOnly />
               ) : currentPath === "/settings/views-layouts" ? (
                 <ViewsLayoutsSettingsPage />
+              ) : currentPath === "/settings/objects" ? (
+                <CustomObjectsSettingsPage navigate={navigate} />
               ) : (
                 <Suspense
                   fallback={
