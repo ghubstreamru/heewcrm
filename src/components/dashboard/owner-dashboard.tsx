@@ -1698,7 +1698,7 @@ export const OwnerDashboard: React.FC = () => {
                           className={settingsNavClass(currentPath === "/settings/ai")}
                         >
                           <Bot className="size-4 shrink-0" />
-                          AI-модели
+                          Heew AI
                         </button>
                       )}
                       {user?.permissions.includes("imports.manage") && (

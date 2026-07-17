@@ -6,6 +6,7 @@ import {
   ChevronRight,
   Expand,
   Flag,
+  History,
   Loader2,
   Mic,
   MicOff,
@@ -64,6 +65,7 @@ type Proposal = {
   status: string;
   commands: Command[];
   requiresConfirmation: boolean;
+  results?: Array<{ type: string; id: string | number; href?: string }>;
 };
 type Card = {
   kind: string;
@@ -90,6 +92,13 @@ type Message = {
   }>;
 };
 type Conversation = { id: string; title: string; messages: Message[] };
+type ConversationSummary = {
+  id: string;
+  title: string;
+  status: string;
+  createdAt: string;
+  updatedAt: string;
+};
 
 async function api<T>(url: string, options?: RequestInit): Promise<T> {
   const response = await fetch(url, {
@@ -99,7 +108,7 @@ async function api<T>(url: string, options?: RequestInit): Promise<T> {
   });
   const payload = await response.json().catch(() => ({}));
   if (!response.ok)
-    throw Object.assign(new Error(payload.error || "Copilot недоступен"), {
+    throw Object.assign(new Error(payload.error || "Heew AI недоступен"), {
       status: response.status,
     });
   return payload;
@@ -122,10 +131,13 @@ export function CopilotSidebar({
     ),
   );
   const [loading, setLoading] = useState(false);
+  const [initializing, setInitializing] = useState(false);
   const [error, setError] = useState("");
   const [forbidden, setForbidden] = useState(false);
   const [online, setOnline] = useState(navigator.onLine);
   const [conversation, setConversation] = useState<Conversation | null>(null);
+  const [history, setHistory] = useState<ConversationSummary[]>([]);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [text, setText] = useState("");
   const [recording, setRecording] = useState(false);
   const [confirming, setConfirming] = useState("");
@@ -165,52 +177,104 @@ export function CopilotSidebar({
     composer.style.overflowY = composer.scrollHeight > 176 ? "auto" : "hidden";
   }, [text]);
   const startConversation = useCallback(async () => {
-    setLoading(true);
+    setInitializing(true);
     setError("");
     try {
       const result = await api<{ conversation: Conversation }>(
         "/api/ai/copilot/conversations",
         {
           method: "POST",
-          body: JSON.stringify({ route, title: "Рабочий разговор" }),
+          body: JSON.stringify({ route, title: "Новый диалог" }),
         },
       );
       setConversation(result.conversation);
+      setHistory((current) => [
+        {
+          id: result.conversation.id,
+          title: result.conversation.title,
+          status: "active",
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        },
+        ...current.filter((item) => item.id !== result.conversation.id),
+      ]);
+      setHistoryOpen(false);
     } catch (caught) {
       const status = (caught as { status?: number }).status;
       setForbidden(status === 403);
-      setError(caught instanceof Error ? caught.message : "Copilot недоступен");
+      setError(caught instanceof Error ? caught.message : "Heew AI недоступен");
     } finally {
-      setLoading(false);
+      setInitializing(false);
     }
   }, [route]);
   const restoreConversation = useCallback(async () => {
-    setLoading(true);
+    setInitializing(true);
     setError("");
     try {
-      const list = await api<{ items: Array<{ id: string }> }>(
+      const list = await api<{ items: ConversationSummary[] }>(
         "/api/ai/copilot/conversations",
       );
-      if (list.items[0]) {
+      const activeItems = list.items.filter((item) => item.status === "active");
+      setHistory(activeItems);
+      if (activeItems[0]) {
         const result = await api<{ conversation: Conversation }>(
-          `/api/ai/copilot/conversations/${list.items[0].id}`,
+          `/api/ai/copilot/conversations/${activeItems[0].id}`,
         );
         setConversation(result.conversation);
-      } else await startConversation();
+      } else {
+        const result = await api<{ conversation: Conversation }>(
+          "/api/ai/copilot/conversations",
+          {
+            method: "POST",
+            body: JSON.stringify({ route, title: "Новый диалог" }),
+          },
+        );
+        setConversation(result.conversation);
+        setHistory([
+          {
+            id: result.conversation.id,
+            title: result.conversation.title,
+            status: "active",
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          },
+        ]);
+      }
     } catch (caught) {
       const status = (caught as { status?: number }).status;
       setForbidden(status === 403);
-      setError(caught instanceof Error ? caught.message : "Copilot недоступен");
-      setLoading(false);
+      setError(caught instanceof Error ? caught.message : "Heew AI недоступен");
+    } finally {
+      setInitializing(false);
     }
-  }, [startConversation]);
+  }, [route]);
   useEffect(() => {
-    if (open && !conversation && !loading && !forbidden)
+    if (open && !conversation && !initializing && !forbidden)
       void restoreConversation();
-  }, [open, conversation, loading, forbidden, restoreConversation]);
+  }, [open, conversation, initializing, forbidden, restoreConversation]);
+  const openConversation = async (id: string) => {
+    if (id === conversation?.id) {
+      setHistoryOpen(false);
+      return;
+    }
+    setInitializing(true);
+    setError("");
+    try {
+      const result = await api<{ conversation: Conversation }>(
+        `/api/ai/copilot/conversations/${id}`,
+      );
+      setConversation(result.conversation);
+      setHistoryOpen(false);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Диалог не открылся");
+    } finally {
+      setInitializing(false);
+    }
+  };
   const send = async () => {
     const prompt = text.trim();
     if (!prompt || !conversation || loading || !online) return;
+    const isFirstMessage = conversation.messages.length === 0;
     setText("");
     setLoading(true);
     setError("");
@@ -241,6 +305,21 @@ export function CopilotSidebar({
           ? { ...current, messages: [...current.messages, result.message] }
           : current,
       );
+      setHistory((current) =>
+        current.map((item) =>
+          item.id === conversation.id
+            ? {
+                ...item,
+                title: isFirstMessage ? prompt.slice(0, 60) : item.title,
+                updatedAt: new Date().toISOString(),
+              }
+            : item,
+        ),
+      );
+      if (isFirstMessage)
+        setConversation((current) =>
+          current ? { ...current, title: prompt.slice(0, 60) } : current,
+        );
     } catch (caught) {
       setError(
         caught instanceof Error
@@ -255,7 +334,13 @@ export function CopilotSidebar({
     if (!conversation) return;
     setConfirming(proposal.id);
     try {
-      const result = await api<{ results: Array<{ href: string }> }>(
+      const result = await api<{
+        results: Array<{
+          type: string;
+          id: string | number;
+          href?: string;
+        }>;
+      }>(
         `/api/ai/copilot/proposals/${proposal.id}/confirm`,
         {
           method: "POST",
@@ -277,7 +362,11 @@ export function CopilotSidebar({
                     ? {
                         ...card,
                         title: "Выполнено",
-                        proposal: { ...proposal, status: "confirmed" },
+                        proposal: {
+                          ...proposal,
+                          status: "confirmed",
+                          results: result.results,
+                        },
                       }
                     : card,
                 ),
@@ -426,12 +515,12 @@ export function CopilotSidebar({
   if (!open)
     return (
       <Button
-        className="fixed bottom-5 right-5 z-40 rounded-full shadow-lg"
+        className="fixed bottom-5 right-5 z-40 rounded-xl px-4 shadow-lg"
         onClick={() => setOpen(true)}
-        aria-label="Открыть Copilot"
+        aria-label="Открыть Heew AI"
       >
         <Bot />
-        Copilot
+        Heew AI
         <PanelRightOpen />
       </Button>
     );
@@ -439,11 +528,11 @@ export function CopilotSidebar({
     <aside
       className="fixed inset-0 z-50 flex flex-col border-l bg-card shadow-2xl sm:inset-y-0 sm:left-auto"
       style={{ width: window.innerWidth >= 640 ? width : undefined }}
-      aria-label="AI Copilot"
+      aria-label="Heew AI"
     >
       <button
         className="absolute inset-y-0 -left-1 hidden w-2 cursor-col-resize sm:block"
-        aria-label="Изменить ширину Copilot"
+        aria-label="Изменить ширину Heew AI"
         onPointerDown={resize}
       />
       <header className="flex h-12 shrink-0 items-center justify-between border-b px-3">
@@ -452,13 +541,22 @@ export function CopilotSidebar({
             <Bot className="size-4" />
           </span>
           <div>
-            <p className="text-sm font-semibold">Heew Copilot</p>
+            <p className="text-sm font-semibold">Heew AI</p>
             <p className="text-[10px] text-muted-foreground">
-              Данные только в рамках ваших прав
+              Учитываю ваши права доступа
             </p>
           </div>
         </div>
         <div className="flex gap-1">
+          <Button
+            size="icon-sm"
+            variant={historyOpen ? "secondary" : "ghost"}
+            aria-label="История диалогов"
+            aria-expanded={historyOpen}
+            onClick={() => setHistoryOpen((current) => !current)}
+          >
+            <History />
+          </Button>
           <Button
             size="icon-sm"
             variant="ghost"
@@ -470,13 +568,39 @@ export function CopilotSidebar({
           <Button
             size="icon-sm"
             variant="ghost"
-            aria-label="Свернуть Copilot"
+            aria-label="Свернуть Heew AI"
             onClick={() => setOpen(false)}
           >
             <PanelRightClose />
           </Button>
         </div>
       </header>
+      {historyOpen && (
+        <div className="absolute inset-x-3 top-14 z-20 max-h-[min(60vh,420px)] overflow-y-auto rounded-xl border bg-popover p-2 text-popover-foreground shadow-xl">
+          <div className="flex items-center justify-between px-2 py-1.5">
+            <p className="text-sm font-semibold">История диалогов</p>
+            <span className="text-xs text-muted-foreground">{history.length}</span>
+          </div>
+          <div className="space-y-1">
+            {history.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                className={cn(
+                  "w-full rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  item.id === conversation?.id && "bg-muted",
+                )}
+                onClick={() => void openConversation(item.id)}
+              >
+                <span className="block truncate text-sm font-medium">{item.title || "Диалог"}</span>
+                <span className="mt-0.5 block text-xs text-muted-foreground">
+                  {new Date(item.updatedAt).toLocaleString("ru-RU", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
       <div ref={scrollRef} className="flex-1 space-y-3 overflow-y-auto p-3">
         {!online && (
           <State
@@ -488,8 +612,8 @@ export function CopilotSidebar({
         {forbidden ? (
           <State
             icon={ShieldX}
-            title="Copilot недоступен"
-            text="У вашей роли нет права ai.use."
+            title="Heew AI недоступен"
+            text="У вашей роли нет доступа к AI-помощнику."
           />
         ) : error && !conversation ? (
           <State
@@ -502,18 +626,18 @@ export function CopilotSidebar({
               </Button>
             }
           />
-        ) : !conversation && loading ? (
+        ) : !conversation && initializing ? (
           <State
             icon={Loader2}
-            title="Загрузка Copilot"
-            text="Готовим защищённый контекст страницы."
+            title="Открываю Heew AI"
+            text=""
             spin
           />
         ) : conversation?.messages?.length === 0 ? (
           <State
             icon={Bot}
             title="Чем помочь?"
-            text="Найдите записи или подготовьте разрешённые изменения, клинический intake и lifecycle-действия для подтверждения."
+            text="Найдите нужную запись, подготовьте изменения или продиктуйте сведения с приёма."
           />
         ) : null}
         {conversation?.messages?.map((message) => (
@@ -531,7 +655,7 @@ export function CopilotSidebar({
             >
               {message.content}
             </div>
-            {message.cards.map((card, index) => (
+            {message.cards.filter((card) => card.kind !== "diagnostics").map((card, index) => (
               <div
                 key={`${message.id}-${index}`}
                 className={cn(
@@ -540,10 +664,10 @@ export function CopilotSidebar({
                     "border-amber-300 bg-amber-50/60 dark:bg-amber-950/20",
                 )}
               >
-                <p className="text-sm font-semibold">{card.title}</p>
+                <p className="text-sm font-semibold">{card.kind === "degraded" ? "Проверьте результат" : card.title}</p>
                 {card.message && (
                   <p className="mt-1 text-xs text-muted-foreground">
-                    {card.message}
+                    {card.kind === "degraded" ? "Ответ может быть менее точным. Перед выполнением внимательно проверьте предложенные поля." : card.message}
                   </p>
                 )}
                 {card.items && card.items.length > 0 && (
@@ -602,9 +726,8 @@ export function CopilotSidebar({
           </div>
         ))}
         {loading && conversation && (
-          <div className="flex items-center gap-2 text-xs text-muted-foreground">
+          <div className="flex items-center gap-1 px-1 text-muted-foreground" aria-label="Heew AI отвечает">
             <Loader2 className="size-4 animate-spin" />
-            Проверяю разрешённые записи…
           </div>
         )}
         {error && conversation && (
@@ -618,7 +741,7 @@ export function CopilotSidebar({
           <div className="relative rounded-xl border bg-background shadow-sm transition-shadow focus-within:ring-2 focus-within:ring-ring/30">
             <Textarea
               ref={composerRef}
-              aria-label="Сообщение Copilot"
+              aria-label="Сообщение Heew AI"
               rows={2}
               value={text}
               onChange={(event) => setText(event.target.value)}
@@ -629,10 +752,10 @@ export function CopilotSidebar({
                 }
               }}
               className="min-h-[68px] max-h-44 resize-none border-0 bg-transparent px-3 pb-11 pt-2.5 shadow-none focus-visible:ring-0"
-              placeholder="Опишите задачу или вставьте данные приёма…"
+              placeholder="Напишите сообщение…"
             />
             <div className="absolute inset-x-2 bottom-2 flex items-center justify-between">
-              <span className="pl-1 text-[10px] text-muted-foreground">
+              <span className={cn("pl-1 text-[10px] text-muted-foreground", !text.length && "hidden sm:inline")}>
                 {text.length
                   ? `${text.length.toLocaleString("ru-RU")} зн.`
                   : "Shift+Enter — новая строка"}
@@ -671,27 +794,27 @@ export function CopilotSidebar({
               </div>
             </div>
           </div>
-          <div className="mt-1.5 flex items-center gap-2 text-[10px] text-muted-foreground">
+          <div className="mt-2 flex items-center gap-2 text-sm text-muted-foreground">
             {recording ? (
               <>
                 <span className="size-2 animate-pulse rounded-full bg-red-500" />
                 Идёт запись. Аудио удаляется после распознавания.
               </>
             ) : (
-              "Текст проходит redaction и tenant-scoped audit."
+              "Heew — это ИИ. Он может ошибаться."
             )}
           </div>
           <Dialog open={draftOpen} onOpenChange={setDraftOpen}>
             <DialogContent className="flex h-[min(82vh,760px)] flex-col sm:max-w-3xl">
               <DialogHeader>
-                <DialogTitle>Большой запрос для Copilot</DialogTitle>
+                <DialogTitle>Большой запрос для Heew AI</DialogTitle>
                 <DialogDescription>
                   Проверьте клинические данные перед отправкой. Enter создаёт
                   новую строку; отправка выполняется только кнопкой.
                 </DialogDescription>
               </DialogHeader>
               <Textarea
-                aria-label="Большой запрос Copilot"
+                aria-label="Большой запрос Heew AI"
                 value={text}
                 onChange={(event) => setText(event.target.value)}
                 className="min-h-0 flex-1 resize-none p-4 text-sm leading-6"
@@ -714,7 +837,7 @@ export function CopilotSidebar({
                     }}
                   >
                     <Send />
-                    Отправить Copilot
+                    Отправить Heew AI
                   </Button>
                 </div>
               </DialogFooter>
@@ -782,7 +905,7 @@ function FeedbackButtons({ messageId }: { messageId: string }) {
     }
   };
   return (
-    <div className="flex flex-wrap gap-1 px-1" aria-label="Оценить ответ Copilot">
+    <div className="flex flex-wrap gap-1 px-1" aria-label="Оценить ответ Heew AI">
       {FEEDBACK_OPTIONS.map(({ value, label, icon: Icon }) => (
         <Button
           key={value}
@@ -880,6 +1003,18 @@ const FIELD_LABELS: Record<string, string> = {
   diagnosis: "Диагноз",
   changeNote: "Причина изменения",
   content: "Текст дополнения",
+  dueFrom: "Начало окна повторного визита",
+  dueTo: "Конец окна повторного визита",
+  administeredAt: "Дата и время вакцинации",
+  batchNumber: "Номер партии",
+  expiresAt: "Срок годности",
+  dose: "Доза",
+  administrationRoute: "Способ введения",
+  scheme: "Схема вакцинации",
+  nextDueAt: "Следующая вакцинация",
+  channel: "Канал сообщения",
+  purpose: "Назначение сообщения",
+  body: "Текст сообщения",
 };
 const LONG_FIELDS = new Set([
   "note",
@@ -901,7 +1036,31 @@ const LONG_FIELDS = new Set([
   "travelHistory",
   "infectiousRisks",
   "familyHistory",
+  "notes",
+  "body",
 ]);
+const DATETIME_FIELDS = new Set([
+  "appointmentAt",
+  "dueAt",
+  "dueFrom",
+  "dueTo",
+  "administeredAt",
+]);
+const DATE_FIELDS = new Set([
+  "birthday",
+  "deathDate",
+  "endoparasiteDate",
+  "ectoparasiteDate",
+  "expiresAt",
+  "nextDueAt",
+]);
+const toDateTimeLocal = (value: unknown) => {
+  const date = new Date(String(value || ""));
+  if (!Number.isFinite(date.getTime())) return "";
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60000)
+    .toISOString()
+    .slice(0, 16);
+};
 function ProposalCard({
   proposal,
   busy,
@@ -930,9 +1089,16 @@ function ProposalCard({
   }, [petId, proposedSpecies]);
   if (proposal.status === "confirmed")
     return (
-      <div className="mt-2 flex items-center gap-2 text-sm text-emerald-700">
-        <Check className="size-4" />
-        Изменения выполнены
+      <div className="mt-2 space-y-1.5 text-sm text-emerald-700">
+        <div className="flex items-center gap-2 font-medium">
+          <Check className="size-4" />
+          Изменения выполнены
+        </div>
+        {proposal.results?.map((result) => (
+          <p key={`${result.type}-${result.id}`} className="pl-6 text-xs">
+            {COMMAND_LABELS[result.type] || "Запись создана"} · №{result.id}
+          </p>
+        ))}
       </div>
     );
   const species = proposedSpecies || recordSpecies || "other";
@@ -942,12 +1108,12 @@ function ProposalCard({
         <div key={command.id} className="rounded-lg bg-muted/40 p-2">
           <div className="flex items-center justify-between gap-2">
             <p className="text-xs font-medium">
-              {COMMAND_LABELS[command.type] || command.type}
+              {COMMAND_LABELS[command.type] || "Действие Heew AI"}
             </p>
             <Button
               size="icon-sm"
               variant="ghost"
-              aria-label={`Исключить действие: ${COMMAND_LABELS[command.type] || command.type}`}
+              aria-label={`Исключить действие: ${COMMAND_LABELS[command.type] || "действие Heew AI"}`}
               disabled={busy || commands.length === 1}
               onClick={() =>
                 setCommands((current) =>
@@ -981,7 +1147,7 @@ function ProposalCard({
                   key={field}
                   className="mt-2 text-[11px] text-muted-foreground"
                 >
-                  <p>{FIELD_LABELS[field] || field}</p>
+                  <p>{FIELD_LABELS[field] || "Дополнительное значение"}</p>
                   {catalogType ? (
                     <div className="mt-1">
                       <CatalogPicker
@@ -1025,7 +1191,7 @@ function ProposalCard({
                     </Select>
                   ) : LONG_FIELDS.has(field) ? (
                     <Textarea
-                      aria-label={FIELD_LABELS[field] || field}
+                      aria-label={FIELD_LABELS[field] || "Дополнительное значение"}
                       className="mt-1 min-h-20 text-xs"
                       rows={3}
                       value={value == null ? "" : String(value)}
@@ -1033,10 +1199,29 @@ function ProposalCard({
                     />
                   ) : (
                     <Input
-                      aria-label={FIELD_LABELS[field] || field}
+                      aria-label={FIELD_LABELS[field] || "Дополнительное значение"}
                       className="mt-1 h-8 text-xs"
-                      value={value == null ? "" : String(value)}
-                      onChange={(event) => update(event.target.value)}
+                      type={
+                        DATETIME_FIELDS.has(field)
+                          ? "datetime-local"
+                          : DATE_FIELDS.has(field)
+                            ? "date"
+                            : undefined
+                      }
+                      value={
+                        DATETIME_FIELDS.has(field)
+                          ? toDateTimeLocal(value)
+                          : value == null
+                            ? ""
+                            : String(value)
+                      }
+                      onChange={(event) =>
+                        update(
+                          DATETIME_FIELDS.has(field) && event.target.value
+                            ? new Date(event.target.value).toISOString()
+                            : event.target.value,
+                        )
+                      }
                     />
                   )}
                 </div>
@@ -1086,6 +1271,39 @@ const ENUM_FIELDS: Record<
   reproductiveStatus: [
     { value: "intact", label: "Не кастрирован / не стерилизована" },
     { value: "neutered", label: "Кастрирован / стерилизована" },
+    { value: "sterilized", label: "Стерилизована" },
     { value: "unknown", label: "Не указан" },
+  ],
+  taskType: [
+    { value: "task", label: "Задача" },
+    { value: "call", label: "Звонок" },
+  ],
+  priority: [
+    { value: "low", label: "Низкий" },
+    { value: "normal", label: "Обычный" },
+    { value: "high", label: "Высокий" },
+    { value: "urgent", label: "Срочный" },
+  ],
+  channel: [
+    { value: "sms", label: "СМС" },
+    { value: "email", label: "Электронная почта" },
+    { value: "messenger", label: "Мессенджер" },
+  ],
+  purpose: [
+    { value: "service", label: "Сервисное сообщение" },
+    { value: "marketing", label: "Маркетинговое сообщение" },
+    { value: "legal", label: "Юридически значимое сообщение" },
+  ],
+  status: [
+    { value: "active", label: "Активен" },
+    { value: "archived", label: "В архиве" },
+    { value: "deceased", label: "Умер" },
+    { value: "new", label: "Новая" },
+    { value: "in_progress", label: "В работе" },
+    { value: "completed", label: "Выполнена" },
+    { value: "cancelled", label: "Отменён" },
+    { value: "pending", label: "Ожидает" },
+    { value: "contacted", label: "Связались" },
+    { value: "booked", label: "Приём назначен" },
   ],
 };

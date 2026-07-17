@@ -30,7 +30,7 @@
     "test:workflows": "node scripts/workflow-definitions-smoke.mjs",
     "test:workflow-recipes": "node scripts/workflow-recipes-smoke.mjs",
     "test:ai-registry": "node scripts/ai-model-registry-smoke.mjs",
-    "test:copilot": "node scripts/copilot-smoke.mjs && node scripts/copilot-followup-smoke.mjs",
+    "test:copilot": "node scripts/copilot-smoke.mjs && node scripts/copilot-followup-smoke.mjs && node scripts/copilot-emergency-smoke.mjs",
     "test:expressions": "node scripts/metadata-expressions-smoke.mjs",
     "test:client-field-migration": "node scripts/client-field-migration-smoke.mjs",
     "test:appointments": "node scripts/appointments-smoke.mjs",

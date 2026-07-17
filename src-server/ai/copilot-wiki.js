@@ -3,7 +3,7 @@ export const COPILOT_WIKI_VERSION = "2026-07-17.3";
 export function renderCopilotWiki({ catalog, commands }) {
   const publishedSchema = JSON.stringify(catalog || { scope: "business_only" }).slice(0, 14000);
   const availableCommands = JSON.stringify(commands || []).slice(0, 6000);
-  return `# Heew Copilot capability wiki
+  return `# Heew AI capability wiki
 Version: ${COPILOT_WIKI_VERSION}
 
 ## Role

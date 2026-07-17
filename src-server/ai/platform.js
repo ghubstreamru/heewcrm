@@ -228,8 +228,18 @@ export function createAiPlatform(db, { fetchImpl = fetch } = {}) {
       JOIN ai_model_prices pr ON pr.id=(SELECT id FROM ai_model_prices WHERE model_id=m.id AND effective_from<=CURRENT_TIMESTAMP AND (effective_to IS NULL OR effective_to>CURRENT_TIMESTAMP) ORDER BY version DESC LIMIT 1)
       LEFT JOIN ai_tenant_models tm ON tm.clinic_id=? AND tm.model_id=m.id WHERE m.status='published' AND p.status='active' ORDER BY m.quality_tier,m.name`, [clinicId]);
     const monthUsage = await db.get("SELECT COALESCE(SUM(CASE WHEN entry_type='usage' THEN -credits ELSE credits END),0) balance FROM ai_credit_ledger WHERE clinic_id=? AND created_at>=date('now','start of month')", [clinicId]);
+    const tokenTotals = await db.get(`SELECT COALESCE(SUM(input_tokens),0) input_tokens,COALESCE(SUM(output_tokens),0) output_tokens,
+      COUNT(*) run_count FROM ai_runs WHERE clinic_id=? AND status='succeeded' AND created_at>=date('now','start of month')`, [clinicId]);
+    const tokenTrend = await db.all(`WITH RECURSIVE days(day) AS (
+        SELECT date('now','-13 days') UNION ALL SELECT date(day,'+1 day') FROM days WHERE day<date('now')
+      ) SELECT days.day date,COALESCE(SUM(r.input_tokens),0) inputTokens,COALESCE(SUM(r.output_tokens),0) outputTokens,
+        COUNT(r.id) runs FROM days LEFT JOIN ai_runs r ON r.clinic_id=? AND r.status='succeeded' AND date(r.created_at)=days.day
+      GROUP BY days.day ORDER BY days.day`, [clinicId]);
+    const purposeUsage = await db.all(`SELECT purpose,COALESCE(SUM(input_tokens),0) inputTokens,COALESCE(SUM(output_tokens),0) outputTokens,COUNT(*) runs
+      FROM ai_runs WHERE clinic_id=? AND status='succeeded' AND created_at>=date('now','start of month')
+      GROUP BY purpose ORDER BY inputTokens+outputTokens DESC LIMIT 8`, [clinicId]);
     const agents = await db.all("SELECT * FROM ai_agents WHERE clinic_id=? ORDER BY name", [clinicId]);
-    return { settings: { routingMode: settings.routing_mode, defaultModelId: settings.default_model_id, monthlyCreditLimit: settings.monthly_credit_limit, retentionDays: settings.retention_days, enabled: Boolean(settings.enabled), usedCredits: Math.max(0, -Number(monthUsage.balance)) }, models: rows.filter((row) => row.tenant_enabled).map((row) => modelDto(row)), agents: agents.map((row) => ({ id: row.id, code: row.code, name: row.name, tools: json(row.tools_json, []), dataClasses: json(row.data_classes_json, []), status: row.status })), catalog: { tools: TOOL_CODES, dataClasses: DATA_CLASSES } };
+    return { settings: { routingMode: settings.routing_mode, defaultModelId: settings.default_model_id, monthlyCreditLimit: settings.monthly_credit_limit, retentionDays: settings.retention_days, enabled: Boolean(settings.enabled), usedCredits: Math.max(0, -Number(monthUsage.balance)) }, usage: { inputTokens: Number(tokenTotals.input_tokens), outputTokens: Number(tokenTotals.output_tokens), runs: Number(tokenTotals.run_count), trend: tokenTrend.map((row) => ({ date: row.date, inputTokens: Number(row.inputTokens), outputTokens: Number(row.outputTokens), runs: Number(row.runs) })), purposes: purposeUsage.map((row) => ({ purpose: row.purpose, inputTokens: Number(row.inputTokens), outputTokens: Number(row.outputTokens), runs: Number(row.runs) })) }, models: rows.filter((row) => row.tenant_enabled).map((row) => modelDto(row)), agents: agents.map((row) => ({ id: row.id, code: row.code, name: row.name, tools: json(row.tools_json, []), dataClasses: json(row.data_classes_json, []), status: row.status })), catalog: { tools: TOOL_CODES, dataClasses: DATA_CLASSES } };
   }
   async function saveTenantSettings(clinicId, input, actor) {
     const routing = ["auto", "manual"].includes(input.routingMode) ? input.routingMode : "auto";
