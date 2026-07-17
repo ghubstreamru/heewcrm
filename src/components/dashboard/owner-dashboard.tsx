@@ -297,7 +297,7 @@ function MetricTile({
   }[tone];
 
   return (
-    <div className="rounded-lg border border-border bg-card p-4">
+    <div className="h-full rounded-lg border border-border bg-card p-4">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <p className="text-xs font-medium text-muted-foreground">{title}</p>
@@ -338,17 +338,18 @@ function WidgetFrame({
         <Icon className="size-4 text-muted-foreground" />
         <h2 className="text-sm font-semibold">{title}</h2>
       </div>
-      <div className="flex-1 p-4">{children}</div>
+      <div className="min-h-0 flex-1 p-4">{children}</div>
     </section>
   );
 }
 
 function OverviewWidget({ data }: { data: DashboardData }) {
-  const moneyDelta = (key: "revenueTotal" | "paidTotal" | "debtTotal" | "avgCheck") => data.summary[key] - data.comparison[key];
-  const countDelta = (key: "appointments" | "noShows") => data.summary[key] - data.comparison[key];
+  const comparison = data.comparison || data.summary;
+  const moneyDelta = (key: "revenueTotal" | "paidTotal" | "debtTotal" | "avgCheck") => data.summary[key] - comparison[key];
+  const countDelta = (key: "appointments" | "noShows") => data.summary[key] - comparison[key];
   return (
     <WidgetFrame title="Итоги периода" icon={BarChart3}>
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:h-full lg:grid-cols-3 lg:grid-rows-2">
         <MetricTile
           title="Выставлено"
           value={formatMoney(data.summary.revenueTotal)}
@@ -570,48 +571,68 @@ function ProblemsWidget({ data, navigate }: { data: DashboardData; navigate: (pa
 }
 
 function FinanceWidget({ data }: { data: DashboardData }) {
+  const [activeDay, setActiveDay] = useState<number | null>(null);
   const maxValue = Math.max(
     1,
     ...data.financeByDay.map((day) => Math.max(day.revenue, day.paid)),
   );
+  const axisValues = [maxValue, maxValue * 0.75, maxValue * 0.5, maxValue * 0.25, 0];
+  const compactMoney = (value: number) =>
+    new Intl.NumberFormat("ru-RU", {
+      notation: "compact",
+      maximumFractionDigits: 1,
+    }).format(value);
+  const selectedDay = activeDay === null ? null : data.financeByDay[activeDay];
 
   return (
     <WidgetFrame title="Динамика денег" icon={CreditCard}>
-      <div className="flex h-52 items-end gap-2 overflow-x-auto border-b border-border pb-3">
-        {data.financeByDay.map((day) => (
-          <div
-            key={day.date}
-            className="flex min-w-10 flex-1 flex-col items-center gap-2"
-          >
-            <div className="flex h-40 items-end gap-1">
-              <div
-                className="w-3 rounded-t bg-sky-500"
-                style={{
-                  height: `${Math.max(6, (day.revenue / maxValue) * 160)}px`,
-                }}
-                title={`Выставлено: ${formatMoney(day.revenue)}`}
-              />
-              <div
-                className="w-3 rounded-t bg-emerald-500"
-                style={{
-                  height: `${Math.max(6, (day.paid / maxValue) * 160)}px`,
-                }}
-                title={`Оплачено: ${formatMoney(day.paid)}`}
-              />
+      <div className="flex h-full min-h-72 flex-col">
+        {data.financeByDay.length ? (
+          <div className="relative flex min-h-64 flex-1 pt-2">
+            <div className="flex w-12 shrink-0 flex-col justify-between pb-7 pr-2 text-right text-[10px] text-muted-foreground">
+              {axisValues.map((value) => <span key={value}>{compactMoney(value)}</span>)}
             </div>
-            <span className="text-[11px] text-muted-foreground">
-              {formatShortDate(day.date)}
-            </span>
+            <div className="min-w-0 flex-1 overflow-x-auto overflow-y-hidden">
+              <div className="relative h-full" style={{ minWidth: `${Math.max(420, data.financeByDay.length * 54)}px` }}>
+                {[0, 25, 50, 75, 100].map((percent) => (
+                  <div key={percent} className="pointer-events-none absolute left-0 right-0 border-t border-dashed border-border/80" style={{ bottom: `calc(28px + (100% - 76px) * ${percent / 100})` }} />
+                ))}
+                {selectedDay && (
+                  <div className="pointer-events-none absolute right-2 top-0 z-10 rounded-lg border bg-popover px-3 py-2 text-xs shadow-md">
+                    <p className="font-medium">{formatShortDate(selectedDay.date)}</p>
+                    <p className="mt-1 text-sky-700">Выставлено: {formatMoney(selectedDay.revenue)}</p>
+                    <p className="text-emerald-700">Оплачено: {formatMoney(selectedDay.paid)}</p>
+                  </div>
+                )}
+                <div className="relative z-[1] flex h-full items-stretch gap-2 pt-12">
+                  {data.financeByDay.map((day, index) => (
+                    <div
+                      key={day.date}
+                      className="group flex min-w-11 flex-1 flex-col outline-none"
+                      tabIndex={0}
+                      aria-label={`${formatShortDate(day.date)}. Выставлено ${formatMoney(day.revenue)}. Оплачено ${formatMoney(day.paid)}`}
+                      onMouseEnter={() => setActiveDay(index)}
+                      onMouseLeave={() => setActiveDay(null)}
+                      onFocus={() => setActiveDay(index)}
+                      onBlur={() => setActiveDay(null)}
+                    >
+                      <div className="flex min-h-0 flex-1 items-end justify-center gap-1 rounded-t group-focus-visible:ring-2 group-focus-visible:ring-ring">
+                        <div className="w-3.5 rounded-t bg-sky-500 transition-[height,filter] group-hover:brightness-90" style={{ height: day.revenue === 0 ? "2px" : `${Math.max(3, (day.revenue / maxValue) * 100)}%` }} />
+                        <div className="w-3.5 rounded-t bg-emerald-500 transition-[height,filter] group-hover:brightness-90" style={{ height: day.paid === 0 ? "2px" : `${Math.max(3, (day.paid / maxValue) * 100)}%` }} />
+                      </div>
+                      <span className="h-7 pt-2 text-center text-[11px] text-muted-foreground">{formatShortDate(day.date)}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
           </div>
-        ))}
-      </div>
-      <div className="mt-3 flex gap-4 text-xs text-muted-foreground">
-        <span className="flex items-center gap-1.5">
-          <span className="size-2 rounded-full bg-sky-500" /> Выставлено
-        </span>
-        <span className="flex items-center gap-1.5">
-          <span className="size-2 rounded-full bg-emerald-500" /> Оплачено
-        </span>
+        ) : <p className="flex flex-1 items-center justify-center text-sm text-muted-foreground">За выбранный период движения денег не было</p>}
+        <div className="mt-3 flex shrink-0 gap-4 text-xs text-muted-foreground">
+          <span className="flex items-center gap-1.5"><span className="size-2 rounded-full bg-sky-500" /> Выставлено</span>
+          <span className="flex items-center gap-1.5"><span className="size-2 rounded-full bg-emerald-500" /> Оплачено</span>
+          <span className="ml-auto hidden text-[11px] sm:inline">Наведите на дату, чтобы увидеть значения</span>
+        </div>
       </div>
     </WidgetFrame>
   );
@@ -1052,7 +1073,32 @@ export const OwnerDashboard: React.FC = () => {
         toast.error(payload.error || "Не удалось загрузить дашборд");
         return;
       }
-      setData(payload);
+      const summary = {
+        ...payload.summary,
+        appointments: payload.summary?.appointments ?? 0,
+        noShows: payload.summary?.noShows ?? 0,
+      };
+      setData({
+        ...payload,
+        summary,
+        comparison: payload.comparison || summary,
+        clinics: (payload.clinics || []).map((clinic: DashboardData["clinics"][number]) => ({
+          ...clinic,
+          appointments: clinic.appointments ?? 0,
+          noShows: clinic.noShows ?? 0,
+        })),
+        problems: {
+          ...payload.problems,
+          unconfirmedAppointments: payload.problems?.unconfirmedAppointments ?? 0,
+          overdueTasks: payload.problems?.overdueTasks ?? 0,
+        },
+        appointmentStatuses: payload.appointmentStatuses || [],
+        debtors: payload.debtors || [],
+        overdueTasks: payload.overdueTasks || [],
+        financeByDay: payload.financeByDay || [],
+        upcomingAppointments: payload.upcomingAppointments || [],
+        lowStock: payload.lowStock || [],
+      });
     } catch {
       toast.error("Нет соединения с сервером");
     } finally {
