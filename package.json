@@ -37,7 +37,7 @@
     "test:permissions": "node scripts/permissions-smoke.mjs",
     "test:billing": "node scripts/billing-smoke.mjs",
     "test:vaccinations": "node scripts/vaccinations-smoke.mjs",
-    "test:dashboard": "node scripts/dashboard-smoke.mjs",
+    "test:dashboard": "node scripts/dashboard-smoke.mjs && node scripts/dashboard-layouts-smoke.mjs",
     "test:tasks": "node scripts/tasks-smoke.mjs",
     "test:telephony": "node scripts/telephony-smoke.mjs",
     "test:pets": "node scripts/pets-smoke.mjs",

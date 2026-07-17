@@ -112,6 +112,11 @@ import {
   PET_ANAMNESIS_CATALOG_TYPES,
   petAnamnesisCatalogItems,
 } from "./src-server/catalogs/pet-anamnesis.js";
+import {
+  createDashboardLayoutService,
+  initializeDashboardLayouts,
+  registerDashboardLayoutRoutes,
+} from "./src-server/dashboard/dashboard-layouts.js";
 
 const app = express();
 const PORT = Number(process.env.PORT || 5000);
@@ -2208,6 +2213,7 @@ async function initDb() {
 
   await initializeLegacyOperationalSchema();
   await initializeAuthSchema();
+  await initializeDashboardLayouts(db);
   await initializeRoleObjectDefaults(db);
   await initializeMetadataFeatureFlags(db);
   await initializeObjectDefinitions(db);
@@ -2306,6 +2312,11 @@ async function initDb() {
   });
   importJobService = createImportJobService(db, { storageRoot: IMPORT_STAGING_DIR, customObjectService });
   publicApiService = createPublicApiService(db, { customObjectService });
+  registerDashboardLayoutRoutes({
+    app,
+    service: createDashboardLayoutService(db),
+    requirePermission,
+  });
   customObjectService.setRecordEventPublisher(async (event) => {
     await Promise.all([
       publicApiService.enqueueRecordEvent(event),

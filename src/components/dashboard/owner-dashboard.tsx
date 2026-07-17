@@ -137,6 +137,8 @@ interface DashboardTab {
   id: string;
   title: string;
   pinned: boolean;
+  visibility: "shared" | "personal";
+  isOwner: boolean;
   version: number;
   widgets: DashboardWidgetInstance[];
 }
@@ -358,6 +360,8 @@ const defaultTabs: DashboardTab[] = [
     id: "main",
     title: "Основной",
     pinned: true,
+    visibility: "shared",
+    isOwner: true,
     version: 1,
     widgets: (
       ["overview", "clinics", "problems", "finance", "schedule", "stock"] as WidgetId[]
@@ -370,6 +374,8 @@ const defaultTabs: DashboardTab[] = [
 const availableWidgetIds = new Set<WidgetId>(
   availableWidgets.map((widget) => widget.id),
 );
+const isServerDashboardId = (value: string) =>
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
 
 const normalizeDashboardTabs = (value: unknown): DashboardTab[] => {
   const candidate = value as
@@ -435,6 +441,8 @@ const normalizeDashboardTabs = (value: unknown): DashboardTab[] => {
             ? tab.title.trim().slice(0, 80)
             : `Дашборд ${tabIndex + 1}`,
         pinned: Boolean(tab.pinned),
+        visibility: tab.visibility === "personal" ? "personal" : "shared",
+        isOwner: tab.isOwner !== false,
         version:
           Number.isInteger(tab.version) && Number(tab.version) > 0
             ? Number(tab.version)
@@ -1533,9 +1541,14 @@ function WidgetPreview({ id }: { id: WidgetId }) {
 export const OwnerDashboard: React.FC = () => {
   const { user, logout } = useAuth();
   const storageKey = `owner_dashboard_tabs_${user?.id ?? "guest"}`;
+  const serverMigrationKey = `${storageKey}_server_migrated_v1`;
   const [tabs, setTabs] = useState<DashboardTab[]>(defaultTabs);
   const [activeTabId, setActiveTabId] = useState(defaultTabs[0].id);
   const [dashboardStorageReady, setDashboardStorageReady] = useState(false);
+  const [dashboardServerReady, setDashboardServerReady] = useState(false);
+  const [widgetSearch, setWidgetSearch] = useState("");
+  const [widgetTypeFilter, setWidgetTypeFilter] = useState<"all" | DashboardWidgetType>("all");
+  const [selectedWidgetId, setSelectedWidgetId] = useState<WidgetId>("overview");
   const [data, setData] = useState<DashboardData | null>(null);
   const [dashboardPeriod, setDashboardPeriod] = useState<"today" | "week" | "month">("week");
   const [isLoading, setIsLoading] = useState(true);
@@ -1551,6 +1564,9 @@ export const OwnerDashboard: React.FC = () => {
   const [customObjectsLoaded, setCustomObjectsLoaded] = useState(false);
   const [telephonyEnabled, setTelephonyEnabled] = useState(false);
   const profileMenuRef = useRef<HTMLDivElement>(null);
+  const latestTabsRef = useRef(tabs);
+  latestTabsRef.current = tabs;
+  const authenticatedUserId = user?.id;
   const isClientsRoute =
     currentPath === "/clients" || currentPath.startsWith("/clients/");
   const isPetsRoute =
@@ -1693,6 +1709,16 @@ export const OwnerDashboard: React.FC = () => {
     () => tabs.find((tab) => tab.id === activeTabId) || tabs[0],
     [activeTabId, tabs],
   );
+  const filteredWidgets = useMemo(() => {
+    const query = widgetSearch.trim().toLocaleLowerCase("ru");
+    return availableWidgets.filter((widget) => {
+      const typeMatches = widgetTypeFilter === "all" ||
+        (widgetTypeFilter === "line" ? ["line", "bar", "pie"].includes(widget.type) : widget.type === widgetTypeFilter);
+      return typeMatches && (!query || `${widget.title} ${widget.description}`.toLocaleLowerCase("ru").includes(query));
+    });
+  }, [widgetSearch, widgetTypeFilter]);
+  const selectedWidget = availableWidgets.find((widget) => widget.id === selectedWidgetId) || availableWidgets[0];
+  const SelectedWidgetIcon = selectedWidget.icon;
 
   useEffect(() => {
     const syncPath = () => setCurrentPath(window.location.pathname);
@@ -1775,6 +1801,82 @@ export const OwnerDashboard: React.FC = () => {
     const envelope: DashboardStorageEnvelope = { schemaVersion: 2, tabs };
     localStorage.setItem(storageKey, JSON.stringify(envelope));
   }, [dashboardStorageReady, storageKey, tabs]);
+
+  const dashboardTabPayload = useCallback(
+    (tab: DashboardTab, position: number) => ({
+      title: tab.title,
+      visibility: tab.visibility,
+      position,
+      layout: { version: tab.version, widgets: tab.widgets },
+    }),
+    [],
+  );
+
+  useEffect(() => {
+    if (!dashboardStorageReady || !canViewDashboard || !authenticatedUserId) return;
+    let cancelled = false;
+    setDashboardServerReady(false);
+    void (async () => {
+      try {
+        const response = await fetch("/api/owner/dashboard/layouts", { credentials: "same-origin" });
+        const payload = await response.json();
+        if (!response.ok) throw new Error(payload.error || "Не удалось загрузить дашборды");
+        let items = Array.isArray(payload.items) ? payload.items : [];
+        if (items.length === 0) {
+          const hasMigrated = localStorage.getItem(serverMigrationKey) === "1";
+          const sourceTabs = hasMigrated ? [{ ...defaultTabs[0], visibility: "personal" as const, pinned: false }] : latestTabsRef.current;
+          const migrated = [];
+          for (const [position, tab] of sourceTabs.entries()) {
+            const createResponse = await fetch("/api/owner/dashboard/layouts", {
+              method: "POST",
+              credentials: "same-origin",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(dashboardTabPayload({ ...tab, visibility: hasMigrated ? "personal" : position === 0 ? "shared" : "personal" }, position)),
+            });
+            const created = await createResponse.json();
+            if (!createResponse.ok) throw new Error(created.error || "Не удалось перенести дашборд");
+            migrated.push(created.item);
+          }
+          items = migrated;
+        }
+        localStorage.setItem(serverMigrationKey, "1");
+        if (cancelled) return;
+        const serverTabs = normalizeDashboardTabs(items.map((item: Record<string, unknown>) => ({
+          id: item.id,
+          title: item.title,
+          pinned: item.favorite,
+          visibility: item.visibility,
+          isOwner: item.isOwner,
+          version: (item.layout as Record<string, unknown>)?.version,
+          widgets: (item.layout as Record<string, unknown>)?.widgets,
+        })));
+        if (serverTabs.length > 0) {
+          setTabs(serverTabs);
+          setActiveTabId((current) => serverTabs.some((tab) => tab.id === current) ? current : serverTabs[0].id);
+        }
+        setDashboardServerReady(true);
+      } catch (error) {
+        if (!cancelled) toast.error(error instanceof Error ? error.message : "Не удалось загрузить дашборды");
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [authenticatedUserId, canViewDashboard, dashboardStorageReady, dashboardTabPayload, serverMigrationKey]);
+
+  useEffect(() => {
+    if (!dashboardServerReady) return;
+    const timer = window.setTimeout(() => {
+      void Promise.all(tabs.filter((tab) => isServerDashboardId(tab.id)).map(async (tab, position) => {
+        const response = await fetch(`/api/owner/dashboard/layouts/${encodeURIComponent(tab.id)}`, {
+          method: "PUT",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(dashboardTabPayload(tab, position)),
+        });
+        if (!response.ok) throw new Error();
+      })).catch(() => toast.error("Не удалось сохранить изменения дашборда"));
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [dashboardServerReady, dashboardTabPayload, tabs]);
 
   const fetchDashboard = useCallback(async () => {
     if (!user || !canViewDashboard) {
@@ -1859,18 +1961,37 @@ export const OwnerDashboard: React.FC = () => {
     );
   };
 
-  const addTab = () => {
-    const id = `dashboard-${Date.now()}`;
-    const nextTab: DashboardTab = {
-      id,
+  const addTab = async () => {
+    const temporaryId = `dashboard-${Date.now()}`;
+    const draftTab: DashboardTab = {
+      id: temporaryId,
       title: `Дашборд ${tabs.length + 1}`,
       pinned: false,
+      visibility: "personal",
+      isOwner: true,
       version: 1,
       widgets: (["overview", "clinics", "problems"] as WidgetId[]).map(
         (widgetId) => createWidgetInstance(widgetId),
       ),
     };
-    updateTabs([...tabs, nextTab], id);
+    updateTabs([...tabs, draftTab], temporaryId);
+    if (!dashboardServerReady) return;
+    try {
+      const response = await fetch("/api/owner/dashboard/layouts", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(dashboardTabPayload(draftTab, tabs.length)),
+      });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error || "Не удалось создать дашборд");
+      setTabs((current) => current.map((tab) => tab.id === temporaryId ? { ...tab, id: payload.item.id } : tab));
+      setActiveTabId(payload.item.id);
+    } catch (error) {
+      setTabs((current) => current.filter((tab) => tab.id !== temporaryId));
+      setActiveTabId(activeTab.id);
+      toast.error(error instanceof Error ? error.message : "Не удалось создать дашборд");
+    }
   };
 
   const openRenameDialog = () => {
@@ -1886,11 +2007,40 @@ export const OwnerDashboard: React.FC = () => {
   };
 
   const togglePin = () => {
-    updateActiveTab((tab) => ({ ...tab, pinned: !tab.pinned }));
+    const favorite = !activeTab.pinned;
+    updateActiveTab((tab) => ({ ...tab, pinned: favorite }));
+    if (dashboardServerReady) void fetch(`/api/owner/dashboard/layouts/${encodeURIComponent(activeTab.id)}/favorite`, {
+      method: "PUT",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ favorite }),
+    }).then((response) => { if (!response.ok) throw new Error(); }).catch(() => {
+      updateActiveTab((tab) => ({ ...tab, pinned: !favorite }));
+      toast.error("Не удалось изменить избранное");
+    });
   };
 
-  const deleteTab = () => {
+  const toggleVisibility = () => {
+    if (!activeTab.isOwner && activeTab.visibility === "shared") {
+      toast.info("Только автор может сделать общий дашборд персональным");
+      return;
+    }
+    updateActiveTab((tab) => ({ ...tab, visibility: tab.visibility === "shared" ? "personal" : "shared" }));
+  };
+
+  const deleteTab = async () => {
     if (tabs.length === 1) return;
+    if (dashboardServerReady) {
+      const response = await fetch(`/api/owner/dashboard/layouts/${encodeURIComponent(activeTab.id)}`, {
+        method: "DELETE",
+        credentials: "same-origin",
+      });
+      if (!response.ok) {
+        const payload = await response.json().catch(() => ({}));
+        toast.error(payload.error || "Не удалось удалить дашборд");
+        return;
+      }
+    }
     const nextTabs = tabs.filter((tab) => tab.id !== activeTab.id);
     updateTabs(nextTabs, nextTabs[0].id);
     setIsDeleteDialogOpen(false);
@@ -2289,6 +2439,9 @@ export const OwnerDashboard: React.FC = () => {
                   >
                     {tab.pinned && <Pin className="size-3.5" />}
                     <span className="truncate">{tab.title}</span>
+                    {tab.visibility === "personal" && (
+                      <span className="rounded-full bg-muted px-1.5 py-0.5 text-[9px] font-medium text-muted-foreground">Личный</span>
+                    )}
                   </button>
                 ))
               )}
@@ -2339,14 +2492,23 @@ export const OwnerDashboard: React.FC = () => {
                     variant="ghost"
                     size="icon-sm"
                     onClick={togglePin}
-                    title={activeTab.pinned ? "Открепить" : "Закрепить"}
-                    aria-label={activeTab.pinned ? "Открепить" : "Закрепить"}
+                    title={activeTab.pinned ? "Убрать из избранного" : "Добавить в избранное"}
+                    aria-label={activeTab.pinned ? "Убрать из избранного" : "Добавить в избранное"}
                   >
                     {activeTab.pinned ? (
                       <PinOff className="size-4" />
                     ) : (
                       <Pin className="size-4" />
                     )}
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    onClick={toggleVisibility}
+                    title={activeTab.visibility === "shared" ? "Общий для руководителей" : "Только мой"}
+                    aria-label={activeTab.visibility === "shared" ? "Сделать персональным" : "Сделать общим"}
+                  >
+                    {activeTab.visibility === "shared" ? <Users className="size-4" /> : <UserRound className="size-4" />}
                   </Button>
                   <Button
                     variant="ghost"
@@ -2804,69 +2966,131 @@ export const OwnerDashboard: React.FC = () => {
       {user?.permissions.includes("ai.use") && <CopilotSidebar route={currentPath} navigate={navigate} />}
 
       <Dialog open={isWidgetDialogOpen} onOpenChange={setIsWidgetDialogOpen}>
-        <DialogContent className="sm:max-w-2xl">
-          <DialogHeader>
-            <DialogTitle>Виджеты дашборда</DialogTitle>
+        <DialogContent className="gap-0 overflow-hidden p-0 sm:max-w-4xl">
+          <DialogHeader className="border-b px-5 py-4 pr-12">
+            <DialogTitle>Добавить виджет</DialogTitle>
             <DialogDescription>
-              {activeTab.title} · версия {activeTab.version}
+              Выберите показатель для «{activeTab.title}». Уже добавлено: {activeTab.widgets.length}
             </DialogDescription>
           </DialogHeader>
-          <div className="grid max-h-[62vh] gap-3 overflow-y-auto pr-3 [scrollbar-gutter:stable] sm:grid-cols-2">
-            {availableWidgets.map((widget) => {
-              const enabledCount = activeTab.widgets.filter(
-                (instance) => instance.widgetId === widget.id,
-              ).length;
-              const isEnabled = enabledCount > 0;
-              const Icon = widget.icon;
-              return (
-                <button
-                  key={widget.id}
-                  onClick={() => toggleWidget(widget.id)}
-                  className={cn(
-                    "flex h-48 flex-col rounded-lg border p-3 text-left transition hover:bg-muted/50",
-                    isEnabled
-                      ? "border-zinc-300 bg-card"
-                      : "border-border bg-background text-muted-foreground",
-                  )}
-                >
-                  <span className="flex min-h-20 shrink-0 items-start justify-between gap-3">
-                    <span className="flex min-w-0 items-start gap-2">
-                      <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-md border border-border bg-background">
+
+          <div className="grid min-h-0 md:grid-cols-[minmax(0,1.15fr)_minmax(280px,.85fr)]">
+            <section className="flex min-h-0 flex-col border-r border-border">
+              <div className="space-y-3 border-b p-4">
+                <div className="relative">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+                  <Input
+                    value={widgetSearch}
+                    onChange={(event) => setWidgetSearch(event.target.value)}
+                    placeholder="Найти виджет…"
+                    aria-label="Поиск виджетов"
+                    className="h-10 pl-9"
+                  />
+                </div>
+                <div className="flex gap-1.5 overflow-x-auto pb-0.5" role="group" aria-label="Тип виджета">
+                  {([
+                    ["all", "Все"], ["system", "Сводки"], ["number", "Числа"],
+                    ["table", "Таблицы"], ["line", "Графики"], ["text", "Текст"],
+                  ] as const).map(([value, label]) => (
+                    <button
+                      key={value}
+                      type="button"
+                      onClick={() => setWidgetTypeFilter(value)}
+                      className={cn(
+                        "h-8 shrink-0 rounded-full border px-3 text-xs font-medium transition-colors",
+                        widgetTypeFilter === value
+                          ? "border-zinc-900 bg-zinc-900 text-white"
+                          : "border-border bg-background text-muted-foreground hover:bg-muted hover:text-foreground",
+                      )}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="max-h-[52vh] min-h-80 overflow-y-auto p-2 [scrollbar-gutter:stable]">
+                {filteredWidgets.length === 0 ? (
+                  <div className="flex h-56 flex-col items-center justify-center text-center">
+                    <Search className="mb-3 size-7 text-muted-foreground" />
+                    <p className="text-sm font-medium">Ничего не найдено</p>
+                    <p className="mt-1 text-xs text-muted-foreground">Измените запрос или выберите другой тип</p>
+                  </div>
+                ) : filteredWidgets.map((widget) => {
+                  const enabledCount = activeTab.widgets.filter((instance) => instance.widgetId === widget.id).length;
+                  const Icon = widget.icon;
+                  return (
+                    <button
+                      key={widget.id}
+                      type="button"
+                      onClick={() => setSelectedWidgetId(widget.id)}
+                      onDoubleClick={() => toggleWidget(widget.id)}
+                      className={cn(
+                        "group flex w-full items-center gap-3 rounded-lg border border-transparent px-3 py-2.5 text-left transition-colors hover:bg-muted/70",
+                        selectedWidget.id === widget.id && "border-border bg-muted",
+                      )}
+                    >
+                      <span className="flex size-9 shrink-0 items-center justify-center rounded-lg border bg-background">
                         <Icon className="size-4 text-muted-foreground" />
                       </span>
-                      <span className="min-w-0">
-                        <span className="block text-sm font-medium text-foreground">
-                          {widget.title}
+                      <span className="min-w-0 flex-1">
+                        <span className="flex items-center gap-2">
+                          <span className="truncate text-sm font-medium">{widget.title}</span>
+                          {enabledCount > 0 && (
+                            <span className="rounded-full bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
+                              Добавлен{enabledCount > 1 ? ` · ${enabledCount}` : ""}
+                            </span>
+                          )}
                         </span>
-                        <span className="mt-0.5 block text-xs text-muted-foreground">
-                          {widget.description}
-                        </span>
-                        <span className="mt-2 inline-flex rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
-                          {widgetTypeLabels[widget.type]}
-                        </span>
+                        <span className="mt-0.5 block truncate text-xs text-muted-foreground">{widget.description}</span>
                       </span>
-                    </span>
-                    {isEnabled ? (
-                      <span className="flex shrink-0 items-center gap-1 text-emerald-600">
-                        {enabledCount > 1 && (
-                          <span className="text-[10px] font-semibold tabular-nums">
-                            ×{enabledCount}
-                          </span>
-                        )}
-                        <Check className="size-4" />
-                      </span>
-                    ) : (
-                      <X className="size-4 shrink-0 text-muted-foreground" />
-                    )}
-                  </span>
-                  <span className="mt-auto block h-16 shrink-0 overflow-hidden rounded-md border border-border bg-zinc-50 p-2">
-                    <WidgetPreview id={widget.id} />
-                  </span>
-                </button>
-              );
-            })}
+                      <ChevronDown className="size-4 -rotate-90 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="border-t p-3 md:hidden">
+                <Button className="w-full" onClick={() => toggleWidget(selectedWidget.id)}>
+                  {activeTab.widgets.some((instance) => instance.widgetId === selectedWidget.id) ? (
+                    <><X className="size-4" /> Убрать «{selectedWidget.title}»</>
+                  ) : (
+                    <><Plus className="size-4" /> Добавить «{selectedWidget.title}»</>
+                  )}
+                </Button>
+              </div>
+            </section>
+
+            <aside className="hidden min-h-0 flex-col bg-zinc-50/70 p-5 md:flex">
+              <div className="flex items-start gap-3">
+                <span className="flex size-10 shrink-0 items-center justify-center rounded-xl border bg-white shadow-sm">
+                  <SelectedWidgetIcon className="size-5 text-muted-foreground" />
+                </span>
+                <div className="min-w-0">
+                  <h3 className="font-semibold">{selectedWidget.title}</h3>
+                  <p className="mt-1 text-sm leading-5 text-muted-foreground">{selectedWidget.description}</p>
+                </div>
+              </div>
+              <span className="mt-4 w-fit rounded-full border bg-white px-2.5 py-1 text-[11px] font-medium text-muted-foreground">
+                {widgetTypeLabels[selectedWidget.type]}
+              </span>
+              <div className="mt-5 flex min-h-48 flex-1 items-center rounded-xl border bg-white p-5 shadow-sm">
+                <div className="w-full overflow-hidden"><WidgetPreview id={selectedWidget.id} /></div>
+              </div>
+              <p className="mt-4 text-xs leading-5 text-muted-foreground">
+                Размер и положение можно изменить на самом дашборде.
+              </p>
+              <Button className="mt-3 w-full" onClick={() => toggleWidget(selectedWidget.id)}>
+                {activeTab.widgets.some((instance) => instance.widgetId === selectedWidget.id) ? (
+                  <><X className="size-4" /> Убрать все</>
+                ) : (
+                  <><Plus className="size-4" /> Добавить на дашборд</>
+                )}
+              </Button>
+            </aside>
           </div>
-          <DialogFooter>
+
+          <DialogFooter className="flex-row items-center justify-between border-t bg-background px-5 py-3 sm:justify-between">
+            <span className="text-xs text-muted-foreground">Двойной клик по строке — быстро добавить</span>
             <Button onClick={() => setIsWidgetDialogOpen(false)}>Готово</Button>
           </DialogFooter>
         </DialogContent>
