@@ -16,6 +16,8 @@ import {
   Building2,
   Boxes,
   CalendarDays,
+  ChartLine,
+  ChartPie,
   Check,
   ChevronDown,
   CircleUserRound,
@@ -31,6 +33,7 @@ import {
   ListTodo,
   LogOut,
   Menu,
+  Minus,
   Package,
   PawPrint,
   Pencil,
@@ -44,7 +47,11 @@ import {
   ShieldCheck,
   Stethoscope,
   Syringe,
+  Table2,
+  TextQuote,
   Trash2,
+  TrendingDown,
+  TrendingUp,
   UserRound,
   Users,
   X,
@@ -101,7 +108,27 @@ const settingsNavClass = (active: boolean) =>
   );
 
 type WidgetId =
-  "overview" | "clinics" | "finance" | "problems" | "schedule" | "stock";
+  | "overview"
+  | "clinics"
+  | "finance"
+  | "problems"
+  | "schedule"
+  | "stock"
+  | "paid_number"
+  | "status_table"
+  | "revenue_line"
+  | "branch_bar"
+  | "status_pie"
+  | "period_text";
+
+type DashboardWidgetType =
+  | "system"
+  | "number"
+  | "table"
+  | "line"
+  | "bar"
+  | "pie"
+  | "text";
 
 interface DashboardTab {
   id: string;
@@ -200,42 +227,91 @@ const availableWidgets: Array<{
   title: string;
   description: string;
   icon: React.ElementType;
+  type: DashboardWidgetType;
 }> = [
   {
     id: "overview",
     title: "Сводка",
     description: "Ключевые показатели сети",
     icon: BarChart3,
+    type: "system",
   },
   {
     id: "clinics",
     title: "Клиники",
     description: "Сравнение филиалов",
     icon: Building2,
+    type: "system",
   },
   {
     id: "problems",
     title: "Внимание",
     description: "Долги, остатки и слоты",
     icon: AlertTriangle,
+    type: "system",
   },
   {
     id: "finance",
     title: "Финансы",
     description: "Динамика счетов и оплат",
     icon: CreditCard,
+    type: "system",
   },
   {
     id: "schedule",
     title: "Приемы",
     description: "Ближайшие записи",
     icon: CalendarDays,
+    type: "system",
   },
   {
     id: "stock",
     title: "Остатки",
     description: "Позиции ниже минимума",
     icon: Package,
+    type: "system",
+  },
+  {
+    id: "paid_number",
+    title: "Оплачено за период",
+    description: "Один крупный показатель и сравнение",
+    icon: CreditCard,
+    type: "number",
+  },
+  {
+    id: "status_table",
+    title: "Статусы приёмов",
+    description: "Точная таблица количества и долей",
+    icon: Table2,
+    type: "table",
+  },
+  {
+    id: "revenue_line",
+    title: "Тренд выставленных счетов",
+    description: "Изменение суммы счетов по дням",
+    icon: ChartLine,
+    type: "line",
+  },
+  {
+    id: "branch_bar",
+    title: "Оплата по филиалам",
+    description: "Сравнение филиалов по оплатам",
+    icon: BarChart3,
+    type: "bar",
+  },
+  {
+    id: "status_pie",
+    title: "Структура приёмов",
+    description: "Доли статусов в выбранном периоде",
+    icon: ChartPie,
+    type: "pie",
+  },
+  {
+    id: "period_text",
+    title: "Комментарий по периоду",
+    description: "Краткая управленческая расшифровка",
+    icon: TextQuote,
+    type: "text",
   },
 ];
 
@@ -254,6 +330,16 @@ const defaultTabs: DashboardTab[] = [
     ],
   },
 ];
+
+const widgetTypeLabels: Record<DashboardWidgetType, string> = {
+  system: "Системный",
+  number: "Число",
+  table: "Таблица",
+  line: "Линия",
+  bar: "Столбцы",
+  pie: "Круговая",
+  text: "Текст",
+};
 
 const formatMoney = (value: number) =>
   new Intl.NumberFormat("ru-RU", {
@@ -276,49 +362,155 @@ const formatShortDate = (value: string) =>
     month: "2-digit",
   }).format(new Date(value));
 
+const appointmentStatusMeta: Record<
+  string,
+  { label: string; color: string; chartColor: string }
+> = {
+  planned: {
+    label: "Запланированы",
+    color: "bg-slate-400",
+    chartColor: "#94a3b8",
+  },
+  confirmed: {
+    label: "Подтверждены",
+    color: "bg-sky-500",
+    chartColor: "#0ea5e9",
+  },
+  arrived: {
+    label: "Ожидают",
+    color: "bg-amber-500",
+    chartColor: "#f59e0b",
+  },
+  in_progress: {
+    label: "На приёме",
+    color: "bg-violet-500",
+    chartColor: "#8b5cf6",
+  },
+  completed: {
+    label: "Завершены",
+    color: "bg-emerald-500",
+    chartColor: "#10b981",
+  },
+  cancelled: {
+    label: "Отменены",
+    color: "bg-rose-400",
+    chartColor: "#fb7185",
+  },
+  no_show: {
+    label: "Не явились",
+    color: "bg-red-600",
+    chartColor: "#dc2626",
+  },
+};
+
+const unknownAppointmentStatus = {
+  label: "Другой статус",
+  color: "bg-zinc-400",
+  chartColor: "#a1a1aa",
+};
+
 function MetricTile({
   title,
   value,
   icon: Icon,
   tone = "neutral",
   comparison,
+  comparisonUnit = "count",
+  inverseComparison = false,
 }: {
   title: string;
   value: string;
   icon: React.ElementType;
-  tone?: "neutral" | "good" | "warn" | "info";
+  tone?: "neutral" | "good" | "warn" | "danger" | "info";
   comparison?: number;
+  comparisonUnit?: "count" | "money";
+  inverseComparison?: boolean;
 }) {
-  const toneClass = {
-    neutral: "bg-zinc-50 text-zinc-700 border-zinc-200",
-    good: "bg-emerald-50 text-emerald-700 border-emerald-200",
-    warn: "bg-amber-50 text-amber-800 border-amber-200",
-    info: "bg-sky-50 text-sky-700 border-sky-200",
+  const toneStyle = {
+    neutral: {
+      icon: "border-zinc-200 bg-zinc-50 text-zinc-700",
+      glow: "bg-zinc-200/50",
+    },
+    good: {
+      icon: "border-emerald-200 bg-emerald-50 text-emerald-700",
+      glow: "bg-emerald-200/50",
+    },
+    warn: {
+      icon: "border-amber-200 bg-amber-50 text-amber-800",
+      glow: "bg-amber-200/50",
+    },
+    danger: {
+      icon: "border-rose-200 bg-rose-50 text-rose-700",
+      glow: "bg-rose-200/50",
+    },
+    info: {
+      icon: "border-sky-200 bg-sky-50 text-sky-700",
+      glow: "bg-sky-200/50",
+    },
   }[tone];
+  const hasComparison = comparison !== undefined && Number.isFinite(comparison);
+  const comparisonIsNeutral = comparison === 0;
+  const comparisonIsPositive =
+    hasComparison &&
+    !comparisonIsNeutral &&
+    (inverseComparison ? comparison < 0 : comparison > 0);
+  const ComparisonIcon = comparisonIsNeutral
+    ? Minus
+    : comparison && comparison > 0
+      ? TrendingUp
+      : TrendingDown;
+  const comparisonValue =
+    comparison === undefined
+      ? ""
+      : comparison === 0
+        ? "Без изменений"
+        : `${comparison > 0 ? "+" : "−"}${Math.abs(comparison).toLocaleString("ru-RU")}${comparisonUnit === "money" ? " ₽" : ""}`;
 
   return (
-    <div className="h-full rounded-lg border border-border bg-card p-4">
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <p className="text-xs font-medium text-muted-foreground">{title}</p>
-          <p className="mt-2 truncate text-xl font-semibold text-foreground">
-            {value}
-          </p>
-          {comparison !== undefined && (
-            <p className="mt-1 text-[11px] text-muted-foreground">
-              {comparison === 0 ? "Без изменений" : `${comparison > 0 ? "+" : "−"}${Math.abs(comparison).toLocaleString("ru-RU")} к пред. периоду`}
-            </p>
-          )}
-        </div>
+    <div className="group relative flex h-full min-h-40 flex-col overflow-hidden rounded-xl border border-border bg-card p-5 transition-[border-color,box-shadow,transform] duration-200 hover:-translate-y-0.5 hover:border-foreground/15 hover:shadow-sm">
+      <div
+        aria-hidden="true"
+        className={cn(
+          "pointer-events-none absolute -right-8 -top-8 size-24 rounded-full opacity-70 blur-2xl transition-opacity group-hover:opacity-100",
+          toneStyle.glow,
+        )}
+      />
+      <div className="relative flex items-start justify-between gap-4">
+        <p className="pt-0.5 text-sm font-medium text-muted-foreground">
+          {title}
+        </p>
         <div
           className={cn(
-            "flex size-8 items-center justify-center rounded-md border",
-            toneClass,
+            "flex size-10 shrink-0 items-center justify-center rounded-xl border",
+            toneStyle.icon,
           )}
         >
-          <Icon className="size-4" />
+          <Icon className="size-5" />
         </div>
       </div>
+      <p className="relative mt-4 truncate text-3xl font-semibold tracking-tight tabular-nums text-foreground xl:text-4xl">
+        {value}
+      </p>
+      {hasComparison && (
+        <div className="relative mt-auto flex flex-wrap items-center gap-2 pt-5">
+          <span
+            className={cn(
+              "inline-flex items-center gap-1 rounded-full px-2 py-1 text-xs font-semibold tabular-nums",
+              comparisonIsNeutral && "bg-muted text-muted-foreground",
+              comparisonIsPositive && "bg-emerald-50 text-emerald-700",
+              !comparisonIsNeutral &&
+                !comparisonIsPositive &&
+                "bg-rose-50 text-rose-700",
+            )}
+          >
+            <ComparisonIcon className="size-3.5" aria-hidden="true" />
+            {comparisonValue}
+          </span>
+          <span className="text-xs text-muted-foreground">
+            к прошлому периоду
+          </span>
+        </div>
+      )}
     </div>
   );
 }
@@ -356,6 +548,7 @@ function OverviewWidget({ data }: { data: DashboardData }) {
           icon={CreditCard}
           tone="info"
           comparison={moneyDelta("revenueTotal")}
+          comparisonUnit="money"
         />
         <MetricTile
           title="Оплачено"
@@ -363,6 +556,7 @@ function OverviewWidget({ data }: { data: DashboardData }) {
           icon={Check}
           tone="good"
           comparison={moneyDelta("paidTotal")}
+          comparisonUnit="money"
         />
         <MetricTile
           title="Долг"
@@ -370,12 +564,15 @@ function OverviewWidget({ data }: { data: DashboardData }) {
           icon={AlertTriangle}
           tone="warn"
           comparison={moneyDelta("debtTotal")}
+          comparisonUnit="money"
+          inverseComparison
         />
         <MetricTile
           title="Средний чек"
           value={formatMoney(data.summary.avgCheck)}
           icon={BarChart3}
           comparison={moneyDelta("avgCheck")}
+          comparisonUnit="money"
         />
         <MetricTile
           title="Приёмов"
@@ -388,8 +585,9 @@ function OverviewWidget({ data }: { data: DashboardData }) {
           title="Неявок"
           value={String(data.summary.noShows)}
           icon={Stethoscope}
-          tone="warn"
+          tone="danger"
           comparison={countDelta("noShows")}
+          inverseComparison
         />
       </div>
     </WidgetFrame>
@@ -482,15 +680,6 @@ function ProblemsWidget({ data, navigate }: { data: DashboardData; navigate: (pa
       tone: "text-rose-700",
     },
   ];
-  const statusMeta: Record<string, { label: string; color: string }> = {
-    planned: { label: "Запланированы", color: "bg-slate-400" },
-    confirmed: { label: "Подтверждены", color: "bg-sky-500" },
-    arrived: { label: "Ожидают", color: "bg-amber-500" },
-    in_progress: { label: "На приеме", color: "bg-violet-500" },
-    completed: { label: "Завершены", color: "bg-emerald-500" },
-    cancelled: { label: "Отменены", color: "bg-rose-400" },
-    no_show: { label: "Не явились", color: "bg-red-600" },
-  };
   const statusTotal = data.appointmentStatuses.reduce(
     (sum, item) => sum + item.count,
     0,
@@ -522,17 +711,17 @@ function ProblemsWidget({ data, navigate }: { data: DashboardData; navigate: (pa
               {data.appointmentStatuses.map((item) => (
                 <div
                   key={item.status}
-                  className={statusMeta[item.status]?.color || "bg-zinc-400"}
+                  className={(appointmentStatusMeta[item.status] || unknownAppointmentStatus).color}
                   style={{ width: `${(item.count / statusTotal) * 100}%` }}
-                  title={`${statusMeta[item.status]?.label || "Неизвестный статус"}: ${item.count}`}
+                  title={`${(appointmentStatusMeta[item.status] || unknownAppointmentStatus).label}: ${item.count}`}
                 />
               ))}
             </div>
             <div className="mt-3 flex flex-wrap gap-x-4 gap-y-2">
               {data.appointmentStatuses.map((item) => (
                 <div key={item.status} className="flex items-center gap-1.5 text-xs">
-                  <span className={cn("size-2 rounded-full", statusMeta[item.status]?.color || "bg-zinc-400")} />
-                  <span className="text-muted-foreground">{statusMeta[item.status]?.label || "Неизвестный статус"}</span>
+                  <span className={cn("size-2 rounded-full", (appointmentStatusMeta[item.status] || unknownAppointmentStatus).color)} />
+                  <span className="text-muted-foreground">{(appointmentStatusMeta[item.status] || unknownAppointmentStatus).label}</span>
                   <span className="font-semibold">{item.count}</span>
                 </div>
               ))}
@@ -709,13 +898,334 @@ function StockWidget({ data }: { data: DashboardData }) {
   );
 }
 
+function PaidNumberWidget({ data }: { data: DashboardData }) {
+  return (
+    <WidgetFrame title="Оплачено за период" icon={CreditCard}>
+      <MetricTile
+        title="Получено от клиентов"
+        value={formatMoney(data.summary.paidTotal)}
+        icon={Check}
+        tone="good"
+        comparison={data.summary.paidTotal - data.comparison.paidTotal}
+        comparisonUnit="money"
+      />
+    </WidgetFrame>
+  );
+}
+
+function StatusTableWidget({ data }: { data: DashboardData }) {
+  const total = data.appointmentStatuses.reduce(
+    (sum, item) => sum + item.count,
+    0,
+  );
+  const rows = [...data.appointmentStatuses].sort(
+    (left, right) => right.count - left.count,
+  );
+
+  return (
+    <WidgetFrame title="Статусы приёмов" icon={Table2}>
+      {rows.length ? (
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="border-b text-left text-xs text-muted-foreground">
+                <th className="pb-2 font-medium">Статус</th>
+                <th className="pb-2 text-right font-medium">Приёмов</th>
+                <th className="pb-2 text-right font-medium">Доля</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((item) => {
+                const meta =
+                  appointmentStatusMeta[item.status] ||
+                  unknownAppointmentStatus;
+                return (
+                  <tr key={item.status} className="border-b last:border-0">
+                    <td className="py-3">
+                      <span className="flex items-center gap-2 font-medium">
+                        <span className={cn("size-2 rounded-full", meta.color)} />
+                        {meta.label}
+                      </span>
+                    </td>
+                    <td className="py-3 text-right font-semibold tabular-nums">
+                      {item.count}
+                    </td>
+                    <td className="py-3 text-right text-muted-foreground tabular-nums">
+                      {total ? Math.round((item.count / total) * 100) : 0}%
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <p className="flex min-h-48 items-center justify-center text-sm text-muted-foreground">
+          В выбранном периоде приёмов нет
+        </p>
+      )}
+    </WidgetFrame>
+  );
+}
+
+function RevenueLineWidget({ data }: { data: DashboardData }) {
+  const [activeIndex, setActiveIndex] = useState<number | null>(null);
+  const maxValue = Math.max(1, ...data.financeByDay.map((item) => item.revenue));
+  const pointFor = (value: number, index: number) => ({
+    x:
+      data.financeByDay.length === 1
+        ? 200
+        : 12 + (index / (data.financeByDay.length - 1)) * 376,
+    y: 170 - (value / maxValue) * 148,
+  });
+  const points = data.financeByDay.map((item, index) =>
+    pointFor(item.revenue, index),
+  );
+  const selected =
+    activeIndex === null ? null : data.financeByDay[activeIndex];
+
+  return (
+    <WidgetFrame title="Тренд выставленных счетов" icon={ChartLine}>
+      {data.financeByDay.length ? (
+        <div className="flex min-h-64 flex-col">
+          <div className="relative min-h-52 flex-1">
+            {selected && (
+              <div className="pointer-events-none absolute right-2 top-1 z-10 rounded-lg border bg-popover px-3 py-2 text-xs shadow-md">
+                <p className="font-medium">{formatShortDate(selected.date)}</p>
+                <p className="mt-1 text-sky-700">
+                  Выставлено: {formatMoney(selected.revenue)}
+                </p>
+              </div>
+            )}
+            <svg
+              viewBox="0 0 400 190"
+              preserveAspectRatio="none"
+              className="absolute inset-0 size-full overflow-visible"
+              role="img"
+              aria-label="Динамика выставленных счетов по дням"
+            >
+              {[22, 71, 120, 170].map((y) => (
+                <line
+                  key={y}
+                  x1="12"
+                  x2="388"
+                  y1={y}
+                  y2={y}
+                  className="stroke-border"
+                  strokeDasharray="4 5"
+                  vectorEffect="non-scaling-stroke"
+                />
+              ))}
+              <polyline
+                points={points.map((point) => `${point.x},${point.y}`).join(" ")}
+                fill="none"
+                className="stroke-sky-500"
+                strokeWidth="3"
+                strokeLinejoin="round"
+                strokeLinecap="round"
+                vectorEffect="non-scaling-stroke"
+              />
+              {points.map((point, index) => (
+                <circle
+                  key={data.financeByDay[index].date}
+                  cx={point.x}
+                  cy={point.y}
+                  r={activeIndex === index ? 5 : 3.5}
+                  className="fill-card stroke-sky-500"
+                  strokeWidth="2.5"
+                  vectorEffect="non-scaling-stroke"
+                />
+              ))}
+            </svg>
+            <div className="absolute inset-0 flex">
+              {data.financeByDay.map((day, index) => (
+                <button
+                  key={day.date}
+                  type="button"
+                  className="h-full min-w-7 flex-1 rounded outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  aria-label={`${formatShortDate(day.date)}. Выставлено ${formatMoney(day.revenue)}`}
+                  onMouseEnter={() => setActiveIndex(index)}
+                  onMouseLeave={() => setActiveIndex(null)}
+                  onFocus={() => setActiveIndex(index)}
+                  onBlur={() => setActiveIndex(null)}
+                />
+              ))}
+            </div>
+          </div>
+          <div className="mt-3 flex items-center justify-between text-[11px] text-muted-foreground">
+            <span>{formatShortDate(data.financeByDay[0].date)}</span>
+            <span>Максимум: {formatMoney(maxValue)}</span>
+            <span>{formatShortDate(data.financeByDay.at(-1)!.date)}</span>
+          </div>
+        </div>
+      ) : (
+        <p className="flex min-h-64 items-center justify-center text-sm text-muted-foreground">
+          За выбранный период счетов не было
+        </p>
+      )}
+    </WidgetFrame>
+  );
+}
+
+function BranchBarWidget({ data }: { data: DashboardData }) {
+  const branches = [...data.clinics].sort((left, right) => right.paid - left.paid);
+  const maxPaid = Math.max(1, ...branches.map((branch) => branch.paid));
+
+  return (
+    <WidgetFrame title="Оплата по филиалам" icon={BarChart3}>
+      {branches.length ? (
+        <div className="space-y-4 py-1">
+          {branches.map((branch) => (
+            <div key={branch.id}>
+              <div className="mb-1.5 flex items-center justify-between gap-3 text-xs">
+                <span className="truncate font-medium">{branch.name}</span>
+                <span className="shrink-0 font-semibold tabular-nums">
+                  {formatMoney(branch.paid)}
+                </span>
+              </div>
+              <div className="h-3 overflow-hidden rounded-full bg-muted">
+                <div
+                  className="h-full min-w-0.5 rounded-full bg-emerald-500 transition-[width]"
+                  style={{ width: `${(branch.paid / maxPaid) * 100}%` }}
+                  title={`${branch.name}: ${formatMoney(branch.paid)}`}
+                />
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <p className="flex min-h-48 items-center justify-center text-sm text-muted-foreground">
+          Филиалы ещё не добавлены
+        </p>
+      )}
+    </WidgetFrame>
+  );
+}
+
+function StatusPieWidget({ data }: { data: DashboardData }) {
+  const total = data.appointmentStatuses.reduce(
+    (sum, item) => sum + item.count,
+    0,
+  );
+  let cursor = 0;
+  const segments = data.appointmentStatuses.map((item) => {
+    const start = cursor;
+    cursor += total ? (item.count / total) * 100 : 0;
+    const meta = appointmentStatusMeta[item.status] || unknownAppointmentStatus;
+    return { ...item, meta, start, end: cursor };
+  });
+  const gradient = segments.length
+    ? `conic-gradient(${segments
+        .map(
+          (segment) =>
+            `${segment.meta.chartColor} ${segment.start}% ${segment.end}%`,
+        )
+        .join(", ")})`
+    : undefined;
+
+  return (
+    <WidgetFrame title="Структура приёмов" icon={ChartPie}>
+      {total ? (
+        <div className="grid min-h-64 items-center gap-6 sm:grid-cols-[180px_1fr]">
+          <div
+            className="relative mx-auto size-44 rounded-full"
+            style={{ background: gradient }}
+            role="img"
+            aria-label={`Структура ${total} приёмов по статусам`}
+          >
+            <div className="absolute inset-8 flex flex-col items-center justify-center rounded-full bg-card shadow-inner">
+              <span className="text-3xl font-semibold tabular-nums">{total}</span>
+              <span className="text-xs text-muted-foreground">приёмов</span>
+            </div>
+          </div>
+          <div className="space-y-2.5">
+            {segments.map((segment) => (
+              <div
+                key={segment.status}
+                className="flex items-center gap-2 text-xs"
+              >
+                <span
+                  className="size-2.5 shrink-0 rounded-full"
+                  style={{ backgroundColor: segment.meta.chartColor }}
+                />
+                <span className="min-w-0 flex-1 truncate text-muted-foreground">
+                  {segment.meta.label}
+                </span>
+                <span className="font-semibold tabular-nums">
+                  {Math.round((segment.count / total) * 100)}%
+                </span>
+                <span className="w-6 text-right tabular-nums text-muted-foreground">
+                  {segment.count}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : (
+        <p className="flex min-h-64 items-center justify-center text-sm text-muted-foreground">
+          В выбранном периоде приёмов нет
+        </p>
+      )}
+    </WidgetFrame>
+  );
+}
+
+function PeriodTextWidget({ data }: { data: DashboardData }) {
+  const paidDelta = data.summary.paidTotal - data.comparison.paidTotal;
+  const debtDelta = data.summary.debtTotal - data.comparison.debtTotal;
+  const attentionTotal =
+    data.problems.overdueInvoices +
+    data.problems.unconfirmedAppointments +
+    data.problems.lowStockItems +
+    data.problems.overdueTasks;
+  const notes = [
+    paidDelta === 0
+      ? `Оплаты остались на уровне прошлого периода — ${formatMoney(data.summary.paidTotal)}.`
+      : `Оплаты ${paidDelta > 0 ? "выросли" : "снизились"} на ${formatMoney(Math.abs(paidDelta))} и составили ${formatMoney(data.summary.paidTotal)}.`,
+    debtDelta === 0
+      ? `Объём долга не изменился: ${formatMoney(data.summary.debtTotal)}.`
+      : `Долг ${debtDelta < 0 ? "сократился" : "увеличился"} на ${formatMoney(Math.abs(debtDelta))}.`,
+    data.summary.appointments
+      ? `Проведено и запланировано ${data.summary.appointments.toLocaleString("ru-RU")} приёмов; неявок — ${data.summary.noShows.toLocaleString("ru-RU")}.`
+      : "В выбранном периоде приёмов пока нет.",
+    attentionTotal
+      ? `В очереди руководителя ${attentionTotal.toLocaleString("ru-RU")} пунктов, требующих внимания.`
+      : "Критичных пунктов в очереди руководителя нет.",
+  ];
+
+  return (
+    <WidgetFrame title="Комментарий по периоду" icon={TextQuote}>
+      <div className="flex min-h-64 flex-col rounded-xl border border-border bg-muted/20 p-5">
+        <p className="text-sm font-semibold">Коротко о ситуации</p>
+        <ul className="mt-4 space-y-3 text-sm leading-6 text-foreground/85">
+          {notes.map((note) => (
+            <li key={note} className="flex gap-3">
+              <span className="mt-2 size-1.5 shrink-0 rounded-full bg-sky-500" />
+              <span>{note}</span>
+            </li>
+          ))}
+        </ul>
+        <p className="mt-auto pt-5 text-xs text-muted-foreground">
+          Сформировано автоматически из показателей выбранного периода.
+        </p>
+      </div>
+    </WidgetFrame>
+  );
+}
+
 function DashboardWidget({ id, data,navigate }: { id: WidgetId; data: DashboardData;navigate:(path:string)=>void }) {
   if (id === "overview") return <OverviewWidget data={data} />;
   if (id === "clinics") return <ClinicsWidget data={data} />;
   if (id === "finance") return <FinanceWidget data={data} />;
   if (id === "problems") return <ProblemsWidget data={data} navigate={navigate} />;
   if (id === "schedule") return <ScheduleWidget data={data} navigate={navigate} />;
-  return <StockWidget data={data} />;
+  if (id === "stock") return <StockWidget data={data} />;
+  if (id === "paid_number") return <PaidNumberWidget data={data} />;
+  if (id === "status_table") return <StatusTableWidget data={data} />;
+  if (id === "revenue_line") return <RevenueLineWidget data={data} />;
+  if (id === "branch_bar") return <BranchBarWidget data={data} />;
+  if (id === "status_pie") return <StatusPieWidget data={data} />;
+  return <PeriodTextWidget data={data} />;
 }
 
 function WidgetPreview({ id }: { id: WidgetId }) {
@@ -807,6 +1317,79 @@ function WidgetPreview({ id }: { id: WidgetId }) {
     );
   }
 
+  if (id === "paid_number") {
+    return (
+      <div className="flex h-full items-center justify-between gap-3 rounded-md bg-emerald-50 px-3">
+        <div>
+          <div className="h-1.5 w-14 rounded bg-emerald-200" />
+          <div className="mt-2 text-lg font-semibold text-emerald-800">24 800 ₽</div>
+        </div>
+        <div className="size-7 rounded-lg border border-emerald-200 bg-white" />
+      </div>
+    );
+  }
+
+  if (id === "status_table") {
+    return (
+      <div className="space-y-1.5">
+        {[82, 64, 46].map((width) => (
+          <div key={width} className="flex items-center gap-2 border-b pb-1.5 last:border-0">
+            <div className="size-1.5 rounded-full bg-sky-400" />
+            <div className="h-1.5 rounded bg-zinc-300" style={{ width: `${width}%` }} />
+            <div className="ml-auto h-1.5 w-5 rounded bg-zinc-400" />
+          </div>
+        ))}
+      </div>
+    );
+  }
+
+  if (id === "revenue_line") {
+    return (
+      <svg viewBox="0 0 160 56" className="size-full" aria-hidden="true">
+        <path d="M2 45 L31 35 L62 39 L94 18 L126 26 L158 8" fill="none" stroke="#0ea5e9" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
+        {["2,45", "31,35", "62,39", "94,18", "126,26", "158,8"].map((point) => {
+          const [cx, cy] = point.split(",");
+          return <circle key={point} cx={cx} cy={cy} r="2.5" fill="white" stroke="#0ea5e9" strokeWidth="2" />;
+        })}
+      </svg>
+    );
+  }
+
+  if (id === "branch_bar") {
+    return (
+      <div className="flex h-full items-end gap-3 px-3">
+        {[74, 46, 60].map((height) => (
+          <div key={height} className="flex flex-1 items-end">
+            <div className="w-full rounded-t bg-emerald-400" style={{ height: `${height}%` }} />
+          </div>
+        ))}
+      </div>
+    );
+  }
+
+  if (id === "status_pie") {
+    return (
+      <div className="flex h-full items-center justify-center">
+        <div className="relative size-12 rounded-full" style={{ background: "conic-gradient(#0ea5e9 0 42%, #10b981 42% 73%, #f59e0b 73% 88%, #fb7185 88% 100%)" }}>
+          <div className="absolute inset-3 rounded-full bg-zinc-50" />
+        </div>
+      </div>
+    );
+  }
+
+  if (id === "period_text") {
+    return (
+      <div className="space-y-2 py-1">
+        {[88, 72, 80].map((width) => (
+          <div key={width} className="flex items-center gap-2">
+            <div className="size-1.5 rounded-full bg-sky-400" />
+            <div className="h-1.5 rounded bg-zinc-300" style={{ width: `${width}%` }} />
+          </div>
+        ))}
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-1.5">
       {[52, 74, 38].map((width) => (
@@ -832,6 +1415,7 @@ export const OwnerDashboard: React.FC = () => {
   const storageKey = `owner_dashboard_tabs_${user?.id ?? "guest"}`;
   const [tabs, setTabs] = useState<DashboardTab[]>(defaultTabs);
   const [activeTabId, setActiveTabId] = useState(defaultTabs[0].id);
+  const [dashboardStorageReady, setDashboardStorageReady] = useState(false);
   const [data, setData] = useState<DashboardData | null>(null);
   const [dashboardPeriod, setDashboardPeriod] = useState<"today" | "week" | "month">("week");
   const [isLoading, setIsLoading] = useState(true);
@@ -1040,8 +1624,14 @@ export const OwnerDashboard: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    setDashboardStorageReady(false);
     const saved = localStorage.getItem(storageKey);
-    if (!saved) return;
+    if (!saved) {
+      setTabs(defaultTabs);
+      setActiveTabId(defaultTabs[0].id);
+      setDashboardStorageReady(true);
+      return;
+    }
 
     try {
       const parsedTabs = JSON.parse(saved) as DashboardTab[];
@@ -1051,12 +1641,16 @@ export const OwnerDashboard: React.FC = () => {
       }
     } catch {
       localStorage.removeItem(storageKey);
+      setTabs(defaultTabs);
+      setActiveTabId(defaultTabs[0].id);
     }
+    setDashboardStorageReady(true);
   }, [storageKey]);
 
   useEffect(() => {
+    if (!dashboardStorageReady) return;
     localStorage.setItem(storageKey, JSON.stringify(tabs));
-  }, [storageKey, tabs]);
+  }, [dashboardStorageReady, storageKey, tabs]);
 
   const fetchDashboard = useCallback(async () => {
     if (!user || !canViewDashboard) {
@@ -1967,6 +2561,9 @@ export const OwnerDashboard: React.FC = () => {
                         </span>
                         <span className="mt-0.5 block text-xs text-muted-foreground">
                           {widget.description}
+                        </span>
+                        <span className="mt-2 inline-flex rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+                          {widgetTypeLabels[widget.type]}
                         </span>
                       </span>
                     </span>
