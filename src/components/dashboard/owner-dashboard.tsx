@@ -112,17 +112,22 @@ interface DashboardTab {
 
 interface DashboardData {
   generatedAt: string;
+  period: { preset: "today" | "week" | "month"; start: string; end: string };
   summary: {
     revenueTotal: number;
     paidTotal: number;
     debtTotal: number;
-    invoicesCount: number;
     avgCheck: number;
-    appointmentsToday: number;
-    appointmentsWeek: number;
-    completedVisits30d: number;
-    newClients30d: number;
-    repeatClients30d: number;
+    appointments: number;
+    noShows: number;
+  };
+  comparison: {
+    revenueTotal: number;
+    paidTotal: number;
+    debtTotal: number;
+    avgCheck: number;
+    appointments: number;
+    noShows: number;
   };
   clinics: Array<{
     id: number;
@@ -132,8 +137,8 @@ interface DashboardData {
     revenue: number;
     paid: number;
     debt: number;
-    appointmentsToday: number;
-    appointmentsWeek: number;
+    appointments: number;
+    noShows: number;
     activeDoctors: number;
     criticalStock: number;
     occupancyPercent: number;
@@ -143,11 +148,12 @@ interface DashboardData {
     revenue: number;
     paid: number;
   }>;
-  appointmentStatusesToday: Array<{ status: string; count: number }>;
+  appointmentStatuses: Array<{ status: string; count: number }>;
   problems: {
-    unpaidInvoices: number;
     overdueInvoices: number;
     lowStockItems: number;
+    unconfirmedAppointments: number;
+    overdueTasks: number;
     emptySlotsToday: number;
     slotDurationMinutes: number;
   };
@@ -169,7 +175,15 @@ interface DashboardData {
     petName: string;
     appointmentAt: string;
     status: string;
+    confirmationStatus: string;
     amount: number;
+  }>;
+  overdueTasks: Array<{
+    id: number;
+    title: string;
+    priority: string;
+    dueAt: string;
+    assigneeName: string;
   }>;
   lowStock: Array<{
     id: number;
@@ -267,11 +281,13 @@ function MetricTile({
   value,
   icon: Icon,
   tone = "neutral",
+  comparison,
 }: {
   title: string;
   value: string;
   icon: React.ElementType;
   tone?: "neutral" | "good" | "warn" | "info";
+  comparison?: number;
 }) {
   const toneClass = {
     neutral: "bg-zinc-50 text-zinc-700 border-zinc-200",
@@ -288,6 +304,11 @@ function MetricTile({
           <p className="mt-2 truncate text-xl font-semibold text-foreground">
             {value}
           </p>
+          {comparison !== undefined && (
+            <p className="mt-1 text-[11px] text-muted-foreground">
+              {comparison === 0 ? "Без изменений" : `${comparison > 0 ? "+" : "−"}${Math.abs(comparison).toLocaleString("ru-RU")} к пред. периоду`}
+            </p>
+          )}
         </div>
         <div
           className={cn(
@@ -323,53 +344,51 @@ function WidgetFrame({
 }
 
 function OverviewWidget({ data }: { data: DashboardData }) {
+  const moneyDelta = (key: "revenueTotal" | "paidTotal" | "debtTotal" | "avgCheck") => data.summary[key] - data.comparison[key];
+  const countDelta = (key: "appointments" | "noShows") => data.summary[key] - data.comparison[key];
   return (
-    <WidgetFrame title="Сводка сети" icon={BarChart3}>
+    <WidgetFrame title="Итоги периода" icon={BarChart3}>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <MetricTile
           title="Выставлено"
           value={formatMoney(data.summary.revenueTotal)}
           icon={CreditCard}
           tone="info"
+          comparison={moneyDelta("revenueTotal")}
         />
         <MetricTile
           title="Оплачено"
           value={formatMoney(data.summary.paidTotal)}
           icon={Check}
           tone="good"
+          comparison={moneyDelta("paidTotal")}
         />
         <MetricTile
           title="Долг"
           value={formatMoney(data.summary.debtTotal)}
           icon={AlertTriangle}
           tone="warn"
+          comparison={moneyDelta("debtTotal")}
         />
         <MetricTile
           title="Средний чек"
           value={formatMoney(data.summary.avgCheck)}
           icon={BarChart3}
+          comparison={moneyDelta("avgCheck")}
         />
         <MetricTile
-          title="Приемов сегодня"
-          value={String(data.summary.appointmentsToday)}
+          title="Приёмов"
+          value={String(data.summary.appointments)}
           icon={CalendarDays}
           tone="info"
+          comparison={countDelta("appointments")}
         />
         <MetricTile
-          title="Приемов за 7 дней"
-          value={String(data.summary.appointmentsWeek)}
+          title="Неявок"
+          value={String(data.summary.noShows)}
           icon={Stethoscope}
-        />
-        <MetricTile
-          title="Новые клиенты 30 д."
-          value={String(data.summary.newClients30d)}
-          icon={Users}
-          tone="good"
-        />
-        <MetricTile
-          title="Повторные клиенты 30 д."
-          value={String(data.summary.repeatClients30d)}
-          icon={RefreshCw}
+          tone="warn"
+          comparison={countDelta("noShows")}
         />
       </div>
     </WidgetFrame>
@@ -378,16 +397,17 @@ function OverviewWidget({ data }: { data: DashboardData }) {
 
 function ClinicsWidget({ data }: { data: DashboardData }) {
   return (
-    <WidgetFrame title="Клиники" icon={Building2}>
+    <WidgetFrame title="Филиалы" icon={Building2}>
       <div className="overflow-x-auto">
         <table className="w-full text-sm">
           <thead>
             <tr className="border-b text-left text-xs font-medium text-muted-foreground">
-              <th className="pb-2">Клиника</th>
-              <th className="pb-2">Выручка</th>
+              <th className="pb-2">Филиал</th>
+              <th className="pb-2">Выставлено</th>
+              <th className="pb-2">Оплачено</th>
               <th className="pb-2">Долг</th>
-              <th className="pb-2">Сегодня</th>
-              <th className="pb-2">7 дней</th>
+              <th className="pb-2">Приёмы</th>
+              <th className="pb-2">Неявки</th>
               <th className="pb-2">Врачи</th>
               <th className="pb-2">Загрузка</th>
             </tr>
@@ -404,6 +424,7 @@ function ClinicsWidget({ data }: { data: DashboardData }) {
                 <td className="py-3 font-medium">
                   {formatMoney(clinic.revenue)}
                 </td>
+                <td className="py-3">{formatMoney(clinic.paid)}</td>
                 <td
                   className={cn(
                     "py-3 font-medium",
@@ -412,8 +433,8 @@ function ClinicsWidget({ data }: { data: DashboardData }) {
                 >
                   {formatMoney(clinic.debt)}
                 </td>
-                <td className="py-3">{clinic.appointmentsToday}</td>
-                <td className="py-3">{clinic.appointmentsWeek}</td>
+                <td className="py-3">{clinic.appointments}</td>
+                <td className={cn("py-3", clinic.noShows > 0 && "font-medium text-rose-700")}>{clinic.noShows}</td>
                 <td className="py-3">{clinic.activeDoctors}</td>
                 <td className="py-3">
                   <div className="flex items-center gap-2">
@@ -437,17 +458,17 @@ function ClinicsWidget({ data }: { data: DashboardData }) {
   );
 }
 
-function ProblemsWidget({ data }: { data: DashboardData }) {
+function ProblemsWidget({ data, navigate }: { data: DashboardData; navigate: (path: string) => void }) {
   const problems = [
     {
-      title: "Неоплаченные счета",
-      value: data.problems.unpaidInvoices,
-      tone: "text-amber-700",
-    },
-    {
-      title: "Просрочено",
+      title: "Просроченные счета",
       value: data.problems.overdueInvoices,
       tone: "text-red-700",
+    },
+    {
+      title: "Неподтверждённые записи",
+      value: data.problems.unconfirmedAppointments,
+      tone: "text-amber-700",
     },
     {
       title: "Критичные остатки",
@@ -455,9 +476,9 @@ function ProblemsWidget({ data }: { data: DashboardData }) {
       tone: "text-amber-700",
     },
     {
-      title: `Свободные окна врачей · ${data.problems.slotDurationMinutes || 30} мин`,
-      value: data.problems.emptySlotsToday,
-      tone: "text-sky-700",
+      title: "Просроченные задачи",
+      value: data.problems.overdueTasks,
+      tone: "text-rose-700",
     },
   ];
   const statusMeta: Record<string, { label: string; color: string }> = {
@@ -469,13 +490,13 @@ function ProblemsWidget({ data }: { data: DashboardData }) {
     cancelled: { label: "Отменены", color: "bg-rose-400" },
     no_show: { label: "Не явились", color: "bg-red-600" },
   };
-  const statusTotal = data.appointmentStatusesToday.reduce(
+  const statusTotal = data.appointmentStatuses.reduce(
     (sum, item) => sum + item.count,
     0,
   );
 
   return (
-    <WidgetFrame title="Зоны внимания" icon={AlertTriangle}>
+    <WidgetFrame title="Очередь руководителя" icon={AlertTriangle}>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
         {problems.map((item) => (
           <div
@@ -491,13 +512,13 @@ function ProblemsWidget({ data }: { data: DashboardData }) {
       </div>
       <div className="mt-4 rounded-lg border border-border p-3">
         <div className="mb-3 flex items-center justify-between gap-3">
-          <p className="text-sm font-medium">Приемы сегодня по статусам</p>
+          <p className="text-sm font-medium">Записи за период по статусам</p>
           <span className="text-xs text-muted-foreground">Всего {statusTotal}</span>
         </div>
         {statusTotal > 0 ? (
           <>
             <div className="flex h-3 overflow-hidden rounded-full bg-muted">
-              {data.appointmentStatusesToday.map((item) => (
+              {data.appointmentStatuses.map((item) => (
                 <div
                   key={item.status}
                   className={statusMeta[item.status]?.color || "bg-zinc-400"}
@@ -507,7 +528,7 @@ function ProblemsWidget({ data }: { data: DashboardData }) {
               ))}
             </div>
             <div className="mt-3 flex flex-wrap gap-x-4 gap-y-2">
-              {data.appointmentStatusesToday.map((item) => (
+              {data.appointmentStatuses.map((item) => (
                 <div key={item.status} className="flex items-center gap-1.5 text-xs">
                   <span className={cn("size-2 rounded-full", statusMeta[item.status]?.color || "bg-zinc-400")} />
                   <span className="text-muted-foreground">{statusMeta[item.status]?.label || "Неизвестный статус"}</span>
@@ -517,39 +538,32 @@ function ProblemsWidget({ data }: { data: DashboardData }) {
             </div>
           </>
         ) : (
-          <p className="py-3 text-center text-xs text-muted-foreground">На сегодня приемов нет</p>
+          <p className="py-3 text-center text-xs text-muted-foreground">В выбранном периоде записей нет</p>
         )}
       </div>
-      <div className="mt-4 overflow-x-auto">
-        <table className="w-full text-sm">
-          <thead>
-            <tr className="border-b text-left text-xs font-medium text-muted-foreground">
-              <th className="pb-2">Клиент</th>
-              <th className="pb-2">Клиника</th>
-              <th className="pb-2">Счет</th>
-              <th className="pb-2">Оплачено</th>
-              <th className="pb-2">Срок</th>
-            </tr>
-          </thead>
-          <tbody>
-            {data.debtors.map((invoice) => (
-              <tr key={invoice.id} className="border-b last:border-0">
-                <td className="py-3">
-                  <p className="font-medium">{invoice.clientName}</p>
-                  <p className="text-xs text-muted-foreground">
-                    {invoice.petName}
-                  </p>
-                </td>
-                <td className="py-3">{invoice.clinicName}</td>
-                <td className="py-3 font-medium">
-                  {formatMoney(invoice.amount)}
-                </td>
-                <td className="py-3">{formatMoney(invoice.paidAmount)}</td>
-                <td className="py-3">{formatShortDate(invoice.dueDate)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+      <div className="mt-4 grid gap-3 lg:grid-cols-2">
+        <div className="rounded-lg border border-border p-3">
+          <p className="text-sm font-medium">Просроченные счета</p>
+          <div className="mt-2 space-y-2">
+            {data.debtors.length ? data.debtors.map((invoice) => (
+              <button key={invoice.id} onClick={() => navigate("/billing")} className="flex w-full items-center justify-between gap-3 rounded-md text-left text-xs hover:bg-muted/60">
+                <span className="min-w-0"><span className="block truncate font-medium">{invoice.clientName}{invoice.petName ? ` · ${invoice.petName}` : ""}</span><span className="text-muted-foreground">{invoice.clinicName} · {formatShortDate(invoice.dueDate)}</span></span>
+                <span className="shrink-0 font-medium text-rose-700">{formatMoney(invoice.amount - invoice.paidAmount)}</span>
+              </button>
+            )) : <p className="py-3 text-xs text-muted-foreground">Просроченных счетов нет</p>}
+          </div>
+        </div>
+        <div className="rounded-lg border border-border p-3">
+          <p className="text-sm font-medium">Просроченные задачи</p>
+          <div className="mt-2 space-y-2">
+            {data.overdueTasks.length ? data.overdueTasks.map((task) => (
+              <button key={task.id} onClick={() => navigate(`/tasks/${task.id}`)} className="flex w-full items-center justify-between gap-3 rounded-md text-left text-xs hover:bg-muted/60">
+                <span className="min-w-0"><span className="block truncate font-medium">{task.title}</span><span className="text-muted-foreground">{task.assigneeName} · {formatDateTime(task.dueAt)}</span></span>
+                <span className="shrink-0 font-medium text-rose-700">{task.priority === "urgent" ? "Срочно" : "Просрочено"}</span>
+              </button>
+            )) : <p className="py-3 text-xs text-muted-foreground">Просроченных задач нет</p>}
+          </div>
+        </div>
       </div>
     </WidgetFrame>
   );
@@ -562,7 +576,7 @@ function FinanceWidget({ data }: { data: DashboardData }) {
   );
 
   return (
-    <WidgetFrame title="Финансы по дням" icon={CreditCard}>
+    <WidgetFrame title="Динамика денег" icon={CreditCard}>
       <div className="flex h-52 items-end gap-2 overflow-x-auto border-b border-border pb-3">
         {data.financeByDay.map((day) => (
           <div
@@ -607,6 +621,7 @@ function ScheduleWidget({ data,navigate }: { data: DashboardData;navigate:(path:
   return (
     <WidgetFrame title="Ближайшие приемы" icon={CalendarDays}>
       <div className="space-y-2">
+        {data.upcomingAppointments.length === 0 && <p className="py-6 text-center text-sm text-muted-foreground">Ближайших записей нет</p>}
         {data.upcomingAppointments.map((appointment) => (
           <button
             key={appointment.id}
@@ -618,7 +633,7 @@ function ScheduleWidget({ data,navigate }: { data: DashboardData;navigate:(path:
                 {appointment.clientName} · {appointment.petName}
               </p>
               <p className="mt-1 truncate text-xs text-muted-foreground">
-                {appointment.clinicName} · {appointment.doctorName}
+                {appointment.clinicName} · {appointment.doctorName} · {appointment.confirmationStatus === "confirmed" ? "Подтверждена" : "Не подтверждена"}
               </p>
             </div>
             <div className="text-right">
@@ -640,6 +655,7 @@ function StockWidget({ data }: { data: DashboardData }) {
   return (
     <WidgetFrame title="Критичные остатки" icon={Package}>
       <div className="space-y-2">
+        {data.lowStock.length === 0 && <p className="py-6 text-center text-sm text-muted-foreground">Критичных остатков нет</p>}
         {data.lowStock.map((item) => {
           const percent = Math.min(
             100,
@@ -676,7 +692,7 @@ function DashboardWidget({ id, data,navigate }: { id: WidgetId; data: DashboardD
   if (id === "overview") return <OverviewWidget data={data} />;
   if (id === "clinics") return <ClinicsWidget data={data} />;
   if (id === "finance") return <FinanceWidget data={data} />;
-  if (id === "problems") return <ProblemsWidget data={data} />;
+  if (id === "problems") return <ProblemsWidget data={data} navigate={navigate} />;
   if (id === "schedule") return <ScheduleWidget data={data} navigate={navigate} />;
   return <StockWidget data={data} />;
 }
@@ -796,6 +812,7 @@ export const OwnerDashboard: React.FC = () => {
   const [tabs, setTabs] = useState<DashboardTab[]>(defaultTabs);
   const [activeTabId, setActiveTabId] = useState(defaultTabs[0].id);
   const [data, setData] = useState<DashboardData | null>(null);
+  const [dashboardPeriod, setDashboardPeriod] = useState<"today" | "week" | "month">("week");
   const [isLoading, setIsLoading] = useState(true);
   const [isWidgetDialogOpen, setIsWidgetDialogOpen] = useState(false);
   const [isRenameDialogOpen, setIsRenameDialogOpen] = useState(false);
@@ -1014,7 +1031,7 @@ export const OwnerDashboard: React.FC = () => {
     }
     setIsLoading(true);
     try {
-      const response = await fetch("/api/owner/dashboard", {
+      const response = await fetch(`/api/owner/dashboard?period=${dashboardPeriod}`, {
         credentials: "same-origin",
       });
       const payload = await response.json();
@@ -1028,7 +1045,7 @@ export const OwnerDashboard: React.FC = () => {
     } finally {
       setIsLoading(false);
     }
-  }, [canViewDashboard, user]);
+  }, [canViewDashboard, dashboardPeriod, user]);
 
   useEffect(() => {
     fetchDashboard();
@@ -1789,11 +1806,28 @@ export const OwnerDashboard: React.FC = () => {
             </div>
           ) : (
             <>
-              {data && (
-                <p className="px-1 text-xs text-muted-foreground">
-                  Обновлено {formatDateTime(data.generatedAt)}
-                </p>
-              )}
+              <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                <div className="flex rounded-lg border border-border bg-card p-1" aria-label="Период дашборда">
+                  {([
+                    ["today", "Сегодня"],
+                    ["week", "7 дней"],
+                    ["month", "30 дней"],
+                  ] as const).map(([value, label]) => (
+                    <button
+                      key={value}
+                      type="button"
+                      onClick={() => setDashboardPeriod(value)}
+                      className={cn(
+                        "rounded-md px-3 py-1.5 text-xs font-medium transition-colors",
+                        dashboardPeriod === value ? "bg-zinc-900 text-white" : "text-muted-foreground hover:bg-muted hover:text-foreground",
+                      )}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                {data && <p className="text-xs text-muted-foreground">Обновлено {formatDateTime(data.generatedAt)}</p>}
+              </div>
 
               {isLoading && (
                 <div className="flex h-64 items-center justify-center rounded-lg border border-border bg-card text-sm text-muted-foreground">

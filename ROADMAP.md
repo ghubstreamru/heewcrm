@@ -701,6 +701,8 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
   - [ ] `D4.1.3` Permission-aware results и suppression скрытых полей.
   - [ ] `D4.1.4` Query cost limits и background execution.
 - [ ] `D4.2` Dashboard → tabs → widgets, drag/resize и role-aware visibility.
+  - ADR (управленческий pilot v2): до общего metadata-конструктора `/api/owner/dashboard` остаётся защищённым system-read API для `dashboard.manage`. Он принимает только allowlisted period (`today`, `week`, `month`), рассчитывает границы в timezone клиники, возвращает текущий и предыдущий сопоставимый период, tenant-scoped KPI, очереди и drill-down IDs. Конфигурация вкладок по-прежнему локальна и не объявляется shared/role-aware layout. Миграция не требуется; rollback — вернуть предыдущие UI/API handlers без удаления данных.
+  - Фактически: управленческий экран получил единый period selector, сопоставимые KPI с предыдущим периодом, очередь просроченных счетов/задач и неподтверждённых записей, филиалы за тот же период, динамику денег, ближайшие записи со статусом подтверждения и список критичных остатков. Метрики и очереди читаются только в tenant текущей session; timezone применяется сервером и не выводится в UI.
   - [ ] `D4.2.1` Number, table, line, bar, pie и text widgets.
   - [ ] `D4.2.2` Grid position, size, duplicate и version.
   - [ ] `D4.2.3` Shared visibility и personal favorites.

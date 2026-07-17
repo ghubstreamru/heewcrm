@@ -4196,6 +4196,32 @@ function clinicDayRange(timeZone, now = new Date()) {
   return { start, end };
 }
 
+function clinicDashboardPeriod(timeZone, preset, now = new Date()) {
+  const days = { today: 1, week: 7, month: 30 }[preset] || 7;
+  const local = timeZoneParts(now, timeZone);
+  const localDate = (offset) => {
+    const candidate = new Date(
+      Date.UTC(local.year, local.month - 1, local.day + offset, 12),
+    );
+    const parts = timeZoneParts(candidate, timeZone);
+    return zonedDateTimeToUtc(
+      { year: parts.year, month: parts.month, day: parts.day },
+      timeZone,
+    );
+  };
+  const start = localDate(-(days - 1));
+  const end = localDate(1);
+  const previousStart = localDate(-(days * 2 - 1));
+  const previousEnd = start;
+  return {
+    preset: ["today", "week", "month"].includes(preset) ? preset : "week",
+    start,
+    end,
+    previousStart,
+    previousEnd,
+  };
+}
+
 async function calculateTodayDoctorCapacity(clinicId, subdomain, now = new Date()) {
   const clinic = await db.get("SELECT timezone FROM clinics WHERE id = ?", [
     clinicId,
@@ -11968,193 +11994,58 @@ app.get(
   "/api/owner/dashboard",
   ...requirePermission("dashboard.manage"),
   async (req, res) => {
-  const subdomain = req.currentUser.subdomain;
-
-  try {
-    const summary = await db.get(
-      `SELECT
-        COALESCE(SUM(amount), 0) as revenueTotal,
-        COALESCE(SUM(paid_amount), 0) as paidTotal,
-        COALESCE(SUM(amount - paid_amount), 0) as debtTotal,
-        COUNT(*) as invoicesCount,
-        COALESCE(AVG(amount), 0) as avgCheck
-       FROM clinic_invoices
-       WHERE subdomain = ?`,
-      [subdomain],
-    );
-
-    const activity = await db.get(
-      `SELECT
-        SUM(CASE WHEN date(appointment_at) = date('now') THEN 1 ELSE 0 END) as appointmentsToday,
-        SUM(CASE WHEN date(appointment_at) BETWEEN date('now') AND date('now', '+6 days') THEN 1 ELSE 0 END) as appointmentsWeek,
-        SUM(CASE WHEN status = 'completed' AND date(appointment_at) >= date('now', '-30 days') THEN 1 ELSE 0 END) as completedVisits30d
-       FROM clinic_appointments
-       WHERE subdomain = ?`,
-      [subdomain],
-    );
-
-    const clientStats = await db.get(
-      `SELECT
-        SUM(CASE WHEN date(c.created_at) >= date('now', '-30 days') THEN 1 ELSE 0 END) as newClients30d,
-        SUM(CASE WHEN date(c.created_at) < date('now', '-30 days') AND EXISTS (
-          SELECT 1 FROM clinic_appointments a
-          WHERE a.canonical_client_id = c.id AND a.status = 'completed' AND date(a.appointment_at) >= date('now', '-30 days')
-        ) THEN 1 ELSE 0 END) as repeatClients30d
-       FROM clients c
-       WHERE c.clinic_id = ? AND c.status = 'active'`,
-      [req.currentUser.clinic_id],
-    );
-
-    const capacity = await calculateTodayDoctorCapacity(
-      req.currentUser.clinic_id,
-      subdomain,
-    );
-    const dashboardDay = clinicDayRange(capacity.timeZone);
-    const appointmentStatusesToday = await db.all(
-      `SELECT status, COUNT(*) AS count FROM clinic_appointments
-       WHERE subdomain = ? AND datetime(appointment_at) >= datetime(?)
-         AND datetime(appointment_at) < datetime(?)
-       GROUP BY status ORDER BY count DESC, status`,
-      [
-        subdomain,
-        dashboardDay.start.toISOString(),
-        dashboardDay.end.toISOString(),
-      ],
-    );
-    const clinics = await db.all(
-      `SELECT
-        b.id,
-        b.name,
-        b.city,
-        b.address,
-        COALESCE((SELECT SUM(amount) FROM clinic_invoices i WHERE i.clinic_id = b.id), 0) as revenue,
-        COALESCE((SELECT SUM(paid_amount) FROM clinic_invoices i WHERE i.clinic_id = b.id), 0) as paid,
-        COALESCE((SELECT SUM(amount - paid_amount) FROM clinic_invoices i WHERE i.clinic_id = b.id), 0) as debt,
-        COALESCE((SELECT COUNT(*) FROM clinic_appointments a WHERE a.clinic_id = b.id AND date(a.appointment_at) = date('now')), 0) as appointmentsToday,
-        COALESCE((SELECT COUNT(*) FROM clinic_appointments a WHERE a.clinic_id = b.id AND date(a.appointment_at) BETWEEN date('now') AND date('now', '+6 days')), 0) as appointmentsWeek,
-        COALESCE((SELECT COUNT(DISTINCT doctor_name) FROM clinic_appointments a WHERE a.clinic_id = b.id AND date(a.appointment_at) BETWEEN date('now') AND date('now', '+6 days')), 0) as activeDoctors,
-        COALESCE((SELECT COUNT(*) FROM clinic_stock_items s WHERE s.clinic_id = b.id AND s.quantity <= s.min_quantity), 0) as criticalStock,
-        0 as occupancyPercent
-       FROM clinic_branches b
-       WHERE b.subdomain = ?
-       ORDER BY b.id`,
-      [subdomain],
-    );
-
-    const financeByDay = await db.all(
-      `SELECT
-        date(invoice_date) as date,
-        COALESCE(SUM(amount), 0) as revenue,
-        COALESCE(SUM(paid_amount), 0) as paid
-       FROM clinic_invoices
-       WHERE subdomain = ? AND date(invoice_date) >= date('now', '-21 days')
-       GROUP BY date(invoice_date)
-       ORDER BY date(invoice_date)`,
-      [subdomain],
-    );
-
-    const problems = await db.get(
-      `SELECT
-        (SELECT COUNT(*) FROM clinic_invoices WHERE subdomain = ? AND amount > paid_amount) as unpaidInvoices,
-        (SELECT COUNT(*) FROM clinic_invoices WHERE subdomain = ? AND amount > paid_amount AND date(due_date) < date('now')) as overdueInvoices,
-        (SELECT COUNT(*) FROM clinic_stock_items WHERE subdomain = ? AND quantity <= min_quantity) as lowStockItems`,
-      [subdomain, subdomain, subdomain],
-    );
-    problems.emptySlotsToday = capacity.emptySlotsToday;
-    problems.slotDurationMinutes = capacity.slotDurationMinutes;
-    for (const branch of clinics) {
-      const branchCapacity = capacity.byBranch.get(branch.id);
-      branch.occupancyPercent = branchCapacity?.totalSlots
-        ? Math.round(
-            (branchCapacity.occupiedSlots * 100) / branchCapacity.totalSlots,
-          )
-        : 0;
-    }
-
-    const debtors = await db.all(
-      `SELECT
-        i.id,
-        b.name as clinicName,
-        c.full_name as clientName,
-        COALESCE(p.alias, '') as petName,
-        i.amount,
-        i.paid_amount as paidAmount,
-        i.due_date as dueDate,
-        i.status
-       FROM clinic_invoices i
-       JOIN clinic_branches b ON b.id = i.clinic_id
-       LEFT JOIN clients c ON c.id = i.canonical_client_id
-       LEFT JOIN pets p ON p.id = i.pet_id
-       WHERE i.subdomain = ? AND i.amount > i.paid_amount
-       ORDER BY date(i.due_date) ASC
-       LIMIT 6`,
-      [subdomain],
-    );
-
-    const upcomingAppointments = await db.all(
-      `SELECT
-        a.id,
-        b.name as clinicName,
-        a.doctor_name as doctorName,
-        COALESCE(c.full_name, a.client_name) as clientName,
-        COALESCE(p.alias, a.pet_name) as petName,
-        a.appointment_at as appointmentAt,
-        a.status,
-        a.amount
-       FROM clinic_appointments a
-       JOIN clinic_branches b ON b.id = a.clinic_id
-       LEFT JOIN clients c ON c.id = a.canonical_client_id
-       LEFT JOIN pets p ON p.id = a.pet_id
-       WHERE a.subdomain = ? AND a.status IN ('planned', 'confirmed', 'arrived') AND datetime(a.appointment_at) >= datetime('now')
-       ORDER BY datetime(a.appointment_at)
-       LIMIT 8`,
-      [subdomain],
-    );
-
-    const lowStock = await db.all(
-      `SELECT
-        s.id,
-        b.name as clinicName,
-        s.title,
-        s.quantity,
-        s.min_quantity as minQuantity,
-        s.unit
-       FROM clinic_stock_items s
-       JOIN clinic_branches b ON b.id = s.clinic_id
-       WHERE s.subdomain = ? AND s.quantity <= s.min_quantity
-       ORDER BY (s.quantity / s.min_quantity) ASC
-       LIMIT 8`,
-      [subdomain],
-    );
-
-    res.json({
-      generatedAt: new Date().toISOString(),
-      summary: {
-        revenueTotal: Number(summary.revenueTotal || 0),
-        paidTotal: Number(summary.paidTotal || 0),
-        debtTotal: Number(summary.debtTotal || 0),
-        invoicesCount: Number(summary.invoicesCount || 0),
-        avgCheck: Number(summary.avgCheck || 0),
-        appointmentsToday: Number(activity.appointmentsToday || 0),
-        appointmentsWeek: Number(activity.appointmentsWeek || 0),
-        completedVisits30d: Number(activity.completedVisits30d || 0),
-        newClients30d: Number(clientStats.newClients30d || 0),
-        repeatClients30d: Number(clientStats.repeatClients30d || 0),
-      },
-      clinics,
-      financeByDay,
-      appointmentStatusesToday: appointmentStatusesToday.map((item) => ({
-        status: item.status,
-        count: Number(item.count || 0),
-      })),
-      problems,
-      debtors,
-      upcomingAppointments,
-      lowStock,
-    });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
+    const subdomain = req.currentUser.subdomain;
+    try {
+      const clinic = await db.get("SELECT timezone FROM clinics WHERE id = ?", [req.currentUser.clinic_id]);
+      const period = clinicDashboardPeriod(clinic?.timezone || "Europe/Moscow", String(req.query.period || "week"));
+      const range = [period.start.toISOString(), period.end.toISOString()];
+      const previousRange = [period.previousStart.toISOString(), period.previousEnd.toISOString()];
+      const metricQuery = `SELECT COALESCE(SUM(amount),0) revenueTotal, COALESCE(SUM(paid_amount),0) paidTotal,
+        COALESCE(SUM(amount-paid_amount),0) debtTotal, COALESCE(AVG(amount),0) avgCheck, COUNT(*) invoicesCount
+        FROM clinic_invoices WHERE subdomain=? AND datetime(invoice_date)>=datetime(?) AND datetime(invoice_date)<datetime(?)`;
+      const activityQuery = `SELECT COUNT(*) appointments, COALESCE(SUM(CASE WHEN status='no_show' THEN 1 ELSE 0 END),0) noShows
+        FROM clinic_appointments WHERE subdomain=? AND datetime(appointment_at)>=datetime(?) AND datetime(appointment_at)<datetime(?)`;
+      const [summary, previousSummary, activity, previousActivity, capacity, statuses, clinics, financeByDay, attentionCounts, debtors, unconfirmedAppointments, overdueTasks, lowStock] = await Promise.all([
+        db.get(metricQuery, [subdomain, ...range]), db.get(metricQuery, [subdomain, ...previousRange]),
+        db.get(activityQuery, [subdomain, ...range]), db.get(activityQuery, [subdomain, ...previousRange]),
+        calculateTodayDoctorCapacity(req.currentUser.clinic_id, subdomain),
+        db.all(`SELECT status,COUNT(*) count FROM clinic_appointments WHERE subdomain=? AND datetime(appointment_at)>=datetime(?) AND datetime(appointment_at)<datetime(?) GROUP BY status ORDER BY count DESC,status`, [subdomain, ...range]),
+        db.all(`SELECT b.id,b.name,b.city,b.address,
+          COALESCE((SELECT SUM(i.amount) FROM clinic_invoices i WHERE i.clinic_id=b.id AND datetime(i.invoice_date)>=datetime(?) AND datetime(i.invoice_date)<datetime(?)),0) revenue,
+          COALESCE((SELECT SUM(i.paid_amount) FROM clinic_invoices i WHERE i.clinic_id=b.id AND datetime(i.invoice_date)>=datetime(?) AND datetime(i.invoice_date)<datetime(?)),0) paid,
+          COALESCE((SELECT SUM(i.amount-i.paid_amount) FROM clinic_invoices i WHERE i.clinic_id=b.id AND datetime(i.invoice_date)>=datetime(?) AND datetime(i.invoice_date)<datetime(?)),0) debt,
+          COALESCE((SELECT COUNT(*) FROM clinic_appointments a WHERE a.clinic_id=b.id AND datetime(a.appointment_at)>=datetime(?) AND datetime(a.appointment_at)<datetime(?)),0) appointments,
+          COALESCE((SELECT SUM(CASE WHEN a.status='no_show' THEN 1 ELSE 0 END) FROM clinic_appointments a WHERE a.clinic_id=b.id AND datetime(a.appointment_at)>=datetime(?) AND datetime(a.appointment_at)<datetime(?)),0) noShows,
+          COALESCE((SELECT COUNT(DISTINCT a.doctor_membership_id) FROM clinic_appointments a WHERE a.clinic_id=b.id AND datetime(a.appointment_at)>=datetime(?) AND datetime(a.appointment_at)<datetime(?)),0) activeDoctors
+          FROM clinic_branches b WHERE b.subdomain=? ORDER BY b.name`, [...range, ...range, ...range, ...range, ...range, ...range, subdomain]),
+        db.all(`SELECT date(invoice_date) date,COALESCE(SUM(amount),0) revenue,COALESCE(SUM(paid_amount),0) paid FROM clinic_invoices WHERE subdomain=? AND datetime(invoice_date)>=datetime(?) AND datetime(invoice_date)<datetime(?) GROUP BY date(invoice_date) ORDER BY date(invoice_date)`, [subdomain, ...range]),
+        db.get(`SELECT
+          (SELECT COUNT(*) FROM clinic_invoices WHERE subdomain=? AND amount>paid_amount AND due_date IS NOT NULL AND datetime(due_date)<datetime(?)) overdueInvoices,
+          (SELECT COUNT(*) FROM clinic_stock_items WHERE subdomain=? AND quantity<=min_quantity) lowStockItems,
+          (SELECT COUNT(*) FROM clinic_appointments WHERE subdomain=? AND status IN ('planned','confirmed') AND datetime(appointment_at)>=datetime(?) AND datetime(appointment_at)<datetime(?) AND COALESCE(confirmation_status,'unconfirmed')='unconfirmed') unconfirmedAppointments,
+          (SELECT COUNT(*) FROM clinic_tasks WHERE clinic_id=? AND status NOT IN ('completed','cancelled') AND due_at IS NOT NULL AND datetime(due_at)<datetime(?)) overdueTasks`, [subdomain, new Date().toISOString(), subdomain, subdomain, ...range, req.currentUser.clinic_id, new Date().toISOString()]),
+        db.all(`SELECT i.id,b.name clinicName,COALESCE(c.full_name,'Клиент не указан') clientName,COALESCE(p.alias,'') petName,i.amount,i.paid_amount paidAmount,i.due_date dueDate,i.status FROM clinic_invoices i JOIN clinic_branches b ON b.id=i.clinic_id LEFT JOIN clients c ON c.id=i.canonical_client_id LEFT JOIN pets p ON p.id=i.pet_id WHERE i.subdomain=? AND i.amount>i.paid_amount AND i.due_date IS NOT NULL AND datetime(i.due_date)<datetime(?) ORDER BY datetime(i.due_date),i.id LIMIT 5`, [subdomain, new Date().toISOString()]),
+        db.all(`SELECT a.id,b.name clinicName,a.doctor_name doctorName,COALESCE(c.full_name,a.client_name) clientName,COALESCE(p.alias,a.pet_name) petName,a.appointment_at appointmentAt,a.status,a.confirmation_status confirmationStatus,a.amount FROM clinic_appointments a JOIN clinic_branches b ON b.id=a.clinic_id LEFT JOIN clients c ON c.id=a.canonical_client_id LEFT JOIN pets p ON p.id=a.pet_id WHERE a.subdomain=? AND a.status IN ('planned','confirmed','arrived') AND datetime(a.appointment_at)>=datetime(?) ORDER BY datetime(a.appointment_at) LIMIT 8`, [subdomain, new Date().toISOString()]),
+        db.all(`SELECT t.id,t.title,t.priority,t.due_at dueAt,COALESCE(a.name,'Не назначена') assigneeName FROM clinic_tasks t LEFT JOIN memberships m ON m.id=t.assignee_membership_id LEFT JOIN accounts a ON a.id=m.account_id WHERE t.clinic_id=? AND t.status NOT IN ('completed','cancelled') AND t.due_at IS NOT NULL AND datetime(t.due_at)<datetime(?) ORDER BY CASE t.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 ELSE 2 END,datetime(t.due_at) LIMIT 5`, [req.currentUser.clinic_id, new Date().toISOString()]),
+        db.all(`SELECT s.id,b.name clinicName,s.title,s.quantity,s.min_quantity minQuantity,s.unit FROM clinic_stock_items s JOIN clinic_branches b ON b.id=s.clinic_id WHERE s.subdomain=? AND s.quantity<=s.min_quantity ORDER BY CASE WHEN s.min_quantity>0 THEN s.quantity*1.0/s.min_quantity ELSE 0 END,s.id LIMIT 8`, [subdomain]),
+      ]);
+      for (const branch of clinics) {
+        const branchCapacity = capacity.byBranch.get(branch.id);
+        branch.occupancyPercent = branchCapacity?.totalSlots ? Math.round(branchCapacity.occupiedSlots * 100 / branchCapacity.totalSlots) : 0;
+      }
+      const value = (row, key) => Number(row?.[key] || 0);
+      res.json({
+        generatedAt: new Date().toISOString(),
+        period: { preset: period.preset, start: period.start.toISOString(), end: period.end.toISOString() },
+        summary: { revenueTotal:value(summary,'revenueTotal'), paidTotal:value(summary,'paidTotal'), debtTotal:value(summary,'debtTotal'), avgCheck:value(summary,'avgCheck'), appointments:value(activity,'appointments'), noShows:value(activity,'noShows') },
+        comparison: { revenueTotal:value(previousSummary,'revenueTotal'), paidTotal:value(previousSummary,'paidTotal'), debtTotal:value(previousSummary,'debtTotal'), avgCheck:value(previousSummary,'avgCheck'), appointments:value(previousActivity,'appointments'), noShows:value(previousActivity,'noShows') },
+        clinics: clinics.map((item) => ({ ...item, revenue:value(item,'revenue'), paid:value(item,'paid'), debt:value(item,'debt'), appointments:value(item,'appointments'), noShows:value(item,'noShows'), activeDoctors:value(item,'activeDoctors') })),
+        financeByDay: financeByDay.map((item) => ({ ...item, revenue:value(item,'revenue'), paid:value(item,'paid') })),
+        appointmentStatuses: statuses.map((item) => ({ status:item.status, count:value(item,'count') })),
+        problems: { overdueInvoices:value(attentionCounts,'overdueInvoices'), lowStockItems:value(attentionCounts,'lowStockItems'), unconfirmedAppointments:value(attentionCounts,'unconfirmedAppointments'), overdueTasks:value(attentionCounts,'overdueTasks'), emptySlotsToday:capacity.emptySlotsToday, slotDurationMinutes:capacity.slotDurationMinutes },
+        debtors, upcomingAppointments:unconfirmedAppointments, overdueTasks, lowStock,
+      });
+    } catch (err) { res.status(500).json({ error: err.message }); }
   },
 );
 

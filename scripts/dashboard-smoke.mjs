@@ -85,14 +85,15 @@ try {
 
   const numericValues = [
     ...Object.values(dashboard.body.summary),
-    dashboard.body.problems.unpaidInvoices,
     dashboard.body.problems.overdueInvoices,
     dashboard.body.problems.lowStockItems,
+    dashboard.body.problems.unconfirmedAppointments,
+    dashboard.body.problems.overdueTasks,
     dashboard.body.problems.emptySlotsToday,
   ];
   if (numericValues.some((value) => Number(value) !== 0))
     throw new Error(`Empty dashboard contains non-zero metrics: ${JSON.stringify(dashboard.body)}`);
-  for (const key of ["clinics", "financeByDay", "debtors", "upcomingAppointments", "lowStock"]) {
+  for (const key of ["clinics", "financeByDay", "debtors", "upcomingAppointments", "overdueTasks", "lowStock"]) {
     if (!Array.isArray(dashboard.body[key]) || dashboard.body[key].length !== 0)
       throw new Error(`Empty dashboard collection ${key} is not empty`);
   }
@@ -145,6 +146,7 @@ try {
   );
   if (
     !capacityDashboard.response.ok ||
+    capacityDashboard.body.period.preset !== "week" ||
     capacityDashboard.body.problems.emptySlotsToday !== 2 ||
     capacityDashboard.body.problems.slotDurationMinutes !== 30 ||
     capacityBranch?.occupancyPercent !== 33
