@@ -20,8 +20,10 @@ import {
   ChartPie,
   Check,
   ChevronDown,
+  ChevronUp,
   CircleUserRound,
   Columns3,
+  Copy,
   CreditCard,
   FileText,
   FileUp,
@@ -42,6 +44,7 @@ import {
   PinOff,
   Plus,
   RefreshCw,
+  Rows3,
   Search,
   Settings,
   ShieldCheck,
@@ -134,7 +137,24 @@ interface DashboardTab {
   id: string;
   title: string;
   pinned: boolean;
-  widgets: WidgetId[];
+  version: number;
+  widgets: DashboardWidgetInstance[];
+}
+
+type DashboardWidgetWidth = "half" | "full";
+type DashboardWidgetHeight = "compact" | "regular" | "tall";
+
+interface DashboardWidgetInstance {
+  instanceId: string;
+  widgetId: WidgetId;
+  width: DashboardWidgetWidth;
+  height: DashboardWidgetHeight;
+  version: number;
+}
+
+interface DashboardStorageEnvelope {
+  schemaVersion: 2;
+  tabs: DashboardTab[];
 }
 
 interface DashboardData {
@@ -315,21 +335,115 @@ const availableWidgets: Array<{
   },
 ];
 
+const defaultWidgetSize = (
+  widgetId: WidgetId,
+): Pick<DashboardWidgetInstance, "width" | "height"> => ({
+  width:
+    widgetId === "overview" || widgetId === "clinics" ? "full" : "half",
+  height: "regular",
+});
+
+const createWidgetInstance = (
+  widgetId: WidgetId,
+  instanceId: string = crypto.randomUUID(),
+): DashboardWidgetInstance => ({
+  instanceId,
+  widgetId,
+  ...defaultWidgetSize(widgetId),
+  version: 1,
+});
+
 const defaultTabs: DashboardTab[] = [
   {
     id: "main",
     title: "Основной",
     pinned: true,
-    widgets: [
-      "overview",
-      "clinics",
-      "problems",
-      "finance",
-      "schedule",
-      "stock",
-    ],
+    version: 1,
+    widgets: (
+      ["overview", "clinics", "problems", "finance", "schedule", "stock"] as WidgetId[]
+    ).map((widgetId, index) =>
+      createWidgetInstance(widgetId, `main-${widgetId}-${index + 1}`),
+    ),
   },
 ];
+
+const availableWidgetIds = new Set<WidgetId>(
+  availableWidgets.map((widget) => widget.id),
+);
+
+const normalizeDashboardTabs = (value: unknown): DashboardTab[] => {
+  const candidate = value as
+    | DashboardStorageEnvelope
+    | Array<Record<string, unknown>>
+    | null;
+  const rawTabs = Array.isArray(candidate)
+    ? candidate
+    : candidate?.schemaVersion === 2 && Array.isArray(candidate.tabs)
+      ? candidate.tabs
+      : [];
+
+  return rawTabs
+    .slice(0, 20)
+    .map((rawTab, tabIndex) => {
+      const tab = rawTab as unknown as Record<string, unknown>;
+      const tabId =
+        typeof tab.id === "string" && tab.id.trim()
+          ? tab.id.trim().slice(0, 80)
+          : `dashboard-${tabIndex + 1}`;
+      const rawWidgets = Array.isArray(tab.widgets) ? tab.widgets : [];
+      const widgets = rawWidgets
+        .slice(0, 40)
+        .map((rawWidget, widgetIndex) => {
+          const legacyWidgetId =
+            typeof rawWidget === "string" ? rawWidget : null;
+          const widget =
+            rawWidget && typeof rawWidget === "object"
+              ? (rawWidget as Record<string, unknown>)
+              : null;
+          const widgetId = String(
+            legacyWidgetId || widget?.widgetId || "",
+          ) as WidgetId;
+          if (!availableWidgetIds.has(widgetId)) return null;
+          const defaults = defaultWidgetSize(widgetId);
+          return {
+            instanceId:
+              typeof widget?.instanceId === "string" && widget.instanceId
+                ? widget.instanceId.slice(0, 120)
+                : `${tabId}-${widgetId}-${widgetIndex + 1}`,
+            widgetId,
+            width:
+              widget?.width === "half" || widget?.width === "full"
+                ? widget.width
+                : defaults.width,
+            height:
+              widget?.height === "compact" ||
+              widget?.height === "regular" ||
+              widget?.height === "tall"
+                ? widget.height
+                : defaults.height,
+            version:
+              Number.isInteger(widget?.version) && Number(widget?.version) > 0
+                ? Number(widget?.version)
+                : 1,
+          } satisfies DashboardWidgetInstance;
+        })
+        .filter((widget): widget is DashboardWidgetInstance => Boolean(widget));
+      return {
+        id: tabId,
+        title:
+          typeof tab.title === "string" && tab.title.trim()
+            ? tab.title.trim().slice(0, 80)
+            : `Дашборд ${tabIndex + 1}`,
+        pinned: Boolean(tab.pinned),
+        version:
+          Number.isInteger(tab.version) && Number(tab.version) > 0
+            ? Number(tab.version)
+            : 1,
+        widgets,
+      } satisfies DashboardTab;
+    })
+    .filter((tab) => tab.widgets.length <= 40);
+};
 
 const widgetTypeLabels: Record<DashboardWidgetType, string> = {
   system: "Системный",
@@ -339,6 +453,12 @@ const widgetTypeLabels: Record<DashboardWidgetType, string> = {
   bar: "Столбцы",
   pie: "Круговая",
   text: "Текст",
+};
+
+const widgetHeightLabels: Record<DashboardWidgetHeight, string> = {
+  compact: "Компактный",
+  regular: "Обычный",
+  tall: "Высокий",
 };
 
 const formatMoney = (value: number) =>
@@ -525,12 +645,12 @@ function WidgetFrame({
   children: React.ReactNode;
 }) {
   return (
-    <section className="flex h-full flex-col rounded-lg border border-border bg-card">
+    <section className="flex h-full flex-col overflow-hidden rounded-lg border border-border bg-card">
       <div className="flex h-11 items-center gap-2 border-b border-border px-4">
         <Icon className="size-4 text-muted-foreground" />
         <h2 className="text-sm font-semibold">{title}</h2>
       </div>
-      <div className="min-h-0 flex-1 p-4">{children}</div>
+      <div className="min-h-0 flex-1 overflow-auto p-4">{children}</div>
     </section>
   );
 }
@@ -1425,7 +1545,7 @@ export const OwnerDashboard: React.FC = () => {
   const [isProfileMenuOpen, setIsProfileMenuOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [renameValue, setRenameValue] = useState("");
-  const [draggedWidgetId, setDraggedWidgetId] = useState<WidgetId | null>(null);
+  const [draggedWidgetId, setDraggedWidgetId] = useState<string | null>(null);
   const [currentPath, setCurrentPath] = useState(window.location.pathname);
   const [customObjects, setCustomObjects] = useState<Array<{ code: string; pluralLabel: string; icon: string }>>([]);
   const [customObjectsLoaded, setCustomObjectsLoaded] = useState(false);
@@ -1634,10 +1754,13 @@ export const OwnerDashboard: React.FC = () => {
     }
 
     try {
-      const parsedTabs = JSON.parse(saved) as DashboardTab[];
+      const parsedTabs = normalizeDashboardTabs(JSON.parse(saved));
       if (parsedTabs.length > 0) {
         setTabs(parsedTabs);
         setActiveTabId(parsedTabs[0].id);
+      } else {
+        setTabs(defaultTabs);
+        setActiveTabId(defaultTabs[0].id);
       }
     } catch {
       localStorage.removeItem(storageKey);
@@ -1649,7 +1772,8 @@ export const OwnerDashboard: React.FC = () => {
 
   useEffect(() => {
     if (!dashboardStorageReady) return;
-    localStorage.setItem(storageKey, JSON.stringify(tabs));
+    const envelope: DashboardStorageEnvelope = { schemaVersion: 2, tabs };
+    localStorage.setItem(storageKey, JSON.stringify(envelope));
   }, [dashboardStorageReady, storageKey, tabs]);
 
   const fetchDashboard = useCallback(async () => {
@@ -1723,13 +1847,28 @@ export const OwnerDashboard: React.FC = () => {
     setActiveTabId(nextActiveId);
   };
 
+  const updateActiveTab = (
+    update: (tab: DashboardTab) => DashboardTab,
+  ) => {
+    updateTabs(
+      tabs.map((tab) => {
+        if (tab.id !== activeTab.id) return tab;
+        const next = update(tab);
+        return next === tab ? tab : { ...next, version: tab.version + 1 };
+      }),
+    );
+  };
+
   const addTab = () => {
     const id = `dashboard-${Date.now()}`;
     const nextTab: DashboardTab = {
       id,
       title: `Дашборд ${tabs.length + 1}`,
       pinned: false,
-      widgets: ["overview", "clinics", "problems"],
+      version: 1,
+      widgets: (["overview", "clinics", "problems"] as WidgetId[]).map(
+        (widgetId) => createWidgetInstance(widgetId),
+      ),
     };
     updateTabs([...tabs, nextTab], id);
   };
@@ -1742,18 +1881,12 @@ export const OwnerDashboard: React.FC = () => {
   const renameTab = () => {
     const title = renameValue.trim();
     if (!title) return;
-    updateTabs(
-      tabs.map((tab) => (tab.id === activeTab.id ? { ...tab, title } : tab)),
-    );
+    updateActiveTab((tab) => ({ ...tab, title }));
     setIsRenameDialogOpen(false);
   };
 
   const togglePin = () => {
-    updateTabs(
-      tabs.map((tab) =>
-        tab.id === activeTab.id ? { ...tab, pinned: !tab.pinned } : tab,
-      ),
-    );
+    updateActiveTab((tab) => ({ ...tab, pinned: !tab.pinned }));
   };
 
   const deleteTab = () => {
@@ -1764,29 +1897,98 @@ export const OwnerDashboard: React.FC = () => {
   };
 
   const toggleWidget = (widgetId: WidgetId) => {
-    const hasWidget = activeTab.widgets.includes(widgetId);
-    const widgets = hasWidget
-      ? activeTab.widgets.filter((id) => id !== widgetId)
-      : [...activeTab.widgets, widgetId];
-
-    updateTabs(
-      tabs.map((tab) => (tab.id === activeTab.id ? { ...tab, widgets } : tab)),
+    const hasWidget = activeTab.widgets.some(
+      (widget) => widget.widgetId === widgetId,
     );
+    updateActiveTab((tab) => ({
+      ...tab,
+      widgets: hasWidget
+        ? tab.widgets.filter((widget) => widget.widgetId !== widgetId)
+        : [...tab.widgets, createWidgetInstance(widgetId)],
+    }));
   };
 
-  const moveWidget = (sourceId: WidgetId, targetId: WidgetId) => {
+  const moveWidget = (sourceId: string, targetId: string) => {
     if (sourceId === targetId) return;
 
     const widgets = [...activeTab.widgets];
-    const sourceIndex = widgets.indexOf(sourceId);
-    const targetIndex = widgets.indexOf(targetId);
+    const sourceIndex = widgets.findIndex(
+      (widget) => widget.instanceId === sourceId,
+    );
+    const targetIndex = widgets.findIndex(
+      (widget) => widget.instanceId === targetId,
+    );
     if (sourceIndex === -1 || targetIndex === -1) return;
 
     const [movedWidget] = widgets.splice(sourceIndex, 1);
     widgets.splice(targetIndex, 0, movedWidget);
-    updateTabs(
-      tabs.map((tab) => (tab.id === activeTab.id ? { ...tab, widgets } : tab)),
+    updateActiveTab((tab) => ({ ...tab, widgets }));
+  };
+
+  const moveWidgetByOffset = (instanceId: string, offset: -1 | 1) => {
+    const index = activeTab.widgets.findIndex(
+      (widget) => widget.instanceId === instanceId,
     );
+    const target = activeTab.widgets[index + offset];
+    if (index === -1 || !target) return;
+    moveWidget(instanceId, target.instanceId);
+  };
+
+  const updateWidgetInstance = (
+    instanceId: string,
+    update: (widget: DashboardWidgetInstance) => DashboardWidgetInstance,
+  ) => {
+    updateActiveTab((tab) => ({
+      ...tab,
+      widgets: tab.widgets.map((widget) =>
+        widget.instanceId === instanceId
+          ? { ...update(widget), version: widget.version + 1 }
+          : widget,
+      ),
+    }));
+  };
+
+  const duplicateWidget = (instanceId: string) => {
+    updateActiveTab((tab) => {
+      const index = tab.widgets.findIndex(
+        (widget) => widget.instanceId === instanceId,
+      );
+      if (index === -1) return tab;
+      const source = tab.widgets[index];
+      const duplicate = {
+        ...source,
+        instanceId: crypto.randomUUID(),
+        version: 1,
+      };
+      const widgets = [...tab.widgets];
+      widgets.splice(index + 1, 0, duplicate);
+      return { ...tab, widgets };
+    });
+    toast.success("Копия виджета добавлена");
+  };
+
+  const removeWidget = (instanceId: string) => {
+    updateActiveTab((tab) => ({
+      ...tab,
+      widgets: tab.widgets.filter(
+        (widget) => widget.instanceId !== instanceId,
+      ),
+    }));
+  };
+
+  const toggleWidgetWidth = (widget: DashboardWidgetInstance) => {
+    updateWidgetInstance(widget.instanceId, (current) => ({
+      ...current,
+      width: current.width === "half" ? "full" : "half",
+    }));
+  };
+
+  const cycleWidgetHeight = (widget: DashboardWidgetInstance) => {
+    const heights: DashboardWidgetHeight[] = ["compact", "regular", "tall"];
+    updateWidgetInstance(widget.instanceId, (current) => ({
+      ...current,
+      height: heights[(heights.indexOf(current.height) + 1) % heights.length],
+    }));
   };
 
   return (
@@ -2479,7 +2681,14 @@ export const OwnerDashboard: React.FC = () => {
                     </button>
                   ))}
                 </div>
-                {data && <p className="text-xs text-muted-foreground">Обновлено {formatDateTime(data.generatedAt)}</p>}
+                {data && (
+                  <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                    <span className="rounded-full bg-muted px-2 py-1 font-medium">
+                      Версия {activeTab.version}
+                    </span>
+                    <span>Обновлено {formatDateTime(data.generatedAt)}</span>
+                  </div>
+                )}
               </div>
 
               {isLoading && (
@@ -2489,35 +2698,100 @@ export const OwnerDashboard: React.FC = () => {
               )}
 
               {!isLoading && data && (
-                <div className="grid grid-cols-1 gap-4 xl:auto-rows-fr xl:grid-cols-2">
+                <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
                   {activeTab.widgets.length === 0 && (
                     <div className="rounded-lg border border-border bg-card p-8 text-center text-sm text-muted-foreground xl:col-span-2">
                       В этом дашборде пока нет виджетов.
                     </div>
                   )}
-                  {activeTab.widgets.map((widgetId) => (
+                  {activeTab.widgets.map((widget, widgetIndex) => (
                     <div
-                      key={widgetId}
-                      onPointerDown={(event) => {
-                        if (event.button !== 0) return;
-                        setDraggedWidgetId(widgetId);
-                      }}
+                      key={widget.instanceId}
                       onPointerEnter={() => {
                         if (draggedWidgetId)
-                          moveWidget(draggedWidgetId, widgetId);
+                          moveWidget(draggedWidgetId, widget.instanceId);
                       }}
                       className={cn(
-                        "group relative h-full cursor-grab select-none rounded-lg transition active:cursor-grabbing",
-                        widgetId === "overview" || widgetId === "clinics"
-                          ? "xl:col-span-2"
-                          : "",
-                        draggedWidgetId === widgetId && "opacity-50",
+                        "group relative min-w-0 rounded-lg transition",
+                        widget.width === "full" && "xl:col-span-2",
+                        widget.height === "compact" && "h-80",
+                        widget.height === "regular" && "h-[28rem]",
+                        widget.height === "tall" && "h-[38rem]",
+                        draggedWidgetId === widget.instanceId && "opacity-50",
                       )}
                     >
-                      <div className="absolute right-2 top-2 z-10 flex size-7 items-center justify-center rounded-md text-muted-foreground opacity-0 transition group-hover:bg-background group-hover:opacity-100">
-                        <GripVertical className="size-4" />
+                      <div className="absolute -top-3 right-2 z-20 flex items-center rounded-lg border border-border bg-card p-0.5 shadow-sm opacity-100 transition lg:opacity-0 lg:group-focus-within:opacity-100 lg:group-hover:opacity-100">
+                        <button
+                          type="button"
+                          className="flex size-7 cursor-grab items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground active:cursor-grabbing"
+                          aria-label="Перетащить виджет"
+                          title="Перетащить"
+                          onPointerDown={(event) => {
+                            if (event.button !== 0) return;
+                            event.preventDefault();
+                            setDraggedWidgetId(widget.instanceId);
+                          }}
+                        >
+                          <GripVertical className="size-4" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={widgetIndex === 0}
+                          className="flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-30"
+                          aria-label="Переместить выше"
+                          title="Выше"
+                          onClick={() => moveWidgetByOffset(widget.instanceId, -1)}
+                        >
+                          <ChevronUp className="size-4" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={widgetIndex === activeTab.widgets.length - 1}
+                          className="flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-30"
+                          aria-label="Переместить ниже"
+                          title="Ниже"
+                          onClick={() => moveWidgetByOffset(widget.instanceId, 1)}
+                        >
+                          <ChevronDown className="size-4" />
+                        </button>
+                        <button
+                          type="button"
+                          className="flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
+                          aria-label={widget.width === "half" ? "Растянуть на всю ширину" : "Сделать в половину ширины"}
+                          title={widget.width === "half" ? "На всю ширину" : "Половина ширины"}
+                          onClick={() => toggleWidgetWidth(widget)}
+                        >
+                          <Columns3 className="size-4" />
+                        </button>
+                        <button
+                          type="button"
+                          className="flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
+                          aria-label={`Изменить высоту. Сейчас: ${widgetHeightLabels[widget.height]}`}
+                          title={`Высота: ${widgetHeightLabels[widget.height]}`}
+                          onClick={() => cycleWidgetHeight(widget)}
+                        >
+                          <Rows3 className="size-4" />
+                        </button>
+                        <button
+                          type="button"
+                          className="flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
+                          aria-label="Дублировать виджет"
+                          title="Дублировать"
+                          onClick={() => duplicateWidget(widget.instanceId)}
+                        >
+                          <Copy className="size-4" />
+                        </button>
+                        <button
+                          type="button"
+                          className="flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-rose-50 hover:text-rose-700"
+                          aria-label="Удалить виджет"
+                          title="Удалить"
+                          onClick={() => removeWidget(widget.instanceId)}
+                        >
+                          <Trash2 className="size-4" />
+                        </button>
                       </div>
-                      <DashboardWidget id={widgetId} data={data} navigate={navigate} />
+                      <DashboardWidget id={widget.widgetId} data={data} navigate={navigate} />
                     </div>
                   ))}
                 </div>
@@ -2533,24 +2807,29 @@ export const OwnerDashboard: React.FC = () => {
         <DialogContent className="sm:max-w-2xl">
           <DialogHeader>
             <DialogTitle>Виджеты дашборда</DialogTitle>
-            <DialogDescription>{activeTab.title}</DialogDescription>
+            <DialogDescription>
+              {activeTab.title} · версия {activeTab.version}
+            </DialogDescription>
           </DialogHeader>
-          <div className="grid max-h-[62vh] gap-3 overflow-y-auto pr-1 sm:grid-cols-2">
+          <div className="grid max-h-[62vh] gap-3 overflow-y-auto pr-3 [scrollbar-gutter:stable] sm:grid-cols-2">
             {availableWidgets.map((widget) => {
-              const isEnabled = activeTab.widgets.includes(widget.id);
+              const enabledCount = activeTab.widgets.filter(
+                (instance) => instance.widgetId === widget.id,
+              ).length;
+              const isEnabled = enabledCount > 0;
               const Icon = widget.icon;
               return (
                 <button
                   key={widget.id}
                   onClick={() => toggleWidget(widget.id)}
                   className={cn(
-                    "min-h-36 rounded-lg border p-3 text-left transition hover:bg-muted/50",
+                    "flex h-48 flex-col rounded-lg border p-3 text-left transition hover:bg-muted/50",
                     isEnabled
                       ? "border-zinc-300 bg-card"
                       : "border-border bg-background text-muted-foreground",
                   )}
                 >
-                  <span className="flex items-start justify-between gap-3">
+                  <span className="flex min-h-20 shrink-0 items-start justify-between gap-3">
                     <span className="flex min-w-0 items-start gap-2">
                       <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-md border border-border bg-background">
                         <Icon className="size-4 text-muted-foreground" />
@@ -2568,12 +2847,19 @@ export const OwnerDashboard: React.FC = () => {
                       </span>
                     </span>
                     {isEnabled ? (
-                      <Check className="size-4 shrink-0 text-emerald-600" />
+                      <span className="flex shrink-0 items-center gap-1 text-emerald-600">
+                        {enabledCount > 1 && (
+                          <span className="text-[10px] font-semibold tabular-nums">
+                            ×{enabledCount}
+                          </span>
+                        )}
+                        <Check className="size-4" />
+                      </span>
                     ) : (
                       <X className="size-4 shrink-0 text-muted-foreground" />
                     )}
                   </span>
-                  <span className="mt-3 block h-16 rounded-md border border-border bg-zinc-50 p-2">
+                  <span className="mt-auto block h-16 shrink-0 overflow-hidden rounded-md border border-border bg-zinc-50 p-2">
                     <WidgetPreview id={widget.id} />
                   </span>
                 </button>
