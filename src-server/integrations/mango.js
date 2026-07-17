@@ -240,11 +240,12 @@ export function registerMangoRoutes({ app, getDb, requirePermission, clinicDayRa
     res.json({ success: true, webhookUrl: `${req.protocol}://${req.get("host")}/api/telephony/mango/webhook/${webhookToken}` });
   });
 
-  app.get("/api/telephony/status", ...requirePermission("telephony.call"), async (req, res) => {
+  app.get("/api/telephony/status", ...requirePermission("telephony.view"), async (req, res) => {
     const db = getDb();
     const integration = await getIntegration(db, req.currentUser.clinic_id);
     const mapping = await db.get("SELECT extension FROM telephony_extensions WHERE clinic_id = ? AND membership_id = ? AND enabled = 1", [req.currentUser.clinic_id, req.currentUser.membership_id]);
-    res.json({ enabled: integration?.enabled === 1, extension: mapping?.extension || "", ready: integration?.enabled === 1 && Boolean(mapping?.extension) });
+    const configured = Boolean(integration?.api_key && integration?.api_salt_encrypted);
+    res.json({ enabled: integration?.enabled === 1, configured, extension: mapping?.extension || "", ready: integration?.enabled === 1 && configured && Boolean(mapping?.extension) });
   });
 
   app.get("/api/telephony/dashboard", ...requirePermission("telephony.view"), async (req, res) => {

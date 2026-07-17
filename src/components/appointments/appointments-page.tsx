@@ -4190,6 +4190,19 @@ function QuickActions({
             Восстановить
           </Button>
         )}
+      {!terminalStatuses.has(appointment.status) &&
+        user?.permissions.includes("appointments.update") && (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="text-destructive"
+            onClick={() => changeStatus(appointment, "cancelled")}
+            aria-label="Удалить приём"
+          >
+            <Trash2 />
+            Удалить
+          </Button>
+        )}
       {!["cancelled", "no_show", "completed"].includes(appointment.status) && (
         <Button
           variant="ghost"

@@ -333,12 +333,12 @@ function WidgetFrame({
   children: React.ReactNode;
 }) {
   return (
-    <section className="rounded-lg border border-border bg-card">
+    <section className="flex h-full flex-col rounded-lg border border-border bg-card">
       <div className="flex h-11 items-center gap-2 border-b border-border px-4">
         <Icon className="size-4 text-muted-foreground" />
         <h2 className="text-sm font-semibold">{title}</h2>
       </div>
-      <div className="p-4">{children}</div>
+      <div className="flex-1 p-4">{children}</div>
     </section>
   );
 }
@@ -824,6 +824,7 @@ export const OwnerDashboard: React.FC = () => {
   const [currentPath, setCurrentPath] = useState(window.location.pathname);
   const [customObjects, setCustomObjects] = useState<Array<{ code: string; pluralLabel: string; icon: string }>>([]);
   const [customObjectsLoaded, setCustomObjectsLoaded] = useState(false);
+  const [telephonyEnabled, setTelephonyEnabled] = useState(false);
   const profileMenuRef = useRef<HTMLDivElement>(null);
   const isClientsRoute =
     currentPath === "/clients" || currentPath.startsWith("/clients/");
@@ -857,6 +858,17 @@ export const OwnerDashboard: React.FC = () => {
   const selectedMedicalRecordId = isMedicalRoute ? Number(currentPath.match(/^\/medical-records\/(\d+)/)?.[1]) || null : null;
   const selectedTaskId = isTasksRoute ? Number(currentPath.match(/^\/tasks\/(\d+)/)?.[1]) || null : null;
   const [mobileNavOpen,setMobileNavOpen]=useState(false);
+
+  useEffect(() => {
+    if (!user?.permissions.includes("telephony.view")) {
+      setTelephonyEnabled(false);
+      return;
+    }
+    void fetch("/api/telephony/status", { credentials: "same-origin" })
+      .then(async (response) => response.ok ? response.json() : null)
+      .then((status) => setTelephonyEnabled(Boolean(status?.enabled && status?.configured)))
+      .catch(() => setTelephonyEnabled(false));
+  }, [user]);
 
   const navigate = (path: string) => {
     if (window.location.pathname !== path)
@@ -897,7 +909,7 @@ export const OwnerDashboard: React.FC = () => {
       (isAppointmentsRoute && permissions.includes("appointments.view")) ||
       (isMedicalRoute && permissions.includes("medical_records.view")) ||
       (isTasksRoute && permissions.includes("tasks.view")) ||
-      (isTelephonyRoute && permissions.includes("telephony.view")) ||
+      (isTelephonyRoute && permissions.includes("telephony.view") && telephonyEnabled) ||
       (isVaccinationsRoute && permissions.includes("vaccinations.view")) ||
       (isBillingRoute && permissions.some((permission) => permission.startsWith("billing."))) ||
       (isCustomObjectRoute && (permissions.includes("objects.manage") || !customObjectsLoaded || customObjects.some((object) => object.code === customObjectCode))) ||
@@ -917,7 +929,7 @@ export const OwnerDashboard: React.FC = () => {
             ? "/medical-records"
             : permissions.includes("tasks.view")
               ? "/tasks"
-            : permissions.includes("telephony.view")
+            : permissions.includes("telephony.view") && telephonyEnabled
               ? "/telephony"
             : permissions.includes("vaccinations.view")
               ? "/vaccinations"
@@ -948,6 +960,7 @@ export const OwnerDashboard: React.FC = () => {
     customObjectCode,
     customObjects,
     customObjectsLoaded,
+    telephonyEnabled,
     user,
   ]);
 
@@ -1243,7 +1256,7 @@ export const OwnerDashboard: React.FC = () => {
               Задачи
             </button>
           )}
-          {user?.permissions.includes("telephony.view") && (
+          {user?.permissions.includes("telephony.view") && telephonyEnabled && (
             <button
               onClick={() => navigate("/telephony")}
               className={cn(
@@ -1589,7 +1602,7 @@ export const OwnerDashboard: React.FC = () => {
           </div>
         </header>
 
-        <IncomingCallPanel navigate={navigate} />
+        {telephonyEnabled && <IncomingCallPanel navigate={navigate} />}
 
         <main className={cn("space-y-3 p-3 lg:p-4", isPetsRoute && isPetEditRoute && "lg:p-0 lg:space-y-0")}>
           {isPetsRoute && isPetEditRoute ? (
@@ -1706,7 +1719,7 @@ export const OwnerDashboard: React.FC = () => {
                           className={settingsNavClass(currentPath === "/settings/workflows")}
                         >
                           <GitBranch className="size-4 shrink-0" />
-                          Workflow
+                          Автоматизации
                         </button>
                       )}
                       {user?.permissions.some((permission) => ["ai.use", "ai.clinical", "ai.builder", "ai.manage"].includes(permission)) && (
@@ -1836,7 +1849,7 @@ export const OwnerDashboard: React.FC = () => {
               )}
 
               {!isLoading && data && (
-                <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+                <div className="grid grid-cols-1 gap-4 xl:auto-rows-fr xl:grid-cols-2">
                   {activeTab.widgets.length === 0 && (
                     <div className="rounded-lg border border-border bg-card p-8 text-center text-sm text-muted-foreground xl:col-span-2">
                       В этом дашборде пока нет виджетов.
@@ -1854,7 +1867,7 @@ export const OwnerDashboard: React.FC = () => {
                           moveWidget(draggedWidgetId, widgetId);
                       }}
                       className={cn(
-                        "group relative cursor-grab select-none rounded-lg transition active:cursor-grabbing",
+                        "group relative h-full cursor-grab select-none rounded-lg transition active:cursor-grabbing",
                         widgetId === "overview" || widgetId === "clinics"
                           ? "xl:col-span-2"
                           : "",

@@ -8222,10 +8222,12 @@ app.get(
     }
     if (
       req.query.status &&
-      ["draft", "completed"].includes(String(req.query.status))
+      ["draft", "completed", "archived"].includes(String(req.query.status))
     ) {
       where.push("m.status = ?");
       params.push(String(req.query.status));
+    } else {
+      where.push("m.status != 'archived'");
     }
     if (
       req.query.recordType &&
@@ -10256,6 +10258,34 @@ app.get(
   requirePermission("clients.view"),
   async (req, res) => {
     res.json({ items: await getClientCustomFields(req.currentUser.clinic_id) });
+  },
+);
+
+app.post(
+  "/api/medical-records/:id/archive",
+  requirePermission("medical_records.write"),
+  async (req, res) => {
+    const record = await getMedicalRecordForClinic(req, req.params.id);
+    if (!record) return res.status(404).json({ error: "Медицинская запись не найдена" });
+    if (record.status !== "draft")
+      return res.status(409).json({ error: "Архивировать можно только черновик. Завершённая медкарта сохраняется в истории" });
+    const reason = String(req.body.reason || "Удаление черновика пользователем").trim().slice(0, 500);
+    await db.run("UPDATE medical_records SET status='archived', updated_at=CURRENT_TIMESTAMP WHERE id=? AND clinic_id=? AND status='draft'", [record.id, req.currentUser.clinic_id]);
+    await writeAudit(req, "archive", "medical_record", record.id, { reason });
+    res.json({ success: true });
+  },
+);
+
+app.post(
+  "/api/medical-records/:id/restore",
+  requirePermission("medical_records.write"),
+  async (req, res) => {
+    const record = await getMedicalRecordForClinic(req, req.params.id);
+    if (!record) return res.status(404).json({ error: "Медицинская запись не найдена" });
+    if (record.status !== "archived") return res.status(409).json({ error: "Восстановить можно только архивный черновик" });
+    await db.run("UPDATE medical_records SET status='draft', updated_at=CURRENT_TIMESTAMP WHERE id=? AND clinic_id=? AND status='archived'", [record.id, req.currentUser.clinic_id]);
+    await writeAudit(req, "restore", "medical_record", record.id);
+    res.json({ success: true });
   },
 );
 

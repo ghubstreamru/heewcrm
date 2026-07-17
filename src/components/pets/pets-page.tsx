@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Activity, AlertTriangle, ArrowLeft, CalendarDays,
   FileText, HeartPulse, Archive, Download, ExternalLink, Paperclip,
-  PawPrint, Search, Upload, UserRound, Video, Stethoscope, Clock, Syringe, Pencil,
+  PawPrint, Search, Upload, UserRound, Video, Stethoscope, Clock, Syringe, Pencil, Trash2, ArchiveRestore,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -188,10 +188,24 @@ function SmartAlerts({ data }: { data: DetailResponse }) {
 function PetCard({ petId, navigate }: { petId: number; navigate: Navigate }) {
   const { user } = useAuth(); const canManage = Boolean(user?.permissions.includes("pets.manage")); const canWrite = Boolean(user?.permissions.includes("medical_records.write"));
   const [data, setData] = useState<DetailResponse | null>(null); const [loading, setLoading] = useState(true); const [tab, setTab] = useState("overview");
+  const [archiveOpen, setArchiveOpen] = useState(false); const [archiving, setArchiving] = useState(false);
   const { layout } = useEffectiveRecordLayout("pet");
   const load = useCallback(async () => { setLoading(true); try { setData(await api<DetailResponse>(`/api/pets/${petId}`)); } catch (error) { toast.error(error instanceof Error ? error.message : "Ошибка загрузки"); } finally { setLoading(false); } }, [petId]); useEffect(() => { load(); }, [load]);
   if (loading || !data) return <Empty text="Загружаем карточку питомца…" />;
   const { pet } = data;
+  const changeArchiveStatus = async (status: "active" | "archived") => {
+    setArchiving(true);
+    try {
+      await api(`/api/pets/${pet.id}/status`, { method: "POST", body: JSON.stringify({ status }) });
+      toast.success(status === "archived" ? "Питомец удалён — история сохранена в архиве" : "Питомец восстановлен");
+      setArchiveOpen(false);
+      await load();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Не удалось изменить статус питомца");
+    } finally {
+      setArchiving(false);
+    }
+  };
   const tabs = [
     ["overview", layout?.tabs[0]?.label || "Обзор"],
     ["profile", "Профиль"],
@@ -229,6 +243,8 @@ function PetCard({ petId, navigate }: { petId: number; navigate: Navigate }) {
           <TaskCreateDialog context={{ clientId: pet.clientId, clientName: pet.clientName, petId: pet.id, petName: pet.alias }} />
           <Button variant="outline" onClick={() => navigate(`/pets/${pet.id}/edit`)}><Pencil className="size-4" />Заполнить информацию</Button>
           <Button onClick={() => { setTab("visits"); document.getElementById("pet-tabs")?.scrollIntoView({ behavior: "smooth" }); }}><CalendarDays className="size-4" />Приёмы питомца</Button>
+          {canManage && pet.status !== "archived" && <Button variant="destructive" onClick={() => setArchiveOpen(true)}><Trash2 />Удалить питомца</Button>}
+          {canManage && pet.status === "archived" && <Button variant="outline" disabled={archiving} onClick={() => changeArchiveStatus("active")}><ArchiveRestore />Восстановить</Button>}
         </div>
       </div>
       <div className="mt-4 grid gap-3 border-t pt-4 sm:grid-cols-2 xl:grid-cols-5">
@@ -260,6 +276,12 @@ function PetCard({ petId, navigate }: { petId: number; navigate: Navigate }) {
     {tab === "files" && <Files petId={pet.id} items={data.attachments as unknown as PetFile[]} canWrite={canWrite || canManage} navigate={navigate} onChanged={load} />}
     {tab === "finance" && <Panel title="Финансы питомца"><Rows items={data.invoices} fields={[["invoiceDate", "Дата"], ["status", "Статус"], ["amount", "Сумма"], ["paidAmount", "Оплачено"]]} dateFields={["invoiceDate"]} labelKinds={{ status: "invoiceStatus" }} moneyFields={["amount", "paidAmount"]} /></Panel>}
 
+    <AlertDialog open={archiveOpen} onOpenChange={setArchiveOpen}>
+      <AlertDialogContent>
+        <AlertDialogHeader><AlertDialogTitle>Удалить питомца?</AlertDialogTitle><AlertDialogDescription>Питомец исчезнет из активного реестра. Медкарты, приёмы и вся история останутся в архиве и будут доступны после восстановления.</AlertDialogDescription></AlertDialogHeader>
+        <AlertDialogFooter><AlertDialogCancel disabled={archiving}>Отмена</AlertDialogCancel><AlertDialogAction disabled={archiving} onClick={() => changeArchiveStatus("archived")}>{archiving ? "Удаление…" : "Удалить питомца"}</AlertDialogAction></AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   </div>;
 }
 

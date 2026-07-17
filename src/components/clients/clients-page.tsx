@@ -3050,7 +3050,7 @@ function ClientDetails({
             >
               {client.status === "archived"
                 ? "Восстановить клиента"
-                : "Переместить в архив"}
+                : "Удалить клиента"}
             </Button>
           </Panel>
           {customFields.length > 0 && (
@@ -3235,10 +3235,9 @@ function ClientDetails({
       <Dialog open={archiveOpen} onOpenChange={setArchiveOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Переместить клиента в архив?</DialogTitle>
+            <DialogTitle>Удалить клиента?</DialogTitle>
             <DialogDescription>
-              Карточка исчезнет из списка активных клиентов, но данные и история
-              сохранятся.
+              Карточка исчезнет из списка активных клиентов. Питомцы, приёмы, медкарты и история сохранятся в архиве, клиента можно будет восстановить.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -3252,18 +3251,18 @@ function ClientDetails({
                   await api(`/api/clients/${client.id}/archive`, {
                     method: "POST",
                   });
-                  toast.success("Клиент перемещен в архив");
+                  toast.success("Клиент удалён — данные сохранены в архиве");
                   onBack();
                 } catch (error) {
                   toast.error(
                     error instanceof Error
                       ? error.message
-                      : "Ошибка архивирования",
+                      : "Ошибка удаления",
                   );
                 }
               }}
             >
-              В архив
+              Удалить клиента
             </Button>
           </DialogFooter>
         </DialogContent>

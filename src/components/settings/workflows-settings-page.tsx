@@ -239,6 +239,7 @@ export function WorkflowsSettingsPage() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [formOpen, setFormOpen] = useState(false);
+  const [selectedTemplate, setSelectedTemplate] = useState<RecipeTemplate | null>(null);
   const [editor, setEditor] = useState<Workflow | null>(null);
   const [advancedMode, setAdvancedMode] = useState(false);
   const [recipe, setRecipe] = useState<Recipe>(EMPTY_RECIPE);
@@ -365,19 +366,35 @@ export function WorkflowsSettingsPage() {
     }
   };
 
-  const openCreate = () => {
-    setForm({ name: "", code: "", description: "" });
+  const openCreate = (template?: RecipeTemplate) => {
+    const selected = template || null;
+    setSelectedTemplate(selected);
+    setForm({
+      name: selected?.name || "",
+      code: `rule_${Date.now().toString(36)}`,
+      description: selected?.description || "",
+    });
     setFormOpen(true);
   };
   const createWorkflow = () =>
     void perform(async () => {
-      await api("/api/workflows", {
+      const created = await api<{ workflow: Workflow }>("/api/workflows", {
         method: "POST",
-        body: JSON.stringify({ ...form, reason: "Создание workflow" }),
+        body: JSON.stringify({ ...form, reason: "Создание автоматизации" }),
       });
+      let workflow = created.workflow;
+      if (selectedTemplate) {
+        const updated = await api<{ workflow: Workflow }>(`/api/workflows/${workflow.id}/draft`, {
+          method: "PUT",
+          body: JSON.stringify({ recipe: selectedTemplate.recipe, reason: `Применение шаблона ${selectedTemplate.name}` }),
+        });
+        workflow = updated.workflow;
+      }
       setFormOpen(false);
-      toast.success("Workflow создан как draft");
+      setSelectedTemplate(null);
+      toast.success("Правило создано — проверьте настройки");
       await load();
+      openEditor(workflow);
     });
   const openEditor = (workflow: Workflow) => {
     setEditor(workflow);
@@ -809,9 +826,9 @@ export function WorkflowsSettingsPage() {
       <Card>
         <CardHeader className="gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div>
-            <CardTitle>Workflow automation</CardTitle>
+            <CardTitle>Автоматизации</CardTitle>
             <CardDescription>
-              Версионируемые процессы, журнал исполнения и server-side secrets.
+              Простые правила, которые помогают команде не забывать важные действия. Например: после новой записи создать задачу администратору.
             </CardDescription>
           </div>
           <Button
@@ -826,10 +843,10 @@ export function WorkflowsSettingsPage() {
         </CardHeader>
         <CardContent>
           <div className="grid gap-2 sm:grid-cols-3">
-            <Metric label="Опубликовано" value={stats.published} />
-            <Metric label="Есть draft" value={stats.drafts} />
+            <Metric label="Работают" value={stats.published} />
+            <Metric label="На настройке" value={stats.drafts} />
             <Metric
-              label="Ошибок runs"
+              label="Требуют внимания"
               value={stats.failures}
               danger={stats.failures > 0}
             />
@@ -845,33 +862,49 @@ export function WorkflowsSettingsPage() {
         <TabsList className="max-w-full overflow-x-auto">
           <TabsTrigger value="definitions">
             <WorkflowIcon />
-            Definitions
+            Правила
           </TabsTrigger>
           <TabsTrigger value="runs">
             <CirclePlay />
-            Runs
+            История
           </TabsTrigger>
           <TabsTrigger value="secrets">
             <KeyRound />
-            Secrets
+            Подключения
           </TabsTrigger>
         </TabsList>
         <TabsContent value="definitions" className="space-y-3">
+          {(catalog.recipe?.templates || []).length > 0 && (
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">Начните с готового варианта</CardTitle>
+                <CardDescription>Выберите похожую ситуацию — останется только проверить детали и включить правило.</CardDescription>
+              </CardHeader>
+              <CardContent className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+                {(catalog.recipe?.templates || []).map((template) => (
+                  <button key={template.code} type="button" className="rounded-xl border p-4 text-left transition-colors hover:border-primary/40 hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2" onClick={() => openCreate(template)}>
+                    <span className="block font-medium">{template.name}</span>
+                    <span className="mt-1 block text-sm text-muted-foreground">{template.description}</span>
+                  </button>
+                ))}
+              </CardContent>
+            </Card>
+          )}
           <div className="flex justify-end">
-            <Button onClick={openCreate}>
+            <Button onClick={() => openCreate()}>
               <Plus />
-              Создать workflow
+              Создать правило
             </Button>
           </div>
           {!workflows.length ? (
             <Empty
               icon={<GitBranch />}
-              title="Workflow пока нет"
-              text="Создайте draft, настройте trigger и граф, проверьте test mode и опубликуйте."
+              title="Автоматизаций пока нет"
+              text="Выберите готовый шаблон, укажите кому и какую задачу создать, проверьте результат и включите правило."
               action={
-                <Button onClick={openCreate}>
+                <Button onClick={() => openCreate()}>
                   <Plus />
-                  Создать workflow
+                  Создать правило
                 </Button>
               }
             />
@@ -892,16 +925,13 @@ export function WorkflowsSettingsPage() {
                       <Badge status={workflow.status} />
                       {workflow.draftVersion?.testStatus === "passed" && (
                         <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-xs text-emerald-800">
-                          Test passed
+                          Проверено
                         </span>
                       )}
                     </div>
                     <CardDescription className="mt-1 break-words">
                       {workflow.description || "Без описания"}
                     </CardDescription>
-                    <code className="mt-2 inline-block rounded bg-muted px-2 py-1 text-xs">
-                      {workflow.code}
-                    </code>
                   </div>
                   <div className="flex flex-wrap gap-2">
                     {workflow.draftVersion &&
@@ -913,14 +943,14 @@ export function WorkflowsSettingsPage() {
                             onClick={() => openEditor(workflow)}
                           >
                             <Pencil />
-                            Редактор v{workflow.draftVersion.number}
+                            Настроить правило
                           </Button>
                           <Button
                             size="sm"
                             onClick={() => previewPublish(workflow)}
                           >
                             <CheckCircle2 />
-                            Publish
+                            Включить правило
                           </Button>
                         </>
                       )}
@@ -955,7 +985,7 @@ export function WorkflowsSettingsPage() {
                           onClick={() => startDraft(workflow)}
                         >
                           <GitBranch />
-                          Новая версия
+                          Изменить правило
                         </Button>
                       )}
                     <Button
@@ -985,7 +1015,7 @@ export function WorkflowsSettingsPage() {
                 <CardContent className="space-y-3">
                   <div className="grid gap-2 sm:grid-cols-3">
                     <Info
-                      label="Published"
+                      label="Сейчас работает"
                       value={
                         workflow.publishedVersion
                           ? `v${workflow.publishedVersion.number} · ${formatDate(workflow.publishedVersion.publishedAt)}`
@@ -993,7 +1023,7 @@ export function WorkflowsSettingsPage() {
                       }
                     />
                     <Info
-                      label="Draft"
+                      label="Изменения"
                       value={
                         workflow.draftVersion
                           ? `v${workflow.draftVersion.number} · ${workflow.draftVersion.testStatus}`
@@ -1032,7 +1062,7 @@ export function WorkflowsSettingsPage() {
                                   onClick={() => rollback(workflow, version)}
                                 >
                                   <RotateCcw />
-                                  Rollback
+                                  Вернуть эту версию
                                 </Button>
                               )}
                           </div>
@@ -1049,16 +1079,14 @@ export function WorkflowsSettingsPage() {
           <Card>
             <CardHeader>
               <CardTitle className="text-base">Журнал запусков</CardTitle>
-              <CardDescription>
-                Schema/workflow version, retries и пошаговый execution log.
-              </CardDescription>
+              <CardDescription>Здесь видно, когда правило сработало и чем закончилось выполнение.</CardDescription>
             </CardHeader>
             <CardContent>
               {!runs.length ? (
                 <Empty
                   icon={<CirclePlay />}
                   title="Запусков пока нет"
-                  text="Runs появятся после manual, event, schedule или signed webhook trigger."
+                  text="Здесь появятся результаты после первого срабатывания правила."
                 />
               ) : (
                 <div className="overflow-x-auto">
@@ -1225,10 +1253,9 @@ export function WorkflowsSettingsPage() {
       <Dialog open={formOpen} onOpenChange={setFormOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Новый workflow</DialogTitle>
+            <DialogTitle>Новое правило</DialogTitle>
             <DialogDescription>
-              Создаётся безопасный draft v1. Код станет immutable после
-              публикации.
+              Назовите правило так, чтобы коллегам сразу было понятно, зачем оно нужно. Все изменения можно проверить до включения.
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-4">
@@ -1244,20 +1271,18 @@ export function WorkflowsSettingsPage() {
                 }
               />
             </Field>
-            <Field label="Immutable code" id="workflow-code">
-              <Input
-                id="workflow-code"
-                value={form.code}
-                onChange={(event) =>
-                  setForm((current) => ({
-                    ...current,
-                    code: event.target.value
-                      .toLowerCase()
-                      .replace(/[^a-z0-9_]/g, ""),
-                  }))
-                }
-              />
-            </Field>
+            {(catalog.recipe?.templates || []).length > 0 && (
+              <Field label="Готовый вариант" id="workflow-template">
+                <div id="workflow-template" className="grid gap-2 sm:grid-cols-2">
+                  {(catalog.recipe?.templates || []).map((template) => (
+                    <button key={template.code} type="button" className={cn("rounded-lg border p-3 text-left text-sm transition-colors", selectedTemplate?.code === template.code ? "border-primary bg-primary/5" : "hover:bg-muted/50")} onClick={() => { setSelectedTemplate(template); setForm((current) => ({ ...current, name: current.name || template.name, description: current.description || template.description })); }}>
+                      <span className="block font-medium">{template.name}</span>
+                      <span className="mt-1 block text-xs text-muted-foreground">{template.description}</span>
+                    </button>
+                  ))}
+                </div>
+              </Field>
+            )}
             <Field label="Описание" id="workflow-description">
               <Textarea
                 id="workflow-description"
@@ -1276,10 +1301,10 @@ export function WorkflowsSettingsPage() {
               Отмена
             </Button>
             <Button
-              disabled={busy || !form.name || form.code.length < 3}
+              disabled={busy || !form.name}
               onClick={createWorkflow}
             >
-              {busy && <Loader2 className="animate-spin" />}Создать draft
+              {busy && <Loader2 className="animate-spin" />}Создать и настроить
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -1288,8 +1313,8 @@ export function WorkflowsSettingsPage() {
       <Dialog open={Boolean(editor && !advancedMode)} onOpenChange={(open) => !open && setEditor(null)}>
         <DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-3xl">
           <DialogHeader>
-            <DialogTitle>Сценарий · {editor?.name}</DialogTitle>
-            <DialogDescription>Соберите правило фразами. Проверка и выполнение остаются на защищённом workflow engine.</DialogDescription>
+            <DialogTitle>Настройка · {editor?.name}</DialogTitle>
+            <DialogDescription>Ответьте на три вопроса: когда запускать правило, при каком условии и что нужно сделать.</DialogDescription>
           </DialogHeader>
           <div className="space-y-5">
             <section className="rounded-xl border p-4">
@@ -1320,7 +1345,7 @@ export function WorkflowsSettingsPage() {
             {catalog.advancedAllowed && <Button variant="ghost" onClick={() => setAdvancedMode(true)}><KeyRound />Расширенный редактор</Button>}
             <Button variant="outline" onClick={testRecipe} disabled={busy}><Beaker />Проверить без изменений</Button>
             <Button variant="outline" onClick={() => setEditor(null)}>Закрыть</Button>
-            <Button onClick={saveRecipe} disabled={busy}><Save />Сохранить draft</Button>
+            <Button onClick={saveRecipe} disabled={busy}><Save />Сохранить настройки</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

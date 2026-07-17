@@ -982,6 +982,57 @@ try {
     !medicalRegistry.body.items.some((item) => item.id === medicalRecordId)
   )
     throw new Error("Medical registry search failed");
+  const completedArchive = await request(
+    `/api/medical-records/${medicalRecordId}/archive`,
+    json("POST", { reason: "Completed record protection smoke" }),
+    ownerCookie,
+  );
+  if (completedArchive.response.status !== 409)
+    throw new Error("Completed medical record archive protection failed");
+
+  const draftVisit = await request(
+    `/api/appointments/${repeated.body.appointment.id}/start`,
+    { method: "POST" },
+    ownerCookie,
+  );
+  if (!draftVisit.response.ok || !draftVisit.body.medicalRecordId)
+    throw new Error("Draft medical record setup failed");
+  const draftMedicalRecordId = draftVisit.body.medicalRecordId;
+  const forbiddenDraftArchive = await request(
+    `/api/medical-records/${draftMedicalRecordId}/archive`,
+    json("POST", { reason: "Forbidden archive smoke" }),
+    clientCookie,
+  );
+  if (forbiddenDraftArchive.response.status !== 403)
+    throw new Error("Medical record archive permission protection failed");
+  const archivedDraft = await request(
+    `/api/medical-records/${draftMedicalRecordId}/archive`,
+    json("POST", { reason: "Draft archive smoke" }),
+    ownerCookie,
+  );
+  if (!archivedDraft.response.ok)
+    throw new Error("Draft medical record archive failed");
+  const archivedRegistry = await request(
+    "/api/medical-records?status=archived",
+    {},
+    ownerCookie,
+  );
+  if (!archivedRegistry.body.items?.some((item) => item.id === draftMedicalRecordId))
+    throw new Error("Archived medical record registry failed");
+  const restoredDraft = await request(
+    `/api/medical-records/${draftMedicalRecordId}/restore`,
+    json("POST", { reason: "Draft restore smoke" }),
+    ownerCookie,
+  );
+  if (!restoredDraft.response.ok)
+    throw new Error("Draft medical record restore failed");
+  const restoredDetail = await request(
+    `/api/medical-records/${draftMedicalRecordId}`,
+    {},
+    ownerCookie,
+  );
+  if (restoredDetail.body.record?.status !== "draft")
+    throw new Error("Restored medical record status failed");
 
   const forbidden = await request(
     "/api/appointments/options",

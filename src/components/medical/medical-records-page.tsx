@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Loader2, Paperclip, Plus, Search } from "lucide-react";
+import { ArchiveRestore, Loader2, Paperclip, Plus, Search, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -11,6 +11,16 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import {
   Select,
   SelectContent,
@@ -38,7 +48,7 @@ interface RecordRow {
   recordType: string;
   complaint: string;
   diagnosis: string;
-  status: "draft" | "completed";
+  status: "draft" | "completed" | "archived";
   createdAt: string;
   updatedAt: string;
   completedAt: string | null;
@@ -130,6 +140,8 @@ export function MedicalRecordsPage({recordId,navigate}:{recordId?:number|null;na
   const [recordType, setRecordType] = useState("all");
   const [loading, setLoading] = useState(true);
   const [detail, setDetail] = useState<Detail | null>(null);
+  const [archiveOpen, setArchiveOpen] = useState(false);
+  const [archiving, setArchiving] = useState(false);
   const [addendum, setAddendum] = useState("");
   const [clinical, setClinical] = useState({
     itemType: "diagnosis",
@@ -181,6 +193,36 @@ export function MedicalRecordsPage({recordId,navigate}:{recordId?:number|null;na
   useEffect(()=>{if(recordId)void open(recordId)},[recordId]);
   const reloadDetail = async () => {
     if (detail) await open(detail.record.id);
+  };
+  const archiveDraft = async () => {
+    if (!detail || detail.record.status !== "draft") return;
+    setArchiving(true);
+    try {
+      await api(`/api/medical-records/${detail.record.id}/archive`, json({ reason: "Удаление черновика пользователем" }));
+      setArchiveOpen(false);
+      setDetail(null);
+      if (recordId) navigate?.("/medical-records");
+      await load();
+      toast.success("Черновик удалён и сохранён в архиве");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Не удалось удалить черновик");
+    } finally {
+      setArchiving(false);
+    }
+  };
+  const restoreDraft = async () => {
+    if (!detail || detail.record.status !== "archived") return;
+    setArchiving(true);
+    try {
+      await api(`/api/medical-records/${detail.record.id}/restore`, json({ reason: "Восстановление черновика пользователем" }));
+      await reloadDetail();
+      await load();
+      toast.success("Черновик восстановлен");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Не удалось восстановить черновик");
+    } finally {
+      setArchiving(false);
+    }
   };
   const addAddendum = async () => {
     if (!detail || !addendum.trim()) return;
@@ -284,12 +326,15 @@ export function MedicalRecordsPage({recordId,navigate}:{recordId?:number|null;na
                 ? "Все статусы"
                 : status === "draft"
                   ? "Черновики"
-                  : "Завершённые"
+                  : status === "completed"
+                    ? "Завершённые"
+                    : "Удалённые"
             }
             options={{
               all: "Все статусы",
               draft: "Черновики",
               completed: "Завершённые",
+              archived: "Удалённые",
             }}
           />
           <Filter
@@ -352,7 +397,7 @@ export function MedicalRecordsPage({recordId,navigate}:{recordId?:number|null;na
                     {item.authorName || item.doctorName}
                   </div>
                   <div className="text-sm">
-                    {item.status === "completed" ? "Завершена" : "Черновик"}
+                    {item.status === "completed" ? "Завершена" : item.status === "archived" ? "Удалена" : "Черновик"}
                     {item.addendaCount > 0 && (
                       <div className="text-xs text-muted-foreground">
                         Дополнений: {item.addendaCount}
@@ -393,6 +438,18 @@ export function MedicalRecordsPage({recordId,navigate}:{recordId?:number|null;na
                     medicalRecordId: detail.record.id,
                   }}
                 />
+                {detail.record.status === "draft" && (
+                  <Button variant="destructive" onClick={() => setArchiveOpen(true)}>
+                    <Trash2 />
+                    Удалить черновик
+                  </Button>
+                )}
+                {detail.record.status === "archived" && (
+                  <Button variant="outline" disabled={archiving} onClick={restoreDraft}>
+                    <ArchiveRestore />
+                    Восстановить
+                  </Button>
+                )}
               </div>
               <ClinicalPetHeader summary={detail.clinicalSummary} />
               <div className="grid gap-4 md:grid-cols-2">
@@ -577,6 +634,22 @@ export function MedicalRecordsPage({recordId,navigate}:{recordId?:number|null;na
           )}
         </DialogContent>
       </Dialog>
+      <AlertDialog open={archiveOpen} onOpenChange={setArchiveOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Удалить черновик медкарты?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Черновик исчезнет из рабочего списка, но останется в архиве и журнале действий. Завершённые медкарты удалить нельзя.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={archiving}>Отмена</AlertDialogCancel>
+            <AlertDialogAction disabled={archiving} onClick={archiveDraft}>
+              {archiving ? "Удаление…" : "Удалить черновик"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }
