@@ -311,7 +311,7 @@ export function createAiPlatform(db, { fetchImpl = fetch } = {}) {
     const apiKey = decrypt(row.secret_encrypted, row.provider_id);
     let response;
     if (row.type === "anthropic") response = await fetchImpl(`${row.base_url}/v1/messages`, { method: "POST", headers: { "content-type": "application/json", "x-api-key": apiKey, "anthropic-version": "2023-06-01" }, body: JSON.stringify({ model: row.model_id, max_tokens: 2048, messages: messages.filter((m) => m.role !== "system"), system: messages.filter((m) => m.role === "system").map((m) => m.content).join("\n") }) });
-    else if (row.type === "google") response = await fetchImpl(`${row.base_url}/v1beta/models/${encodeURIComponent(row.model_id)}:generateContent?key=${encodeURIComponent(apiKey)}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ contents: messages.map((m) => ({ role: m.role === "assistant" ? "model" : "user", parts: [{ text: m.content }] })), ...(structuredOutput?{generationConfig:{responseMimeType:"application/json"}}:{}) }) });
+    else if (row.type === "google") { const systemInstruction=messages.filter((message)=>message.role==="system").map((message)=>message.content).join("\n\n");const contents=messages.filter((message)=>message.role!=="system").map((message)=>({role:message.role==="assistant"?"model":"user",parts:[{text:message.content}]}));response = await fetchImpl(`${row.base_url}/v1beta/models/${encodeURIComponent(row.model_id)}:generateContent?key=${encodeURIComponent(apiKey)}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({contents,...(systemInstruction?{systemInstruction:{parts:[{text:systemInstruction}]}}:{}),...(structuredOutput?{generationConfig:{responseMimeType:"application/json"}}:{})}) }); }
     else if (row.type === "openai") response = await fetchImpl(`${row.base_url}/responses`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` }, body: JSON.stringify({ model: row.model_id, input: messages.map((m) => ({ role: m.role, content: m.content })) }) });
     else response = await fetchImpl(`${row.base_url}/chat/completions`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` }, body: JSON.stringify({ model: row.model_id, messages }) });
     const payload = await response.json().catch(() => ({}));
@@ -321,7 +321,8 @@ export function createAiPlatform(db, { fetchImpl = fetch } = {}) {
     const outputTokens = Number(payload.usage?.output_tokens ?? payload.usage?.completion_tokens ?? payload.usageMetadata?.candidatesTokenCount ?? 0);
     const cost = Math.ceil((inputTokens * row.input_micro_usd_per_million + outputTokens * row.output_micro_usd_per_million) / 1_000_000);
     const credits = Math.max(1, Math.ceil(cost * row.credit_multiplier_bps / 10_000 / 1000));
-    return { output: String(output || "").slice(0, 50_000), inputTokens, outputTokens, cost, credits };
+    if(!String(output||"").trim())throw problem(502,"provider_empty_response","AI provider не вернул текст");
+    return { output: String(output).slice(0, 50_000), inputTokens, outputTokens, cost, credits };
   }
   async function run(input, actor) {
     const clinicId = actor.clinicId;

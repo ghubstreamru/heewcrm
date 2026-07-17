@@ -13,7 +13,7 @@ import { cn } from "@/lib/utils";
 
 export type PetAnamnesisValue = Record<string, string | string[] | undefined>;
 
-type CatalogType = "housing" | "nutrition" | "endoparasite" | "ectoparasite";
+export type CatalogType = "housing" | "nutrition" | "endoparasite" | "ectoparasite";
 type CatalogItem = { id: string | number; name: string; group: string; species: string; custom: boolean | number };
 
 const medicalGroups = [
@@ -47,13 +47,14 @@ function hasContent(value: string | string[] | undefined) {
   return value.replace(/<[^>]*>/g, "").replace(/&nbsp;/g, "").trim().length > 0 || /<(img|video)\b/i.test(value);
 }
 
-function CatalogPicker({
+export function CatalogPicker({
   type,
   species,
   value,
   multiple = false,
   disabled,
   placeholder,
+  allowCreate = true,
   onChange,
 }: {
   type: CatalogType;
@@ -62,6 +63,7 @@ function CatalogPicker({
   multiple?: boolean;
   disabled: boolean;
   placeholder: string;
+  allowCreate?: boolean;
   onChange: (value: string | string[]) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -149,7 +151,7 @@ function CatalogPicker({
                 ))}
               </div>
             ))}
-            {query.trim() && !exactMatch && (
+            {allowCreate && query.trim() && !exactMatch && (
               <button type="button" disabled={creating} className="flex w-full items-center gap-2 border-t px-3 py-2 text-left text-sm font-medium text-primary hover:bg-muted" onClick={create}>
                 <Plus className="size-4" />{creating ? "Добавляем…" : `Добавить своё: «${query.trim()}»`}
               </button>
