@@ -14,6 +14,7 @@ import { apiErrorHandler } from "./src-server/middleware/errors.js";
 import { createRoleGuards } from "./src-server/middleware/permissions.js";
 import { createSameOriginMiddleware } from "./src-server/middleware/same-origin.js";
 import { initMangoSchema, registerMangoRoutes } from "./src-server/integrations/mango.js";
+import { initUnisenderSchema, registerUnisenderRoutes } from "./src-server/integrations/unisender.js";
 import {
   createImportJobService,
   initializeImportJobs,
@@ -2277,6 +2278,7 @@ async function initDb() {
   await initializeWorkflowEngine(db);
   await initializeAiPlatform(db);
   await initializeClientOperations(db);
+  await initUnisenderSchema(db);
   await initializeCopilot(db);
   await initializeImportJobs(db, IMPORT_STAGING_DIR);
   await initializePublicApi(db);
@@ -2324,6 +2326,7 @@ async function initDb() {
     requirePermission,
   });
   registerClientOperationsRoutes({ app, db, requirePermission });
+  registerUnisenderRoutes({ app, db, requirePermission, audit: async (req, action, entityType, entityId, payload = {}) => db.run("INSERT INTO audit_log (clinic_id,account_id,membership_id,action,entity_type,entity_id,payload) VALUES (?,?,?,?,?,?,?)", [req.currentUser.clinic_id,req.currentUser.account_id,req.currentUser.id,action,entityType,String(entityId),JSON.stringify(payload)]) });
   customObjectService.setRecordEventPublisher(async (event) => {
     await Promise.all([
       publicApiService.enqueueRecordEvent(event),

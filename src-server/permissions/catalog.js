@@ -108,6 +108,7 @@ export const PERMISSION_GROUPS = [
       ["tasks.complete", "Завершение задач и звонков"],
       ["communications.view", "Просмотр сообщений и доставки"],
       ["communications.send", "Предпросмотр и отправка сообщений"],
+      ["communications.manage", "Настройка провайдеров коммуникаций"],
       ["consents.manage", "Управление согласиями и отписками"],
       ["waitlist.manage", "Управление листом ожидания"],
       ["followups.view", "Просмотр планов повторного визита"],

@@ -79,6 +79,7 @@ import { PetsPage } from "@/components/pets/pets-page";
 import { PetEditPage } from "@/components/pets/pet-edit-page";
 import { AppointmentsPage } from "@/components/appointments/appointments-page";
 import { ClientOperationsPage } from "@/components/engagement/client-operations-page";
+import { UnisenderReportsPage } from "@/components/engagement/unisender-reports-page";
 import { AccessSettingsPage } from "@/components/settings/access-settings-page";
 import { AppointmentReasonsPage } from "@/components/settings/appointment-reasons-page";
 import { ResourcesPage } from "@/components/settings/resources-page";
@@ -1565,6 +1566,7 @@ export const OwnerDashboard: React.FC = () => {
   const [customObjects, setCustomObjects] = useState<Array<{ code: string; pluralLabel: string; icon: string }>>([]);
   const [customObjectsLoaded, setCustomObjectsLoaded] = useState(false);
   const [telephonyEnabled, setTelephonyEnabled] = useState(false);
+  const [unisenderReportsEnabled, setUnisenderReportsEnabled] = useState<boolean | null>(null);
   const profileMenuRef = useRef<HTMLDivElement>(null);
   const latestTabsRef = useRef(tabs);
   latestTabsRef.current = tabs;
@@ -1576,6 +1578,7 @@ export const OwnerDashboard: React.FC = () => {
   const isAppointmentsRoute =
     currentPath === "/appointments" || currentPath.startsWith("/appointments/");
   const isClientOperationsRoute = currentPath === "/client-operations";
+  const isUnisenderReportsRoute = currentPath === "/unisender-reports";
   const isMedicalRoute = currentPath === "/medical-records" || currentPath.startsWith("/medical-records/");
   const isTasksRoute = currentPath === "/tasks" || currentPath.startsWith("/tasks/");
   const isTelephonyRoute = currentPath === "/telephony";
@@ -1612,6 +1615,20 @@ export const OwnerDashboard: React.FC = () => {
       .then(async (response) => response.ok ? response.json() : null)
       .then((status) => setTelephonyEnabled(Boolean(status?.enabled && status?.configured)))
       .catch(() => setTelephonyEnabled(false));
+  }, [user]);
+
+  useEffect(() => {
+    if (!user?.permissions.includes("communications.view")) {
+      setUnisenderReportsEnabled(false);
+      return;
+    }
+    const loadStatus = () => { void fetch("/api/communication-integrations/unisender/status", { credentials: "same-origin" })
+      .then(async (response) => response.ok ? response.json() : null)
+      .then((status) => setUnisenderReportsEnabled(Boolean(status?.active)))
+      .catch(() => setUnisenderReportsEnabled(false)); };
+    loadStatus();
+    window.addEventListener("heew:unisender-status-changed", loadStatus);
+    return () => window.removeEventListener("heew:unisender-status-changed", loadStatus);
   }, [user]);
 
   const navigate = (path: string) => {
@@ -1652,6 +1669,7 @@ export const OwnerDashboard: React.FC = () => {
       (isPetsRoute && permissions.includes("pets.view")) ||
       (isAppointmentsRoute && permissions.includes("appointments.view")) ||
       (isClientOperationsRoute && permissions.includes("communications.view")) ||
+      (isUnisenderReportsRoute && permissions.includes("communications.view") && unisenderReportsEnabled !== false) ||
       (isMedicalRoute && permissions.includes("medical_records.view")) ||
       (isTasksRoute && permissions.includes("tasks.view")) ||
       (isTelephonyRoute && permissions.includes("telephony.view") && telephonyEnabled) ||
@@ -1692,6 +1710,7 @@ export const OwnerDashboard: React.FC = () => {
     currentPath,
     isAppointmentsRoute,
     isClientOperationsRoute,
+    isUnisenderReportsRoute,
     isBillingRoute,
     isClientsRoute,
     isDashboardRoute,
@@ -1707,6 +1726,7 @@ export const OwnerDashboard: React.FC = () => {
     customObjects,
     customObjectsLoaded,
     telephonyEnabled,
+    unisenderReportsEnabled,
     user,
   ]);
 
@@ -2231,6 +2251,12 @@ export const OwnerDashboard: React.FC = () => {
               Клиентские операции
             </button>
           )}
+          {user?.permissions.includes("communications.view") && unisenderReportsEnabled && (
+            <button onClick={() => navigate("/unisender-reports")} className={cn("flex h-9 w-full items-center gap-2 rounded-lg px-3 text-sm font-medium", isUnisenderReportsRoute ? "bg-zinc-900 text-white" : "text-muted-foreground hover:bg-muted hover:text-foreground")}>
+              <ChartLine className="size-4" />
+              Отчеты UniSender
+            </button>
+          )}
           {user?.permissions.includes("medical_records.view") && (
             <button
               onClick={() => navigate("/medical-records")}
@@ -2638,6 +2664,8 @@ export const OwnerDashboard: React.FC = () => {
             <AppointmentsPage navigate={navigate} appointmentId={selectedAppointmentId} />
           ) : isClientOperationsRoute ? (
             <ClientOperationsPage />
+          ) : isUnisenderReportsRoute ? (
+            <UnisenderReportsPage />
           ) : isMedicalRoute ? (
             <MedicalRecordsPage recordId={selectedMedicalRecordId} navigate={navigate} />
           ) : isTasksRoute ? (

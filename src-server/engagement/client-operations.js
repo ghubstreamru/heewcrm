@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { withTransaction } from "../db/transactions.js";
+import { dispatchUnisenderDelivery, refreshUnisenderDelivery } from "../integrations/unisender.js";
 
 const PURPOSES = new Set(["service", "marketing", "legal"]);
 const CHANNELS = new Set(["sms", "email", "messenger"]);
@@ -74,7 +75,7 @@ export async function initializeClientOperations(db) {
     CREATE TABLE IF NOT EXISTS communication_templates (
       id INTEGER PRIMARY KEY AUTOINCREMENT, clinic_id INTEGER NOT NULL REFERENCES clinics(id) ON DELETE CASCADE,
       name TEXT NOT NULL, purpose TEXT NOT NULL CHECK(purpose IN ('service','marketing','legal')),
-      channel TEXT NOT NULL CHECK(channel IN ('sms','email','messenger')), body TEXT NOT NULL,
+      channel TEXT NOT NULL CHECK(channel IN ('sms','email','messenger')), subject TEXT NOT NULL DEFAULT '', body TEXT NOT NULL,
       status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','archived')),
       created_by_account_id INTEGER REFERENCES accounts(id), created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
       updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
@@ -83,7 +84,7 @@ export async function initializeClientOperations(db) {
       id TEXT PRIMARY KEY, clinic_id INTEGER NOT NULL REFERENCES clinics(id) ON DELETE CASCADE,
       client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE RESTRICT, pet_id INTEGER REFERENCES pets(id) ON DELETE SET NULL,
       appointment_id INTEGER REFERENCES clinic_appointments(id) ON DELETE SET NULL,
-      channel TEXT NOT NULL, purpose TEXT NOT NULL, recipient TEXT NOT NULL, body TEXT NOT NULL,
+      channel TEXT NOT NULL, purpose TEXT NOT NULL, recipient TEXT NOT NULL, subject TEXT NOT NULL DEFAULT '', body TEXT NOT NULL,
       checksum TEXT NOT NULL, created_by_account_id INTEGER REFERENCES accounts(id), expires_at DATETIME NOT NULL,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
@@ -92,8 +93,9 @@ export async function initializeClientOperations(db) {
       preview_id TEXT REFERENCES communication_previews(id) ON DELETE SET NULL,
       client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE RESTRICT, pet_id INTEGER REFERENCES pets(id) ON DELETE SET NULL,
       appointment_id INTEGER REFERENCES clinic_appointments(id) ON DELETE SET NULL,
-      channel TEXT NOT NULL, purpose TEXT NOT NULL, recipient TEXT NOT NULL, body TEXT NOT NULL,
-      provider TEXT NOT NULL DEFAULT 'manual', provider_id TEXT DEFAULT '',
+      channel TEXT NOT NULL, purpose TEXT NOT NULL, recipient TEXT NOT NULL, subject TEXT NOT NULL DEFAULT '', body TEXT NOT NULL,
+      provider TEXT NOT NULL DEFAULT 'manual', provider_id TEXT DEFAULT '', provider_status TEXT DEFAULT '',
+      provider_price REAL NOT NULL DEFAULT 0, provider_currency TEXT NOT NULL DEFAULT '',
       status TEXT NOT NULL DEFAULT 'queued' CHECK(status IN ('queued','sent','delivered','failed')),
       attempts INTEGER NOT NULL DEFAULT 0, error TEXT DEFAULT '', idempotency_key TEXT NOT NULL,
       created_by_account_id INTEGER REFERENCES accounts(id), queued_at DATETIME DEFAULT CURRENT_TIMESTAMP,
@@ -193,6 +195,12 @@ export async function initializeClientOperations(db) {
     CREATE INDEX IF NOT EXISTS idx_balance_ledger_client ON client_balance_ledger(clinic_id,client_id,created_at);
   `);
   await ensureColumn(db, "client_consent_events", "channel", "TEXT NOT NULL DEFAULT 'all'");
+  await ensureColumn(db, "communication_templates", "subject", "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(db, "communication_previews", "subject", "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(db, "communication_deliveries", "subject", "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(db, "communication_deliveries", "provider_status", "TEXT DEFAULT ''");
+  await ensureColumn(db, "communication_deliveries", "provider_price", "REAL NOT NULL DEFAULT 0");
+  await ensureColumn(db, "communication_deliveries", "provider_currency", "TEXT NOT NULL DEFAULT ''");
   await ensureColumn(db, "clinic_appointments", "series_id", "TEXT REFERENCES appointment_series(id) ON DELETE SET NULL");
   await ensureColumn(db, "clinic_appointments", "group_id", "TEXT REFERENCES appointment_groups(id) ON DELETE SET NULL");
   await ensureColumn(db, "clinic_appointments", "occurrence_index", "INTEGER");
@@ -279,7 +287,7 @@ export function registerClientOperationsRoutes({ app, db, requirePermission }) {
   app.get("/api/client-operations/overview", ...requirePermission("communications.view"), route(async (req, res) => {
     const { clinicId } = actor(req);
     const [deliveries, waitlist, followUps, duplicateGroups, confirmationIssues] = await Promise.all([
-      db.all(`SELECT d.id,d.client_id clientId,c.full_name clientName,d.channel,d.purpose,d.status,d.attempts,d.error,d.queued_at queuedAt,d.sent_at sentAt,d.delivered_at deliveredAt
+      db.all(`SELECT d.id,d.client_id clientId,c.full_name clientName,d.channel,d.purpose,d.status,d.attempts,d.error,d.provider,d.provider_id providerId,d.provider_status providerStatus,d.provider_price providerPrice,d.provider_currency providerCurrency,d.queued_at queuedAt,d.sent_at sentAt,d.delivered_at deliveredAt
         FROM communication_deliveries d JOIN clients c ON c.id=d.client_id AND c.clinic_id=d.clinic_id WHERE d.clinic_id=? ORDER BY d.queued_at DESC LIMIT 50`, [clinicId]),
       db.all(`SELECT w.id,w.client_id clientId,c.full_name clientName,w.pet_id petId,p.alias petName,w.reason,w.window_from windowFrom,w.window_to windowTo,w.priority,w.status
         FROM appointment_waitlist_requests w JOIN clients c ON c.id=w.client_id JOIN pets p ON p.id=w.pet_id WHERE w.clinic_id=? ORDER BY w.priority DESC,w.created_at`, [clinicId]),
@@ -327,13 +335,13 @@ export function registerClientOperationsRoutes({ app, db, requirePermission }) {
   }));
 
   app.get("/api/client-operations/templates", ...requirePermission("communications.view"), route(async (req, res) => {
-    const items = await db.all("SELECT id,name,purpose,channel,body,status FROM communication_templates WHERE clinic_id=? ORDER BY status,name", [actor(req).clinicId]); res.json({ items });
+    const items = await db.all("SELECT id,name,purpose,channel,subject,body,status FROM communication_templates WHERE clinic_id=? ORDER BY status,name", [actor(req).clinicId]); res.json({ items });
   }));
 
   app.post("/api/client-operations/templates", ...requirePermission("communications.send"), route(async (req, res) => {
     const current = actor(req); const purpose = String(req.body.purpose || "service"); const channel = String(req.body.channel || "sms");
     if (!PURPOSES.has(purpose) || !CHANNELS.has(channel)) throw problem(400, "invalid_template", "Некорректная цель или канал");
-    const result = await db.run("INSERT INTO communication_templates (clinic_id,name,purpose,channel,body,created_by_account_id) VALUES (?,?,?,?,?,?)", [current.clinicId, text(req.body.name, "Название", 120), purpose, channel, text(req.body.body, "Текст", 4000), current.accountId]);
+    const result = await db.run("INSERT INTO communication_templates (clinic_id,name,purpose,channel,subject,body,created_by_account_id) VALUES (?,?,?,?,?,?,?)", [current.clinicId, text(req.body.name, "Название", 120), purpose, channel, text(req.body.subject, "Тема", 200, false), text(req.body.body, "Текст", 4000), current.accountId]);
     await audit(db, req, "create", "communication_template", result.lastID); res.status(201).json({ id: result.lastID });
   }));
 
@@ -348,11 +356,13 @@ export function registerClientOperationsRoutes({ app, db, requirePermission }) {
     if (!CHANNELS.has(channel) || !PURPOSES.has(purpose)) throw problem(400, "invalid_message", "Некорректная цель или канал");
     if (!(await activeConsent(db, current.clinicId, client, purpose, channel))) throw problem(409, "consent_required", "Нет действующего согласия для выбранной цели и канала");
     const clinic = await db.get("SELECT name FROM clinics WHERE id=?", [current.clinicId]);
-    const body = renderTemplate(text(req.body.body ?? template?.body, "Текст", 4000), { client, pet, appointment, clinic });
+    const context = { client, pet, appointment, clinic };
+    const subject = channel === "email" ? renderTemplate(text(req.body.subject ?? template?.subject ?? `Сообщение от ${clinic.name}`, "Тема", 200), context) : "";
+    const body = renderTemplate(text(req.body.body ?? template?.body, "Текст", 4000), context);
     const recipient = recipientFor(client, channel); const id = crypto.randomUUID();
-    const checksum = crypto.createHash("sha256").update(JSON.stringify({ clientId, petId, appointmentId, channel, purpose, recipient, body })).digest("hex");
-    await db.run("INSERT INTO communication_previews (id,clinic_id,client_id,pet_id,appointment_id,channel,purpose,recipient,body,checksum,created_by_account_id,expires_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,datetime('now','+15 minutes'))", [id,current.clinicId,clientId,petId,appointmentId,channel,purpose,recipient,body,checksum,current.accountId]);
-    res.json({ preview: { id, clientId, clientName: client.full_name, petName: pet?.alias || "", appointmentAt: appointment?.appointment_at || null, channel, purpose, recipient, body, expiresInSeconds: 900 } });
+    const checksum = crypto.createHash("sha256").update(JSON.stringify({ clientId, petId, appointmentId, channel, purpose, recipient, subject, body })).digest("hex");
+    await db.run("INSERT INTO communication_previews (id,clinic_id,client_id,pet_id,appointment_id,channel,purpose,recipient,subject,body,checksum,created_by_account_id,expires_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,datetime('now','+15 minutes'))", [id,current.clinicId,clientId,petId,appointmentId,channel,purpose,recipient,subject,body,checksum,current.accountId]);
+    res.json({ preview: { id, clientId, clientName: client.full_name, petName: pet?.alias || "", appointmentAt: appointment?.appointment_at || null, channel, purpose, recipient, subject, body, expiresInSeconds: 900 } });
   }));
 
   app.post("/api/client-operations/messages/send", ...requirePermission("communications.send"), route(async (req, res) => {
@@ -363,12 +373,27 @@ export function registerClientOperationsRoutes({ app, db, requirePermission }) {
     const idempotencyKey = text(req.body.idempotencyKey, "Idempotency key", 120); const existing = await db.get("SELECT * FROM communication_deliveries WHERE clinic_id=? AND idempotency_key=?", [current.clinicId,idempotencyKey]);
     if (existing) return res.json({ delivery: existing, replayed: true });
     const id = crypto.randomUUID(); await db.run(`INSERT INTO communication_deliveries
-      (id,clinic_id,preview_id,client_id,pet_id,appointment_id,channel,purpose,recipient,body,provider,status,attempts,idempotency_key,created_by_account_id)
-      VALUES (?,?,?,?,?,?,?,?,?,?,'manual','queued',1,?,?)`, [id,current.clinicId,preview.id,preview.client_id,preview.pet_id,preview.appointment_id,preview.channel,preview.purpose,preview.recipient,preview.body,idempotencyKey,current.accountId]);
-    if (preview.appointment_id) await db.run("INSERT INTO appointment_confirmation_history (clinic_id,appointment_id,from_status,to_status,delivery_id,provider,note,actor_account_id) VALUES (?,?,COALESCE((SELECT confirmation_status FROM clinic_appointments WHERE id=?),'not_sent'),'not_sent',?,'manual','Поставлено в очередь; доставка не подтверждена',?)", [current.clinicId,preview.appointment_id,preview.appointment_id,id,current.accountId]);
+      (id,clinic_id,preview_id,client_id,pet_id,appointment_id,channel,purpose,recipient,subject,body,provider,status,attempts,idempotency_key,created_by_account_id)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,'unisender','queued',1,?,?)`, [id,current.clinicId,preview.id,preview.client_id,preview.pet_id,preview.appointment_id,preview.channel,preview.purpose,preview.recipient,preview.subject||"",preview.body,idempotencyKey,current.accountId]);
+    if (preview.appointment_id) await db.run("INSERT INTO appointment_confirmation_history (clinic_id,appointment_id,from_status,to_status,delivery_id,provider,note,actor_account_id) VALUES (?,?,COALESCE((SELECT confirmation_status FROM clinic_appointments WHERE id=?),'not_sent'),'not_sent',?,'unisender','Поставлено в очередь; доставка не подтверждена',?)", [current.clinicId,preview.appointment_id,preview.appointment_id,id,current.accountId]);
     await audit(db, req, "message.queue", "communication_delivery", id, { channel: preview.channel, purpose: preview.purpose, clientId: preview.client_id });
-    res.status(202).json({ delivery: { id, status: "queued", delivered: false } });
+    const delivery=await db.get("SELECT * FROM communication_deliveries WHERE id=? AND clinic_id=?",[id,current.clinicId]);
+    try {
+      const result=await dispatchUnisenderDelivery(db,delivery);
+      await db.run("UPDATE communication_deliveries SET provider=?,provider_id=?,provider_status=?,provider_price=?,provider_currency=?,status=?,sent_at=CURRENT_TIMESTAMP,error='',updated_at=CURRENT_TIMESTAMP WHERE id=? AND clinic_id=?",[result.provider,result.providerId,result.status,result.price,result.currency,result.status,id,current.clinicId]);
+      if(preview.appointment_id){const appointment=await db.get("SELECT confirmation_status FROM clinic_appointments WHERE id=?",[preview.appointment_id]);await db.run("UPDATE clinic_appointments SET confirmation_status='sent',updated_at=CURRENT_TIMESTAMP WHERE id=?",[preview.appointment_id]);await db.run("INSERT INTO appointment_confirmation_history (clinic_id,appointment_id,from_status,to_status,delivery_id,provider,note,actor_account_id) VALUES (?,?,?,?,?,'unisender','Принято провайдером; доставка ещё не подтверждена',?)",[current.clinicId,preview.appointment_id,appointment?.confirmation_status||"not_sent","sent",id,current.accountId]);}
+      await audit(db,req,"message.sent","communication_delivery",id,{providerId:result.providerId,price:result.price,currency:result.currency});
+      return res.status(202).json({delivery:{id,status:result.status,provider:"unisender",providerId:result.providerId,price:result.price,currency:result.currency,delivered:false}});
+    } catch(error) {
+      await db.run("UPDATE communication_deliveries SET status='failed',error=?,failed_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE id=? AND clinic_id=?",[text(error.message,"Ошибка",500,false),id,current.clinicId]);
+      await audit(db,req,"message.failed","communication_delivery",id,{code:error.code||"provider_error"});
+      throw error;
+    }
   }));
+
+  app.post("/api/client-operations/messages/:id/refresh", ...requirePermission("communications.send"), route(async(req,res)=>{const current=actor(req);const delivery=await db.get("SELECT * FROM communication_deliveries WHERE clinic_id=? AND id=?",[current.clinicId,req.params.id]);if(!delivery)throw problem(404,"delivery_not_found","Доставка не найдена");const result=await refreshUnisenderDelivery(db,delivery);await db.run(`UPDATE communication_deliveries SET status=?,provider_status=?,error=?,sent_at=CASE WHEN ?='sent' THEN COALESCE(sent_at,CURRENT_TIMESTAMP) ELSE sent_at END,delivered_at=CASE WHEN ?='delivered' THEN COALESCE(delivered_at,CURRENT_TIMESTAMP) ELSE delivered_at END,failed_at=CASE WHEN ?='failed' THEN COALESCE(failed_at,CURRENT_TIMESTAMP) ELSE failed_at END,updated_at=CURRENT_TIMESTAMP WHERE clinic_id=? AND id=?`,[result.status,result.providerStatus,result.error,result.status,result.status,result.status,current.clinicId,delivery.id]);if(delivery.appointment_id&&["delivered","failed"].includes(result.status)){const appointment=await db.get("SELECT confirmation_status FROM clinic_appointments WHERE id=?",[delivery.appointment_id]);await db.run("UPDATE clinic_appointments SET confirmation_status=?,updated_at=CURRENT_TIMESTAMP WHERE id=?",[result.status,delivery.appointment_id]);await db.run("INSERT INTO appointment_confirmation_history (clinic_id,appointment_id,from_status,to_status,delivery_id,provider,note,actor_account_id) VALUES (?,?,?,?,?,'unisender',?,?)",[current.clinicId,delivery.appointment_id,appointment?.confirmation_status||"sent",result.status,delivery.id,result.providerStatus,current.accountId]);}await audit(db,req,"message.refresh","communication_delivery",delivery.id,{providerStatus:result.providerStatus,status:result.status});res.json({id:delivery.id,status:result.status,providerStatus:result.providerStatus,delivered:result.status==="delivered"});}));
+
+  app.post("/api/client-operations/messages/:id/retry", ...requirePermission("communications.send"), route(async(req,res)=>{const current=actor(req);const delivery=await db.get("SELECT * FROM communication_deliveries WHERE clinic_id=? AND id=? AND status='failed'",[current.clinicId,req.params.id]);if(!delivery)throw problem(409,"delivery_not_retryable","Повтор доступен только для ошибочной доставки");const client=await clientFor(db,current.clinicId,delivery.client_id);if(!(await activeConsent(db,current.clinicId,client,delivery.purpose,delivery.channel)))throw problem(409,"consent_required","Нет действующего согласия");await db.run("UPDATE communication_deliveries SET status='queued',attempts=attempts+1,error='',queued_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE id=?",[delivery.id]);try{const result=await dispatchUnisenderDelivery(db,{...delivery,status:"queued"});await db.run("UPDATE communication_deliveries SET provider_id=?,provider_status=?,provider_price=?,provider_currency=?,status='sent',sent_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE id=?",[result.providerId,result.status,result.price,result.currency,delivery.id]);await audit(db,req,"message.retry","communication_delivery",delivery.id,{success:true,providerId:result.providerId});res.status(202).json({id:delivery.id,status:"sent",providerId:result.providerId});}catch(error){await db.run("UPDATE communication_deliveries SET status='failed',error=?,failed_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE id=?",[text(error.message,"Ошибка",500,false),delivery.id]);await audit(db,req,"message.retry","communication_delivery",delivery.id,{success:false});throw error;}}));
 
   app.patch("/api/client-operations/messages/:id/status", ...requirePermission("communications.send"), route(async (req, res) => {
     const current = actor(req); const status = String(req.body.status || ""); if (!DELIVERY_STATUSES.has(status)) throw problem(400,"invalid_status","Некорректный статус доставки");
