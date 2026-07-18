@@ -117,6 +117,11 @@ import {
   initializeDashboardLayouts,
   registerDashboardLayoutRoutes,
 } from "./src-server/dashboard/dashboard-layouts.js";
+import {
+  initializeClientOperations,
+  reconcileFollowUpsForAppointment,
+  registerClientOperationsRoutes,
+} from "./src-server/engagement/client-operations.js";
 
 const app = express();
 const PORT = Number(process.env.PORT || 5000);
@@ -2271,6 +2276,7 @@ async function initDb() {
   await initializeWorkflowDefinitions(db);
   await initializeWorkflowEngine(db);
   await initializeAiPlatform(db);
+  await initializeClientOperations(db);
   await initializeCopilot(db);
   await initializeImportJobs(db, IMPORT_STAGING_DIR);
   await initializePublicApi(db);
@@ -2317,6 +2323,7 @@ async function initDb() {
     service: createDashboardLayoutService(db),
     requirePermission,
   });
+  registerClientOperationsRoutes({ app, db, requirePermission });
   customObjectService.setRecordEventPublisher(async (event) => {
     await Promise.all([
       publicApiService.enqueueRecordEvent(event),
@@ -5746,7 +5753,7 @@ function toAppointmentDto(item) {
     notes: item.notes || "",
     status: item.status,
     channel: item.channel || "other",
-    confirmationStatus: item.confirmation_status || "unconfirmed",
+    confirmationStatus: item.confirmation_status || "not_sent",
     cancellationNote: item.cancellation_note || "",
     cancellationReasonCode: item.cancellation_reason_code || "",
     visitResultCode: item.visit_result_code || "",
@@ -5856,7 +5863,7 @@ async function validateAppointmentPayload(req, input, existing = null) {
   )
     ? String(input.channel ?? existing?.channel)
     : "other";
-  const confirmationStatus = String(input.confirmationStatus ?? existing?.confirmation_status ?? "unconfirmed");
+  const confirmationStatus = String(input.confirmationStatus ?? existing?.confirmation_status ?? "not_sent");
 
   const canKeepLegacyDoctor = Boolean(
     existing &&
@@ -7025,7 +7032,7 @@ app.post(
       notes: "",
       status: "planned",
       channel: source.channel || "other",
-      confirmationStatus: "unconfirmed",
+      confirmationStatus: "not_sent",
     });
     if (parsed.error) return res.status(400).json({ error: parsed.error });
 
@@ -7294,8 +7301,8 @@ app.patch(
     const appointment = await getAppointment(req, req.params.id);
     if (!appointment) return res.status(404).json({ error: "Прием не найден" });
     
-    const confirmationStatus = String(req.body.confirmationStatus || "unconfirmed");
-    const allowedStatuses = ["unconfirmed", "sent", "confirmed", "declined"];
+    const confirmationStatus = String(req.body.confirmationStatus || "not_sent");
+    const allowedStatuses = ["not_sent", "sent", "delivered", "confirmed", "declined", "failed"];
     if (!allowedStatuses.includes(confirmationStatus)) {
       return res.status(400).json({ error: "Некорректный статус подтверждения" });
     }
@@ -7400,6 +7407,14 @@ app.post(
         req.currentUser.subdomain,
       ],
     );
+    await reconcileFollowUpsForAppointment(db, {
+      clinicId: req.currentUser.clinic_id,
+      subdomain: req.currentUser.subdomain,
+      appointmentId: appointment.id,
+      status,
+      actorAccountId: req.currentUser.account_id,
+      reason: cancellationNote || visitResultNote,
+    });
     if (status === "completed") {
       const record = await db.get(
         "SELECT * FROM medical_records WHERE admission_id = ? AND clinic_id = ?",
@@ -11074,6 +11089,13 @@ app.post(
           .json({ error: `Возможный дубль: ${duplicate.fullName}`, duplicate });
     }
 
+    const requestedDiscount = Math.max(0, Number(req.body.discount) || 0);
+    const loyaltyRule = await db.get("SELECT max_discount_percent FROM loyalty_rules WHERE clinic_id = ?", [req.currentUser.clinic_id]);
+    if (requestedDiscount > Number(loyaltyRule?.max_discount_percent ?? 20))
+      return res.status(409).json({ error: "Скидка превышает лимит программы лояльности" });
+    if (requestedDiscount > 0 && !req.currentUser.permissions.includes("loyalty.manage"))
+      return res.status(403).json({ error: "Недостаточно прав для назначения скидки" });
+
     const result = await db.run(
       `INSERT INTO clients
      (clinic_id, primary_branch_id, full_name, first_name, last_name, middle_name, phone,
@@ -11105,7 +11127,7 @@ app.post(
         String(req.body.passportIssuedBy || "").trim(),
         req.body.passportIssuedAt || null,
         String(req.body.source || "").trim(),
-        Math.max(0, Math.min(100, Number(req.body.discount) || 0)),
+        requestedDiscount,
         sanitizeClinicalHtml(req.body.note),
         Number(Boolean(req.body.vip)),
         Number(Boolean(req.body.unsubscribe)),
@@ -11483,6 +11505,13 @@ app.put(
       return res.status(400).json({ error: error.message });
     }
 
+    const requestedDiscount = Math.max(0, Number(req.body.discount) || 0);
+    const loyaltyRule = await db.get("SELECT max_discount_percent FROM loyalty_rules WHERE clinic_id = ?", [req.currentUser.clinic_id]);
+    if (requestedDiscount > Number(loyaltyRule?.max_discount_percent ?? 20))
+      return res.status(409).json({ error: "Скидка превышает лимит программы лояльности" });
+    if (requestedDiscount !== Number(existing.discount || 0) && !req.currentUser.permissions.includes("loyalty.manage"))
+      return res.status(403).json({ error: "Недостаточно прав для изменения скидки" });
+
     await db.run(
       `UPDATE clients SET primary_branch_id = ?, full_name = ?, first_name = ?, last_name = ?, middle_name = ?,
        phone = ?, phone_normalized = ?, home_phone = ?, work_phone = ?, email = ?, city = ?, address = ?,
@@ -11513,7 +11542,7 @@ app.put(
         String(req.body.passportIssuedBy || "").trim(),
         req.body.passportIssuedAt || null,
         String(req.body.source || "").trim(),
-        Math.max(0, Math.min(100, Number(req.body.discount) || 0)),
+        requestedDiscount,
         sanitizeClinicalHtml(req.body.note),
         Number(Boolean(req.body.vip)),
         Number(Boolean(req.body.unsubscribe)),
@@ -12063,7 +12092,7 @@ app.get(
         db.get(`SELECT
           (SELECT COUNT(*) FROM clinic_invoices WHERE subdomain=? AND amount>paid_amount AND due_date IS NOT NULL AND datetime(due_date)<datetime(?)) overdueInvoices,
           (SELECT COUNT(*) FROM clinic_stock_items WHERE subdomain=? AND quantity<=min_quantity) lowStockItems,
-          (SELECT COUNT(*) FROM clinic_appointments WHERE subdomain=? AND status IN ('planned','confirmed') AND datetime(appointment_at)>=datetime(?) AND datetime(appointment_at)<datetime(?) AND COALESCE(confirmation_status,'unconfirmed')='unconfirmed') unconfirmedAppointments,
+          (SELECT COUNT(*) FROM clinic_appointments WHERE subdomain=? AND status IN ('planned','confirmed') AND datetime(appointment_at)>=datetime(?) AND datetime(appointment_at)<datetime(?) AND COALESCE(confirmation_status,'not_sent') IN ('not_sent','unconfirmed','failed')) unconfirmedAppointments,
           (SELECT COUNT(*) FROM clinic_tasks WHERE clinic_id=? AND status NOT IN ('completed','cancelled') AND due_at IS NOT NULL AND datetime(due_at)<datetime(?)) overdueTasks`, [subdomain, new Date().toISOString(), subdomain, subdomain, ...range, req.currentUser.clinic_id, new Date().toISOString()]),
         db.all(`SELECT i.id,b.name clinicName,COALESCE(c.full_name,'Клиент не указан') clientName,COALESCE(p.alias,'') petName,i.amount,i.paid_amount paidAmount,i.due_date dueDate,i.status FROM clinic_invoices i JOIN clinic_branches b ON b.id=i.clinic_id LEFT JOIN clients c ON c.id=i.canonical_client_id LEFT JOIN pets p ON p.id=i.pet_id WHERE i.subdomain=? AND i.amount>i.paid_amount AND i.due_date IS NOT NULL AND datetime(i.due_date)<datetime(?) ORDER BY datetime(i.due_date),i.id LIMIT 5`, [subdomain, new Date().toISOString()]),
         db.all(`SELECT a.id,b.name clinicName,a.doctor_name doctorName,COALESCE(c.full_name,a.client_name) clientName,COALESCE(p.alias,a.pet_name) petName,a.appointment_at appointmentAt,a.status,a.confirmation_status confirmationStatus,a.amount FROM clinic_appointments a JOIN clinic_branches b ON b.id=a.clinic_id LEFT JOIN clients c ON c.id=a.canonical_client_id LEFT JOIN pets p ON p.id=a.pet_id WHERE a.subdomain=? AND a.status IN ('planned','confirmed','arrived') AND datetime(a.appointment_at)>=datetime(?) ORDER BY datetime(a.appointment_at) LIMIT 8`, [subdomain, new Date().toISOString()]),

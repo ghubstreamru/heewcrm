@@ -106,7 +106,7 @@ type AppointmentStatus =
   | "cancelled"
   | "no_show";
 
-type ConfirmationStatus = "unconfirmed" | "sent" | "confirmed" | "declined";
+type ConfirmationStatus = "not_sent" | "sent" | "delivered" | "confirmed" | "declined" | "failed";
 
 interface PetOption {
   id: number;
@@ -408,7 +408,7 @@ const emptyForm = (date = new Date()): AppointmentForm => ({
   notes: "",
   status: "planned",
   channel: "phone",
-  confirmationStatus: "unconfirmed",
+  confirmationStatus: "not_sent",
   overrideSchedule: false,
   overrideReason: "",
   cancellationReasonCode: "",
@@ -712,7 +712,7 @@ export function AppointmentsPage({
       notes: appointment.notes,
       status: appointment.status,
       channel: appointment.channel || "phone",
-      confirmationStatus: appointment.confirmationStatus || "unconfirmed",
+      confirmationStatus: appointment.confirmationStatus || "not_sent",
       overrideSchedule: false,
       overrideReason: "",
       cancellationReasonCode: appointment.cancellationReasonCode || "",
@@ -1621,7 +1621,9 @@ export function AppointmentsPage({
                   setForm({ ...form, confirmationStatus: value as ConfirmationStatus })
                 }
                 items={[
-                  { value: "unconfirmed", label: "Не подтвержден" },
+                  { value: "not_sent", label: "Не отправлено" },
+                  { value: "delivered", label: "Доставлено" },
+                  { value: "failed", label: "Ошибка доставки" },
                   { value: "sent", label: "Отправлено" },
                   { value: "confirmed", label: "Подтвержден" },
                   { value: "declined", label: "Отказ" },
@@ -4029,16 +4031,20 @@ function withAlpha(hex: string, alpha: number): string {
 }
 
 const confirmationDot: Record<ConfirmationStatus, string> = {
-  unconfirmed: "bg-zinc-300",
+  not_sent: "bg-zinc-300",
   sent: "bg-amber-400",
+  delivered: "bg-sky-500",
   confirmed: "bg-emerald-500",
   declined: "bg-rose-500",
+  failed: "bg-red-600",
 };
 const confirmationLabel: Record<ConfirmationStatus, string> = {
-  unconfirmed: "Не подтвержден",
+  not_sent: "Не отправлено",
   sent: "Отправлено",
+  delivered: "Доставлено",
   confirmed: "Подтвержден",
   declined: "Отказ",
+  failed: "Ошибка доставки",
 };
 function ConfirmationIndicator({ status }: { status: ConfirmationStatus }) {
   return (

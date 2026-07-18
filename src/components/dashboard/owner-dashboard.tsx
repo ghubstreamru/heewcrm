@@ -35,6 +35,7 @@ import {
   ListTodo,
   LogOut,
   Menu,
+  MessageSquareText,
   Minus,
   Package,
   PawPrint,
@@ -77,6 +78,7 @@ import { ClientsPage } from "@/components/clients/clients-page";
 import { PetsPage } from "@/components/pets/pets-page";
 import { PetEditPage } from "@/components/pets/pet-edit-page";
 import { AppointmentsPage } from "@/components/appointments/appointments-page";
+import { ClientOperationsPage } from "@/components/engagement/client-operations-page";
 import { AccessSettingsPage } from "@/components/settings/access-settings-page";
 import { AppointmentReasonsPage } from "@/components/settings/appointment-reasons-page";
 import { ResourcesPage } from "@/components/settings/resources-page";
@@ -1573,6 +1575,7 @@ export const OwnerDashboard: React.FC = () => {
     currentPath === "/pets" || currentPath.startsWith("/pets/");
   const isAppointmentsRoute =
     currentPath === "/appointments" || currentPath.startsWith("/appointments/");
+  const isClientOperationsRoute = currentPath === "/client-operations";
   const isMedicalRoute = currentPath === "/medical-records" || currentPath.startsWith("/medical-records/");
   const isTasksRoute = currentPath === "/tasks" || currentPath.startsWith("/tasks/");
   const isTelephonyRoute = currentPath === "/telephony";
@@ -1648,6 +1651,7 @@ export const OwnerDashboard: React.FC = () => {
       (isClientsRoute && permissions.includes("clients.view")) ||
       (isPetsRoute && permissions.includes("pets.view")) ||
       (isAppointmentsRoute && permissions.includes("appointments.view")) ||
+      (isClientOperationsRoute && permissions.includes("communications.view")) ||
       (isMedicalRoute && permissions.includes("medical_records.view")) ||
       (isTasksRoute && permissions.includes("tasks.view")) ||
       (isTelephonyRoute && permissions.includes("telephony.view") && telephonyEnabled) ||
@@ -1687,6 +1691,7 @@ export const OwnerDashboard: React.FC = () => {
     canViewDashboard,
     currentPath,
     isAppointmentsRoute,
+    isClientOperationsRoute,
     isBillingRoute,
     isClientsRoute,
     isDashboardRoute,
@@ -2220,6 +2225,12 @@ export const OwnerDashboard: React.FC = () => {
               Приемы
             </button>
           )}
+          {user?.permissions.includes("communications.view") && (
+            <button onClick={() => navigate("/client-operations")} className={cn("flex h-9 w-full items-center gap-2 rounded-lg px-3 text-sm font-medium", isClientOperationsRoute ? "bg-zinc-900 text-white" : "text-muted-foreground hover:bg-muted hover:text-foreground")}>
+              <MessageSquareText className="size-4" />
+              Клиентские операции
+            </button>
+          )}
           {user?.permissions.includes("medical_records.view") && (
             <button
               onClick={() => navigate("/medical-records")}
@@ -2625,6 +2636,8 @@ export const OwnerDashboard: React.FC = () => {
             <PetsPage petId={selectedPetId} navigate={navigate} />
           ) : isAppointmentsRoute ? (
             <AppointmentsPage navigate={navigate} appointmentId={selectedAppointmentId} />
+          ) : isClientOperationsRoute ? (
+            <ClientOperationsPage />
           ) : isMedicalRoute ? (
             <MedicalRecordsPage recordId={selectedMedicalRecordId} navigate={navigate} />
           ) : isTasksRoute ? (
