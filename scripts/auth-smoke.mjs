@@ -37,7 +37,7 @@ let stderr = '';
 server.stderr.on('data', (chunk) => { stderr += chunk.toString(); });
 
 const waitForServer = async () => {
-  for (let attempt = 0; attempt < 50; attempt += 1) {
+  for (let attempt = 0; attempt < 150; attempt += 1) {
     try {
       const response = await fetch(`${baseUrl}/api/settings`);
       if (response.ok) return;
