@@ -92,6 +92,7 @@ import {
 } from "@/components/medical/clinical-pet-header";
 import { ClinicalRichEditor } from "@/components/medical/clinical-rich-editor";
 import { TaskCreateDialog } from "@/components/tasks/task-create-dialog";
+import { ClinicalEpisodePanel } from "@/components/medical/clinical-episode-panel";
 import { animalTypeLabel } from "@/components/clients/animal-type-data";
 
 type View = "calendar" | "kanban" | "list";
@@ -194,6 +195,7 @@ interface Appointment {
   startedAt: string | null;
   completedAt: string | null;
   repeatOfAppointmentId: number | null;
+  episodeId: string | null;
 }
 interface AppointmentMoveHistory {
   id: number;
@@ -514,6 +516,7 @@ export function AppointmentsPage({
   const [isSaving, setIsSaving] = useState(false);
   const [workspaceAppointment, setWorkspaceAppointment] =
     useState<Appointment | null>(null);
+  const [episodeRevision, setEpisodeRevision] = useState(0);
   const [medical, setMedical] = useState<MedicalRecord | null>(null);
   const [clinicalSummary, setClinicalSummary] =
     useState<ClinicalPetSummary | null>(null);
@@ -997,6 +1000,7 @@ export function AppointmentsPage({
       setWorkspaceAppointment(workspace.appointment);
       setMedical(workspace.medicalRecord);
       setClinicalSummary(workspace.clinicalSummary);
+      setEpisodeRevision((value) => value + 1);
       await loadAppointments();
     } catch (error) {
       toast.error(
@@ -1014,6 +1018,7 @@ export function AppointmentsPage({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(medical),
       });
+      setEpisodeRevision((value) => value + 1);
       if (complete) {
         changeStatus(workspaceAppointment, "completed");
       } else {
@@ -1917,6 +1922,9 @@ export function AppointmentsPage({
             </DialogDescription>
           </DialogHeader>
           {clinicalSummary && <ClinicalPetHeader summary={clinicalSummary} />}
+          {workspaceAppointment && user?.permissions.includes("clinical_episodes.view") && (
+            <ClinicalEpisodePanel appointmentId={workspaceAppointment.id} revision={episodeRevision} />
+          )}
           <div className="rounded-xl border bg-muted/20 p-3">
             <div className="flex items-center justify-between gap-3">
               <div>

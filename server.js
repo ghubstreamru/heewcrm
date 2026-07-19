@@ -127,6 +127,11 @@ import {
   initializeReception,
   registerReceptionRoutes,
 } from "./src-server/reception/reception.js";
+import {
+  initializeClinicalEpisodes,
+  registerClinicalEpisodeRoutes,
+  syncClinicalEpisodeStatus,
+} from "./src-server/clinical/episodes.js";
 
 const app = express();
 const PORT = Number(process.env.PORT || 5000);
@@ -476,6 +481,31 @@ async function ensureClinicAccessRoles(clinicId) {
     }
     await db.run("INSERT INTO settings (key, value) VALUES (?, 'completed')", [
       telephonyPermissionsMigrationKey,
+    ]);
+  }
+  const clinicalEpisodePermissionsMigrationKey = `migration:clinical-episode-permissions:v1:${clinicId}`;
+  const clinicalEpisodePermissionsMigration = await db.get(
+    "SELECT value FROM settings WHERE key = ?",
+    [clinicalEpisodePermissionsMigrationKey],
+  );
+  if (!clinicalEpisodePermissionsMigration) {
+    for (const definition of SYSTEM_ROLE_DEFINITIONS) {
+      const clinicalEpisodePermissions = definition.permissions.filter(
+        (permission) => permission.startsWith("clinical_episodes."),
+      );
+      const role = await db.get(
+        "SELECT id FROM clinic_roles WHERE clinic_id = ? AND code = ? AND is_system = 1",
+        [clinicId, definition.code],
+      );
+      if (role)
+        for (const permission of clinicalEpisodePermissions)
+          await db.run(
+            "INSERT OR IGNORE INTO role_permissions (role_id, permission) VALUES (?, ?)",
+            [role.id, permission],
+          );
+    }
+    await db.run("INSERT INTO settings (key, value) VALUES (?, 'completed')", [
+      clinicalEpisodePermissionsMigrationKey,
     ]);
   }
   const petPermissionsMigrationKey = `migration:pet-entity-permissions:v1:${clinicId}`;
@@ -2283,6 +2313,7 @@ async function initDb() {
   await initializeAiPlatform(db);
   await initializeClientOperations(db);
   await initializeReception(db);
+  await initializeClinicalEpisodes(db);
   await initUnisenderSchema(db);
   await initializeCopilot(db);
   await initializeImportJobs(db, IMPORT_STAGING_DIR);
@@ -2332,6 +2363,7 @@ async function initDb() {
   });
   registerClientOperationsRoutes({ app, db, requirePermission });
   registerReceptionRoutes({ app, db, requirePermission });
+  registerClinicalEpisodeRoutes({ app, db, requirePermission });
   registerUnisenderRoutes({ app, db, requirePermission, audit: async (req, action, entityType, entityId, payload = {}) => db.run("INSERT INTO audit_log (clinic_id,account_id,membership_id,action,entity_type,entity_id,payload) VALUES (?,?,?,?,?,?,?)", [req.currentUser.clinic_id,req.currentUser.account_id,req.currentUser.id,action,entityType,String(entityId),JSON.stringify(payload)]) });
   customObjectService.setRecordEventPublisher(async (event) => {
     await Promise.all([
@@ -5770,6 +5802,7 @@ function toAppointmentDto(item) {
     startedAt: item.started_at,
     completedAt: item.completed_at,
     repeatOfAppointmentId: item.repeat_of_appointment_id || null,
+    episodeId: item.episode_id || null,
     createdAt: item.created_at,
     updatedAt: item.updated_at,
   };
@@ -7424,6 +7457,7 @@ app.post(
       actorAccountId: req.currentUser.account_id,
       reason: cancellationNote || visitResultNote,
     });
+    await syncClinicalEpisodeStatus(db, appointment.id, status);
     if (status === "completed") {
       const record = await db.get(
         "SELECT * FROM medical_records WHERE admission_id = ? AND clinic_id = ?",
@@ -7445,6 +7479,7 @@ app.post(
       }
     }
     await writeAudit(req, "status", "appointment", appointment.id, {
+      episodeId: appointment.episode_id || undefined,
       status,
       resultCode: visitResultCode || undefined,
       reasonCode: cancellationReasonCode || undefined,
@@ -7760,6 +7795,7 @@ app.post(
     }
     await writeAudit(req, "start", "appointment", appointment.id, {
       medicalRecordId: record.id,
+      episodeId: appointment.episode_id || undefined,
     });
     res.json({
       appointment: toAppointmentDto(await getAppointment(req, appointment.id)),
@@ -9013,6 +9049,15 @@ app.put(
       return res
         .status(409)
         .json({ error: "Редактировать можно только неоплаченный черновик" });
+    const episodeService = await db.get(
+      "SELECT id FROM clinical_episode_services WHERE invoice_id=? AND status='performed' LIMIT 1",
+      [invoice.id],
+    );
+    if (episodeService)
+      return res.status(409).json({
+        error:
+          "Позиции оказанных услуг управляются клиническим эпизодом и не могут быть скрыто заменены в счёте",
+      });
     const items = normalizeInvoiceItems(req.body.items);
     if (!items.length)
       return res.status(400).json({ error: "Добавьте позиции счёта" });
