@@ -123,6 +123,10 @@ import {
   reconcileFollowUpsForAppointment,
   registerClientOperationsRoutes,
 } from "./src-server/engagement/client-operations.js";
+import {
+  initializeReception,
+  registerReceptionRoutes,
+} from "./src-server/reception/reception.js";
 
 const app = express();
 const PORT = Number(process.env.PORT || 5000);
@@ -2278,6 +2282,7 @@ async function initDb() {
   await initializeWorkflowEngine(db);
   await initializeAiPlatform(db);
   await initializeClientOperations(db);
+  await initializeReception(db);
   await initUnisenderSchema(db);
   await initializeCopilot(db);
   await initializeImportJobs(db, IMPORT_STAGING_DIR);
@@ -2326,6 +2331,7 @@ async function initDb() {
     requirePermission,
   });
   registerClientOperationsRoutes({ app, db, requirePermission });
+  registerReceptionRoutes({ app, db, requirePermission });
   registerUnisenderRoutes({ app, db, requirePermission, audit: async (req, action, entityType, entityId, payload = {}) => db.run("INSERT INTO audit_log (clinic_id,account_id,membership_id,action,entity_type,entity_id,payload) VALUES (?,?,?,?,?,?,?)", [req.currentUser.clinic_id,req.currentUser.account_id,req.currentUser.id,action,entityType,String(entityId),JSON.stringify(payload)]) });
   customObjectService.setRecordEventPublisher(async (event) => {
     await Promise.all([

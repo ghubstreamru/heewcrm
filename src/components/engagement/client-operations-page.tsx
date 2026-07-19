@@ -1,12 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
-import { AlertTriangle, CalendarClock, ExternalLink, MessageSquareText, RefreshCw, ShieldCheck, UsersRound } from "lucide-react";
+import { AlertTriangle, CalendarClock, MessageSquareText, RefreshCw, Settings, UsersRound } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/context/auth-context";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Switch } from "@/components/ui/switch";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 
 type Delivery = { id: string; clientName: string; channel: string; status: string; attempts: number; error?: string; providerPrice?: number; providerCurrency?: string; queuedAt: string };
 type Waitlist = { id: number; clientName: string; petName: string; reason: string; windowFrom: string; windowTo: string; priority: number; status: string };
@@ -17,7 +14,7 @@ type Overview = { deliveries: Delivery[]; waitlist: Waitlist[]; followUps: Follo
 const dateTime = (value: string) => new Intl.DateTimeFormat("ru-RU", { dateStyle: "short", timeStyle: "short" }).format(new Date(value));
 const statusLabel: Record<string, string> = { queued: "В очереди", sent: "Отправлено", delivered: "Доставлено", failed: "Ошибка", active: "Ожидает", offered: "Предложено", booked: "Записан", pending: "Ожидает", contacted: "Связались", cancelled: "Отменено", expired: "Истекло" };
 
-export function ClientOperationsPage() {
+export function ClientOperationsPage({ navigate }: { navigate?: (path: string) => void }) {
   const { user } = useAuth();
   const [data, setData] = useState<Overview | null>(null);
   const [loading, setLoading] = useState(true);
@@ -55,9 +52,8 @@ export function ClientOperationsPage() {
     <div className="space-y-4">
       <div className="flex items-start justify-between gap-3">
         <div><h1 className="text-xl font-semibold">Клиентские операции</h1><p className="text-sm text-muted-foreground">Сообщения, подтверждения, лист ожидания и повторные визиты.</p></div>
-        <Button variant="outline" size="sm" onClick={() => void load()} disabled={loading}><RefreshCw className={loading ? "size-4 animate-spin" : "size-4"} />Обновить</Button>
+        <div className="flex flex-wrap gap-2">{user?.permissions.includes("communications.manage") && navigate && <Button variant="outline" size="sm" onClick={() => navigate("/settings/integrations")}><Settings className="size-4" />Настройки интеграций</Button>}<Button variant="outline" size="sm" onClick={() => void load()} disabled={loading}><RefreshCw className={loading ? "size-4 animate-spin" : "size-4"} />Обновить</Button></div>
       </div>
-      {user?.permissions.includes("communications.manage") && <UnisenderSettings />}
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <Metric icon={MessageSquareText} title="Доставки" value={data?.deliveries.length || 0} note={`${data?.deliveries.filter((item) => item.status === "failed").length || 0} с ошибкой`} />
         <Metric icon={CalendarClock} title="Лист ожидания" value={data?.waitlist.filter((item) => ["active", "offered"].includes(item.status)).length || 0} note="активных запросов" />
@@ -84,21 +80,6 @@ export function ClientOperationsPage() {
     </div>
   );
 }
-
-type IntegrationSettings = { enabled: boolean; smsEnabled: boolean; emailEnabled: boolean; configured: boolean; apiKeyHint: string; smsSender: string; emailSenderName: string; emailSenderEmail: string; emailListId: string; lastTestedAt: string | null; lastError: string };
-
-function UnisenderSettings() {
-  const [settings,setSettings]=useState<IntegrationSettings|null>(null);const [apiKey,setApiKey]=useState("");const [busy,setBusy]=useState(false);
-  const load=useCallback(async()=>{const response=await fetch("/api/communication-integrations/unisender",{credentials:"same-origin"});const body=await response.json();if(response.ok)setSettings(body);},[]);
-  useEffect(()=>{void load();},[load]);
-  const save=async()=>{if(!settings)return;setBusy(true);try{const response=await fetch("/api/communication-integrations/unisender",{method:"PUT",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({...settings,apiKey})});const body=await response.json();if(!response.ok)throw new Error(body.message||body.error||"Не удалось сохранить настройки");setSettings(body);setApiKey("");window.dispatchEvent(new Event("heew:unisender-status-changed"));toast.success("Настройки UniSender сохранены");}catch(error){toast.error(error instanceof Error?error.message:"Ошибка сохранения");}finally{setBusy(false);}};
-  const test=async()=>{setBusy(true);try{const response=await fetch("/api/communication-integrations/unisender/test",{method:"POST",credentials:"same-origin"});const body=await response.json();if(!response.ok)throw new Error(body.message||body.error||"Проверка не пройдена");toast.success("UniSender подключён, API-ключ работает");void load();}catch(error){toast.error(error instanceof Error?error.message:"Ошибка проверки");}finally{setBusy(false);}};
-  if(!settings)return null;
-  return <Card><CardHeader><div className="flex items-start justify-between gap-3"><div><CardTitle className="flex items-center gap-2"><ShieldCheck className="size-4"/>UniSender клиники</CardTitle><CardDescription>Клиника оплачивает услуги напрямую в UniSender. Heew не принимает платежи и не хранит открытый API-ключ.</CardDescription></div><a href="https://www.unisender.com/ru/" target="_blank" rel="noreferrer" className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground">Личный кабинет<ExternalLink className="size-3"/></a></div></CardHeader><CardContent className="space-y-4"><div className="flex flex-wrap gap-5"><Toggle label="Интеграция включена" checked={settings.enabled} onChange={(enabled)=>setSettings({...settings,enabled})}/><Toggle label="SMS" checked={settings.smsEnabled} onChange={(smsEnabled)=>setSettings({...settings,smsEnabled})}/><Toggle label="Email" checked={settings.emailEnabled} onChange={(emailEnabled)=>setSettings({...settings,emailEnabled})}/></div><div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4"><Field label={`API-ключ${settings.apiKeyHint?` (${settings.apiKeyHint})`:""}`}><Input type="password" autoComplete="new-password" value={apiKey} onChange={(event)=>setApiKey(event.target.value)} placeholder={settings.configured?"Оставьте пустым, чтобы сохранить текущий":"Вставьте ключ из UniSender"}/></Field><Field label="SMS-отправитель"><Input value={settings.smsSender} onChange={(event)=>setSettings({...settings,smsSender:event.target.value})} placeholder="Зарегистрированное альфа-имя"/></Field><Field label="Email отправителя"><Input type="email" value={settings.emailSenderEmail} onChange={(event)=>setSettings({...settings,emailSenderEmail:event.target.value})} placeholder="Подтверждённый адрес"/></Field><Field label="ID списка email"><Input value={settings.emailListId} onChange={(event)=>setSettings({...settings,emailListId:event.target.value})} placeholder="Например, 123456"/></Field><Field label="Имя email-отправителя"><Input value={settings.emailSenderName} onChange={(event)=>setSettings({...settings,emailSenderName:event.target.value})} placeholder="Название клиники"/></Field></div>{settings.lastError&&<p className="text-xs text-destructive">Последняя проверка: {settings.lastError}</p>}<div className="flex gap-2"><Button onClick={()=>void save()} disabled={busy}>Сохранить</Button><Button variant="outline" onClick={()=>void test()} disabled={busy||!settings.configured}>Проверить подключение</Button></div></CardContent></Card>;
-}
-
-function Toggle({label,checked,onChange}:{label:string;checked:boolean;onChange:(value:boolean)=>void}){return <Label className="gap-2"><Switch checked={checked} onCheckedChange={onChange}/>{label}</Label>;}
-function Field({label,children}:{label:string;children:React.ReactNode}){return <div className="space-y-1.5"><Label>{label}</Label>{children}</div>;}
 
 function Metric({ icon: Icon, title, value, note }: { icon: typeof AlertTriangle; title: string; value: number; note: string }) { return <Card><CardContent className="flex items-center gap-3 p-4"><div className="rounded-lg bg-muted p-2"><Icon className="size-4" /></div><div><p className="text-xs text-muted-foreground">{title}</p><p className="text-xl font-semibold">{value}</p><p className="text-xs text-muted-foreground">{note}</p></div></CardContent></Card>; }
 function OperationCard({ title, empty, children }: { title: string; empty: string; children: React.ReactNode }) { const items = Array.isArray(children) ? children : [children]; return <Card><CardHeader className="pb-2"><CardTitle className="text-sm">{title}</CardTitle></CardHeader><CardContent className="max-h-96 overflow-auto">{items.filter(Boolean).length ? children : <p className="py-8 text-center text-sm text-muted-foreground">{empty}</p>}</CardContent></Card>; }

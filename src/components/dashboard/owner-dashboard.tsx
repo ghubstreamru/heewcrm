@@ -11,7 +11,6 @@ import { toast } from "sonner";
 import {
   AlertTriangle,
   BarChart3,
-  Bot,
   Box,
   Building2,
   Boxes,
@@ -43,6 +42,7 @@ import {
   PhoneCall,
   Pin,
   PinOff,
+  Plug,
   Plus,
   RefreshCw,
   Rows3,
@@ -79,6 +79,7 @@ import { PetsPage } from "@/components/pets/pets-page";
 import { PetEditPage } from "@/components/pets/pet-edit-page";
 import { AppointmentsPage } from "@/components/appointments/appointments-page";
 import { ClientOperationsPage } from "@/components/engagement/client-operations-page";
+import { ReceptionWorkspacePage } from "@/components/reception/reception-workspace-page";
 import { UnisenderReportsPage } from "@/components/engagement/unisender-reports-page";
 import { AccessSettingsPage } from "@/components/settings/access-settings-page";
 import { AppointmentReasonsPage } from "@/components/settings/appointment-reasons-page";
@@ -91,7 +92,7 @@ import { CustomObjectsSettingsPage } from "@/components/settings/custom-objects-
 import { ImportJobsPage } from "@/components/settings/import-jobs-page";
 import { PublicApiSettingsPage } from "@/components/settings/public-api-settings-page";
 import { WorkflowsSettingsPage } from "@/components/settings/workflows-settings-page";
-import { AiModelsSettingsPage } from "@/components/settings/ai-models-settings-page";
+import { IntegrationsSettingsPage } from "@/components/settings/integrations-settings-page";
 import { CustomObjectPage } from "@/components/custom-objects/custom-object-page";
 import { MetadataIcon } from "@/components/metadata/metadata-icon";
 import { setClinicTimezone } from "@/lib/clinic-time";
@@ -1578,6 +1579,7 @@ export const OwnerDashboard: React.FC = () => {
   const isAppointmentsRoute =
     currentPath === "/appointments" || currentPath.startsWith("/appointments/");
   const isClientOperationsRoute = currentPath === "/client-operations";
+  const isReceptionRoute = currentPath === "/reception";
   const isUnisenderReportsRoute = currentPath === "/unisender-reports";
   const isMedicalRoute = currentPath === "/medical-records" || currentPath.startsWith("/medical-records/");
   const isTasksRoute = currentPath === "/tasks" || currentPath.startsWith("/tasks/");
@@ -1653,6 +1655,10 @@ export const OwnerDashboard: React.FC = () => {
         permissions.includes("resources.manage")) ||
       (currentPath === "/settings/telephony" &&
         permissions.includes("telephony.manage")) ||
+      (currentPath === "/settings/integrations" &&
+        (permissions.includes("communications.manage") ||
+          permissions.includes("telephony.manage") ||
+          permissions.some((permission) => ["ai.use", "ai.clinical", "ai.builder", "ai.manage"].includes(permission)))) ||
       (currentPath === "/settings/views-layouts" &&
         (permissions.includes("views.manage") || permissions.includes("layouts.manage"))) ||
       (currentPath === "/settings/objects" && permissions.includes("objects.manage")) ||
@@ -1668,6 +1674,7 @@ export const OwnerDashboard: React.FC = () => {
       (isClientsRoute && permissions.includes("clients.view")) ||
       (isPetsRoute && permissions.includes("pets.view")) ||
       (isAppointmentsRoute && permissions.includes("appointments.view")) ||
+      (isReceptionRoute && permissions.includes("reception.view")) ||
       (isClientOperationsRoute && permissions.includes("communications.view")) ||
       (isUnisenderReportsRoute && permissions.includes("communications.view") && unisenderReportsEnabled !== false) ||
       (isMedicalRoute && permissions.includes("medical_records.view")) ||
@@ -1709,6 +1716,7 @@ export const OwnerDashboard: React.FC = () => {
     canViewDashboard,
     currentPath,
     isAppointmentsRoute,
+    isReceptionRoute,
     isClientOperationsRoute,
     isUnisenderReportsRoute,
     isBillingRoute,
@@ -2245,6 +2253,12 @@ export const OwnerDashboard: React.FC = () => {
               Приемы
             </button>
           )}
+          {user?.permissions.includes("reception.view") && (
+            <button onClick={() => navigate("/reception")} className={cn("flex h-9 w-full items-center gap-2 rounded-lg px-3 text-sm font-medium", isReceptionRoute ? "bg-zinc-900 text-white" : "text-muted-foreground hover:bg-muted hover:text-foreground")}>
+              <UserRound className="size-4" />
+              Регистратура
+            </button>
+          )}
           {user?.permissions.includes("communications.view") && (
             <button onClick={() => navigate("/client-operations")} className={cn("flex h-9 w-full items-center gap-2 rounded-lg px-3 text-sm font-medium", isClientOperationsRoute ? "bg-zinc-900 text-white" : "text-muted-foreground hover:bg-muted hover:text-foreground")}>
               <MessageSquareText className="size-4" />
@@ -2421,6 +2435,11 @@ export const OwnerDashboard: React.FC = () => {
                 <div className="flex h-full items-center gap-2 px-4 text-sm font-medium">
                   <CalendarDays className="size-4 text-muted-foreground" />
                   Приемы
+                </div>
+              ) : isReceptionRoute ? (
+                <div className="flex h-full items-center gap-2 px-4 text-sm font-medium">
+                  <UserRound className="size-4 text-muted-foreground" />
+                  Регистратура
                 </div>
               ) : isMedicalRoute ? (
                 <div className="flex h-full items-center gap-2 px-4 text-sm font-medium">
@@ -2662,8 +2681,10 @@ export const OwnerDashboard: React.FC = () => {
             <PetsPage petId={selectedPetId} navigate={navigate} />
           ) : isAppointmentsRoute ? (
             <AppointmentsPage navigate={navigate} appointmentId={selectedAppointmentId} />
+          ) : isReceptionRoute ? (
+            <ReceptionWorkspacePage navigate={navigate} />
           ) : isClientOperationsRoute ? (
-            <ClientOperationsPage />
+            <ClientOperationsPage navigate={navigate} />
           ) : isUnisenderReportsRoute ? (
             <UnisenderReportsPage />
           ) : isMedicalRoute ? (
@@ -2767,15 +2788,6 @@ export const OwnerDashboard: React.FC = () => {
                           Автоматизации
                         </button>
                       )}
-                      {user?.permissions.some((permission) => ["ai.use", "ai.clinical", "ai.builder", "ai.manage"].includes(permission)) && (
-                        <button
-                          onClick={() => navigate("/settings/ai")}
-                          className={settingsNavClass(currentPath === "/settings/ai")}
-                        >
-                          <Bot className="size-4 shrink-0" />
-                          Heew AI
-                        </button>
-                      )}
                       {user?.permissions.includes("imports.manage") && (
                         <button
                           onClick={() => navigate("/settings/imports")}
@@ -2812,15 +2824,15 @@ export const OwnerDashboard: React.FC = () => {
                           Роли и полномочия
                         </button>
                       )}
-                      {user?.permissions.includes("telephony.manage") && (
+                      {(user?.permissions.includes("communications.manage") || user?.permissions.includes("telephony.manage") || user?.permissions.some((permission) => ["ai.use", "ai.clinical", "ai.builder", "ai.manage"].includes(permission))) && (
                         <button
-                          onClick={() => navigate("/settings/telephony")}
+                          onClick={() => navigate("/settings/integrations")}
                           className={settingsNavClass(
-                            currentPath === "/settings/telephony",
+                            ["/settings/integrations", "/settings/telephony", "/settings/ai"].includes(currentPath),
                           )}
                         >
-                          <PhoneCall className="size-4" />
-                          Mango Office
+                          <Plug className="size-4" />
+                          Интеграции
                         </button>
                       )}
                     </div>
@@ -2836,8 +2848,10 @@ export const OwnerDashboard: React.FC = () => {
               ) : currentPath === "/settings/general" ||
                 currentPath === "/settings" ? (
                 <ClinicPreferencesPage />
+              ) : currentPath === "/settings/integrations" ? (
+                <IntegrationsSettingsPage />
               ) : currentPath === "/settings/telephony" ? (
-                <TelephonyPage settingsOnly />
+                <IntegrationsSettingsPage initialTab="mango" />
               ) : currentPath === "/settings/views-layouts" ? (
                 <ViewsLayoutsSettingsPage />
               ) : currentPath === "/settings/objects" ? (
@@ -2845,7 +2859,7 @@ export const OwnerDashboard: React.FC = () => {
               ) : currentPath === "/settings/workflows" ? (
                 <WorkflowsSettingsPage />
               ) : currentPath === "/settings/ai" ? (
-                <AiModelsSettingsPage />
+                <IntegrationsSettingsPage initialTab="ai" />
               ) : currentPath === "/settings/imports" ? (
                 <ImportJobsPage />
               ) : currentPath === "/settings/api" ? (
