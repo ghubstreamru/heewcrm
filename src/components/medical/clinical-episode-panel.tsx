@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { addDays, format } from "date-fns";
-import { CalendarClock, CheckCircle2, Circle, ListPlus, Loader2, ReceiptText } from "lucide-react";
+import { ArchiveRestore, Ban, CalendarClock, CheckCircle2, Circle, ListPlus, Loader2, Pencil, Plus, ReceiptText, Star } from "lucide-react";
 import { toast } from "sonner";
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -14,12 +15,24 @@ interface EpisodeData {
   readiness: { completed: number; total: number; steps: Array<{ code: string; label: string; complete: boolean }> };
   medicalRecord: { id: number; status: string } | null;
   clinicalItems: Array<{ id: number; itemType: string; name: string; status: string }>;
+  structuredDiagnoses: Array<{ id: string; diagnosisId: string; code: string; label: string; status: "preliminary" | "confirmed"; clinicalNote: string; catalogStatus: "active" | "deactivated" }>;
+  diagnosisCatalog: DiagnosisCatalogItem[];
   performedServices: Array<{ id: number; name: string; quantity: number; total: number; invoiceId: number }>;
   invoices: Array<{ id: number; status: string; amount: number; paidAmount: number }>;
   controls: Array<{ actionType: string; entityType: string; entityId: number; createdAt: string }>;
   services: Array<{ id: number; name: string; serviceGroup: string; price: number }>;
   assignees: Array<{ id: number; name: string; role: string }>;
-  capabilities: { canBillServices: boolean; canCreateControl: boolean; canWriteMedical: boolean };
+  capabilities: { canBillServices: boolean; canCreateControl: boolean; canWriteMedical: boolean; canViewDiagnoses: boolean; canUseDiagnoses: boolean; canManageDiagnosisCatalog: boolean };
+}
+
+interface DiagnosisCatalogItem {
+  id: string;
+  code: string;
+  label: string;
+  synonyms: string[];
+  speciesScope: string[];
+  status: "active" | "deactivated";
+  favorite: boolean;
 }
 
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
@@ -42,6 +55,18 @@ export function ClinicalEpisodePanel({ appointmentId, revision = 0 }: { appointm
   const [itemType, setItemType] = useState("prescription");
   const [itemName, setItemName] = useState("");
   const [itemDetails, setItemDetails] = useState("");
+  const [diagnosisSearch, setDiagnosisSearch] = useState("");
+  const [diagnosisId, setDiagnosisId] = useState("");
+  const [diagnosisStatus, setDiagnosisStatus] = useState<"preliminary" | "confirmed">("preliminary");
+  const [diagnosisNote, setDiagnosisNote] = useState("");
+  const [catalogItems, setCatalogItems] = useState<DiagnosisCatalogItem[]>([]);
+  const [catalogEditingId, setCatalogEditingId] = useState<string | null>(null);
+  const [catalogCode, setCatalogCode] = useState("");
+  const [catalogLabel, setCatalogLabel] = useState("");
+  const [catalogSynonyms, setCatalogSynonyms] = useState("");
+  const [catalogSpecies, setCatalogSpecies] = useState<string[]>(["all"]);
+  const [showCatalogEditor, setShowCatalogEditor] = useState(false);
+  const [catalogStatusTarget, setCatalogStatusTarget] = useState<DiagnosisCatalogItem | null>(null);
   const [controlKind, setControlKind] = useState("follow_up");
   const [reason, setReason] = useState("");
   const [assigneeId, setAssigneeId] = useState("");
@@ -54,8 +79,13 @@ export function ClinicalEpisodePanel({ appointmentId, revision = 0 }: { appointm
     try {
       const next = await request<EpisodeData>(`/api/clinical-episodes/appointments/${appointmentId}`);
       setData(next);
+      setDiagnosisId((current) => current && next.diagnosisCatalog.some((item) => item.id === current) ? current : String(next.diagnosisCatalog[0]?.id || ""));
       setServiceId((current) => current || String(next.services[0]?.id || ""));
       setAssigneeId((current) => current || String(next.assignees[0]?.id || ""));
+      if (next.capabilities.canManageDiagnosisCatalog) {
+        const catalog = await request<{ items: DiagnosisCatalogItem[] }>("/api/diagnoses?includeDeactivated=true");
+        setCatalogItems(catalog.items);
+      } else setCatalogItems([]);
     } catch (loadError) {
       setError(loadError instanceof Error ? loadError.message : "Не удалось загрузить эпизод");
     } finally {
@@ -64,6 +94,12 @@ export function ClinicalEpisodePanel({ appointmentId, revision = 0 }: { appointm
   }, [appointmentId]);
 
   useEffect(() => { void revision; void load(); }, [load, revision]);
+
+  const visibleDiagnosisCatalog = (data?.diagnosisCatalog || []).filter((item) => {
+    const query = diagnosisSearch.trim().toLocaleLowerCase("ru-RU");
+    return !query || [item.code, item.label, ...item.synonyms].some((value) => value.toLocaleLowerCase("ru-RU").includes(query));
+  });
+  const selectedDiagnosis = data?.diagnosisCatalog.find((item) => item.id === diagnosisId);
 
   const addService = async () => {
     if (!data || !serviceId || Number(quantity) <= 0) return toast.error("Выберите услугу и количество");
@@ -93,6 +129,93 @@ export function ClinicalEpisodePanel({ appointmentId, revision = 0 }: { appointm
     } catch (saveError) {
       toast.error(saveError instanceof Error ? saveError.message : "Не удалось добавить назначение");
     } finally { setSaving(false); }
+  };
+
+  const addDiagnosis = async () => {
+    if (!data?.medicalRecord || !diagnosisId) return toast.error("Выберите диагноз из справочника");
+    setSaving(true);
+    try {
+      await request(`/api/medical-records/${data.medicalRecord.id}/diagnoses`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ diagnosisId, status: diagnosisStatus, clinicalNote: diagnosisNote }),
+      });
+      setDiagnosisNote("");
+      toast.success(diagnosisStatus === "confirmed" ? "Подтверждённый диагноз добавлен" : "Предварительный диагноз добавлен");
+      await load();
+    } catch (saveError) {
+      toast.error(saveError instanceof Error ? saveError.message : "Не удалось добавить диагноз");
+    } finally { setSaving(false); }
+  };
+
+  const confirmDiagnosis = async (id: string) => {
+    setSaving(true);
+    try {
+      await request(`/api/medical-record-diagnoses/${id}/confirm`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+      toast.success("Диагноз подтверждён");
+      await load();
+    } catch (saveError) {
+      toast.error(saveError instanceof Error ? saveError.message : "Не удалось подтвердить диагноз");
+    } finally { setSaving(false); }
+  };
+
+  const toggleFavorite = async () => {
+    if (!selectedDiagnosis) return;
+    setSaving(true);
+    try {
+      await request(`/api/diagnoses/${selectedDiagnosis.id}/favorite`, { method: selectedDiagnosis.favorite ? "DELETE" : "POST", headers: { "Content-Type": "application/json" }, body: selectedDiagnosis.favorite ? undefined : "{}" });
+      await load();
+    } catch (saveError) {
+      toast.error(saveError instanceof Error ? saveError.message : "Не удалось изменить избранное");
+    } finally { setSaving(false); }
+  };
+
+  const resetCatalogEditor = () => {
+    setCatalogEditingId(null); setCatalogCode(""); setCatalogLabel(""); setCatalogSynonyms(""); setCatalogSpecies(["all"]); setShowCatalogEditor(false);
+  };
+
+  const editCatalogItem = (item?: DiagnosisCatalogItem) => {
+    setCatalogEditingId(item?.id || null); setCatalogCode(item?.code || ""); setCatalogLabel(item?.label || "");
+    setCatalogSynonyms(item?.synonyms.join(", ") || ""); setCatalogSpecies(item?.speciesScope.length ? item.speciesScope : ["all"]); setShowCatalogEditor(true);
+  };
+
+  const toggleCatalogSpecies = (species: string) => {
+    if (species === "all") return setCatalogSpecies(["all"]);
+    const withoutAll = catalogSpecies.filter((item) => item !== "all");
+    const next = withoutAll.includes(species) ? withoutAll.filter((item) => item !== species) : [...withoutAll, species];
+    setCatalogSpecies(next.length ? next : ["all"]);
+  };
+
+  const saveCatalogItem = async () => {
+    if (!catalogCode.trim() || !catalogLabel.trim()) return toast.error("Укажите код и название диагноза");
+    setSaving(true);
+    try {
+      await request(catalogEditingId ? `/api/diagnoses/${catalogEditingId}` : "/api/diagnoses", {
+        method: catalogEditingId ? "PUT" : "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: catalogCode, label: catalogLabel, synonyms: catalogSynonyms.split(",").map((item) => item.trim()).filter(Boolean), speciesScope: catalogSpecies }),
+      });
+      toast.success(catalogEditingId ? "Диагноз обновлён" : "Диагноз добавлен в справочник");
+      resetCatalogEditor(); await load();
+    } catch (saveError) {
+      toast.error(saveError instanceof Error ? saveError.message : "Не удалось сохранить диагноз");
+    } finally { setSaving(false); }
+  };
+
+  const persistCatalogStatus = async (item: DiagnosisCatalogItem) => {
+    setSaving(true);
+    try {
+      await request(`/api/diagnoses/${item.id}/${item.status === "active" ? "deactivate" : "restore"}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+      toast.success(item.status === "active" ? "Диагноз деактивирован; история сохранена" : "Диагноз восстановлен");
+      await load();
+    } catch (saveError) {
+      toast.error(saveError instanceof Error ? saveError.message : "Не удалось изменить статус диагноза");
+    } finally { setSaving(false); setCatalogStatusTarget(null); }
+  };
+
+  const changeCatalogStatus = async (item: DiagnosisCatalogItem) => {
+    if (item.status === "active") { setCatalogStatusTarget(item); return; }
+    await persistCatalogStatus(item);
   };
 
   const addControl = async () => {
@@ -133,11 +256,53 @@ export function ClinicalEpisodePanel({ appointmentId, revision = 0 }: { appointm
           {data.readiness.steps.map((step) => <div key={step.code} className={`flex items-center gap-2 rounded-lg border p-2 text-sm ${step.complete ? "border-emerald-200 bg-emerald-50 text-emerald-900" : "bg-amber-50 text-amber-950"}`}>{step.complete ? <CheckCircle2 className="size-4 shrink-0" /> : <Circle className="size-4 shrink-0" />}{step.label}</div>)}
         </div>
 
+        {data.capabilities.canViewDiagnoses && data.medicalRecord && <div className="rounded-xl border p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-medium"><ListPlus className="size-4" />Структурированные диагнозы</div>
+            {data.capabilities.canManageDiagnosisCatalog && <Button size="sm" variant="outline" onClick={() => showCatalogEditor ? resetCatalogEditor() : editCatalogItem()}><Plus />{showCatalogEditor ? "Закрыть редактор" : "Новый диагноз"}</Button>}
+          </div>
+          <p className="mt-1 text-xs text-muted-foreground">Диагноз сохраняется со snapshot кода и названия. Изменение справочника не переписывает медкарту.</p>
+          <div className="mt-3 space-y-2">
+            {data.structuredDiagnoses.map((item) => <div key={item.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-muted/50 px-3 py-2 text-sm">
+              <div><b>{item.label}</b> <span className="font-mono text-xs text-muted-foreground">{item.code}</span><div className="text-xs text-muted-foreground">{item.status === "confirmed" ? "Подтверждённый" : "Предварительный"}{item.catalogStatus === "deactivated" ? " · справочник деактивирован" : ""}{item.clinicalNote ? ` · ${item.clinicalNote}` : ""}</div></div>
+              {item.status === "preliminary" && data.medicalRecord?.status === "draft" && data.capabilities.canUseDiagnoses && <Button size="sm" variant="outline" disabled={saving} onClick={() => confirmDiagnosis(item.id)}>Подтвердить</Button>}
+            </div>)}
+            {!data.structuredDiagnoses.length && <p className="rounded-lg bg-muted/30 p-3 text-sm text-muted-foreground">Структурированные диагнозы пока не добавлены. Свободный текст ниже остаётся доступен для совместимости.</p>}
+          </div>
+          {data.capabilities.canUseDiagnoses && data.medicalRecord.status === "draft" && <div className="mt-3 grid gap-2 sm:grid-cols-2">
+            <Input className="sm:col-span-2" aria-label="Поиск диагноза" value={diagnosisSearch} onChange={(event) => setDiagnosisSearch(event.target.value)} placeholder="Поиск по коду, названию или синониму" />
+            <div className="flex gap-2 sm:col-span-2">
+              <Select value={diagnosisId} onValueChange={(value) => value && setDiagnosisId(value)}><SelectTrigger className="min-w-0 flex-1"><SelectValue placeholder="Выберите диагноз">{selectedDiagnosis ? `${selectedDiagnosis.favorite ? "★ " : ""}${selectedDiagnosis.label} · ${selectedDiagnosis.code}` : undefined}</SelectValue></SelectTrigger><SelectContent>{visibleDiagnosisCatalog.map((item) => <SelectItem key={item.id} value={item.id}>{item.favorite ? "★ " : ""}{item.label} · {item.code}</SelectItem>)}</SelectContent></Select>
+              <Button type="button" size="icon" variant="outline" disabled={!selectedDiagnosis || saving} onClick={toggleFavorite} aria-label={selectedDiagnosis?.favorite ? "Убрать диагноз из избранного" : "Добавить диагноз в избранное"}><Star className={selectedDiagnosis?.favorite ? "fill-current" : ""} /></Button>
+            </div>
+            {!data.diagnosisCatalog.length && <p className="sm:col-span-2 text-sm text-muted-foreground">Для вида этого питомца нет активных диагнозов. Администратор может добавить их в справочник.</p>}
+            <div><Label className="mb-2 block">Клинический статус</Label><Select value={diagnosisStatus} onValueChange={(value) => value && setDiagnosisStatus(value as "preliminary" | "confirmed")}><SelectTrigger className="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="preliminary">Предварительный</SelectItem><SelectItem value="confirmed">Подтверждённый</SelectItem></SelectContent></Select></div>
+            <div><Label className="mb-2 block">Примечание</Label><Input value={diagnosisNote} onChange={(event) => setDiagnosisNote(event.target.value)} placeholder="Основание или уточнение" /></div>
+            <div className="flex justify-end sm:col-span-2"><Button variant="outline" onClick={addDiagnosis} disabled={saving || !diagnosisId}>Добавить диагноз</Button></div>
+          </div>}
+
+          {data.capabilities.canManageDiagnosisCatalog && showCatalogEditor && <div className="mt-4 rounded-lg border bg-muted/20 p-3">
+            <div className="grid gap-2 sm:grid-cols-2">
+              <div><Label className="mb-2 block">Неизменяемый код</Label><Input value={catalogCode} onChange={(event) => setCatalogCode(event.target.value)} disabled={Boolean(catalogEditingId)} placeholder="acute_gastritis" /></div>
+              <div><Label className="mb-2 block">Название</Label><Input value={catalogLabel} onChange={(event) => setCatalogLabel(event.target.value)} placeholder="Острый гастрит" /></div>
+              <div className="sm:col-span-2"><Label className="mb-2 block">Синонимы через запятую</Label><Input value={catalogSynonyms} onChange={(event) => setCatalogSynonyms(event.target.value)} placeholder="гастрит, воспаление желудка" /></div>
+              <div className="sm:col-span-2"><Label className="mb-2 block">Виды животных</Label><div className="flex flex-wrap gap-3">{[["all","Все"],["cat","Кошки"],["dog","Собаки"],["other","Другие"]].map(([value,label]) => <label key={value} className="flex items-center gap-2 text-sm"><input type="checkbox" checked={catalogSpecies.includes(value)} onChange={() => toggleCatalogSpecies(value)} />{label}</label>)}</div></div>
+            </div>
+            <div className="mt-3 flex justify-end gap-2"><Button variant="ghost" onClick={resetCatalogEditor}>Отмена</Button><Button onClick={saveCatalogItem} disabled={saving}>{catalogEditingId ? "Сохранить" : "Создать"}</Button></div>
+          </div>}
+          {data.capabilities.canManageDiagnosisCatalog && <div className="mt-4 space-y-1">
+            <p className="mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">Управление справочником</p>
+            {catalogItems.slice(0, 20).map((item) => <div key={item.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-sm"><span><b>{item.label}</b> · <span className="font-mono text-xs">{item.code}</span> · {item.status === "active" ? "активен" : "деактивирован"}</span><span className="flex gap-1"><Button size="icon-sm" variant="ghost" aria-label={`Редактировать диагноз ${item.label}`} onClick={() => editCatalogItem(item)}><Pencil /></Button><Button size="icon-sm" variant="ghost" aria-label={item.status === "active" ? `Деактивировать диагноз ${item.label}` : `Восстановить диагноз ${item.label}`} onClick={() => changeCatalogStatus(item)}>{item.status === "active" ? <Ban /> : <ArchiveRestore />}</Button></span></div>)}
+            {!catalogItems.length && <p className="text-sm text-muted-foreground">Справочник пуст.</p>}
+            {catalogItems.length > 20 && <p className="text-xs text-muted-foreground">Показаны первые 20 записей из {catalogItems.length}.</p>}
+          </div>}
+        </div>}
+
         {data.capabilities.canWriteMedical && data.medicalRecord && <div className="rounded-xl border p-3">
-          <div className="flex items-center gap-2 font-medium"><ListPlus className="size-4" />Диагнозы и назначения</div>
-          <div className="mt-3 space-y-1">{data.clinicalItems.filter((item) => item.status === "active").map((item) => <div key={item.id} className="rounded-md bg-muted/50 px-3 py-2 text-sm"><b>{itemLabels[item.itemType] || item.itemType}:</b> {item.name}</div>)}</div>
+          <div className="flex items-center gap-2 font-medium"><ListPlus className="size-4" />Назначения и процедуры</div>
+          <div className="mt-3 space-y-1">{data.clinicalItems.filter((item) => item.status === "active" && item.itemType !== "diagnosis").map((item) => <div key={item.id} className="rounded-md bg-muted/50 px-3 py-2 text-sm"><b>{itemLabels[item.itemType] || item.itemType}:</b> {item.name}</div>)}</div>
           {data.medicalRecord.status === "draft" && <div className="mt-3 grid gap-2 sm:grid-cols-[180px_minmax(0,1fr)]">
-            <Select value={itemType} onValueChange={(value) => value && setItemType(value)}><SelectTrigger className="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="diagnosis">Диагноз</SelectItem><SelectItem value="prescription">Назначение</SelectItem><SelectItem value="procedure">Процедура</SelectItem><SelectItem value="medication">Препарат</SelectItem></SelectContent></Select>
+            <Select value={itemType} onValueChange={(value) => value && setItemType(value)}><SelectTrigger className="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="prescription">Назначение</SelectItem><SelectItem value="procedure">Процедура</SelectItem><SelectItem value="medication">Препарат</SelectItem></SelectContent></Select>
             <Input value={itemName} onChange={(event) => setItemName(event.target.value)} placeholder="Название" />
             <Input className="sm:col-span-2" value={itemDetails} onChange={(event) => setItemDetails(event.target.value)} placeholder="Подробности, схема или ожидаемый результат" />
             <div className="flex justify-end sm:col-span-2"><Button variant="outline" onClick={addClinicalItem} disabled={saving}>Добавить назначение</Button></div>
@@ -170,6 +335,12 @@ export function ClinicalEpisodePanel({ appointmentId, revision = 0 }: { appointm
           {data.controls.length > 0 && <p className="mt-2 text-xs text-muted-foreground">Создано контрольных действий: {data.controls.length}</p>}
         </div>}
       </CardContent>
+      <AlertDialog open={Boolean(catalogStatusTarget)} onOpenChange={(open) => { if (!open) setCatalogStatusTarget(null); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader><AlertDialogTitle>Деактивировать диагноз?</AlertDialogTitle><AlertDialogDescription>«{catalogStatusTarget?.label}» исчезнет из выбора для новых медкарт. Уже сохранённые диагнозы, их коды, названия и история останутся без изменений.</AlertDialogDescription></AlertDialogHeader>
+          <AlertDialogFooter><AlertDialogCancel>Отмена</AlertDialogCancel><AlertDialogAction disabled={saving} onClick={() => catalogStatusTarget && persistCatalogStatus(catalogStatusTarget)}>Деактивировать</AlertDialogAction></AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </Card>
   );
 }

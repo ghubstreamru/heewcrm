@@ -132,6 +132,10 @@ import {
   registerClinicalEpisodeRoutes,
   syncClinicalEpisodeStatus,
 } from "./src-server/clinical/episodes.js";
+import {
+  initializeDiagnoses,
+  registerDiagnosisRoutes,
+} from "./src-server/clinical/diagnoses.js";
 
 const app = express();
 const PORT = Number(process.env.PORT || 5000);
@@ -506,6 +510,31 @@ async function ensureClinicAccessRoles(clinicId) {
     }
     await db.run("INSERT INTO settings (key, value) VALUES (?, 'completed')", [
       clinicalEpisodePermissionsMigrationKey,
+    ]);
+  }
+  const diagnosisPermissionsMigrationKey = `migration:diagnosis-permissions:v1:${clinicId}`;
+  const diagnosisPermissionsMigration = await db.get(
+    "SELECT value FROM settings WHERE key = ?",
+    [diagnosisPermissionsMigrationKey],
+  );
+  if (!diagnosisPermissionsMigration) {
+    for (const definition of SYSTEM_ROLE_DEFINITIONS) {
+      const diagnosisPermissions = definition.permissions.filter((permission) =>
+        permission.startsWith("diagnoses."),
+      );
+      const role = await db.get(
+        "SELECT id FROM clinic_roles WHERE clinic_id = ? AND code = ? AND is_system = 1",
+        [clinicId, definition.code],
+      );
+      if (role)
+        for (const permission of diagnosisPermissions)
+          await db.run(
+            "INSERT OR IGNORE INTO role_permissions (role_id, permission) VALUES (?, ?)",
+            [role.id, permission],
+          );
+    }
+    await db.run("INSERT INTO settings (key, value) VALUES (?, 'completed')", [
+      diagnosisPermissionsMigrationKey,
     ]);
   }
   const petPermissionsMigrationKey = `migration:pet-entity-permissions:v1:${clinicId}`;
@@ -2314,6 +2343,7 @@ async function initDb() {
   await initializeClientOperations(db);
   await initializeReception(db);
   await initializeClinicalEpisodes(db);
+  await initializeDiagnoses(db);
   await initUnisenderSchema(db);
   await initializeCopilot(db);
   await initializeImportJobs(db, IMPORT_STAGING_DIR);
@@ -2364,6 +2394,7 @@ async function initDb() {
   registerClientOperationsRoutes({ app, db, requirePermission });
   registerReceptionRoutes({ app, db, requirePermission });
   registerClinicalEpisodeRoutes({ app, db, requirePermission });
+  registerDiagnosisRoutes({ app, db, requirePermission });
   registerUnisenderRoutes({ app, db, requirePermission, audit: async (req, action, entityType, entityId, payload = {}) => db.run("INSERT INTO audit_log (clinic_id,account_id,membership_id,action,entity_type,entity_id,payload) VALUES (?,?,?,?,?,?,?)", [req.currentUser.clinic_id,req.currentUser.account_id,req.currentUser.id,action,entityType,String(entityId),JSON.stringify(payload)]) });
   customObjectService.setRecordEventPublisher(async (event) => {
     await Promise.all([
@@ -8347,6 +8378,7 @@ app.get(
       versions,
       addenda,
       items,
+      structuredDiagnoses,
       conditions,
       attachments,
       clinicalSummary,
@@ -8363,6 +8395,18 @@ app.get(
         db.all(
           `SELECT id, item_type AS itemType, name, details, dosage, frequency, duration, status, created_at AS createdAt FROM medical_record_items WHERE medical_record_id=? ORDER BY id`,
           [record.id],
+        ),
+        db.all(
+          `SELECT d.id,d.diagnosis_id AS diagnosisId,d.diagnosis_code_snapshot AS code,
+           d.diagnosis_label_snapshot AS label,d.diagnosis_status AS status,d.clinical_note AS clinicalNote,
+           d.created_at AS createdAt,d.confirmed_at AS confirmedAt,
+           creator.name AS authorName,confirmer.name AS confirmedByName,c.status AS catalogStatus
+           FROM medical_record_diagnoses d
+           LEFT JOIN diagnosis_catalog c ON c.id=d.diagnosis_id AND c.clinic_id=d.clinic_id
+           LEFT JOIN accounts creator ON creator.id=d.created_by_account_id
+           LEFT JOIN accounts confirmer ON confirmer.id=d.confirmed_by_account_id
+           WHERE d.clinic_id=? AND d.medical_record_id=? ORDER BY datetime(d.created_at),d.id`,
+          [req.currentUser.clinic_id, record.id],
         ),
         db.all(
           `SELECT id, condition_type AS conditionType, name, details, status, created_at AS createdAt FROM pet_medical_conditions WHERE pet_id=? ORDER BY status, condition_type, name`,
@@ -8383,6 +8427,7 @@ app.get(
       })),
       addenda,
       items,
+      structuredDiagnoses,
       conditions,
       attachments,
       clinicalSummary,

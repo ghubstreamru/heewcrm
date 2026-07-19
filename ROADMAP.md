@@ -652,11 +652,18 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
   Фактический результат 2026-07-19: добавлены additive tenant-scoped `clinical_episodes`, ledger оказанных услуг и журнал episode actions; immutable UUID backfill и triggers связывают существующие и новые приемы, медкарты, счета, задачи и follow-up plans. Рабочее место врача показывает готовность шести шагов, позволяет добавить диагноз/исследование/назначение, провести услугу по snapshot цены филиала только в неоплаченный draft-счет и создать контроль как повторный визит либо задачу. Episode API проверяет tenant и permissions, защищает idempotency, запрещает запись после завершения и не дает generic-редактору счета молча удалить оказанную услугу; изменения аудируются с `episodeId`. Миграция прав отдельно обновляет существующие системные роли, включая врача.
 
   Проверено: `test:clinical-episodes` — 29 проверок; auth — 17, permissions — 37, clients — 68, pets — 28, appointments — 80, billing — 15, tasks — 13, client operations и reception; lint, build и syntax checks. Browser QA пройден для owner, существующего doctor и запрещенного client; desktop и 390 px без горизонтального переполнения, console warning/error отсутствуют.
-- [ ] `D2.2` Справочник диагнозов, синонимы и избранное.
-  - [ ] `D2.2.1` Codes, labels, synonyms, species scope и status.
-  - [ ] `D2.2.2` Предварительный и подтвержденный диагноз.
-  - [ ] `D2.2.3` Избранное пользователя без изменения общего справочника.
-  - [ ] `D2.2.4` Deactivate без разрушения старых medical records.
+- [x] `D2.2` Справочник диагнозов, синонимы и избранное.
+
+  **ADR D2-DIAGNOSIS (2026-07-19).** Диагноз определяется tenant-scoped записью каталога с immutable UUID и immutable нормализованным `code`; изменяемыми остаются label, synonyms и species scope. Клиническая фиксация диагноза хранится отдельно от каталога и содержит snapshot code/label, статус `preliminary` или `confirmed`, автора и историю переходов, поэтому rename/deactivate каталога не переписывает старую медкарту. Подтверждение выполняет пользователь с клиническими правами только в draft-медкарте; completed запись изменяется лишь через существующий version/addendum lifecycle. Избранное принадлежит account внутри tenant и не меняет общий каталог. Lifecycle каталога: active → deactivated → restored; физический DELETE и каскадное удаление клинических ссылок запрещены. Миграция additive/idempotent, legacy свободный текст `medical_records.diagnosis` и старые `medical_record_items` остаются read-compatible; rollback отключает новый UI/API без удаления каталога, snapshots и истории.
+
+  - [x] `D2.2.1` Codes, labels, synonyms, species scope и status.
+  - [x] `D2.2.2` Предварительный и подтвержденный диагноз.
+  - [x] `D2.2.3` Избранное пользователя без изменения общего справочника.
+  - [x] `D2.2.4` Deactivate без разрушения старых medical records.
+
+  Фактический результат 2026-07-19: добавлен additive tenant-scoped каталог диагнозов с immutable code, label, synonyms, species scope, статусами active/deactivated и audit refs; существующие системные роли получили `diagnoses.view/use/manage` без ручного пересоздания клиники. Медкарта хранит структурированные диагнозы отдельными snapshot-записями с code/label/status/note/author и history, поэтому rename/deactivate каталога не меняет старые клинические записи. Врач может искать, добавлять предварительный диагноз и подтверждать его в draft-медкарте; owner/manager управляет каталогом, архивирует и восстанавливает записи через явное подтверждение. Избранное персональное для account внутри tenant и сортирует каталог без изменения общего справочника. Legacy свободный текст диагноза и старые medical record items остаются read-compatible.
+
+  Проверено: `test:diagnoses` — 34 проверки; `test:clinical-episodes` — 29, auth — 17, permissions — 37, clients — 68, pets — 28, appointments — 80, tasks — 13; lint, build и syntax checks. Browser QA пройден на изолированной копии базы для owner, doctor, запрещенного client и новой пустой клиники; подтверждены поиск по synonyms, персональное избранное, snapshot после rename/deactivate, восстановление, empty state, 390 px без горизонтального переполнения и отсутствие console warning/error.
 - [ ] `D2.3` План лечения и контрольные точки.
   - [ ] `D2.3.1` Проблема, цель, intervention, schedule и owner.
   - [ ] `D2.3.2` Варианты «необходимо / желательно / опционально».

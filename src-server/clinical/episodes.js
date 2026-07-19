@@ -173,7 +173,7 @@ export async function initializeClinicalEpisodes(db) {
 
 async function episodeForAppointment(db, current, appointmentId) {
   return db.get(`SELECT e.*,a.status appointment_status,a.appointment_at,a.reason,a.subdomain,
-      c.full_name client_name,p.alias pet_name,acc.name doctor_name
+      c.full_name client_name,p.alias pet_name,p.type pet_type,acc.name doctor_name
     FROM clinical_episodes e JOIN clinic_appointments a ON a.id=e.appointment_id
     LEFT JOIN clients c ON c.id=e.client_id AND c.clinic_id=e.clinic_id
     LEFT JOIN pets p ON p.id=e.pet_id AND p.clinic_id=e.clinic_id
@@ -192,18 +192,33 @@ function jsonArray(value) {
 
 async function episodePayload(db, req, episode) {
   const current = actor(req);
-  const [record, items, performedServices, invoices, controls, services, assignees] = await Promise.all([
+  const canViewDiagnoses = req.currentUser.permissions.includes("diagnoses.view");
+  const [record, items, structuredDiagnoses, diagnosisCatalogRows, performedServices, invoices, controls, services, assignees] = await Promise.all([
     db.get("SELECT id,status,complaint,description,diagnosis,recommendation,record_type recordType,invoice_id invoiceId FROM medical_records WHERE clinic_id=? AND episode_id=? ORDER BY id DESC LIMIT 1", [current.clinicId, episode.id]),
     db.all("SELECT id,item_type itemType,name,status FROM medical_record_items WHERE clinic_id=? AND episode_id=? ORDER BY id", [current.clinicId, episode.id]),
+    canViewDiagnoses ? db.all(`SELECT d.id,d.diagnosis_id diagnosisId,d.diagnosis_code_snapshot code,
+      d.diagnosis_label_snapshot label,d.diagnosis_status status,d.clinical_note clinicalNote,
+      d.created_at createdAt,d.confirmed_at confirmedAt,c.status catalogStatus
+      FROM medical_record_diagnoses d LEFT JOIN diagnosis_catalog c ON c.id=d.diagnosis_id AND c.clinic_id=d.clinic_id
+      WHERE d.clinic_id=? AND d.episode_id=? ORDER BY datetime(d.created_at),d.id`, [current.clinicId, episode.id]) : [],
+    canViewDiagnoses ? db.all(`SELECT d.*,CASE WHEN f.diagnosis_id IS NULL THEN 0 ELSE 1 END favorite
+      FROM diagnosis_catalog d LEFT JOIN diagnosis_favorites f
+        ON f.clinic_id=d.clinic_id AND f.diagnosis_id=d.id AND f.account_id=?
+      WHERE d.clinic_id=? AND d.status='active'
+      ORDER BY favorite DESC,d.label COLLATE NOCASE,d.code LIMIT 500`, [current.accountId,current.clinicId]) : [],
     db.all("SELECT es.id,es.service_id serviceId,es.service_name_snapshot name,es.quantity,es.unit_price unitPrice,es.total,es.invoice_id invoiceId,es.created_at createdAt FROM clinical_episode_services es WHERE es.clinic_id=? AND es.episode_id=? AND es.status='performed' ORDER BY es.id", [current.clinicId, episode.id]),
     db.all("SELECT id,status,amount,paid_amount paidAmount,invoice_date invoiceDate FROM clinic_invoices WHERE subdomain=? AND episode_id=? ORDER BY id", [current.subdomain, episode.id]),
     db.all(`SELECT action_type actionType,entity_type entityType,entity_id entityId,created_at createdAt FROM clinical_episode_actions WHERE clinic_id=? AND episode_id=? ORDER BY created_at,id`, [current.clinicId, episode.id]),
     req.currentUser.permissions.includes("clinical_episodes.bill_services") ? db.all(`SELECT s.id,s.name,s.service_group serviceGroup,s.base_price basePrice,COALESCE(bp.price,s.base_price) price FROM clinic_services s LEFT JOIN clinic_service_branch_prices bp ON bp.service_id=s.id AND bp.branch_id=? WHERE s.clinic_id=? AND s.status='active' ORDER BY s.service_group,s.name`, [episode.branch_id, current.clinicId]) : [],
     req.currentUser.permissions.includes("clinical_episodes.control") ? db.all("SELECT m.id,a.name,m.role FROM memberships m JOIN accounts a ON a.id=m.account_id WHERE m.clinic_id=? AND m.is_banned=0 AND a.is_banned=0 ORDER BY a.name", [current.clinicId]) : [],
   ]);
+  const diagnosisCatalog = diagnosisCatalogRows.map((item) => ({
+    id: item.id, code: item.code, label: item.label, synonyms: jsonArray(item.synonyms_json),
+    speciesScope: jsonArray(item.species_scope_json), status: item.status, favorite: Boolean(item.favorite),
+  })).filter((item) => item.speciesScope.includes("all") || item.speciesScope.includes(episode.pet_type || "other"));
   const activeItems = items.filter((item) => item.status === "active");
   const billableServices = performedServices.filter((service) => invoices.some((invoice) => invoice.id === service.invoiceId && invoice.status !== "cancelled"));
-  const hasDiagnosis = hasText(record?.diagnosis) || activeItems.some((item) => item.itemType === "diagnosis");
+  const hasDiagnosis = structuredDiagnoses.length > 0 || hasText(record?.diagnosis) || activeItems.some((item) => item.itemType === "diagnosis");
   const hasPlan = activeItems.some((item) => ["prescription", "procedure", "medication"].includes(item.itemType));
   const hasControl = controls.length > 0 || Boolean(await db.get("SELECT id FROM follow_up_plans WHERE clinic_id=? AND episode_id=? LIMIT 1", [current.clinicId, episode.id])) || Boolean(await db.get("SELECT id FROM clinic_tasks WHERE clinic_id=? AND episode_id=? LIMIT 1", [current.clinicId, episode.id]));
   const steps = [
@@ -222,11 +237,15 @@ async function episodePayload(db, req, episode) {
       petName: episode.pet_name || "", appointmentAt: episode.appointment_at, reason: episode.reason || "",
     },
     readiness: { completed: steps.filter((item) => item.complete).length, total: steps.length, steps },
-    medicalRecord: record || null, clinicalItems: items, performedServices, invoices, controls, services, assignees,
+    medicalRecord: record || null, clinicalItems: items, structuredDiagnoses, diagnosisCatalog,
+    performedServices, invoices, controls, services, assignees,
     capabilities: {
       canBillServices: req.currentUser.permissions.includes("clinical_episodes.bill_services"),
       canCreateControl: req.currentUser.permissions.includes("clinical_episodes.control"),
       canWriteMedical: req.currentUser.permissions.includes("medical_records.write"),
+      canViewDiagnoses,
+      canUseDiagnoses: req.currentUser.permissions.includes("diagnoses.use"),
+      canManageDiagnosisCatalog: req.currentUser.permissions.includes("diagnoses.manage"),
     },
   };
 }
