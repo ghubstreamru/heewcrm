@@ -72,23 +72,8 @@ try {
   check(profile.response.ok, `Profile failed: ${JSON.stringify(profile.body)}`);
   check(profile.body.profile.name && profile.body.profile.role.name && profile.body.profile.clinic.name, "Identity DTO is incomplete");
   check(Array.isArray(profile.body.profile.accessAreas) && profile.body.profile.accessAreas.length > 0, "Readable access areas are missing");
-  check(profile.body.workday.capabilities.canViewAppointments === true, "Doctor workday permissions were not applied");
+  check(!("workday" in profile.body), "Operational workday data is still coupled to profile DTO");
   check(!JSON.stringify(profile.body).includes("password_hash") && !JSON.stringify(profile.body).includes("token_hash"), "Secret fields leaked into profile DTO");
-
-  const permissionDb = await open({ filename: databasePath, driver: sqlite3.Database });
-  const doctorRole = await permissionDb.get(`SELECT cr.id FROM clinic_roles cr
-    JOIN membership_role_assignments mra ON mra.role_id = cr.id
-    JOIN memberships m ON m.id = mra.membership_id JOIN accounts a ON a.id = m.account_id
-    WHERE a.email = 'anna@ibolit.ru' LIMIT 1`);
-  const hiddenPermissions = ["schedules.view", "appointments.view", "tasks.view"];
-  await permissionDb.run(`DELETE FROM role_permissions WHERE role_id = ? AND permission IN (${hiddenPermissions.map(() => "?").join(",")})`, [doctorRole.id, ...hiddenPermissions]);
-  await permissionDb.close();
-  const restrictedProfile = await request("/api/profile", {}, firstCookie);
-  check(Object.values(restrictedProfile.body.workday.capabilities).every((value) => value === false), "Restricted role retained profile work capabilities");
-  check(restrictedProfile.body.workday.schedule.length === 0 && restrictedProfile.body.workday.appointments.length === 0 && restrictedProfile.body.workday.tasks.length === 0, "Restricted work data leaked into profile DTO");
-  const restoreDb = await open({ filename: databasePath, driver: sqlite3.Database });
-  for (const permission of hiddenPermissions) await restoreDb.run("INSERT OR IGNORE INTO role_permissions (role_id, permission) VALUES (?, ?)", [doctorRole.id, permission]);
-  await restoreDb.close();
 
   const originalName = profile.body.profile.name;
   const injection = await request("/api/profile", json({ name: "Injected", accountId: 999 }, "PATCH"), firstCookie);

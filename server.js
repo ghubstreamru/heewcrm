@@ -2419,7 +2419,6 @@ async function initDb() {
     requireClinicUser,
     verifyPassword,
     hashPassword,
-    clinicDayRange,
   });
   registerUnisenderRoutes({ app, db, requirePermission, audit: async (req, action, entityType, entityId, payload = {}) => db.run("INSERT INTO audit_log (clinic_id,account_id,membership_id,action,entity_type,entity_id,payload) VALUES (?,?,?,?,?,?,?)", [req.currentUser.clinic_id,req.currentUser.account_id,req.currentUser.id,action,entityType,String(entityId),JSON.stringify(payload)]) });
   customObjectService.setRecordEventPublisher(async (event) => {

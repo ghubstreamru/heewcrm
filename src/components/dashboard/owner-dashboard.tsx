@@ -115,6 +115,24 @@ const settingsNavClass = (active: boolean) =>
     active && "bg-muted",
   );
 
+function settingsEntryPath(permissions: string[] = []) {
+  const allowed = new Set(permissions);
+  if (allowed.has("clinic_settings.manage")) return "/settings/general";
+  if (allowed.has("documents.manage")) return "/settings/documents";
+  if (allowed.has("appointment_reasons.manage")) return "/settings/appointment-reasons";
+  if (allowed.has("resources.manage")) return "/settings/resources";
+  if (allowed.has("telephony.manage")) return "/settings/telephony";
+  if (allowed.has("communications.manage")) return "/settings/integrations";
+  if (allowed.has("views.manage") || allowed.has("layouts.manage")) return "/settings/views-layouts";
+  if (allowed.has("objects.manage")) return "/settings/objects";
+  if (allowed.has("workflow.manage") || allowed.has("workflow.run")) return "/settings/workflows";
+  if (allowed.has("imports.manage")) return "/settings/imports";
+  if (allowed.has("api.manage")) return "/settings/api";
+  if (["ai.use", "ai.clinical", "ai.builder", "ai.manage"].some((permission) => allowed.has(permission))) return "/settings/ai";
+  if (allowed.has("staff.manage")) return "/settings/access";
+  return null;
+}
+
 type NavigationItem = {
   id: string;
   label: string;
@@ -1597,6 +1615,7 @@ export const OwnerDashboard: React.FC = () => {
   const isTelephonyRoute = currentPath === "/telephony";
   const isBillingRoute = currentPath === "/billing";
   const isProfileRoute = currentPath === "/profile";
+  const availableSettingsPath = settingsEntryPath(user?.permissions);
   const customObjectCode = currentPath.match(/^\/objects\/([a-z][a-z0-9_]*)$/)?.[1] || "";
   const isCustomObjectRoute = Boolean(customObjectCode);
   const isVaccinationsRoute = currentPath === "/vaccinations";
@@ -2476,64 +2495,16 @@ export const OwnerDashboard: React.FC = () => {
           </div>
         </nav>
 
-        <div className="border-t border-border p-3">
-          {(user?.permissions.includes("documents.manage") ||
-            user?.permissions.includes("appointment_reasons.manage") ||
-            user?.permissions.includes("resources.manage") ||
-            user?.permissions.includes("telephony.manage") ||
-            user?.permissions.includes("views.manage") ||
-            user?.permissions.includes("layouts.manage") ||
-            user?.permissions.includes("objects.manage") ||
-            user?.permissions.includes("workflow.manage") ||
-            user?.permissions.includes("workflow.run") ||
-            user?.permissions.includes("ai.manage") ||
-            user?.permissions.includes("clinic_settings.manage") ||
-            user?.permissions.includes("staff.manage")) && (
+        {availableSettingsPath && <div className="border-t border-border p-3">
             <Button
               variant={isSettingsRoute ? "secondary" : "ghost"}
               className="mb-1 w-full justify-start"
-              onClick={() =>
-                navigate(
-                  user?.permissions.includes("clinic_settings.manage")
-                    ? "/settings/general"
-                    : user?.permissions.includes("documents.manage")
-                      ? "/settings/documents"
-                      : user?.permissions.includes("appointment_reasons.manage")
-                        ? "/settings/appointment-reasons"
-                        : user?.permissions.includes("resources.manage")
-                          ? "/settings/resources"
-                          : user?.permissions.includes("telephony.manage")
-                            ? "/settings/telephony"
-                          : user?.permissions.includes("views.manage") || user?.permissions.includes("layouts.manage")
-                            ? "/settings/views-layouts"
-                          : user?.permissions.includes("objects.manage")
-                            ? "/settings/objects"
-                           : user?.permissions.includes("workflow.manage") ||
-                               user?.permissions.includes("workflow.run")
-                             ? "/settings/workflows"
-                           : user?.permissions.includes("ai.manage")
-                             ? "/settings/ai"
-                           : "/settings/access",
-                )
-              }
+              onClick={() => navigate(availableSettingsPath)}
             >
               <Settings className="size-4" />
               Настройки
             </Button>
-          )}
-          <button
-            type="button"
-            onClick={() => navigate("/profile")}
-            className={cn(
-              "flex w-full items-center gap-3 rounded-lg p-2 text-left transition-colors hover:bg-muted",
-              isProfileRoute && "bg-muted",
-            )}
-          >
-            {user?.avatarUrl ? <img src={user.avatarUrl} alt="" className="size-9 shrink-0 rounded-full border object-cover" /> : <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-zinc-900 text-xs font-semibold text-white">{(user?.name || user?.username || "?").split(/\s+/).slice(0, 2).map((part) => part.match(/[\p{L}\p{N}]/u)?.[0]?.toUpperCase()).filter(Boolean).join("") || "?"}</span>}
-            <span className="min-w-0 flex-1"><span className="block truncate text-sm font-medium">{user?.name || user?.username || "Пользователь"}</span><span className="block truncate text-xs text-muted-foreground">{user?.role === "clinic_owner" ? "Владелец клиники" : "Сотрудник клиники"}</span></span>
-            <ChevronUp className="size-4 shrink-0 text-muted-foreground" />
-          </button>
-        </div>
+        </div>}
       </aside>
 
       <div className="lg:pl-64">
@@ -2747,23 +2718,28 @@ export const OwnerDashboard: React.FC = () => {
                     className="absolute right-2 top-[calc(100%+0.25rem)] z-50 w-48 rounded-lg border border-border bg-card p-1 shadow-lg"
                     role="menu"
                   >
-                    {([[
-                      "Профиль", UserRound, "/profile",
-                    ]] as const).map(([label, Icon, path]) => (
-                      <button
-                        key={String(label)}
-                        type="button"
-                        className="flex h-9 w-full items-center gap-2 rounded-md px-2.5 text-left text-sm hover:bg-muted"
-                        role="menuitem"
-                        onClick={() => {
-                          setIsProfileMenuOpen(false);
-                          navigate(path);
-                        }}
-                      >
-                        <Icon className="size-4 text-muted-foreground" />
-                        {String(label)}
-                      </button>
-                    ))}
+                    <div className="border-b border-border px-2.5 py-2">
+                      <p className="truncate text-sm font-medium">{user?.name || user?.username || "Пользователь"}</p>
+                      <p className="truncate text-xs text-muted-foreground">{user?.role === "clinic_owner" ? "Владелец клиники" : "Сотрудник клиники"}</p>
+                    </div>
+                    <button
+                      type="button"
+                      className="mt-1 flex h-9 w-full items-center gap-2 rounded-md px-2.5 text-left text-sm hover:bg-muted"
+                      role="menuitem"
+                      onClick={() => { setIsProfileMenuOpen(false); navigate("/profile"); }}
+                    >
+                      <UserRound className="size-4 text-muted-foreground" />
+                      Мой профиль
+                    </button>
+                    {availableSettingsPath && <button
+                      type="button"
+                      className="flex h-9 w-full items-center gap-2 rounded-md px-2.5 text-left text-sm hover:bg-muted"
+                      role="menuitem"
+                      onClick={() => { setIsProfileMenuOpen(false); navigate(availableSettingsPath); }}
+                    >
+                      <Settings className="size-4 text-muted-foreground" />
+                      Настройки
+                    </button>}
                     <div className="my-1 border-t border-border" />
                     <button
                       type="button"
@@ -2785,7 +2761,7 @@ export const OwnerDashboard: React.FC = () => {
 
         <main className={cn("space-y-3 p-3 lg:p-4", isPetsRoute && isPetEditRoute && "lg:p-0 lg:space-y-0")}>
           {isProfileRoute ? (
-            <ProfilePage navigate={navigate} />
+            <ProfilePage />
           ) : isPetsRoute && isPetEditRoute ? (
             <PetEditPage petId={selectedPetId!} navigate={navigate} />
           ) : isDoctorWorkdayRoute ? (
