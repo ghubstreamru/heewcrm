@@ -19,7 +19,9 @@ import {
 } from "date-fns";
 import { ru } from "date-fns/locale";
 import {
+  BarChart3,
   CalendarDays,
+  CalendarRange,
   ChevronLeft,
   ChevronRight,
   CirclePlay,
@@ -29,12 +31,15 @@ import {
   ExternalLink,
   List,
   Loader2,
+  Moon,
   Pencil,
   Plus,
   RefreshCw,
   RotateCcw,
   Search,
   Trash2,
+  UsersRound,
+  X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -95,7 +100,7 @@ import { TaskCreateDialog } from "@/components/tasks/task-create-dialog";
 import { ClinicalEpisodePanel } from "@/components/medical/clinical-episode-panel";
 import { animalTypeLabel } from "@/components/clients/animal-type-data";
 
-type View = "calendar" | "kanban" | "list";
+type View = "calendar" | "kanban" | "list" | "schedule";
 type CalendarMode = "day" | "week" | "month";
 type AppointmentStatus =
   | "planned"
@@ -539,7 +544,6 @@ export function AppointmentsPage({
     useState<MedicalTemplate | null>(null);
   const [archivingTemplate, setArchivingTemplate] =
     useState<MedicalTemplate | null>(null);
-  const [isScheduleOpen, setIsScheduleOpen] = useState(false);
   const [calendarSchedule, setCalendarSchedule] = useState<ScheduleInterval[]>(
     [],
   );
@@ -1146,12 +1150,6 @@ export function AppointmentsPage({
             </p>
           </div>
           <div className="flex gap-2">
-            {user?.permissions.includes("schedules.view") && (
-              <Button variant="outline" onClick={() => setIsScheduleOpen(true)}>
-                <Clock3 />
-                График врачей
-              </Button>
-            )}
             {user?.permissions.includes("appointments.create") && (
               <Button onClick={() => openCreate()}>
                 <Plus />
@@ -1161,7 +1159,11 @@ export function AppointmentsPage({
           </div>
         </div>
         <div className="mt-3 flex flex-wrap items-center gap-2">
-          <Tabs value={view} onValueChange={(value) => setView(value as View)}>
+          <Tabs
+            value={view}
+            onValueChange={(value) => setView(value as View)}
+            className="max-w-full overflow-x-auto"
+          >
             <TabsList>
               <TabsTrigger value="calendar">
                 <CalendarDays />
@@ -1175,8 +1177,16 @@ export function AppointmentsPage({
                 <List />
                 Список
               </TabsTrigger>
+              {user?.permissions.includes("schedules.view") && (
+                <TabsTrigger value="schedule">
+                  <Clock3 />
+                  Графики смен
+                </TabsTrigger>
+              )}
             </TabsList>
           </Tabs>
+          {view !== "schedule" && (
+            <>
           <div className="relative min-w-56 flex-1 sm:max-w-sm">
             <Search className="absolute left-2.5 top-2 size-4 text-muted-foreground" />
             <Input
@@ -1252,6 +1262,8 @@ export function AppointmentsPage({
           >
             <RefreshCw className={cn(isLoading && "animate-spin")} />
           </Button>
+            </>
+          )}
         </div>
       </div>
 
@@ -1297,6 +1309,13 @@ export function AppointmentsPage({
             changeStatus={changeStatus}
             showConfirmationIndicators={options?.preferences?.showConfirmationIndicators ?? true}
             reasonColorOf={reasonColorOf}
+          />
+        )}
+        {view === "schedule" && user?.permissions.includes("schedules.view") && (
+          <ScheduleManager
+            options={options}
+            initialWeek={period.from}
+            canManage={Boolean(user.permissions.includes("schedules.manage"))}
           />
         )}
       </div>
@@ -2298,26 +2317,26 @@ export function AppointmentsPage({
         </AlertDialogContent>
       </AlertDialog>
 
-      <ScheduleManager
-        open={isScheduleOpen}
-        onOpenChange={setIsScheduleOpen}
-        options={options}
-        initialWeek={period.from}
-        canManage={Boolean(user?.permissions.includes("schedules.manage"))}
-      />
     </div>
   );
 }
+interface ScheduleEditorState {
+  id?: number;
+  branchId: number;
+  doctorId: number;
+  startDate: Date;
+  endDate: Date;
+  startTime: string;
+  endTime: string;
+  intervalType: ScheduleIntervalType;
+  note: string;
+}
 
 function ScheduleManager({
-  open,
-  onOpenChange,
   options,
   initialWeek,
   canManage,
 }: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
   options: AppointmentOptions;
   initialWeek: Date;
   canManage: boolean;
@@ -2332,18 +2351,12 @@ function ScheduleManager({
     ScheduleConflict[]
   >([]);
   const [isLoading, setIsLoading] = useState(false);
-  const [editor, setEditor] = useState<{
-    id?: number;
-    branchId: number;
-    doctorId: number;
-    startDate: Date;
-    endDate: Date;
-    startTime: string;
-    endTime: string;
-    intervalType: ScheduleIntervalType;
-    note: string;
-  } | null>(null);
+  const [loadError, setLoadError] = useState("");
+  const [editor, setEditor] = useState<ScheduleEditorState | null>(null);
   const [bulkDoctorIds, setBulkDoctorIds] = useState<number[]>([]);
+  const [doctorQuery, setDoctorQuery] = useState("");
+  const [scheduleMode, setScheduleMode] = useState<"team" | "coverage">("team");
+  const [activeTemplateId, setActiveTemplateId] = useState<string>("none");
   const [deleting, setDeleting] = useState<ScheduleInterval | null>(null);
   const [impactConfirmation, setImpactConfirmation] = useState<{
     kind: "update" | "delete";
@@ -2371,23 +2384,51 @@ function ScheduleManager({
     appointments: number;
   } | null>(null);
   const [isSavingSchedule, setIsSavingSchedule] = useState(false);
+  const [patternEditor, setPatternEditor] = useState<{
+    doctorIds: number[];
+    from: Date;
+    to: Date;
+    workDays: number;
+    restDays: number;
+    startTime: string;
+    endTime: string;
+    intervalType: ScheduleIntervalType;
+    note: string;
+  } | null>(null);
   const days = useMemo(
-    () => eachDayOfInterval({ start: week, end: addDays(week, 6) }),
+    () => eachDayOfInterval({ start: week, end: addDays(week, 27) }),
     [week],
   );
+  const visibleDoctors = useMemo(() => {
+    const query = doctorQuery.trim().toLocaleLowerCase("ru");
+    return query
+      ? options.doctors.filter((doctor) =>
+          doctor.name.toLocaleLowerCase("ru").includes(query),
+        )
+      : options.doctors;
+  }, [doctorQuery, options.doctors]);
 
   useEffect(() => {
     if (!branchId && options.branches.length)
       setBranchId(options.branches[0].id);
   }, [branchId, options.branches]);
+  useEffect(() => {
+    if (!bulkDoctorIds.length && options.doctors[0])
+      setBulkDoctorIds([options.doctors[0].id]);
+  }, [bulkDoctorIds.length, options.doctors]);
+  useEffect(() => {
+    if (activeTemplateId === "none" && templates[0])
+      setActiveTemplateId(String(templates[0].id));
+  }, [activeTemplateId, templates]);
 
   const load = useCallback(async () => {
-    if (!open || !branchId) return;
+    if (!branchId) return;
     setIsLoading(true);
+    setLoadError("");
     try {
       const params = new URLSearchParams({
         from: week.toISOString(),
-        to: addDays(week, 7).toISOString(),
+        to: addDays(week, 28).toISOString(),
         branchId: String(branchId),
       });
       const result = await api<{
@@ -2399,28 +2440,35 @@ function ScheduleManager({
       setTemplates(result.templates);
       setScheduleConflicts(result.conflicts || []);
     } catch (error) {
+      setLoadError(error instanceof Error ? error.message : "Не удалось загрузить график");
       toast.error(
         error instanceof Error ? error.message : "Не удалось загрузить график",
       );
     } finally {
       setIsLoading(false);
     }
-  }, [branchId, open, week]);
+  }, [branchId, week]);
   useEffect(() => {
     load();
   }, [load]);
 
   const openEditor = (doctorId: number, day: Date) => {
     if (branchId) {
-      setBulkDoctorIds([doctorId]);
+      const template = templates.find(
+        (item) => String(item.id) === activeTemplateId,
+      );
+      const selectedDoctorIds = bulkDoctorIds.includes(doctorId)
+        ? bulkDoctorIds
+        : [doctorId];
+      setBulkDoctorIds(selectedDoctorIds);
       setEditor({
         branchId,
         doctorId,
         startDate: day,
         endDate: day,
-        startTime: "09:00",
-        endTime: "18:00",
-        intervalType: "work",
+        startTime: template?.startTime || "09:00",
+        endTime: template?.endTime || "18:00",
+        intervalType: template?.intervalType || "work",
         note: "",
       });
     }
@@ -2523,6 +2571,7 @@ function ScheduleManager({
         { method: "DELETE" },
       );
       toast.success("Интервал удален");
+      if (editor?.id === deleting.id) setEditor(null);
       setDeleting(null);
       setImpactConfirmation(null);
       await load();
@@ -2643,448 +2692,419 @@ function ScheduleManager({
     }
   };
 
+  const patternIntervals = useMemo(() => {
+    if (!patternEditor) return [];
+    const result: Array<{ startsAt: string; endsAt: string }> = [];
+    const cycleLength = patternEditor.workDays + patternEditor.restDays;
+    for (
+      let day = startOfDay(patternEditor.from), index = 0;
+      day <= endOfDay(patternEditor.to);
+      day = addDays(day, 1), index += 1
+    ) {
+      if (index % cycleLength >= patternEditor.workDays) continue;
+      const [startHour, startMinute] = patternEditor.startTime.split(":").map(Number);
+      const [endHour, endMinute] = patternEditor.endTime.split(":").map(Number);
+      const startsAt = new Date(day);
+      startsAt.setHours(startHour, startMinute, 0, 0);
+      const endsAt = new Date(day);
+      endsAt.setHours(endHour, endMinute, 0, 0);
+      if (endsAt <= startsAt) endsAt.setDate(endsAt.getDate() + 1);
+      result.push({ startsAt: startsAt.toISOString(), endsAt: endsAt.toISOString() });
+    }
+    return result;
+  }, [patternEditor]);
+
+  const openPattern = (preset: "day22" | "night22" | "weekdays" = "day22") => {
+    const presets = {
+      day22: { workDays: 2, restDays: 2, startTime: "09:00", endTime: "21:00", note: "Дневной цикл 2/2" },
+      night22: { workDays: 2, restDays: 2, startTime: "21:00", endTime: "09:00", note: "Ночной цикл 2/2" },
+      weekdays: { workDays: 5, restDays: 2, startTime: "09:00", endTime: "18:00", note: "Рабочая неделя 5/2" },
+    }[preset];
+    setPatternEditor({
+      doctorIds: bulkDoctorIds.length
+        ? bulkDoctorIds
+        : options.doctors[0]
+          ? [options.doctors[0].id]
+          : [],
+      from: startOfDay(week),
+      to: addDays(startOfDay(week), 27),
+      intervalType: "work",
+      ...presets,
+    });
+  };
+
+  const applyPattern = async () => {
+    if (!branchId || !patternEditor?.doctorIds.length || !patternIntervals.length) return;
+    setIsSavingSchedule(true);
+    try {
+      const result = await api<{ created: number }>("/api/doctor-schedules/pattern", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          branchId,
+          doctorIds: patternEditor.doctorIds,
+          intervals: patternIntervals,
+          intervalType: patternEditor.intervalType,
+          note: patternEditor.note,
+        }),
+      });
+      toast.success(`График применён: ${result.created} смен`);
+      setPatternEditor(null);
+      await load();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Не удалось применить цикл");
+    } finally {
+      setIsSavingSchedule(false);
+    }
+  };
+
   return (
     <>
-      <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent className="max-h-[94vh] overflow-y-auto sm:max-w-7xl">
-          <DialogHeader>
-            <DialogTitle>График врачей</DialogTitle>
-            <DialogDescription>
-              Рабочее время, дежурства и исключения. После настройки графика
-              запись вне доступного интервала будет заблокирована.
-            </DialogDescription>
-          </DialogHeader>
+      <section className="space-y-3" aria-labelledby="schedule-heading">
+        <div className="rounded-xl border bg-white p-3 sm:p-4">
           <div className="flex flex-wrap items-center gap-2">
+            <div className="mr-auto min-w-56">
+              <h2 id="schedule-heading" className="text-lg font-semibold">
+                Графики сотрудников
+              </h2>
+              <p className="text-xs text-muted-foreground">
+                {format(week, "d MMM", { locale: ru })} — {format(addDays(week, 27), "d MMM yyyy", { locale: ru })}
+              </p>
+            </div>
+            <div className="flex rounded-lg bg-muted p-1">
+              <Button size="sm" variant={scheduleMode === "team" ? "secondary" : "ghost"} onClick={() => setScheduleMode("team")}>
+                <UsersRound /> По сотрудникам
+              </Button>
+              <Button size="sm" variant={scheduleMode === "coverage" ? "secondary" : "ghost"} onClick={() => setScheduleMode("coverage")}>
+                <BarChart3 /> Покрытие
+              </Button>
+            </div>
             <EntitySelect
               value={branchId}
               onValueChange={setBranchId}
               placeholder="Выберите филиал"
-              items={options.branches.map((branch) => ({
-                id: branch.id,
-                label: branch.name,
-              }))}
+              items={options.branches.map((branch) => ({ id: branch.id, label: branch.name }))}
             />
-            <Button
-              variant="outline"
-              size="icon"
-              onClick={() => setWeek(subWeeks(week, 1))}
-              aria-label="Предыдущая неделя"
-            >
-              <ChevronLeft />
-            </Button>
-            <Button
-              variant="outline"
-              onClick={() =>
-                setWeek(startOfWeek(new Date(), { weekStartsOn: 1 }))
-              }
-            >
-              Текущая неделя
-            </Button>
-            <Button
-              variant="outline"
-              size="icon"
-              onClick={() => setWeek(addWeeks(week, 1))}
-              aria-label="Следующая неделя"
-            >
-              <ChevronRight />
-            </Button>
-            <span className="text-sm font-semibold">
-              {format(week, "d MMM", { locale: ru })} —{" "}
-              {format(addDays(week, 6), "d MMM yyyy", { locale: ru })}
-            </span>
-            <div className="ml-auto flex gap-2">
-              {canManage ? (
-                <>
-                  <Button
-                    variant="outline"
-                    onClick={() => setIsTemplatesOpen(true)}
-                  >
-                    Шаблоны смен
-                  </Button>
-                  <Button
-                    variant="outline"
-                    onClick={() =>
-                      setCopyEditor({
-                        mode: "week",
-                        sourceDate: week,
-                        targetDate: addWeeks(week, 1),
-                        doctorIds: options.doctors.map((doctor) => doctor.id),
-                        clearTarget: false,
-                      })
-                    }
-                    disabled={isSavingSchedule || !intervals.length}
-                  >
-                    <Copy />
-                    Копировать
-                  </Button>
-                </>
-              ) : (
-                <span className="text-xs text-muted-foreground">
-                  Доступен просмотр собственного и общего графика
-                </span>
-              )}
+            <div className="flex items-center gap-1">
+              <Button variant="outline" size="icon" onClick={() => setWeek(subWeeks(week, 4))} aria-label="Предыдущие четыре недели"><ChevronLeft /></Button>
+              <Button variant="outline" size="sm" onClick={() => setWeek(startOfWeek(new Date(), { weekStartsOn: 1 }))}>Сегодня</Button>
+              <Button variant="outline" size="icon" onClick={() => setWeek(addWeeks(week, 4))} aria-label="Следующие четыре недели"><ChevronRight /></Button>
             </div>
           </div>
-          <div className="overflow-x-auto rounded-xl border">
-            <div
-              className="grid min-w-[1050px]"
-              style={{
-                gridTemplateColumns: "180px repeat(7, minmax(120px, 1fr))",
-              }}
-            >
-              <div className="border-b bg-muted/40 p-3 text-xs font-medium">
-                Врач
+          {canManage && (
+            <div className="mt-3 flex flex-wrap items-center gap-2 border-t pt-3">
+              <span className="text-xs font-medium text-muted-foreground">Быстрая смена</span>
+              <div className="min-w-48">
+                <StringSelect
+                  value={activeTemplateId}
+                  onValueChange={setActiveTemplateId}
+                  items={templates.map((template) => ({ value: String(template.id), label: `${template.name} · ${template.startTime}–${template.endTime}` }))}
+                />
               </div>
-              {days.map((day) => (
-                <div
-                  key={day.toISOString()}
-                  className={cn(
-                    "border-b border-l bg-muted/40 p-3 text-center text-xs font-medium",
-                    isSameDay(day, new Date()) && "bg-sky-50",
-                  )}
-                >
-                  {format(day, "EEE, d MMM", { locale: ru })}
-                </div>
-              ))}
-              {options.doctors.map((doctor) => (
-                <React.Fragment key={doctor.id}>
-                  <div className="border-b p-3 text-sm font-medium">
-                    {doctor.name}
+              <span className="hidden text-xs text-muted-foreground lg:inline">Выберите врачей слева и нажмите на день</span>
+              <div className="ml-auto flex flex-wrap gap-2">
+                <Button size="sm" onClick={() => openPattern("day22")} disabled={!options.doctors.length}><CalendarRange /> Заполнить по циклу</Button>
+                <Button size="sm" variant="outline" onClick={() => setIsTemplatesOpen(true)}>Шаблоны</Button>
+                <Button size="sm" variant="outline" onClick={() => setCopyEditor({ mode: "week", sourceDate: week, targetDate: addWeeks(week, 1), doctorIds: bulkDoctorIds, clearTarget: false })} disabled={isSavingSchedule || !intervals.length || !bulkDoctorIds.length}><Copy /> Копировать</Button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {loadError && (
+          <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">
+            <span>{loadError}</span>
+            <Button size="sm" variant="outline" onClick={load}>Повторить</Button>
+          </div>
+        )}
+
+        <div className={cn("grid gap-3", editor && "xl:grid-cols-[minmax(0,1fr)_340px]") }>
+          <div className="min-w-0 overflow-hidden rounded-xl border bg-white">
+            {scheduleMode === "team" ? (
+              <div className="grid grid-cols-[210px_minmax(0,1fr)]">
+                <div className="border-r bg-zinc-50/70">
+                  <div className="flex h-20 flex-col justify-center gap-2 border-b p-3">
+                    <div className="relative">
+                      <Search className="absolute left-2.5 top-2.5 size-4 text-muted-foreground" />
+                      <Input value={doctorQuery} onChange={(event) => setDoctorQuery(event.target.value)} placeholder="Найти врача" className="h-9 bg-white pl-8" />
+                    </div>
+                    {canManage && visibleDoctors.length > 0 && (
+                      <button type="button" className="text-left text-[11px] text-muted-foreground hover:text-foreground" onClick={() => {
+                        const visibleIds = visibleDoctors.map((doctor) => doctor.id);
+                        const allSelected = visibleIds.every((id) => bulkDoctorIds.includes(id));
+                        setBulkDoctorIds(allSelected ? bulkDoctorIds.filter((id) => !visibleIds.includes(id)) : [...new Set([...bulkDoctorIds, ...visibleIds])]);
+                      }}>
+                        {visibleDoctors.every((doctor) => bulkDoctorIds.includes(doctor.id)) ? "Снять выбор" : "Выбрать всех найденных"}
+                      </button>
+                    )}
                   </div>
-                  {days.map((day) => {
-                    const dayStart = startOfDay(day);
-                    const dayEnd = addDays(dayStart, 1);
-                    const cell = intervals.filter(
-                      (item) =>
-                        item.doctorId === doctor.id &&
-                        new Date(item.startsAt) < dayEnd &&
-                        new Date(item.endsAt) > dayStart,
-                    );
-                    const conflicts = scheduleConflicts.filter(
-                      (item) =>
-                        item.doctorId === doctor.id &&
-                        new Date(item.appointmentAt) >= dayStart &&
-                        new Date(item.appointmentAt) < dayEnd,
-                    );
+                  {visibleDoctors.map((doctor) => {
+                    const selected = bulkDoctorIds.includes(doctor.id);
+                    const doctorIntervals = intervals.filter((item) => item.doctorId === doctor.id && ["work", "on_call"].includes(item.intervalType));
                     return (
-                      <div
-                        key={day.toISOString()}
-                        className={cn(
-                          "min-h-28 space-y-1 border-b border-l p-1.5",
-                          conflicts.length && "bg-rose-50/60",
-                        )}
+                      <button
+                        type="button"
+                        key={doctor.id}
+                        className={cn("flex h-24 w-full items-center gap-3 border-b px-3 text-left transition-colors", canManage && "hover:bg-muted/70", selected && canManage && "bg-primary/5")}
+                        onClick={() => canManage && setBulkDoctorIds(selected ? bulkDoctorIds.filter((id) => id !== doctor.id) : [...bulkDoctorIds, doctor.id])}
                       >
-                        {conflicts.length > 0 && (
-                          <div className="rounded-md border border-rose-300 bg-rose-100 px-1.5 py-1 text-[11px] font-medium text-rose-800">
-                            Вне графика: {conflicts.length}
+                        {canManage && <span className={cn("grid size-4 shrink-0 place-items-center rounded border", selected && "border-primary bg-primary text-primary-foreground")}>{selected ? "✓" : ""}</span>}
+                        <span className="min-w-0">
+                          <span className="block truncate text-sm font-medium">{doctor.name}</span>
+                          <span className="mt-1 block text-[11px] text-muted-foreground">{doctorIntervals.length ? `${doctorIntervals.length} смен за период` : "График не заполнен"}</span>
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="overflow-x-auto" aria-label="Матрица смен на четыре недели">
+                  <div className="min-w-max">
+                    <div className="grid h-20" style={{ gridTemplateColumns: `repeat(${days.length}, 108px)` }}>
+                      {days.map((day, index) => {
+                        const dayStart = startOfDay(day);
+                        const dayEnd = addDays(dayStart, 1);
+                        const coverage = intervals.filter((item) => ["work", "on_call"].includes(item.intervalType) && new Date(item.startsAt) >= dayStart && new Date(item.startsAt) < dayEnd).length;
+                        return (
+                          <div key={day.toISOString()} className={cn("flex flex-col items-center justify-center border-b border-r bg-zinc-50/70 px-1", index % 7 === 0 && "border-l-2", isSameDay(day, new Date()) && "bg-blue-50")}>
+                            <span className="text-[10px] uppercase text-muted-foreground">{format(day, "EEE", { locale: ru })}</span>
+                            <span className={cn("mt-0.5 grid size-7 place-items-center rounded-full text-sm font-semibold", isSameDay(day, new Date()) && "bg-primary text-primary-foreground")}>{format(day, "d")}</span>
+                            <span className="mt-1 text-[10px] text-muted-foreground">{coverage ? `${coverage} врач.` : "нет смен"}</span>
                           </div>
-                        )}
-                        {cell.map((item) => {
-                          const meta =
-                            scheduleTypes.find(
-                              (type) => type.value === item.intervalType,
-                            ) || scheduleTypes[0];
-                          const startsAt = new Date(item.startsAt);
-                          const endsAt = new Date(item.endsAt);
-                          const visibleStart =
-                            startsAt < dayStart
-                              ? "00:00"
-                              : format(startsAt, "HH:mm");
-                          const visibleEnd =
-                            endsAt > dayEnd ? "24:00" : format(endsAt, "HH:mm");
+                        );
+                      })}
+                    </div>
+                    {visibleDoctors.map((doctor) => (
+                      <div key={doctor.id} className="grid h-24" style={{ gridTemplateColumns: `repeat(${days.length}, 108px)` }}>
+                        {days.map((day, index) => {
+                          const dayStart = startOfDay(day);
+                          const dayEnd = addDays(dayStart, 1);
+                          const cell = intervals.filter((item) => {
+                            if (item.doctorId !== doctor.id) return false;
+                            const startsAt = new Date(item.startsAt);
+                            const endsAt = new Date(item.endsAt);
+                            return ["vacation", "sick_leave", "unavailable"].includes(item.intervalType)
+                              ? startsAt < dayEnd && endsAt > dayStart
+                              : startsAt >= dayStart && startsAt < dayEnd;
+                          });
+                          const conflicts = scheduleConflicts.filter((item) => item.doctorId === doctor.id && new Date(item.appointmentAt) >= dayStart && new Date(item.appointmentAt) < dayEnd);
                           return (
-                            <div
-                              key={item.id}
-                              className={cn(
-                                "group rounded-md border p-1.5 text-[11px]",
-                                meta.tone,
-                              )}
-                            >
-                              <div className="flex items-start justify-between gap-1">
-                                <button
-                                  type="button"
-                                  className="text-left font-semibold"
-                                  onClick={() =>
-                                    canManage && editInterval(item)
-                                  }
-                                >
-                                  {visibleStart}–{visibleEnd}
-                                </button>
-                                {canManage && (
-                                  <div className="flex gap-1">
-                                    <button
-                                      type="button"
-                                      className="opacity-60 hover:opacity-100"
-                                      onClick={() => editInterval(item)}
-                                      aria-label={`Редактировать интервал ${doctor.name}`}
-                                    >
-                                      <Pencil className="size-3" />
-                                    </button>
-                                    <button
-                                      type="button"
-                                      className="opacity-60 hover:opacity-100"
-                                      onClick={() => setDeleting(item)}
-                                      aria-label={`Удалить интервал ${doctor.name}`}
-                                    >
-                                      <Trash2 className="size-3" />
-                                    </button>
-                                  </div>
-                                )}
-                              </div>
-                              <div>{meta.label}</div>
-                              {item.note && (
-                                <div className="truncate opacity-75">
-                                  {item.note}
-                                </div>
+                            <div key={day.toISOString()} className={cn("group relative border-b border-r p-1", index % 7 === 0 && "border-l-2", isSameDay(day, new Date()) && "bg-blue-50/40", conflicts.length && "bg-rose-50")}>
+                              {cell.map((item) => {
+                                const meta = scheduleTypes.find((type) => type.value === item.intervalType) || scheduleTypes[0];
+                                const startsAt = new Date(item.startsAt);
+                                const endsAt = new Date(item.endsAt);
+                                const overnight = !isSameDay(startsAt, endsAt);
+                                return (
+                                  <button key={item.id} type="button" onClick={() => canManage && editInterval(item)} className={cn("w-full rounded-md border p-1.5 text-left text-[10px] leading-tight transition-shadow", meta.tone, canManage && "hover:shadow-sm")}>
+                                    <span className="flex items-center gap-1 font-semibold">{overnight && <Moon className="size-3" />}{format(startsAt, "HH:mm")}–{format(endsAt, "HH:mm")}{overnight && <sup>+1</sup>}</span>
+                                    <span className="mt-1 block truncate opacity-75">{meta.label}</span>
+                                  </button>
+                                );
+                              })}
+                              {conflicts.length > 0 && <span className="absolute right-1 top-1 grid size-4 place-items-center rounded-full bg-rose-600 text-[9px] font-bold text-white" title="Приёмы вне графика">{conflicts.length}</span>}
+                              {canManage && !cell.length && (
+                                <button type="button" onClick={() => openEditor(doctor.id, day)} className="grid size-full min-h-20 place-items-center rounded-md text-muted-foreground opacity-0 transition-opacity hover:bg-muted/60 group-hover:opacity-100 focus:opacity-100" aria-label={`Добавить смену: ${doctor.name}, ${format(day, "d MMMM", { locale: ru })}`}><Plus className="size-4" /></button>
                               )}
                             </div>
                           );
                         })}
-                        {canManage && (
-                          <Button
-                            variant="ghost"
-                            size="xs"
-                            className="w-full text-muted-foreground"
-                            onClick={() => openEditor(doctor.id, day)}
-                          >
-                            <Plus />
-                            Интервал
-                          </Button>
-                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="overflow-x-auto p-3">
+                <div className="grid min-w-max gap-2" style={{ gridTemplateColumns: `repeat(${days.length}, 112px)` }}>
+                  {days.map((day) => {
+                    const dayStart = startOfDay(day);
+                    const dayEnd = addDays(dayStart, 1);
+                    const working = intervals.filter((item) => ["work", "on_call"].includes(item.intervalType) && new Date(item.startsAt) >= dayStart && new Date(item.startsAt) < dayEnd);
+                    const night = working.filter((item) => !isSameDay(new Date(item.startsAt), new Date(item.endsAt))).length;
+                    const conflicts = scheduleConflicts.filter((item) => new Date(item.appointmentAt) >= dayStart && new Date(item.appointmentAt) < dayEnd).length;
+                    return (
+                      <div key={day.toISOString()} className={cn("rounded-lg border p-3", isSameDay(day, new Date()) && "border-primary bg-blue-50/50", conflicts && "border-rose-300")}>
+                        <div className="text-[10px] uppercase text-muted-foreground">{format(day, "EEE", { locale: ru })}</div>
+                        <div className="text-base font-semibold">{format(day, "d MMM", { locale: ru })}</div>
+                        <div className="mt-4 text-2xl font-semibold">{working.length}</div>
+                        <div className="text-[11px] text-muted-foreground">врачей в смене</div>
+                        <div className="mt-3 space-y-1 text-[11px]">
+                          <div className="flex items-center gap-1"><Moon className="size-3" /> Ночью: {night}</div>
+                          <div className={conflicts ? "font-medium text-rose-700" : "text-muted-foreground"}>Вне графика: {conflicts}</div>
+                        </div>
                       </div>
                     );
                   })}
-                </React.Fragment>
-              ))}
-            </div>
-            {!options.doctors.length && (
-              <div className="p-10 text-center text-sm text-muted-foreground">
-                Сначала добавьте сотрудников с ролью врача
+                </div>
               </div>
             )}
+            {!visibleDoctors.length && scheduleMode === "team" && (
+              <div className="p-10 text-center text-sm text-muted-foreground">{options.doctors.length ? "По запросу врачи не найдены" : "Сначала добавьте сотрудников с ролью врача"}</div>
+            )}
+            {isLoading && <div className="border-t p-3 text-center text-sm text-muted-foreground"><Loader2 className="mr-2 inline animate-spin" />Загружаем график…</div>}
           </div>
-          {isLoading && (
-            <div className="text-center text-sm text-muted-foreground">
-              <Loader2 className="mr-2 inline animate-spin" />
-              Загружаем график…
-            </div>
-          )}
-          <div className="flex flex-wrap gap-2">
-            {scheduleTypes.map((type) => (
-              <span
-                key={type.value}
-                className={cn(
-                  "rounded-full border px-2 py-1 text-xs",
-                  type.tone,
+
+          {editor && (
+            <aside className="fixed inset-x-2 bottom-2 z-50 max-h-[86vh] overflow-y-auto rounded-xl border bg-white p-4 shadow-2xl xl:sticky xl:inset-auto xl:top-3 xl:z-auto xl:max-h-[calc(100vh-8rem)] xl:shadow-sm" aria-label="Настройка смены">
+              <div className="mb-4 flex items-start justify-between gap-3">
+                <div>
+                  <h3 className="font-semibold">{editor.id ? "Настройка смены" : "Новая смена"}</h3>
+                  <p className="text-xs text-muted-foreground">{bulkDoctorIds.length > 1 && !editor.id ? `${bulkDoctorIds.length} сотрудника · ` : ""}{format(editor.startDate, "d MMMM", { locale: ru })}</p>
+                </div>
+                <Button size="icon-sm" variant="ghost" onClick={() => setEditor(null)} aria-label="Закрыть настройку смены"><X /></Button>
+              </div>
+              <div className="space-y-4">
+                {!editor.id && (
+                  <Field label="Шаблон смены">
+                    <StringSelect value={activeTemplateId} onValueChange={(value) => { setActiveTemplateId(value); applyTemplate(value); }} items={templates.map((template) => ({ value: String(template.id), label: `${template.name} · ${template.startTime}–${template.endTime}` }))} />
+                  </Field>
                 )}
-              >
-                {type.label}
-              </span>
-            ))}
-          </div>
-        </DialogContent>
-      </Dialog>
+                <Field label={bulkDoctorIds.length > 1 && !editor.id ? "Сотрудники" : "Сотрудник"}>
+                  <div className="rounded-lg border bg-muted/30 p-2 text-sm">{(editor.id ? options.doctors.filter((doctor) => doctor.id === editor.doctorId) : options.doctors.filter((doctor) => bulkDoctorIds.includes(doctor.id))).map((doctor) => doctor.name).join(", ") || "Не выбран"}</div>
+                </Field>
+                <div className="grid grid-cols-2 gap-3">
+                  <Field label="Дата"><Input type="date" value={format(editor.startDate, "yyyy-MM-dd")} onChange={(event) => { const date = new Date(`${event.target.value}T00:00:00`); if (!Number.isNaN(date.getTime())) setEditor({ ...editor, startDate: date, endDate: date }); }} /></Field>
+                  <Field label="Тип"><StringSelect value={editor.intervalType} onValueChange={(intervalType) => setEditor({ ...editor, intervalType: intervalType as ScheduleIntervalType })} items={scheduleTypes.map((type) => ({ value: type.value, label: type.label }))} /></Field>
+                  {["vacation", "sick_leave", "unavailable"].includes(editor.intervalType) && <Field label="Дата окончания"><Input type="date" min={format(editor.startDate, "yyyy-MM-dd")} value={format(editor.endDate, "yyyy-MM-dd")} onChange={(event) => { const date = new Date(`${event.target.value}T00:00:00`); if (!Number.isNaN(date.getTime())) setEditor({ ...editor, endDate: date }); }} /></Field>}
+                  <Field label="Начало"><Input type="time" value={editor.startTime} onChange={(event) => setEditor({ ...editor, startTime: event.target.value })} /></Field>
+                  <Field label="Окончание"><Input type="time" value={editor.endTime} onChange={(event) => setEditor({ ...editor, endTime: event.target.value })} /></Field>
+                </div>
+                {editor.endTime <= editor.startTime && <div className="flex items-center gap-2 rounded-lg bg-indigo-50 p-2 text-xs text-indigo-800"><Moon className="size-4" />Смена закончится на следующие сутки</div>}
+                <Field label="Примечание"><Textarea value={editor.note} onChange={(event) => setEditor({ ...editor, note: event.target.value })} placeholder="Замена коллеги, хирургия или другой контекст" rows={3} /></Field>
+                <div className="flex gap-2 border-t pt-4">
+                  {editor.id && <Button variant="outline" className="text-destructive" onClick={() => { const interval = intervals.find((item) => item.id === editor.id); if (interval) setDeleting(interval); }}><Trash2 />Удалить</Button>}
+                  <Button className="ml-auto" onClick={() => saveInterval()} disabled={isSavingSchedule}>{isSavingSchedule && <Loader2 className="animate-spin" />}{editor.id ? "Сохранить" : bulkDoctorIds.length > 1 ? `Добавить ${bulkDoctorIds.length} сотрудникам` : "Добавить смену"}</Button>
+                </div>
+              </div>
+            </aside>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-2 px-1">
+          {scheduleTypes.map((type) => <span key={type.value} className={cn("rounded-full border px-2 py-1 text-[11px]", type.tone)}>{type.label}</span>)}
+          {!canManage && <span className="ml-auto text-xs text-muted-foreground">Доступен просмотр собственного и общего графика</span>}
+        </div>
+      </section>
       <Dialog
-        open={Boolean(editor)}
-        onOpenChange={(next) => !next && setEditor(null)}
+        open={Boolean(patternEditor)}
+        onOpenChange={(next) => !next && setPatternEditor(null)}
       >
-        <DialogContent className="sm:max-w-lg">
+        <DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-2xl">
           <DialogHeader>
-            <DialogTitle>
-              {editor?.id ? "Редактировать интервал" : "Новый интервал графика"}
-            </DialogTitle>
+            <DialogTitle>Заполнить график по циклу</DialogTitle>
             <DialogDescription>
-              Измените врача, филиал, период, тип и примечание.
+              Первый выбранный день считается первым рабочим днём цикла. Существующие смены не заменяются: пересечение остановит применение целиком.
             </DialogDescription>
           </DialogHeader>
-          {editor && (
+          {patternEditor && (
             <div className="grid gap-4 sm:grid-cols-2">
-              <Field label="Шаблон" className="sm:col-span-2">
-                <StringSelect
-                  value="none"
-                  onValueChange={applyTemplate}
-                  items={[
-                    { value: "none", label: "Без шаблона" },
-                    ...templates.map((template) => ({
-                      value: String(template.id),
-                      label: `${template.name} · ${template.startTime}–${template.endTime}`,
-                    })),
-                  ]}
-                />
+              <Field label="Врачи" className="sm:col-span-2">
+                <div className="flex flex-wrap gap-2">
+                  {options.doctors.map((doctor) => {
+                    const selected = patternEditor.doctorIds.includes(doctor.id);
+                    return (
+                      <Button
+                        key={doctor.id}
+                        type="button"
+                        size="sm"
+                        variant={selected ? "default" : "outline"}
+                        onClick={() => setPatternEditor({
+                          ...patternEditor,
+                          doctorIds: selected
+                            ? patternEditor.doctorIds.filter((id) => id !== doctor.id)
+                            : [...patternEditor.doctorIds, doctor.id],
+                        })}
+                      >
+                        {doctor.name}
+                      </Button>
+                    );
+                  })}
+                </div>
               </Field>
-              <Field label="Врач">
-                <EntitySelect
-                  value={editor.doctorId}
-                  onValueChange={(doctorId) => {
-                    if (doctorId) {
-                      setBulkDoctorIds([doctorId]);
-                      setEditor({ ...editor, doctorId });
-                    }
+              <Field label="Начать с">
+                <Input
+                  type="date"
+                  value={format(patternEditor.from, "yyyy-MM-dd")}
+                  onChange={(event) => {
+                    const from = new Date(`${event.target.value}T00:00:00`);
+                    if (!Number.isNaN(from.getTime())) setPatternEditor({
+                      ...patternEditor,
+                      from,
+                      to: patternEditor.to < from ? addDays(from, 27) : patternEditor.to,
+                    });
                   }}
-                  placeholder="Выберите врача"
-                  items={options.doctors.map((doctor) => ({
-                    id: doctor.id,
-                    label: doctor.name,
-                  }))}
                 />
               </Field>
-              <Field label="Филиал">
-                <EntitySelect
-                  value={editor.branchId}
-                  onValueChange={(nextBranchId) =>
-                    nextBranchId &&
-                    setEditor({ ...editor, branchId: nextBranchId })
-                  }
-                  placeholder="Выберите филиал"
-                  items={options.branches.map((branch) => ({
-                    id: branch.id,
-                    label: branch.name,
-                  }))}
-                />
-              </Field>
-              <Field label="Дата начала">
-                <Popover>
-                  <PopoverTrigger
-                    render={
-                      <Button
-                        variant="outline"
-                        className="w-full justify-start font-normal"
-                      />
-                    }
-                  >
-                    <CalendarDays />
-                    {format(editor.startDate, "d MMM yyyy", { locale: ru })}
-                  </PopoverTrigger>
-                  <PopoverContent className="w-auto p-0">
-                    <Calendar
-                      mode="single"
-                      selected={editor.startDate}
-                      onSelect={(startDate) =>
-                        startDate &&
-                        setEditor({
-                          ...editor,
-                          startDate,
-                          endDate:
-                            editor.endDate < startDate
-                              ? startDate
-                              : editor.endDate,
-                        })
-                      }
-                      locale={ru}
-                      weekStartsOn={1}
-                    />
-                  </PopoverContent>
-                </Popover>
-              </Field>
-              <Field label="Дата окончания">
-                <Popover>
-                  <PopoverTrigger
-                    render={
-                      <Button
-                        variant="outline"
-                        className="w-full justify-start font-normal"
-                      />
-                    }
-                  >
-                    <CalendarDays />
-                    {format(editor.endDate, "d MMM yyyy", { locale: ru })}
-                  </PopoverTrigger>
-                  <PopoverContent className="w-auto p-0">
-                    <Calendar
-                      mode="single"
-                      selected={editor.endDate}
-                      onSelect={(endDate) =>
-                        endDate && setEditor({ ...editor, endDate })
-                      }
-                      locale={ru}
-                      weekStartsOn={1}
-                      disabled={{ before: editor.startDate }}
-                    />
-                  </PopoverContent>
-                </Popover>
-              </Field>
-              <Field label="Начало">
+              <Field label="Заполнить до">
                 <Input
-                  type="time"
-                  value={editor.startTime}
-                  onChange={(event) =>
-                    setEditor({ ...editor, startTime: event.target.value })
-                  }
+                  type="date"
+                  min={format(patternEditor.from, "yyyy-MM-dd")}
+                  max={format(addDays(patternEditor.from, 119), "yyyy-MM-dd")}
+                  value={format(patternEditor.to, "yyyy-MM-dd")}
+                  onChange={(event) => {
+                    const to = new Date(`${event.target.value}T00:00:00`);
+                    if (!Number.isNaN(to.getTime())) setPatternEditor({ ...patternEditor, to });
+                  }}
                 />
               </Field>
-              <Field label="Окончание">
+              <Field label="Рабочих дней подряд">
                 <Input
-                  type="time"
-                  value={editor.endTime}
-                  onChange={(event) =>
-                    setEditor({ ...editor, endTime: event.target.value })
-                  }
+                  type="number"
+                  min={1}
+                  max={14}
+                  value={patternEditor.workDays}
+                  onChange={(event) => setPatternEditor({
+                    ...patternEditor,
+                    workDays: Math.min(14, Math.max(1, Number(event.target.value) || 1)),
+                  })}
                 />
               </Field>
-              <Field label="Тип" className="sm:col-span-2">
+              <Field label="Выходных дней подряд">
+                <Input
+                  type="number"
+                  min={1}
+                  max={14}
+                  value={patternEditor.restDays}
+                  onChange={(event) => setPatternEditor({
+                    ...patternEditor,
+                    restDays: Math.min(14, Math.max(1, Number(event.target.value) || 1)),
+                  })}
+                />
+              </Field>
+              <Field label="Начало смены">
+                <Input type="time" value={patternEditor.startTime} onChange={(event) => setPatternEditor({ ...patternEditor, startTime: event.target.value })} />
+              </Field>
+              <Field label="Окончание смены">
+                <Input type="time" value={patternEditor.endTime} onChange={(event) => setPatternEditor({ ...patternEditor, endTime: event.target.value })} />
+              </Field>
+              <Field label="Тип смены">
                 <StringSelect
-                  value={editor.intervalType}
-                  onValueChange={(value) =>
-                    setEditor({
-                      ...editor,
-                      intervalType: value as ScheduleIntervalType,
-                    })
-                  }
-                  items={scheduleTypes.map((type) => ({
-                    value: type.value,
-                    label: type.label,
-                  }))}
+                  value={patternEditor.intervalType}
+                  onValueChange={(intervalType) => setPatternEditor({ ...patternEditor, intervalType: intervalType as ScheduleIntervalType })}
+                  items={scheduleTypes.filter((type) => ["work", "on_call"].includes(type.value)).map((type) => ({ value: type.value, label: type.label }))}
                 />
               </Field>
-              {!editor.id && (
-                <Field
-                  label="Добавить нескольким врачам"
-                  className="sm:col-span-2"
-                >
-                  <div className="flex flex-wrap gap-2">
-                    {options.doctors.map((doctor) => {
-                      const selected = bulkDoctorIds.includes(doctor.id);
-                      return (
-                        <Button
-                          key={doctor.id}
-                          type="button"
-                          size="sm"
-                          variant={selected ? "default" : "outline"}
-                          onClick={() => {
-                            const next = selected
-                              ? bulkDoctorIds.filter((id) => id !== doctor.id)
-                              : [...bulkDoctorIds, doctor.id];
-                            if (next.length) {
-                              setBulkDoctorIds(next);
-                              setEditor({ ...editor, doctorId: next[0] });
-                            }
-                          }}
-                        >
-                          {doctor.name}
-                        </Button>
-                      );
-                    })}
-                  </div>
-                </Field>
-              )}
-              <Field label="Примечание" className="sm:col-span-2">
-                <Input
-                  value={editor.note}
-                  onChange={(event) =>
-                    setEditor({ ...editor, note: event.target.value })
-                  }
-                  placeholder="Например, хирургия или замена коллеги"
-                />
+              <Field label="Примечание">
+                <Input value={patternEditor.note} onChange={(event) => setPatternEditor({ ...patternEditor, note: event.target.value })} placeholder="Например, ночной цикл 2/2" />
               </Field>
+              <div className="rounded-lg border bg-muted/40 p-3 sm:col-span-2">
+                <div className="text-sm font-medium">
+                  Будет создано {patternIntervals.length * patternEditor.doctorIds.length} смен
+                </div>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  {patternEditor.doctorIds.length} врач(а) · {patternIntervals.length} смен каждому · цикл {patternEditor.workDays}/{patternEditor.restDays}
+                  {patternEditor.endTime <= patternEditor.startTime ? " · окончание на следующие сутки" : ""}
+                </p>
+              </div>
             </div>
           )}
           <DialogFooter>
-            <Button variant="outline" onClick={() => setEditor(null)}>
-              Отмена
-            </Button>
-            <Button onClick={() => saveInterval()} disabled={isSavingSchedule}>
+            <Button variant="outline" onClick={() => setPatternEditor(null)}>Отмена</Button>
+            <Button
+              onClick={applyPattern}
+              disabled={isSavingSchedule || !patternEditor?.doctorIds.length || !patternIntervals.length || patternIntervals.length * (patternEditor?.doctorIds.length || 0) > 1000}
+            >
               {isSavingSchedule && <Loader2 className="animate-spin" />}
-              Сохранить
+              Применить график
             </Button>
           </DialogFooter>
         </DialogContent>

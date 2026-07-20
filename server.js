@@ -6514,6 +6514,90 @@ app.post(
   },
 );
 
+app.post(
+  "/api/doctor-schedules/pattern",
+  requirePermission("schedules.manage"),
+  async (req, res) => {
+    const doctorIds = Array.isArray(req.body.doctorIds)
+      ? [...new Set(req.body.doctorIds.map(Number).filter(Number.isInteger))]
+      : [];
+    const intervals = Array.isArray(req.body.intervals) ? req.body.intervals : [];
+    if (!doctorIds.length || doctorIds.length > 100)
+      return res.status(400).json({ error: "Выберите от 1 до 100 врачей" });
+    if (!intervals.length || doctorIds.length * intervals.length > 1000)
+      return res.status(400).json({
+        error: "Цикл должен создать от 1 до 1000 смен за одно применение",
+      });
+
+    const values = [];
+    for (const doctorId of doctorIds) {
+      const requested = [];
+      for (const interval of intervals) {
+        const parsed = await validateScheduleInterval(req, {
+          ...req.body,
+          ...interval,
+          doctorId,
+        });
+        if (parsed.error)
+          return res.status(400).json({ error: parsed.error, doctorId });
+        const overlap = await findScheduleOverlap(req, parsed.value);
+        if (overlap)
+          return res.status(409).json({
+            error: `У врача ${parsed.value.doctorName} уже есть график в выбранном периоде`,
+            id: overlap.id,
+            doctorId,
+          });
+        if (
+          requested.some(
+            (item) =>
+              new Date(item.startsAt) < new Date(parsed.value.endsAt) &&
+              new Date(item.endsAt) > new Date(parsed.value.startsAt),
+          )
+        )
+          return res.status(400).json({
+            error: `Цикл содержит пересекающиеся смены врача ${parsed.value.doctorName}`,
+            doctorId,
+          });
+        requested.push(parsed.value);
+        values.push(parsed.value);
+      }
+    }
+
+    const ids = await withTransaction(db, async () => {
+      const createdIds = [];
+      for (const value of values) {
+        const result = await db.run(
+          `INSERT INTO doctor_schedule_intervals
+           (clinic_id, branch_id, doctor_membership_id, starts_at, ends_at, interval_type, note, created_by_account_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            req.currentUser.clinic_id,
+            value.branchId,
+            value.doctorId,
+            value.startsAt,
+            value.endsAt,
+            value.intervalType,
+            value.note,
+            req.currentUser.account_id,
+          ],
+        );
+        createdIds.push(result.lastID);
+      }
+      return createdIds;
+    });
+    await writeAudit(req, "apply_pattern", "doctor_schedule", null, {
+      ids,
+      doctorIds,
+      branchId: values[0].branchId,
+      intervalType: values[0].intervalType,
+      startsAt: values[0].startsAt,
+      endsAt: values.at(-1).endsAt,
+      created: ids.length,
+    });
+    res.status(201).json({ created: ids.length, ids });
+  },
+);
+
 app.put(
   "/api/doctor-schedules/:id",
   requirePermission("schedules.manage"),

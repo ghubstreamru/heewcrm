@@ -283,6 +283,43 @@ try {
   );
   if (bulkSchedule.response.status !== 201 || bulkSchedule.body.created !== 1)
     throw new Error("Schedule bulk create failed");
+  const patternSchedule = await request(
+    "/api/doctor-schedules/pattern",
+    json("POST", {
+      branchId: options.body.branches[0].id,
+      doctorIds: [options.body.doctors[0].id],
+      intervals: [
+        {
+          startsAt: new Date(scheduleFrom.getTime() + 2 * 86400000).toISOString(),
+          endsAt: new Date(scheduleTo.getTime() + 2 * 86400000).toISOString(),
+        },
+        {
+          startsAt: new Date(scheduleFrom.getTime() + 3 * 86400000).toISOString(),
+          endsAt: new Date(scheduleTo.getTime() + 3 * 86400000).toISOString(),
+        },
+      ],
+      intervalType: "work",
+      note: "Smoke цикл 2/2",
+    }),
+    ownerCookie,
+  );
+  if (patternSchedule.response.status !== 201 || patternSchedule.body.created !== 2)
+    throw new Error("Schedule pattern create failed");
+  const patternScheduleDenied = await request(
+    "/api/doctor-schedules/pattern",
+    json("POST", {
+      branchId: options.body.branches[0].id,
+      doctorIds: [options.body.doctors[0].id],
+      intervals: [{
+        startsAt: new Date(scheduleFrom.getTime() + 4 * 86400000).toISOString(),
+        endsAt: new Date(scheduleTo.getTime() + 4 * 86400000).toISOString(),
+      }],
+      intervalType: "work",
+    }),
+    doctorCookie,
+  );
+  if (patternScheduleDenied.response.status !== 403)
+    throw new Error("Schedule pattern permission protection failed");
   const scheduleOverlap = await request(
     "/api/doctor-schedules",
     json("POST", {
