@@ -303,21 +303,50 @@ try {
   const forbiddenArchive = await request(`/api/clients/${clientId}/archive`, { method: 'POST' }, doctorCookie);
   if (forbiddenArchive.response.status !== 403) throw new Error('Doctor archive role guard failed');
 
-  const archived = await request(`/api/clients/${clientId}/archive`, { method: 'POST' }, ownerCookie);
-  if (!archived.response.ok) throw new Error('Client archive failed');
+  const cascadePet = await request(`/api/clients/${clientId}/pets`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ alias: 'Каскад', type: 'Кошка', sex: 'female' })
+  }, ownerCookie);
+  if (!cascadePet.response.ok) throw new Error('Cascade pet fixture failed');
+  const appointmentOptions = await request('/api/appointments/options', {}, ownerCookie);
+  const cascadeAppointment = await request('/api/appointments', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
+      clientId, petId: cascadePet.body.id,
+      doctorId: appointmentOptions.body.doctors[0].id,
+      branchId: appointmentOptions.body.branches[0].id,
+      appointmentAt: new Date(Date.now() + 14 * 86400000).toISOString(),
+      reason: 'Проверка каскадного архива', status: 'planned', channel: 'phone'
+    })
+  }, ownerCookie);
+  if (cascadeAppointment.response.status !== 201) throw new Error(`Cascade appointment fixture failed: ${JSON.stringify(cascadeAppointment.body)}`);
+  const archiveImpact = await request(`/api/clients/${clientId}/archive-impact`, {}, ownerCookie);
+  if (!archiveImpact.response.ok || archiveImpact.body.activePets < 1 || archiveImpact.body.futureAppointments < 1) throw new Error(`Client archive impact failed: ${JSON.stringify(archiveImpact.body)}`);
+  if ((await request(`/api/clients/${clientId}/archive-impact`, {}, doctorCookie)).response.status !== 403) throw new Error('Doctor archive impact role guard failed');
+  const archiveWithoutReason = await request(`/api/clients/${clientId}/archive`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reason: '' }) }, ownerCookie);
+  if (archiveWithoutReason.response.status !== 400) throw new Error('Client archive reason validation failed');
+
+  const archived = await request(`/api/clients/${clientId}/archive`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reason: 'Неактуальная smoke-запись' }) }, ownerCookie);
+  if (!archived.response.ok || archived.body.archivedPets < 1 || archived.body.cancelledAppointments < 1) throw new Error(`Client archive failed: ${JSON.stringify(archived.body)}`);
   const activeAfterArchive = await request('/api/clients?query=Обновленный&status=active', {}, ownerCookie);
   if (activeAfterArchive.body.total !== 0) throw new Error('Archived client is still active');
-  const restored = await request(`/api/clients/${clientId}/restore`, { method: 'POST' }, ownerCookie);
-  if (!restored.response.ok) throw new Error('Client restore failed');
+  const archivedPet = await request(`/api/pets/${cascadePet.body.id}`, {}, ownerCookie);
+  if (archivedPet.body.pet?.status !== 'archived') throw new Error('Client archive did not archive active pet');
+  const cancelledAppointment = await request(`/api/appointments/${cascadeAppointment.body.appointment.id}`, {}, ownerCookie);
+  if (cancelledAppointment.body.appointment?.status !== 'cancelled') throw new Error('Client archive did not cancel future appointment');
+  const restored = await request(`/api/clients/${clientId}/restore`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reason: 'Smoke restore' }) }, ownerCookie);
+  if (!restored.response.ok || restored.body.restoredPets < 1 || restored.body.restoredAppointments !== 0) throw new Error(`Client restore failed: ${JSON.stringify(restored.body)}`);
   const activeAfterRestore = await request('/api/clients?query=Обновленный&status=active', {}, ownerCookie);
   if (activeAfterRestore.body.total !== 1) throw new Error('Restored client is not active');
+  const restoredPet = await request(`/api/pets/${cascadePet.body.id}`, {}, ownerCookie);
+  if (restoredPet.body.pet?.status !== 'active') throw new Error('Client restore did not restore cascade-archived pet');
+  const stillCancelledAppointment = await request(`/api/appointments/${cascadeAppointment.body.appointment.id}`, {}, ownerCookie);
+  if (stillCancelledAppointment.body.appointment?.status !== 'cancelled') throw new Error('Client restore unexpectedly restored cancelled appointment');
 
   const deletedField = await request(`/api/client-fields/${contractField.body.field.id}`, { method: 'DELETE' }, ownerCookie);
   if (!deletedField.response.ok || deletedField.body.valuesRemoved !== 1) throw new Error('Custom field deletion failed');
   const detailAfterFieldDelete = await request(`/api/clients/${clientId}`, {}, ownerCookie);
   if (String(contractField.body.field.id) in detailAfterFieldDelete.body.client.customValues) throw new Error('Deleted custom field value is still present');
 
-  console.log(JSON.stringify({ ok: true, metadataWrite: process.env.CLIENTS_METADATA_WRITE === '1', migratedClients: migrated.body.total, checks: 68 }));
+  console.log(JSON.stringify({ ok: true, metadataWrite: process.env.CLIENTS_METADATA_WRITE === '1', migratedClients: migrated.body.total, checks: 79 }));
 } finally {
   server.kill();
   await new Promise((resolve) => server.once('exit', resolve));

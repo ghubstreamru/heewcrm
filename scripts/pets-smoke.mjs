@@ -68,6 +68,14 @@ try{
   if(!search.response.ok||!search.body.items.some(item=>item.id===pet.id))throw new Error("Owner search failed");
   const forbidden=await request("/api/pets",{},client);
   if(forbidden.response.status!==403||forbidden.body.permission!=="pets.view")throw new Error("Client permission guard failed");
+  const forbiddenPetArchive=await request(`/api/pets/${pet.id}/status`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({status:"archived",reason:"Forbidden smoke"})},client);
+  if(forbiddenPetArchive.response.status!==403)throw new Error("Client can archive a pet");
+  const petArchived=await request(`/api/pets/${pet.id}/status`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({status:"archived",reason:"Неактуальная smoke-запись"})},owner);
+  if(!petArchived.response.ok)throw new Error(`Pet archive failed: ${JSON.stringify(petArchived.body)}`);
+  const archivedRegistry=await request("/api/pets?status=archived",{},owner);
+  if(!archivedRegistry.body.items.some(item=>item.id===pet.id))throw new Error("Archived pet is missing from archive registry");
+  const petRestored=await request(`/api/pets/${pet.id}/status`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({status:"active",reason:"Smoke restore"})},owner);
+  if(!petRestored.response.ok)throw new Error(`Pet restore failed: ${JSON.stringify(petRestored.body)}`);
   const missing=await request("/api/pets/999999999",{},owner);if(missing.response.status!==404)throw new Error("Missing pet guard failed");
-  console.log(JSON.stringify({ok:true,checks:28,petId:pet.id}));
+  console.log(JSON.stringify({ok:true,checks:32,petId:pet.id}));
 }finally{server.kill();await new Promise(resolve=>server.once("exit",resolve));await rm(temp,{recursive:true,force:true})}

@@ -2,10 +2,12 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Activity, AlertTriangle, ArrowLeft, CalendarDays,
   FileText, HeartPulse, Archive, Download, ExternalLink, Paperclip,
-  PawPrint, Search, Upload, UserRound, Video, Stethoscope, Clock, Syringe, Pencil, Trash2, ArchiveRestore,
+  PawPrint, Search, Upload, UserRound, Video, Stethoscope, Clock, Syringe, Pencil,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { ArchiveRecordDialog } from "@/components/ui/archive-record-dialog";
+import { RecordActionsMenu } from "@/components/ui/record-actions-menu";
 import { UniversalRecordView } from "@/components/metadata/universal-record-view";
 import { useEffectiveRecordLayout } from "@/components/metadata/record-layout";
 import { Input } from "@/components/ui/input";
@@ -83,14 +85,17 @@ export function PetsPage({ petId, navigate }: { petId: number | null; navigate: 
 }
 
 function PetsRegistry({ navigate }: { navigate: Navigate }) {
+  const { user } = useAuth(); const canManage = Boolean(user?.permissions.includes("pets.manage"));
   const [items, setItems] = useState<PetListItem[]>([]); const [metrics, setMetrics] = useState({ total: 0, active: 0, deceased: 0, archived: 0 });
   const [types, setTypes] = useState<Array<{ type: string; count: number }>>([]); const [search, setSearch] = useState("");
   const [debounced, setDebounced] = useState(""); const [status, setStatus] = useState("active"); const [type, setType] = useState("all"); const [risk, setRisk] = useState("all"); const [loading, setLoading] = useState(true);
+  const [archiveTarget, setArchiveTarget] = useState<PetListItem | null>(null); const [archiving, setArchiving] = useState(false);
   useEffect(() => { const timer = setTimeout(() => setDebounced(search), 250); return () => clearTimeout(timer); }, [search]);
   const load = useCallback(async () => { setLoading(true); try { const params = new URLSearchParams({ search: debounced, status }); if (type !== "all") params.set("type", type); if (risk !== "all") params.set("risk", risk); const data = await api<{ items: PetListItem[]; metrics: typeof metrics; types: typeof types }>(`/api/pets?${params}`); setItems(data.items); setMetrics(data.metrics); setTypes(data.types); } catch (error) { toast.error(error instanceof Error ? error.message : "Ошибка загрузки"); } finally { setLoading(false); } }, [debounced, status, type, risk]);
   useEffect(() => { load(); }, [load]);
+  const changeArchiveStatus = async (pet: PetListItem, nextStatus: "active" | "archived", reason = "") => { setArchiving(true); try { await api(`/api/pets/${pet.id}/status`, { method: "POST", body: JSON.stringify({ status: nextStatus, reason }) }); toast.success(nextStatus === "archived" ? "Питомец перемещён в архив" : "Питомец восстановлен"); setArchiveTarget(null); await load(); } catch (error) { toast.error(error instanceof Error ? error.message : "Не удалось изменить статус питомца"); } finally { setArchiving(false); } };
   return <div className="space-y-6">
-    <div className="flex flex-wrap items-start justify-between gap-3"><div><h1 className="text-2xl font-semibold">Питомцы</h1><p className="text-sm text-muted-foreground">Единый клинический реестр пациентов клиники</p></div><Button onClick={() => navigate("/clients")}><UserRound className="size-4" />Добавить через владельца</Button></div>
+    <div className="flex flex-wrap items-start justify-between gap-3"><div><h1 className="text-2xl font-semibold">Питомцы</h1><p className="text-sm text-muted-foreground">Единый клинический реестр пациентов клиники</p></div>{canManage && <Button onClick={() => navigate("/clients")}><UserRound className="size-4" />Добавить через владельца</Button>}</div>
     <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4"><Metric label="Всего пациентов" value={metrics.total} icon={PawPrint} /><Metric label="Активные" value={metrics.active} icon={Activity} /><Metric label="Умершие" value={metrics.deceased} icon={HeartPulse} /><Metric label="В архиве" value={metrics.archived} icon={FileText} /></div>
     <div className="flex flex-wrap items-center gap-2 rounded-xl border bg-card p-3">
       <div className="relative min-w-56 flex-1"><Search className="absolute left-3 top-2.5 size-4 text-muted-foreground" /><Input className="pl-9" value={search} onChange={e => setSearch(e.target.value)} placeholder="Кличка, владелец, телефон, чип…" /></div>
@@ -112,6 +117,11 @@ function PetsRegistry({ navigate }: { navigate: Navigate }) {
         status: domainLabel("petStatus", pet.status),
       })}
       onOpenRecord={(pet) => navigate(`/pets/${pet.id}`)}
+      getRecordActions={canManage ? (pet) => [pet.status === "archived" ? {
+        id: "restore", label: "Восстановить", onSelect: () => void changeArchiveStatus(pet, "active"),
+      } : {
+        id: "archive", label: "Переместить в архив", destructive: true, onSelect: () => setArchiveTarget(pet),
+      }] : undefined}
     />
     <div className="hidden overflow-hidden rounded-xl border bg-card" aria-hidden="true">
       {loading ? <Empty text="Загружаем пациентов…" /> : items.length ? <div className="divide-y">{items.map(pet => <button key={pet.id} onClick={() => navigate(`/pets/${pet.id}`)} className="grid w-full gap-3 p-4 text-left hover:bg-muted/40 md:grid-cols-[minmax(230px,1.3fr)_minmax(180px,1fr)_150px_150px] md:items-center">
@@ -120,6 +130,14 @@ function PetsRegistry({ navigate }: { navigate: Navigate }) {
         <Small label="Последний визит" value={date(pet.lastVisitAt)} /><Small label="Ближайшее событие" value={pet.nextVisitAt ? date(pet.nextVisitAt) : pet.nextVaccineAt ? `Вакцина · ${date(pet.nextVisitAt)}` : "—"} />
       </button>)}</div> : <Empty text="По выбранным условиям питомцы не найдены" />}
     </div>
+    <ArchiveRecordDialog
+      open={Boolean(archiveTarget)}
+      onOpenChange={(open) => !open && setArchiveTarget(null)}
+      title={`Переместить «${archiveTarget?.alias || "питомца"}» в архив?`}
+      description="Питомец исчезнет из активного реестра. Медкарты, приёмы и вся клиническая история сохранятся и будут доступны после восстановления."
+      loading={archiving}
+      onConfirm={(reason) => archiveTarget ? changeArchiveStatus(archiveTarget, "archived", reason) : undefined}
+    />
   </div>;
 }
 
@@ -193,11 +211,11 @@ function PetCard({ petId, navigate }: { petId: number; navigate: Navigate }) {
   const load = useCallback(async () => { setLoading(true); try { setData(await api<DetailResponse>(`/api/pets/${petId}`)); } catch (error) { toast.error(error instanceof Error ? error.message : "Ошибка загрузки"); } finally { setLoading(false); } }, [petId]); useEffect(() => { load(); }, [load]);
   if (loading || !data) return <Empty text="Загружаем карточку питомца…" />;
   const { pet } = data;
-  const changeArchiveStatus = async (status: "active" | "archived") => {
+  const changeArchiveStatus = async (status: "active" | "archived", reason = "") => {
     setArchiving(true);
     try {
-      await api(`/api/pets/${pet.id}/status`, { method: "POST", body: JSON.stringify({ status }) });
-      toast.success(status === "archived" ? "Питомец удалён — история сохранена в архиве" : "Питомец восстановлен");
+      await api(`/api/pets/${pet.id}/status`, { method: "POST", body: JSON.stringify({ status, reason }) });
+      toast.success(status === "archived" ? "Питомец перемещён в архив" : "Питомец восстановлен");
       setArchiveOpen(false);
       await load();
     } catch (error) {
@@ -243,8 +261,7 @@ function PetCard({ petId, navigate }: { petId: number; navigate: Navigate }) {
           <TaskCreateDialog context={{ clientId: pet.clientId, clientName: pet.clientName, petId: pet.id, petName: pet.alias }} />
           <Button variant="outline" onClick={() => navigate(`/pets/${pet.id}/edit`)}><Pencil className="size-4" />Заполнить информацию</Button>
           <Button onClick={() => { setTab("visits"); document.getElementById("pet-tabs")?.scrollIntoView({ behavior: "smooth" }); }}><CalendarDays className="size-4" />Приёмы питомца</Button>
-          {canManage && pet.status !== "archived" && <Button variant="destructive" onClick={() => setArchiveOpen(true)}><Trash2 />Удалить питомца</Button>}
-          {canManage && pet.status === "archived" && <Button variant="outline" disabled={archiving} onClick={() => changeArchiveStatus("active")}><ArchiveRestore />Восстановить</Button>}
+          {canManage && <RecordActionsMenu actions={[pet.status === "archived" ? { id: "restore", label: "Восстановить", onSelect: () => void changeArchiveStatus("active") } : { id: "archive", label: "Переместить в архив", destructive: true, onSelect: () => setArchiveOpen(true) }]} />}
         </div>
       </div>
       <div className="mt-4 grid gap-3 border-t pt-4 sm:grid-cols-2 xl:grid-cols-5">
@@ -276,12 +293,14 @@ function PetCard({ petId, navigate }: { petId: number; navigate: Navigate }) {
     {tab === "files" && <Files petId={pet.id} items={data.attachments as unknown as PetFile[]} canWrite={canWrite || canManage} navigate={navigate} onChanged={load} />}
     {tab === "finance" && <Panel title="Финансы питомца"><Rows items={data.invoices} fields={[["invoiceDate", "Дата"], ["status", "Статус"], ["amount", "Сумма"], ["paidAmount", "Оплачено"]]} dateFields={["invoiceDate"]} labelKinds={{ status: "invoiceStatus" }} moneyFields={["amount", "paidAmount"]} /></Panel>}
 
-    <AlertDialog open={archiveOpen} onOpenChange={setArchiveOpen}>
-      <AlertDialogContent>
-        <AlertDialogHeader><AlertDialogTitle>Удалить питомца?</AlertDialogTitle><AlertDialogDescription>Питомец исчезнет из активного реестра. Медкарты, приёмы и вся история останутся в архиве и будут доступны после восстановления.</AlertDialogDescription></AlertDialogHeader>
-        <AlertDialogFooter><AlertDialogCancel disabled={archiving}>Отмена</AlertDialogCancel><AlertDialogAction disabled={archiving} onClick={() => changeArchiveStatus("archived")}>{archiving ? "Удаление…" : "Удалить питомца"}</AlertDialogAction></AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
+    <ArchiveRecordDialog
+      open={archiveOpen}
+      onOpenChange={setArchiveOpen}
+      title={`Переместить «${pet.alias}» в архив?`}
+      description="Питомец исчезнет из активного реестра. Медкарты, приёмы и вся клиническая история сохранятся и будут доступны после восстановления."
+      loading={archiving}
+      onConfirm={(reason) => changeArchiveStatus("archived", reason)}
+    />
   </div>;
 }
 

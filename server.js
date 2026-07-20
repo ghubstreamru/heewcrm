@@ -2354,11 +2354,11 @@ async function initDb() {
   await initializeAiPlatform(db);
   await initializeClientOperations(db);
   await initializeReception(db);
+  await initializeCopilot(db);
   await initializeClinicalEpisodes(db);
   await initializeDiagnoses(db);
   await initializeTreatmentPlans(db);
   await initUnisenderSchema(db);
-  await initializeCopilot(db);
   await initializeImportJobs(db, IMPORT_STAGING_DIR);
   await initializePublicApi(db);
   for (const clinic of await db.all("SELECT id FROM clinics ORDER BY id")) {
@@ -3033,8 +3033,8 @@ app.post("/api/auth/logout", async (req, res) => {
   res.json({ success: true });
 });
 
-async function writeAudit(req, action, entityType, entityId, payload = {}) {
-  await db.run(
+async function writeAuditEntry(connection, req, action, entityType, entityId, payload = {}) {
+  await connection.run(
     `INSERT INTO audit_log (clinic_id, account_id, membership_id, action, entity_type, entity_id, payload)
      VALUES (?, ?, ?, ?, ?, ?, ?)`,
     [
@@ -3047,6 +3047,10 @@ async function writeAudit(req, action, entityType, entityId, payload = {}) {
       JSON.stringify(payload),
     ],
   );
+}
+
+async function writeAudit(req, action, entityType, entityId, payload = {}) {
+  await writeAuditEntry(db, req, action, entityType, entityId, payload);
 }
 
 function metadataAuditContext(req, reason) {
@@ -11703,47 +11707,189 @@ app.put(
   },
 );
 
+async function getClientArchiveImpact(connection, req, clientId) {
+  const activePets = await connection.all(
+    "SELECT id FROM pets WHERE clinic_id = ? AND client_id = ? AND status = 'active' ORDER BY id",
+    [req.currentUser.clinic_id, clientId],
+  );
+  const futureAppointments = await connection.all(
+    `SELECT id FROM clinic_appointments
+     WHERE subdomain = ? AND canonical_client_id = ?
+       AND status IN ('planned', 'confirmed', 'arrived')
+       AND datetime(appointment_at) >= datetime('now')
+     ORDER BY id`,
+    [req.currentUser.subdomain, clientId],
+  );
+  return {
+    petIds: activePets.map((item) => item.id),
+    appointmentIds: futureAppointments.map((item) => item.id),
+  };
+}
+
+app.get(
+  "/api/clients/:id/archive-impact",
+  requirePermission("clients.manage"),
+  requirePermission("pets.manage"),
+  requirePermission("appointments.cancel"),
+  async (req, res) => {
+    const client = await getClientRecord(req.currentUser.clinic_id, req.params.id);
+    if (!client) return res.status(404).json({ error: "Клиент не найден" });
+    const impact = await getClientArchiveImpact(db, req, client.id);
+    res.json({
+      activePets: impact.petIds.length,
+      futureAppointments: impact.appointmentIds.length,
+    });
+  },
+);
+
 app.post(
   "/api/clients/:id/archive",
   requirePermission("clients.manage"),
+  requirePermission("pets.manage"),
+  requirePermission("appointments.cancel"),
   async (req, res) => {
     const client = await getClientRecord(
       req.currentUser.clinic_id,
       req.params.id,
     );
     if (!client) return res.status(404).json({ error: "Клиент не найден" });
-    await db.run(
-      "UPDATE clients SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND clinic_id = ?",
-      ["archived", client.id, req.currentUser.clinic_id],
-    );
-    await writeAudit(req, "archive", "client", client.id);
+    if (client.status === "archived")
+      return res.status(409).json({ error: "Клиент уже находится в архиве" });
+    const reason = String(req.body.reason || "").trim().slice(0, 500);
+    if (!reason) return res.status(400).json({ error: "Укажите причину архивации" });
+    const cascadeBatchId = crypto.randomUUID();
+    const impact = await withTransaction(db, async (tx) => {
+      const currentImpact = await getClientArchiveImpact(tx, req, client.id);
+      await tx.run(
+        "UPDATE clients SET status = 'archived', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND clinic_id = ?",
+        [client.id, req.currentUser.clinic_id],
+      );
+      await tx.run(
+        "UPDATE pets SET status = 'archived', updated_at = CURRENT_TIMESTAMP WHERE clinic_id = ? AND client_id = ? AND status = 'active'",
+        [req.currentUser.clinic_id, client.id],
+      );
+      await tx.run(
+        `UPDATE clinic_appointments
+         SET status = 'cancelled', cancellation_reason_code = 'other',
+             cancellation_note = ?, updated_at = CURRENT_TIMESTAMP
+         WHERE subdomain = ? AND canonical_client_id = ?
+           AND status IN ('planned', 'confirmed', 'arrived')
+           AND datetime(appointment_at) >= datetime('now')`,
+        [`Клиент помещён в архив: ${reason}`.slice(0, 500), req.currentUser.subdomain, client.id],
+      );
+      for (const appointmentId of currentImpact.appointmentIds) {
+        await tx.run(
+          "UPDATE clinical_episodes SET status = 'cancelled', updated_at = CURRENT_TIMESTAMP WHERE appointment_id = ?",
+          [appointmentId],
+        );
+        const plans = await tx.all(
+          "SELECT id, status FROM follow_up_plans WHERE clinic_id = ? AND booked_appointment_id = ? AND status = 'booked'",
+          [req.currentUser.clinic_id, appointmentId],
+        );
+        for (const plan of plans) {
+          await tx.run(
+            "UPDATE follow_up_plans SET status = 'pending', booked_appointment_id = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            [plan.id],
+          );
+          await tx.run(
+            "INSERT INTO follow_up_plan_history (clinic_id, follow_up_plan_id, from_status, to_status, reason, actor_account_id) VALUES (?, ?, ?, 'pending', ?, ?)",
+            [req.currentUser.clinic_id, plan.id, plan.status, `Клиент помещён в архив: ${reason}`.slice(0, 500), req.currentUser.account_id],
+          );
+        }
+        await writeAuditEntry(tx, req, "cancel", "appointment", appointmentId, {
+          reason,
+          cancellationReasonCode: "other",
+          source: "client_archive",
+          cascadeBatchId,
+        });
+      }
+      for (const petId of currentImpact.petIds) {
+        await writeAuditEntry(tx, req, "archive", "pet", petId, {
+          reason,
+          source: "client_archive",
+          clientId: client.id,
+          cascadeBatchId,
+        });
+      }
+      await writeAuditEntry(tx, req, "archive", "client", client.id, {
+        reason,
+        cascadeBatchId,
+        cascade: currentImpact,
+      });
+      return currentImpact;
+    });
     await publishWorkflowRecordEvent(req, {
       objectCode: "client", recordId: client.id, eventType: "record.deactivated",
       record: { ...client, status: "archived" }, changedFieldCodes: ["status"],
     });
-    res.json({ success: true });
+    res.json({
+      success: true,
+      archivedPets: impact.petIds.length,
+      cancelledAppointments: impact.appointmentIds.length,
+    });
   },
 );
 
 app.post(
   "/api/clients/:id/restore",
   requirePermission("clients.manage"),
+  requirePermission("pets.manage"),
   async (req, res) => {
     const client = await getClientRecord(
       req.currentUser.clinic_id,
       req.params.id,
     );
     if (!client) return res.status(404).json({ error: "Клиент не найден" });
-    await db.run(
-      "UPDATE clients SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND clinic_id = ?",
-      ["active", client.id, req.currentUser.clinic_id],
+    if (client.status === "active")
+      return res.status(409).json({ error: "Клиент уже активен" });
+    const reason = String(req.body.reason || "").trim().slice(0, 500);
+    if (!reason) return res.status(400).json({ error: "Укажите причину восстановления" });
+    const archiveAudit = await db.get(
+      `SELECT payload FROM audit_log
+       WHERE clinic_id = ? AND entity_type = 'client' AND entity_id = ? AND action = 'archive'
+       ORDER BY id DESC LIMIT 1`,
+      [req.currentUser.clinic_id, client.id],
     );
-    await writeAudit(req, "restore", "client", client.id);
+    let archivedPetIds = [];
+    try {
+      const payload = JSON.parse(archiveAudit?.payload || "{}");
+      archivedPetIds = Array.isArray(payload?.cascade?.petIds)
+        ? payload.cascade.petIds.filter((id) => Number.isInteger(id) && id > 0)
+        : [];
+    } catch {
+      archivedPetIds = [];
+    }
+    const restoredPetIds = await withTransaction(db, async (tx) => {
+      await tx.run(
+        "UPDATE clients SET status = 'active', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND clinic_id = ?",
+        [client.id, req.currentUser.clinic_id],
+      );
+      const restored = [];
+      for (const petId of archivedPetIds) {
+        const result = await tx.run(
+          "UPDATE pets SET status = 'active', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND clinic_id = ? AND client_id = ? AND status = 'archived'",
+          [petId, req.currentUser.clinic_id, client.id],
+        );
+        if (!result.changes) continue;
+        restored.push(petId);
+        await writeAuditEntry(tx, req, "restore", "pet", petId, {
+          reason,
+          source: "client_restore",
+          clientId: client.id,
+        });
+      }
+      await writeAuditEntry(tx, req, "restore", "client", client.id, {
+        reason,
+        restoredPetIds: restored,
+        appointmentsRestored: 0,
+      });
+      return restored;
+    });
     await publishWorkflowRecordEvent(req, {
       objectCode: "client", recordId: client.id, eventType: "record.restored",
       record: { ...client, status: "active" }, changedFieldCodes: ["status"],
     });
-    res.json({ success: true });
+    res.json({ success: true, restoredPets: restoredPetIds.length, restoredAppointments: 0 });
   },
 );
 
@@ -11878,6 +12024,7 @@ app.post(
       : null;
     if (!status)
       return res.status(400).json({ error: "Некорректный статус питомца" });
+    const reason = String(req.body.reason || "").trim().slice(0, 500);
     await db.run(
       "UPDATE pets SET status = ?, death_date = ?, death_note = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND clinic_id = ?",
       [
@@ -11890,7 +12037,7 @@ app.post(
         req.currentUser.clinic_id,
       ],
     );
-    await writeAudit(req, "status", "pet", pet.id, { status });
+    await writeAudit(req, "status", "pet", pet.id, { status, reason });
     res.json({ success: true });
   },
 );

@@ -58,6 +58,8 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { SavedViews } from "@/components/ui/saved-views";
+import { ArchiveRecordDialog } from "@/components/ui/archive-record-dialog";
+import { RecordActionsMenu } from "@/components/ui/record-actions-menu";
 import { UniversalRecordView } from "@/components/metadata/universal-record-view";
 import { useEffectiveRecordLayout } from "@/components/metadata/record-layout";
 import { cn } from "@/lib/utils";
@@ -187,6 +189,11 @@ interface PetRecord {
 interface ClientOption {
   id: number;
   fullName: string;
+}
+
+interface ClientArchiveImpact {
+  activePets: number;
+  futureAppointments: number;
 }
 
 interface Admission {
@@ -1989,6 +1996,12 @@ export const ClientsPage: React.FC<ClientsPageProps> = ({
 }) => {
   const { user } = useAuth();
   const canManage = Boolean(user?.permissions.includes("clients.manage"));
+  const canArchiveClients = Boolean(
+    canManage &&
+    user?.permissions.includes("pets.manage") &&
+    user.permissions.includes("appointments.cancel"),
+  );
+  const canRestoreClients = Boolean(canManage && user?.permissions.includes("pets.manage"));
   const canViewFinance = Boolean(
     user?.permissions.includes("billing.invoices.view"),
   );
@@ -2007,6 +2020,9 @@ export const ClientsPage: React.FC<ClientsPageProps> = ({
   const [selectedClientId, setSelectedClientId] = useState<number | null>(null);
   const [clientDialogOpen, setClientDialogOpen] = useState(false);
   const [editingClient, setEditingClient] = useState<ClientRecord | null>(null);
+  const [archiveTarget, setArchiveTarget] = useState<ClientListItem | null>(null);
+  const [archiveImpact, setArchiveImpact] = useState<ClientArchiveImpact | null>(null);
+  const [archiving, setArchiving] = useState(false);
   const [columnsOpen, setColumnsOpen] = useState(false);
   const [fieldsOpen, setFieldsOpen] = useState(false);
   const [customFields, setCustomFields] = useState<ClientCustomField[]>([]);
@@ -2207,6 +2223,40 @@ export const ClientsPage: React.FC<ClientsPageProps> = ({
     }
   };
 
+  const changeClientArchiveStatus = async (
+    client: ClientListItem,
+    status: "active" | "archived",
+    reason = "",
+  ) => {
+    setArchiving(true);
+    try {
+      const result = await api<{ archivedPets?: number; cancelledAppointments?: number; restoredPets?: number }>(`/api/clients/${client.id}/${status === "archived" ? "archive" : "restore"}`, {
+        method: "POST",
+        body: JSON.stringify({ reason }),
+      });
+      toast.success(status === "archived"
+        ? `Клиент в архиве: питомцев ${result.archivedPets || 0}, будущих приёмов отменено ${result.cancelledAppointments || 0}`
+        : `Клиент восстановлен, питомцев восстановлено: ${result.restoredPets || 0}`);
+      setArchiveTarget(null);
+      setArchiveImpact(null);
+      await loadClients();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Не удалось изменить статус клиента");
+    } finally {
+      setArchiving(false);
+    }
+  };
+
+  const prepareClientArchive = async (client: ClientListItem) => {
+    try {
+      const impact = await api<ClientArchiveImpact>(`/api/clients/${client.id}/archive-impact`);
+      setArchiveImpact(impact);
+      setArchiveTarget(client);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Не удалось рассчитать последствия архивации");
+    }
+  };
+
   if (clientId)
     return (
       <ClientDetails
@@ -2354,6 +2404,18 @@ export const ClientsPage: React.FC<ClientsPageProps> = ({
           status: client.status, created_at: client.createdAt,
         })}
         onOpenRecord={(client) => onOpenClient(client.id)}
+        getRecordActions={canManage ? (client) => client.status === "archived"
+          ? canRestoreClients ? [{
+            id: "restore",
+            label: "Восстановить",
+            onSelect: () => void changeClientArchiveStatus(client, "active"),
+          }] : []
+          : canArchiveClients ? [{
+            id: "archive",
+            label: "Переместить в архив",
+            destructive: true,
+            onSelect: () => void prepareClientArchive(client),
+          }] : [] : undefined}
         onSelectionChange={(clients) => setSelectedClientId(clients.at(-1)?.id ?? null)}
         onQuickCreateField={canManage ? () => setFieldsOpen(true) : undefined}
         legacyStorageKey="heew_clients_columns"
@@ -2626,6 +2688,19 @@ export const ClientsPage: React.FC<ClientsPageProps> = ({
           onOpenClient(client.id);
         }}
       />
+      <ArchiveRecordDialog
+        open={Boolean(archiveTarget)}
+        onOpenChange={(open) => {
+          if (!open) {
+            setArchiveTarget(null);
+            setArchiveImpact(null);
+          }
+        }}
+        title={`Переместить «${archiveTarget?.fullName || "клиента"}» в архив?`}
+        description={`Будут архивированы клиент и ${archiveImpact?.activePets || 0} активных питомцев. ${archiveImpact?.futureAppointments || 0} будущих приёмов до начала будут отменены. Прошлые и завершённые приёмы, медкарты и документы сохранятся.`}
+        loading={archiving}
+        onConfirm={(reason) => archiveTarget ? changeClientArchiveStatus(archiveTarget, "archived", reason) : undefined}
+      />
     </div>
   );
 };
@@ -2647,6 +2722,12 @@ function ClientDetails({
 }) {
   const { user } = useAuth();
   const canManage = Boolean(user?.permissions.includes("clients.manage"));
+  const canArchiveClients = Boolean(
+    canManage &&
+    user?.permissions.includes("pets.manage") &&
+    user.permissions.includes("appointments.cancel"),
+  );
+  const canRestoreClients = Boolean(canManage && user?.permissions.includes("pets.manage"));
   const canManageDocuments = Boolean(
     user?.permissions.includes("documents.manage"),
   );
@@ -2678,6 +2759,8 @@ function ClientDetails({
   const [petDialogOpen, setPetDialogOpen] = useState(false);
   const [editingPet, setEditingPet] = useState<PetRecord | null>(null);
   const [archiveOpen, setArchiveOpen] = useState(false);
+  const [archiveImpact, setArchiveImpact] = useState<ClientArchiveImpact | null>(null);
+  const [archiving, setArchiving] = useState(false);
   const [documentsOpen, setDocumentsOpen] = useState(false);
   const { layout } = useEffectiveRecordLayout("client");
 
@@ -2732,6 +2815,38 @@ function ClientDetails({
       setLoading(false);
     }
   }, [canViewInvoices, canViewManager, canViewPayments, clientId]);
+
+  const changeArchiveStatus = async (status: "active" | "archived", reason = "") => {
+    if (!client) return;
+    setArchiving(true);
+    try {
+      const result = await api<{ archivedPets?: number; cancelledAppointments?: number; restoredPets?: number }>(`/api/clients/${client.id}/${status === "archived" ? "archive" : "restore"}`, {
+        method: "POST",
+        body: JSON.stringify({ reason }),
+      });
+      toast.success(status === "archived"
+        ? `Клиент в архиве: питомцев ${result.archivedPets || 0}, будущих приёмов отменено ${result.cancelledAppointments || 0}`
+        : `Клиент восстановлен, питомцев восстановлено: ${result.restoredPets || 0}`);
+      setArchiveOpen(false);
+      setArchiveImpact(null);
+      if (status === "archived") onBack();
+      else await load();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Не удалось изменить статус клиента");
+    } finally {
+      setArchiving(false);
+    }
+  };
+
+  const prepareArchive = async () => {
+    try {
+      const impact = await api<ClientArchiveImpact>(`/api/clients/${clientId}/archive-impact`);
+      setArchiveImpact(impact);
+      setArchiveOpen(true);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Не удалось рассчитать последствия архивации");
+    }
+  };
 
   const changeManager = async (membershipId: string) => {
     if (!client || !membershipId) return;
@@ -2841,6 +2956,20 @@ function ClientDetails({
                 <Pencil className="size-4" />
                 Редактировать
               </Button>
+            )}
+            {((client.status === "archived" && canRestoreClients) || (client.status !== "archived" && canArchiveClients)) && (
+              <RecordActionsMenu
+                actions={[client.status === "archived" ? {
+                  id: "restore",
+                  label: "Восстановить",
+                  onSelect: () => void changeArchiveStatus("active"),
+                } : {
+                  id: "archive",
+                  label: "Переместить в архив",
+                  destructive: true,
+                  onSelect: () => void prepareArchive(),
+                }]}
+              />
             )}
             {canManage && (
               <Button
@@ -3024,34 +3153,6 @@ function ClientDetails({
             <Info label="Согласия" value={[client.consentPersonalData&&"Персональные данные",client.consentMarketing&&"Сообщения"].filter(Boolean).join(", ")} />
             <Info label="Создан" value={formatDate(client.createdAt)} />
             <Info label="Заметка" value={client.note} />
-            <Button
-              variant={client.status === "archived" ? "outline" : "destructive"}
-              size="sm"
-              className="mt-3"
-              onClick={
-                client.status === "archived"
-                  ? async () => {
-                      try {
-                        await api(`/api/clients/${client.id}/restore`, {
-                          method: "POST",
-                        });
-                        toast.success("Клиент восстановлен");
-                        load();
-                      } catch (error) {
-                        toast.error(
-                          error instanceof Error
-                            ? error.message
-                            : "Ошибка восстановления",
-                        );
-                      }
-                    }
-                  : () => setArchiveOpen(true)
-              }
-            >
-              {client.status === "archived"
-                ? "Восстановить клиента"
-                : "Удалить клиента"}
-            </Button>
           </Panel>
           {customFields.length > 0 && (
             <Panel title="Поля клиники">
@@ -3232,41 +3333,17 @@ function ClientDetails({
         clientId={client.id}
         pets={pets}
       />
-      <Dialog open={archiveOpen} onOpenChange={setArchiveOpen}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Удалить клиента?</DialogTitle>
-            <DialogDescription>
-              Карточка исчезнет из списка активных клиентов. Питомцы, приёмы, медкарты и история сохранятся в архиве, клиента можно будет восстановить.
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setArchiveOpen(false)}>
-              Отмена
-            </Button>
-            <Button
-              variant="destructive"
-              onClick={async () => {
-                try {
-                  await api(`/api/clients/${client.id}/archive`, {
-                    method: "POST",
-                  });
-                  toast.success("Клиент удалён — данные сохранены в архиве");
-                  onBack();
-                } catch (error) {
-                  toast.error(
-                    error instanceof Error
-                      ? error.message
-                      : "Ошибка удаления",
-                  );
-                }
-              }}
-            >
-              Удалить клиента
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <ArchiveRecordDialog
+        open={archiveOpen}
+        onOpenChange={(open) => {
+          setArchiveOpen(open);
+          if (!open) setArchiveImpact(null);
+        }}
+        title={`Переместить «${client.fullName}» в архив?`}
+        description={`Будут архивированы клиент и ${archiveImpact?.activePets || 0} активных питомцев. ${archiveImpact?.futureAppointments || 0} будущих приёмов до начала будут отменены. Прошлые и завершённые приёмы, медкарты и документы сохранятся.`}
+        loading={archiving}
+        onConfirm={(reason) => changeArchiveStatus("archived", reason)}
+      />
     </div>
   );
 }

@@ -114,6 +114,16 @@ const settingsNavClass = (active: boolean) =>
     active && "bg-muted",
   );
 
+type NavigationItem = {
+  id: string;
+  label: string;
+  path: string;
+  active: boolean;
+  visible: boolean;
+  icon?: React.ComponentType<{ className?: string }>;
+  metadataIcon?: string;
+};
+
 type WidgetId =
   | "overview"
   | "clinics"
@@ -1687,8 +1697,19 @@ export const OwnerDashboard: React.FC = () => {
 
     if (routeAllowed) return;
 
+    const roleFallback = user.role === "doctor" && permissions.includes("appointments.view")
+      ? "/"
+      : permissions.includes("reception.manage") && !permissions.includes("medical_records.view")
+        ? "/reception"
+        : permissions.some((permission) => permission.startsWith("billing.")) && !permissions.includes("appointments.view")
+          ? "/billing"
+          : permissions.includes("medical_records.view") && !permissions.includes("appointments.create")
+            ? "/medical-records"
+            : null;
     const fallback = canViewDashboard
       ? "/"
+      : roleFallback
+        ? roleFallback
       : permissions.includes("appointments.view")
         ? "/appointments"
         : permissions.includes("clients.view")
@@ -2174,6 +2195,65 @@ export const OwnerDashboard: React.FC = () => {
     }));
   };
 
+  const navigationSections = [
+    {
+      id: "main",
+      label: "Главное",
+      items: [
+        { id: "dashboard", label: "Обзор", path: "/", icon: LayoutDashboard, active: isDashboardRoute, visible: canViewDashboard },
+        { id: "doctor-day", label: "Мой день", path: "/", icon: Stethoscope, active: isDoctorWorkdayRoute, visible: user?.role === "doctor" && Boolean(user.permissions.includes("appointments.view")) },
+      ],
+    },
+    {
+      id: "work",
+      label: "Работа",
+      items: [
+        { id: "appointments", label: "Расписание", path: "/appointments", icon: CalendarDays, active: isAppointmentsRoute, visible: Boolean(user?.permissions.includes("appointments.view")) },
+        { id: "reception", label: "Очередь и обращения", path: "/reception", icon: UserRound, active: isReceptionRoute, visible: Boolean(user?.permissions.includes("reception.view")) },
+        { id: "tasks", label: "Задачи", path: "/tasks", icon: ListTodo, active: isTasksRoute, visible: Boolean(user?.permissions.includes("tasks.view")) },
+      ],
+    },
+    {
+      id: "clients",
+      label: "Клиенты",
+      items: [
+        { id: "clients", label: "Клиенты", path: "/clients", icon: Users, active: isClientsRoute, visible: Boolean(user?.permissions.includes("clients.view")) },
+        { id: "pets", label: "Питомцы", path: "/pets", icon: PawPrint, active: isPetsRoute, visible: Boolean(user?.permissions.includes("pets.view")) },
+        { id: "communications", label: "Коммуникации", path: "/client-operations", icon: MessageSquareText, active: isClientOperationsRoute, visible: Boolean(user?.permissions.includes("communications.view")) },
+        { id: "mailing-reports", label: "Отчёты рассылок", path: "/unisender-reports", icon: ChartLine, active: isUnisenderReportsRoute, visible: Boolean(user?.permissions.includes("communications.view") && unisenderReportsEnabled) },
+        { id: "telephony", label: "Телефония", path: "/telephony", icon: PhoneCall, active: isTelephonyRoute, visible: Boolean(user?.permissions.includes("telephony.view") && telephonyEnabled) },
+      ],
+    },
+    {
+      id: "medicine",
+      label: "Медицина",
+      items: [
+        { id: "medical-records", label: "Медкарты", path: "/medical-records", icon: FileHeart, active: isMedicalRoute, visible: Boolean(user?.permissions.includes("medical_records.view")) },
+        { id: "vaccinations", label: "Вакцинации", path: "/vaccinations", icon: Syringe, active: isVaccinationsRoute, visible: Boolean(user?.permissions.includes("vaccinations.view")) },
+      ],
+    },
+    {
+      id: "accounting",
+      label: "Учёт",
+      items: [
+        { id: "billing", label: "Финансы", path: "/billing", icon: CreditCard, active: isBillingRoute, visible: Boolean(user?.permissions.some((permission) => permission.startsWith("billing."))) },
+      ],
+    },
+    {
+      id: "custom",
+      label: "Объекты клиники",
+      items: customObjects.map((object) => ({
+        id: `object-${object.code}`,
+        label: object.pluralLabel,
+        path: `/objects/${object.code}`,
+        active: customObjectCode === object.code,
+        visible: true,
+        metadataIcon: object.icon,
+      })),
+    },
+  ].map((section) => ({ ...section, items: section.items.filter((item) => item.visible) as NavigationItem[] }))
+    .filter((section) => section.items.length > 0);
+
   return (
     <div className="min-h-screen bg-zinc-50 text-foreground">
       {mobileNavOpen&&<button className="fixed inset-0 z-20 bg-black/35 lg:hidden" aria-label="Закрыть меню" onClick={()=>setMobileNavOpen(false)}/>}<aside className={cn("fixed inset-y-0 left-0 z-30 w-64 border-r border-border bg-card lg:flex lg:flex-col",mobileNavOpen?"flex flex-col":"hidden")}>
@@ -2182,7 +2262,34 @@ export const OwnerDashboard: React.FC = () => {
           <p className="truncate text-sm font-semibold">Heew</p>
         </div>
 
-        <nav className="flex-1 space-y-1 p-3">
+        <nav className="flex-1 space-y-4 overflow-y-auto p-3" aria-label="Основная навигация">
+          {navigationSections.map((section) => (
+            <section key={section.id} aria-labelledby={`navigation-${section.id}`}>
+              <h2 id={`navigation-${section.id}`} className="mb-1 px-3 text-[10px] font-semibold uppercase tracking-[0.12em] text-muted-foreground/75">
+                {section.label}
+              </h2>
+              <div className="space-y-1">
+                {section.items.map((item) => {
+                  const Icon = item.icon;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => navigate(item.path)}
+                      className={cn(
+                        "flex min-h-9 w-full items-center gap-2 rounded-lg px-3 text-left text-sm font-medium",
+                        item.active ? "bg-zinc-900 text-white" : "text-muted-foreground hover:bg-muted hover:text-foreground",
+                      )}
+                    >
+                      {Icon ? <Icon className="size-4 shrink-0" /> : <MetadataIcon code={item.metadataIcon} />}
+                      <span className="truncate">{item.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          ))}
+          <div className="hidden" aria-hidden="true">
           {canViewDashboard && (
             <button
               onClick={() => navigate("/")}
@@ -2362,6 +2469,7 @@ export const OwnerDashboard: React.FC = () => {
             <Package className="size-4" />
             Склад
           </button>
+          </div>
         </nav>
 
         <div className="border-t border-border p-3">
@@ -2434,12 +2542,22 @@ export const OwnerDashboard: React.FC = () => {
               ) : isAppointmentsRoute ? (
                 <div className="flex h-full items-center gap-2 px-4 text-sm font-medium">
                   <CalendarDays className="size-4 text-muted-foreground" />
-                  Приемы
+                  Расписание
                 </div>
               ) : isReceptionRoute ? (
                 <div className="flex h-full items-center gap-2 px-4 text-sm font-medium">
                   <UserRound className="size-4 text-muted-foreground" />
-                  Регистратура
+                  Очередь и обращения
+                </div>
+              ) : isClientOperationsRoute ? (
+                <div className="flex h-full items-center gap-2 px-4 text-sm font-medium">
+                  <MessageSquareText className="size-4 text-muted-foreground" />
+                  Коммуникации
+                </div>
+              ) : isUnisenderReportsRoute ? (
+                <div className="flex h-full items-center gap-2 px-4 text-sm font-medium">
+                  <ChartLine className="size-4 text-muted-foreground" />
+                  Отчёты рассылок
                 </div>
               ) : isMedicalRoute ? (
                 <div className="flex h-full items-center gap-2 px-4 text-sm font-medium">

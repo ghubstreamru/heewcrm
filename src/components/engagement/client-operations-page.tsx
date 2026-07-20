@@ -51,7 +51,7 @@ export function ClientOperationsPage({ navigate }: { navigate?: (path: string) =
   return (
     <div className="space-y-4">
       <div className="flex items-start justify-between gap-3">
-        <div><h1 className="text-xl font-semibold">Клиентские операции</h1><p className="text-sm text-muted-foreground">Сообщения, подтверждения, лист ожидания и повторные визиты.</p></div>
+        <div><h1 className="text-xl font-semibold">Коммуникации</h1><p className="text-sm text-muted-foreground">Сообщения, подтверждения, лист ожидания и повторные визиты.</p></div>
         <div className="flex flex-wrap gap-2">{user?.permissions.includes("communications.manage") && navigate && <Button variant="outline" size="sm" onClick={() => navigate("/settings/integrations")}><Settings className="size-4" />Настройки интеграций</Button>}<Button variant="outline" size="sm" onClick={() => void load()} disabled={loading}><RefreshCw className={loading ? "size-4 animate-spin" : "size-4"} />Обновить</Button></div>
       </div>
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
