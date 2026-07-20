@@ -43,18 +43,36 @@ try {
   if (!cookie) throw new Error("Owner login failed");
   const doctorLogin = await request("/api/auth/login", json("POST", { identifier: "anna@ibolit.ru", password: "doctor123" }));
   const doctorPermissions = doctorLogin.body.user?.permissions || [];
-  for (const permission of ["clinical_episodes.view", "clinical_episodes.bill_services", "clinical_episodes.control"])
+  for (const permission of ["clinical_episodes.view", "clinical_episodes.bill_services", "clinical_episodes.control", "treatment_plans.view", "treatment_plans.manage"])
     if (!doctorPermissions.includes(permission)) throw new Error(`Existing doctor role is missing ${permission}`);
 
   const initial = ok(await request(`/api/clinical-episodes/appointments/${createdAppointment.lastID}`, {}, cookie), "episode backfill");
   if (!initial.episode.id || initial.episode.appointmentId !== createdAppointment.lastID || initial.readiness.total !== 6) throw new Error("Episode correlation/backfill is invalid");
   const crossTenant = await request(`/api/clinical-episodes/appointments/${foreignAppointment.lastID}`, {}, cookie);
   if (crossTenant.response.status !== 404) throw new Error("Cross-tenant episode was disclosed");
+  const tenantProbeDb = await open({ filename: databasePath, driver: sqlite3.Database });
+  const foreignEpisode = await tenantProbeDb.get("SELECT id FROM clinical_episodes WHERE appointment_id=?", [foreignAppointment.lastID]);
+  await tenantProbeDb.close();
+  const crossTenantPlan = await request(`/api/clinical-episodes/${foreignEpisode.id}/treatment-plans`, json("POST", { problem: "Чужой план", goal: "Не раскрывать", intervention: "Не создавать", schedule: "Никогда", ownerId: doctor.id, priority: "required", plannedCost: 0 }), cookie);
+  if (crossTenantPlan.response.status !== 404) throw new Error("Cross-tenant treatment plan endpoint disclosed an episode");
 
   const started = ok(await request(`/api/appointments/${createdAppointment.lastID}/start`, json("POST", {}), cookie), "start appointment");
   const recordId = started.medicalRecordId;
   ok(await request(`/api/appointments/${createdAppointment.lastID}/workspace`, json("PUT", { complaint: "Снижение аппетита", description: "Осмотр выполнен", diagnosis: "Гастрит", recommendation: "Диета и контроль", recordType: "consultation", weight: 4.2, temperature: 38.4 }), cookie), "save workspace");
   ok(await request(`/api/medical-records/${recordId}/items`, json("POST", { itemType: "prescription", name: "Диета", details: "7 дней" }), cookie), "prescription");
+
+  const createdPlan = ok(await request(`/api/clinical-episodes/${initial.episode.id}/treatment-plans`, json("POST", { problem: "Обезвоживание", goal: "Восстановить гидратацию", intervention: "Инфузионная терапия", schedule: "Дважды в сутки 2 дня", dueAt: new Date(Date.now()+2*86400000).toISOString(), ownerId: doctor.id, priority: "required", plannedCost: 1250.5 }), cookie), "create treatment plan");
+  const addedIntervention = ok(await request(`/api/treatment-plans/${createdPlan.id}/interventions`, json("POST", { intervention: "Контроль электролитов", schedule: "Через 24 часа", ownerId: doctor.id, priority: "recommended", plannedCost: 800 }), cookie), "add treatment checkpoint");
+  const missingDeviation = await request(`/api/treatment-plans/${createdPlan.id}/interventions/${addedIntervention.id}/status`, json("PATCH", { status: "deviated", actualCost: 0 }), cookie);
+  if (missingDeviation.response.status !== 400) throw new Error("Deviation without a reason was accepted");
+  ok(await request(`/api/treatment-plans/${createdPlan.id}/interventions/${createdPlan.interventionId}/status`, json("PATCH", { status: "in_progress" }), cookie), "start treatment checkpoint");
+  ok(await request(`/api/treatment-plans/${createdPlan.id}/interventions/${createdPlan.interventionId}/status`, json("PATCH", { status: "completed", actualCost: 1300 }), cookie), "complete treatment checkpoint");
+  ok(await request(`/api/treatment-plans/${createdPlan.id}/interventions/${addedIntervention.id}/status`, json("PATCH", { status: "deviated", actualCost: 200, deviationReason: "Владелец отказался от повторного забора" }), cookie), "deviate treatment checkpoint");
+  const planned = ok(await request(`/api/clinical-episodes/appointments/${createdAppointment.lastID}`, {}, cookie), "treatment plan payload");
+  const treatmentPlan = planned.treatmentPlans.find((item) => item.id === createdPlan.id);
+  const primaryIntervention = treatmentPlan?.interventions.find((item) => item.id === createdPlan.interventionId);
+  const controlIntervention = treatmentPlan?.interventions.find((item) => item.id === addedIntervention.id);
+  if (!treatmentPlan || treatmentPlan.status !== "deviated" || treatmentPlan.interventions.length !== 2 || treatmentPlan.plannedCost !== 2050.5 || treatmentPlan.actualCost !== 1500 || primaryIntervention?.priority !== "required" || controlIntervention?.deviationReason !== "Владелец отказался от повторного забора") throw new Error(`Treatment plan contract is invalid: ${JSON.stringify(treatmentPlan)}`);
 
   const serviceKey = "episode-service-smoke";
   const billed = ok(await request(`/api/clinical-episodes/${initial.episode.id}/services`, json("POST", { serviceId: service.id, quantity: 2 }, { "Idempotency-Key": serviceKey }), cookie), "performed service");
@@ -80,19 +98,26 @@ try {
   if (completed.episode.status !== "completed" || completed.medicalRecord.status !== "completed") throw new Error("Episode completion did not propagate");
   const serviceAfterCompletion = await request(`/api/clinical-episodes/${initial.episode.id}/services`, json("POST", { serviceId: service.id, quantity: 1 }), cookie);
   if (serviceAfterCompletion.response.status !== 409) throw new Error("Service was added after episode completion");
+  const planAfterCompletion = await request(`/api/clinical-episodes/${initial.episode.id}/treatment-plans`, json("POST", { problem: "Поздний план", goal: "Запрещён", intervention: "Не создавать", schedule: "Никогда", ownerId: doctor.id, priority: "optional", plannedCost: 0 }), cookie);
+  if (planAfterCompletion.response.status !== 409) throw new Error("Treatment plan was created after episode completion");
 
   const clientLogin = await request("/api/auth/login", json("POST", { identifier: "maria@mail.ru", password: "client123" }));
   const clientCookie = (clientLogin.response.headers.get("set-cookie") || "").split(";")[0];
   const forbidden = await request(`/api/clinical-episodes/appointments/${createdAppointment.lastID}`, {}, clientCookie);
   if (forbidden.response.status !== 403) throw new Error("Role without permission accessed clinical episode");
+  const forbiddenPlan = await request(`/api/clinical-episodes/${initial.episode.id}/treatment-plans`, json("POST", { problem: "Нет доступа" }), clientCookie);
+  if (forbiddenPlan.response.status !== 403) throw new Error("Role without permission created a treatment plan");
 
   const db = await open({ filename: databasePath, driver: sqlite3.Database });
   const links = await db.get(`SELECT a.episode_id appointmentEpisode,m.episode_id recordEpisode,i.episode_id invoiceEpisode,t.episode_id taskEpisode,f.episode_id followEpisode,i.status invoiceStatus,i.paid_amount paidAmount FROM clinic_appointments a JOIN medical_records m ON m.admission_id=a.id JOIN clinic_invoices i ON i.appointment_id=a.id JOIN clinic_tasks t ON t.appointment_id=a.id JOIN follow_up_plans f ON f.source_appointment_id=a.id WHERE a.id=? LIMIT 1`, [createdAppointment.lastID]);
   const auditCount = await db.get("SELECT COUNT(*) count FROM audit_log WHERE clinic_id=? AND entity_type='clinical_episode' AND entity_id=?", [context.clinicId,initial.episode.id]);
+  const treatmentAudit = await db.get("SELECT COUNT(*) count FROM audit_log WHERE clinic_id=? AND entity_type='treatment_plan' AND entity_id=?", [context.clinicId,createdPlan.id]);
+  const treatmentHistory = await db.get("SELECT COUNT(*) count FROM treatment_plan_history WHERE clinic_id=? AND treatment_plan_id=?", [context.clinicId,createdPlan.id]);
   await db.close();
   if (!links || new Set([links.appointmentEpisode,links.recordEpisode,links.invoiceEpisode,links.taskEpisode,links.followEpisode]).size !== 1 || links.invoiceStatus !== "draft" || Number(links.paidAmount) !== 0) throw new Error("Episode correlation did not propagate to every entity");
   if (Number(auditCount.count) < 3) throw new Error("Episode writes were not audited");
-  console.log("Clinical episode D2.1 smoke passed: 29 checks.");
+  if (Number(treatmentAudit.count) < 5 || Number(treatmentHistory.count) !== 6) throw new Error("Treatment plan history or audit is incomplete");
+  console.log("Clinical episode D2.1 and treatment plan D2.3 smoke passed: 43 checks.");
 } finally {
   server.kill("SIGTERM");
   await Promise.race([new Promise((resolve)=>server.once("exit",resolve)),new Promise((resolve)=>setTimeout(resolve,2000))]);

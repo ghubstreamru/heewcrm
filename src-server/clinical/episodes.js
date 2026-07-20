@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { withTransaction } from "../db/transactions.js";
+import { treatmentPlansForEpisode } from "./treatment-plans.js";
 
 const UUID_SQL = `lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)),2) || '-' || substr('89ab',abs(random()) % 4 + 1,1) || substr(hex(randomblob(2)),2) || '-' || hex(randomblob(6)))`;
 
@@ -193,7 +194,8 @@ function jsonArray(value) {
 async function episodePayload(db, req, episode) {
   const current = actor(req);
   const canViewDiagnoses = req.currentUser.permissions.includes("diagnoses.view");
-  const [record, items, structuredDiagnoses, diagnosisCatalogRows, performedServices, invoices, controls, services, assignees] = await Promise.all([
+  const canViewTreatmentPlans = req.currentUser.permissions.includes("treatment_plans.view");
+  const [record, items, structuredDiagnoses, diagnosisCatalogRows, performedServices, invoices, controls, services, assignees, treatmentPlans] = await Promise.all([
     db.get("SELECT id,status,complaint,description,diagnosis,recommendation,record_type recordType,invoice_id invoiceId FROM medical_records WHERE clinic_id=? AND episode_id=? ORDER BY id DESC LIMIT 1", [current.clinicId, episode.id]),
     db.all("SELECT id,item_type itemType,name,status FROM medical_record_items WHERE clinic_id=? AND episode_id=? ORDER BY id", [current.clinicId, episode.id]),
     canViewDiagnoses ? db.all(`SELECT d.id,d.diagnosis_id diagnosisId,d.diagnosis_code_snapshot code,
@@ -210,7 +212,8 @@ async function episodePayload(db, req, episode) {
     db.all("SELECT id,status,amount,paid_amount paidAmount,invoice_date invoiceDate FROM clinic_invoices WHERE subdomain=? AND episode_id=? ORDER BY id", [current.subdomain, episode.id]),
     db.all(`SELECT action_type actionType,entity_type entityType,entity_id entityId,created_at createdAt FROM clinical_episode_actions WHERE clinic_id=? AND episode_id=? ORDER BY created_at,id`, [current.clinicId, episode.id]),
     req.currentUser.permissions.includes("clinical_episodes.bill_services") ? db.all(`SELECT s.id,s.name,s.service_group serviceGroup,s.base_price basePrice,COALESCE(bp.price,s.base_price) price FROM clinic_services s LEFT JOIN clinic_service_branch_prices bp ON bp.service_id=s.id AND bp.branch_id=? WHERE s.clinic_id=? AND s.status='active' ORDER BY s.service_group,s.name`, [episode.branch_id, current.clinicId]) : [],
-    req.currentUser.permissions.includes("clinical_episodes.control") ? db.all("SELECT m.id,a.name,m.role FROM memberships m JOIN accounts a ON a.id=m.account_id WHERE m.clinic_id=? AND m.is_banned=0 AND a.is_banned=0 ORDER BY a.name", [current.clinicId]) : [],
+    (req.currentUser.permissions.includes("clinical_episodes.control") || req.currentUser.permissions.includes("treatment_plans.manage")) ? db.all("SELECT m.id,a.name,m.role FROM memberships m JOIN accounts a ON a.id=m.account_id WHERE m.clinic_id=? AND m.role!='client' AND m.is_banned=0 AND a.is_banned=0 ORDER BY a.name", [current.clinicId]) : [],
+    canViewTreatmentPlans ? treatmentPlansForEpisode(db,current.clinicId,episode.id) : [],
   ]);
   const diagnosisCatalog = diagnosisCatalogRows.map((item) => ({
     id: item.id, code: item.code, label: item.label, synonyms: jsonArray(item.synonyms_json),
@@ -219,7 +222,7 @@ async function episodePayload(db, req, episode) {
   const activeItems = items.filter((item) => item.status === "active");
   const billableServices = performedServices.filter((service) => invoices.some((invoice) => invoice.id === service.invoiceId && invoice.status !== "cancelled"));
   const hasDiagnosis = structuredDiagnoses.length > 0 || hasText(record?.diagnosis) || activeItems.some((item) => item.itemType === "diagnosis");
-  const hasPlan = activeItems.some((item) => ["prescription", "procedure", "medication"].includes(item.itemType));
+  const hasPlan = treatmentPlans.length > 0 || activeItems.some((item) => ["prescription", "procedure", "medication"].includes(item.itemType));
   const hasControl = controls.length > 0 || Boolean(await db.get("SELECT id FROM follow_up_plans WHERE clinic_id=? AND episode_id=? LIMIT 1", [current.clinicId, episode.id])) || Boolean(await db.get("SELECT id FROM clinic_tasks WHERE clinic_id=? AND episode_id=? LIMIT 1", [current.clinicId, episode.id]));
   const steps = [
     { code: "medical_record", label: "Медицинская запись", complete: Boolean(record) },
@@ -238,7 +241,7 @@ async function episodePayload(db, req, episode) {
     },
     readiness: { completed: steps.filter((item) => item.complete).length, total: steps.length, steps },
     medicalRecord: record || null, clinicalItems: items, structuredDiagnoses, diagnosisCatalog,
-    performedServices, invoices, controls, services, assignees,
+    performedServices, invoices, controls, services, assignees, treatmentPlans,
     capabilities: {
       canBillServices: req.currentUser.permissions.includes("clinical_episodes.bill_services"),
       canCreateControl: req.currentUser.permissions.includes("clinical_episodes.control"),
@@ -246,6 +249,8 @@ async function episodePayload(db, req, episode) {
       canViewDiagnoses,
       canUseDiagnoses: req.currentUser.permissions.includes("diagnoses.use"),
       canManageDiagnosisCatalog: req.currentUser.permissions.includes("diagnoses.manage"),
+      canViewTreatmentPlans,
+      canManageTreatmentPlans: req.currentUser.permissions.includes("treatment_plans.manage"),
     },
   };
 }

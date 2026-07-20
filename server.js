@@ -136,6 +136,10 @@ import {
   initializeDiagnoses,
   registerDiagnosisRoutes,
 } from "./src-server/clinical/diagnoses.js";
+import {
+  initializeTreatmentPlans,
+  registerTreatmentPlanRoutes,
+} from "./src-server/clinical/treatment-plans.js";
 
 const app = express();
 const PORT = Number(process.env.PORT || 5000);
@@ -536,6 +540,14 @@ async function ensureClinicAccessRoles(clinicId) {
     await db.run("INSERT INTO settings (key, value) VALUES (?, 'completed')", [
       diagnosisPermissionsMigrationKey,
     ]);
+  }
+  const treatmentPlanPermissionsMigrationKey = `migration:treatment-plan-permissions:v1:${clinicId}`;
+  if (!await db.get("SELECT value FROM settings WHERE key=?", [treatmentPlanPermissionsMigrationKey])) {
+    for (const definition of SYSTEM_ROLE_DEFINITIONS) {
+      const role = await db.get("SELECT id FROM clinic_roles WHERE clinic_id=? AND code=? AND is_system=1", [clinicId,definition.code]);
+      if (role) for (const permission of definition.permissions.filter((value) => value.startsWith("treatment_plans."))) await db.run("INSERT OR IGNORE INTO role_permissions (role_id,permission) VALUES (?,?)", [role.id,permission]);
+    }
+    await db.run("INSERT INTO settings (key,value) VALUES (?,'completed')", [treatmentPlanPermissionsMigrationKey]);
   }
   const petPermissionsMigrationKey = `migration:pet-entity-permissions:v1:${clinicId}`;
   const petPermissionsMigration = await db.get(
@@ -2344,6 +2356,7 @@ async function initDb() {
   await initializeReception(db);
   await initializeClinicalEpisodes(db);
   await initializeDiagnoses(db);
+  await initializeTreatmentPlans(db);
   await initUnisenderSchema(db);
   await initializeCopilot(db);
   await initializeImportJobs(db, IMPORT_STAGING_DIR);
@@ -2395,6 +2408,7 @@ async function initDb() {
   registerReceptionRoutes({ app, db, requirePermission });
   registerClinicalEpisodeRoutes({ app, db, requirePermission });
   registerDiagnosisRoutes({ app, db, requirePermission });
+  registerTreatmentPlanRoutes({ app, db, requirePermission });
   registerUnisenderRoutes({ app, db, requirePermission, audit: async (req, action, entityType, entityId, payload = {}) => db.run("INSERT INTO audit_log (clinic_id,account_id,membership_id,action,entity_type,entity_id,payload) VALUES (?,?,?,?,?,?,?)", [req.currentUser.clinic_id,req.currentUser.account_id,req.currentUser.id,action,entityType,String(entityId),JSON.stringify(payload)]) });
   customObjectService.setRecordEventPublisher(async (event) => {
     await Promise.all([

@@ -22,7 +22,14 @@ interface EpisodeData {
   controls: Array<{ actionType: string; entityType: string; entityId: number; createdAt: string }>;
   services: Array<{ id: number; name: string; serviceGroup: string; price: number }>;
   assignees: Array<{ id: number; name: string; role: string }>;
-  capabilities: { canBillServices: boolean; canCreateControl: boolean; canWriteMedical: boolean; canViewDiagnoses: boolean; canUseDiagnoses: boolean; canManageDiagnosisCatalog: boolean };
+  treatmentPlans: TreatmentPlan[];
+  capabilities: { canBillServices: boolean; canCreateControl: boolean; canWriteMedical: boolean; canViewDiagnoses: boolean; canUseDiagnoses: boolean; canManageDiagnosisCatalog: boolean; canViewTreatmentPlans: boolean; canManageTreatmentPlans: boolean };
+}
+
+interface TreatmentPlan {
+  id: string; problem: string; goal: string; ownerId: number; ownerName: string; status: "active" | "completed" | "deviated";
+  plannedCost: number; actualCost: number;
+  interventions: Array<{ id: string; description: string; schedule: string; dueAt: string | null; ownerId: number; ownerName: string; priority: "required" | "recommended" | "optional"; plannedCost: number; actualCost: number | null; status: "planned" | "in_progress" | "completed" | "deviated"; deviationReason: string }>;
 }
 
 interface DiagnosisCatalogItem {
@@ -44,6 +51,9 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
 
 const money = (value: number) => new Intl.NumberFormat("ru-RU", { style: "currency", currency: "RUB", maximumFractionDigits: 2 }).format(value || 0);
 const itemLabels: Record<string, string> = { diagnosis: "Диагноз", prescription: "Назначение", procedure: "Процедура", medication: "Препарат" };
+const priorityLabels = { required: "Необходимо", recommended: "Желательно", optional: "Опционально" } as const;
+const diagnosisStatusLabels = { preliminary: "Предварительный", confirmed: "Подтверждённый" } as const;
+const invoiceStatusLabels: Record<string, string> = { draft: "Черновик, оплата не проведена", open: "Выставлен", partial: "Оплачен частично", paid: "Оплачен", overdue: "Просрочен", cancelled: "Отменён" };
 
 export function ClinicalEpisodePanel({ appointmentId, revision = 0 }: { appointmentId: number; revision?: number }) {
   const [data, setData] = useState<EpisodeData | null>(null);
@@ -72,6 +82,18 @@ export function ClinicalEpisodePanel({ appointmentId, revision = 0 }: { appointm
   const [assigneeId, setAssigneeId] = useState("");
   const [dueFrom, setDueFrom] = useState(() => format(addDays(new Date(), 7), "yyyy-MM-dd'T'10:00"));
   const [dueTo, setDueTo] = useState(() => format(addDays(new Date(), 14), "yyyy-MM-dd'T'18:00"));
+  const [planProblem, setPlanProblem] = useState("");
+  const [planGoal, setPlanGoal] = useState("");
+  const [planIntervention, setPlanIntervention] = useState("");
+  const [planSchedule, setPlanSchedule] = useState("");
+  const [planOwnerId, setPlanOwnerId] = useState("");
+  const [planPriority, setPlanPriority] = useState<"required" | "recommended" | "optional">("required");
+  const [planCost, setPlanCost] = useState("0");
+  const [planDueAt, setPlanDueAt] = useState("");
+  const [addingToPlanId, setAddingToPlanId] = useState<string | null>(null);
+  const [checkpointTarget, setCheckpointTarget] = useState<{ planId: string; interventionId: string; status: "in_progress" | "completed" | "deviated" } | null>(null);
+  const [actualCost, setActualCost] = useState("0");
+  const [deviationReason, setDeviationReason] = useState("");
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -82,6 +104,7 @@ export function ClinicalEpisodePanel({ appointmentId, revision = 0 }: { appointm
       setDiagnosisId((current) => current && next.diagnosisCatalog.some((item) => item.id === current) ? current : String(next.diagnosisCatalog[0]?.id || ""));
       setServiceId((current) => current || String(next.services[0]?.id || ""));
       setAssigneeId((current) => current || String(next.assignees[0]?.id || ""));
+      setPlanOwnerId((current) => current || String(next.assignees[0]?.id || ""));
       if (next.capabilities.canManageDiagnosisCatalog) {
         const catalog = await request<{ items: DiagnosisCatalogItem[] }>("/api/diagnoses?includeDeactivated=true");
         setCatalogItems(catalog.items);
@@ -239,6 +262,28 @@ export function ClinicalEpisodePanel({ appointmentId, revision = 0 }: { appointm
     } finally { setSaving(false); }
   };
 
+  const createTreatmentPlan = async () => {
+    if (!data || (!addingToPlanId && (!planProblem.trim() || !planGoal.trim())) || !planIntervention.trim() || !planSchedule.trim() || !planOwnerId) return toast.error("Заполните проблему, цель, intervention, расписание и ответственного");
+    setSaving(true);
+    try {
+      const payload = { intervention: planIntervention, schedule: planSchedule, dueAt: planDueAt ? new Date(planDueAt).toISOString() : null, ownerId: Number(planOwnerId), priority: planPriority, plannedCost: Number(planCost) };
+      await request(addingToPlanId ? `/api/treatment-plans/${addingToPlanId}/interventions` : `/api/clinical-episodes/${data.episode.id}/treatment-plans`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(addingToPlanId ? payload : { ...payload, problem: planProblem, goal: planGoal }) });
+      setPlanProblem(""); setPlanGoal(""); setPlanIntervention(""); setPlanSchedule(""); setPlanCost("0"); setPlanDueAt("");
+      toast.success(addingToPlanId ? "Контрольная точка добавлена" : "План лечения и первая контрольная точка созданы"); setAddingToPlanId(null); await load();
+    } catch (saveError) { toast.error(saveError instanceof Error ? saveError.message : "Не удалось создать план лечения"); } finally { setSaving(false); }
+  };
+
+  const saveCheckpoint = async () => {
+    if (!checkpointTarget) return;
+    if (checkpointTarget.status === "deviated" && !deviationReason.trim()) return toast.error("Укажите причину отклонения");
+    setSaving(true);
+    try {
+      await request(`/api/treatment-plans/${checkpointTarget.planId}/interventions/${checkpointTarget.interventionId}/status`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ status: checkpointTarget.status, actualCost: checkpointTarget.status === "in_progress" ? null : Number(actualCost), deviationReason }) });
+      toast.success(checkpointTarget.status === "completed" ? "Контрольная точка выполнена" : checkpointTarget.status === "deviated" ? "Отклонение зафиксировано" : "Контрольная точка начата");
+      setCheckpointTarget(null); setActualCost("0"); setDeviationReason(""); await load();
+    } catch (saveError) { toast.error(saveError instanceof Error ? saveError.message : "Не удалось обновить контрольную точку"); } finally { setSaving(false); }
+  };
+
   if (loading) return <Card><CardContent className="flex h-28 items-center justify-center"><Loader2 className="animate-spin" /></CardContent></Card>;
   if (error) return <Card className="border-destructive/40"><CardContent className="p-4 text-sm text-destructive">{error}<Button className="ml-3" variant="outline" size="sm" onClick={load}>Повторить</Button></CardContent></Card>;
   if (!data) return <Card><CardContent className="p-4 text-sm text-muted-foreground">Клинический эпизод пока не создан.</CardContent></Card>;
@@ -247,7 +292,7 @@ export function ClinicalEpisodePanel({ appointmentId, revision = 0 }: { appointm
     <Card>
       <CardHeader className="pb-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div><CardTitle className="text-sm">Клинический эпизод</CardTitle><p className="mt-1 text-xs text-muted-foreground">ID {data.episode.id} · единая связь приёма, медкарты, счёта и контроля</p></div>
+          <div><CardTitle className="text-sm">Клинический эпизод</CardTitle><p className="mt-1 text-xs text-muted-foreground">Код эпизода: {data.episode.id} · единая связь приёма, медкарты, счёта и контроля</p></div>
           <span className="rounded-full bg-muted px-3 py-1 text-xs font-medium">Готово {data.readiness.completed} из {data.readiness.total}</span>
         </div>
       </CardHeader>
@@ -256,15 +301,38 @@ export function ClinicalEpisodePanel({ appointmentId, revision = 0 }: { appointm
           {data.readiness.steps.map((step) => <div key={step.code} className={`flex items-center gap-2 rounded-lg border p-2 text-sm ${step.complete ? "border-emerald-200 bg-emerald-50 text-emerald-900" : "bg-amber-50 text-amber-950"}`}>{step.complete ? <CheckCircle2 className="size-4 shrink-0" /> : <Circle className="size-4 shrink-0" />}{step.label}</div>)}
         </div>
 
+        {data.capabilities.canViewTreatmentPlans && <div className="rounded-xl border p-3">
+          <div className="flex items-center gap-2 font-medium"><CheckCircle2 className="size-4" />Планы лечения и контрольные точки</div>
+          <p className="mt-1 text-xs text-muted-foreground">Плановая и фактическая стоимость — клиническая оценка; счёт здесь не изменяется.</p>
+          <div className="mt-3 space-y-3">{data.treatmentPlans.map((plan) => <div key={plan.id} className="rounded-lg border bg-muted/20 p-3">
+            <div className="flex flex-wrap justify-between gap-2 text-sm"><div><b>{plan.problem}</b><div className="text-muted-foreground">Цель: {plan.goal} · ответственный: {plan.ownerName}</div></div><span className="rounded-full bg-background px-2 py-1 text-xs">{plan.status === "active" ? "В работе" : plan.status === "completed" ? "Выполнен" : "С отклонением"}</span></div>
+            <div className="mt-2 space-y-2">{plan.interventions.map((item) => <div key={item.id} className="rounded-md bg-background p-2 text-sm">
+              <div className="flex flex-wrap justify-between gap-2"><span><b>{item.description}</b> · {item.priority === "required" ? "необходимо" : item.priority === "recommended" ? "желательно" : "опционально"}</span><span>{item.status === "planned" ? "Запланировано" : item.status === "in_progress" ? "В работе" : item.status === "completed" ? "Выполнено" : "Отклонено"}</span></div>
+              <div className="mt-1 text-xs text-muted-foreground">{item.schedule}{item.dueAt ? ` · до ${format(new Date(item.dueAt), "dd.MM.yyyy HH:mm")}` : ""} · {item.ownerName} · план {money(item.plannedCost)}{item.actualCost !== null ? ` · факт ${money(item.actualCost)}` : ""}{item.deviationReason ? ` · причина: ${item.deviationReason}` : ""}</div>
+              {data.capabilities.canManageTreatmentPlans && plan.status === "active" && ["planned","in_progress"].includes(item.status) && <div className="mt-2 flex flex-wrap gap-1">{item.status === "planned" && <Button size="sm" variant="outline" onClick={() => setCheckpointTarget({ planId: plan.id, interventionId: item.id, status: "in_progress" })}>Начать</Button>}<Button size="sm" variant="outline" onClick={() => setCheckpointTarget({ planId: plan.id, interventionId: item.id, status: "completed" })}>Выполнить</Button><Button size="sm" variant="ghost" onClick={() => setCheckpointTarget({ planId: plan.id, interventionId: item.id, status: "deviated" })}>Отклонение</Button></div>}
+            </div>)}</div><div className="mt-2 flex flex-wrap items-center justify-between gap-2"><span className="text-xs font-medium">Итого: план {money(plan.plannedCost)} · факт {money(plan.actualCost)}</span>{data.capabilities.canManageTreatmentPlans && plan.status === "active" && <Button size="sm" variant="ghost" onClick={() => setAddingToPlanId(plan.id)}>Добавить контрольную точку</Button>}</div>
+          </div>)}</div>
+          {!data.treatmentPlans.length && <p className="mt-3 rounded-lg bg-muted/30 p-3 text-sm text-muted-foreground">План лечения пока не создан.</p>}
+          {data.capabilities.canManageTreatmentPlans && data.medicalRecord?.status === "draft" && data.episode.status === "active" && <div className="mt-4 grid gap-2 sm:grid-cols-2">
+            {addingToPlanId && <div className="sm:col-span-2 flex items-center justify-between rounded-lg bg-muted/40 p-2 text-sm"><span>Новая точка в плане «{data.treatmentPlans.find((item) => item.id === addingToPlanId)?.problem}»</span><Button size="sm" variant="ghost" onClick={() => setAddingToPlanId(null)}>Отмена</Button></div>}
+            {!addingToPlanId && <><div><Label htmlFor="treatment-problem" className="mb-2 block">Проблема</Label><Input id="treatment-problem" value={planProblem} onChange={(event) => setPlanProblem(event.target.value)} placeholder="Что требует лечения" /></div><div><Label htmlFor="treatment-goal" className="mb-2 block">Цель</Label><Input id="treatment-goal" value={planGoal} onChange={(event) => setPlanGoal(event.target.value)} placeholder="Ожидаемый клинический результат" /></div></>}
+            <div className="sm:col-span-2"><Label htmlFor="treatment-intervention" className="mb-2 block">Лечебное действие</Label><Textarea id="treatment-intervention" value={planIntervention} onChange={(event) => setPlanIntervention(event.target.value)} placeholder="Препарат, процедура или другое вмешательство" /></div>
+            <div><Label htmlFor="treatment-schedule" className="mb-2 block">Схема и график</Label><Input id="treatment-schedule" value={planSchedule} onChange={(event) => setPlanSchedule(event.target.value)} placeholder="Например: 2 раза в день 7 дней" /></div><div><Label htmlFor="treatment-due" className="mb-2 block">Контрольный срок</Label><Input id="treatment-due" type="datetime-local" value={planDueAt} onChange={(event) => setPlanDueAt(event.target.value)} /></div>
+            <div><Label htmlFor="treatment-owner" className="mb-2 block">Ответственный</Label><Select value={planOwnerId} onValueChange={(value) => value && setPlanOwnerId(value)}><SelectTrigger id="treatment-owner" className="w-full"><SelectValue placeholder="Выберите сотрудника">{data.assignees.find((item) => String(item.id) === planOwnerId)?.name}</SelectValue></SelectTrigger><SelectContent>{data.assignees.map((item) => <SelectItem key={item.id} value={String(item.id)}>{item.name}</SelectItem>)}</SelectContent></Select></div>
+            <div><Label htmlFor="treatment-priority" className="mb-2 block">Важность</Label><Select value={planPriority} onValueChange={(value) => value && setPlanPriority(value as typeof planPriority)}><SelectTrigger id="treatment-priority" className="w-full"><SelectValue>{priorityLabels[planPriority]}</SelectValue></SelectTrigger><SelectContent><SelectItem value="required">Необходимо</SelectItem><SelectItem value="recommended">Желательно</SelectItem><SelectItem value="optional">Опционально</SelectItem></SelectContent></Select></div>
+            <div><Label htmlFor="treatment-planned-cost" className="mb-2 block">Плановая стоимость, ₽</Label><Input id="treatment-planned-cost" type="number" min="0" step="0.01" value={planCost} onChange={(event) => setPlanCost(event.target.value)} /></div><div className="flex items-end justify-end"><Button variant="outline" disabled={saving} onClick={createTreatmentPlan}>{addingToPlanId ? "Добавить точку" : "Создать план"}</Button></div>
+          </div>}
+        </div>}
+
         {data.capabilities.canViewDiagnoses && data.medicalRecord && <div className="rounded-xl border p-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 font-medium"><ListPlus className="size-4" />Структурированные диагнозы</div>
             {data.capabilities.canManageDiagnosisCatalog && <Button size="sm" variant="outline" onClick={() => showCatalogEditor ? resetCatalogEditor() : editCatalogItem()}><Plus />{showCatalogEditor ? "Закрыть редактор" : "Новый диагноз"}</Button>}
           </div>
-          <p className="mt-1 text-xs text-muted-foreground">Диагноз сохраняется со snapshot кода и названия. Изменение справочника не переписывает медкарту.</p>
+          <p className="mt-1 text-xs text-muted-foreground">Диагноз сохраняется со снимком кода и названия. Изменение справочника не переписывает медкарту.</p>
           <div className="mt-3 space-y-2">
             {data.structuredDiagnoses.map((item) => <div key={item.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-muted/50 px-3 py-2 text-sm">
-              <div><b>{item.label}</b> <span className="font-mono text-xs text-muted-foreground">{item.code}</span><div className="text-xs text-muted-foreground">{item.status === "confirmed" ? "Подтверждённый" : "Предварительный"}{item.catalogStatus === "deactivated" ? " · справочник деактивирован" : ""}{item.clinicalNote ? ` · ${item.clinicalNote}` : ""}</div></div>
+              <div><b>{item.label}</b><div className="text-xs text-muted-foreground">{item.status === "confirmed" ? "Подтверждённый" : "Предварительный"}{item.catalogStatus === "deactivated" ? " · справочник деактивирован" : ""}{item.clinicalNote ? ` · ${item.clinicalNote}` : ""}</div></div>
               {item.status === "preliminary" && data.medicalRecord?.status === "draft" && data.capabilities.canUseDiagnoses && <Button size="sm" variant="outline" disabled={saving} onClick={() => confirmDiagnosis(item.id)}>Подтвердить</Button>}
             </div>)}
             {!data.structuredDiagnoses.length && <p className="rounded-lg bg-muted/30 p-3 text-sm text-muted-foreground">Структурированные диагнозы пока не добавлены. Свободный текст ниже остаётся доступен для совместимости.</p>}
@@ -272,11 +340,11 @@ export function ClinicalEpisodePanel({ appointmentId, revision = 0 }: { appointm
           {data.capabilities.canUseDiagnoses && data.medicalRecord.status === "draft" && <div className="mt-3 grid gap-2 sm:grid-cols-2">
             <Input className="sm:col-span-2" aria-label="Поиск диагноза" value={diagnosisSearch} onChange={(event) => setDiagnosisSearch(event.target.value)} placeholder="Поиск по коду, названию или синониму" />
             <div className="flex gap-2 sm:col-span-2">
-              <Select value={diagnosisId} onValueChange={(value) => value && setDiagnosisId(value)}><SelectTrigger className="min-w-0 flex-1"><SelectValue placeholder="Выберите диагноз">{selectedDiagnosis ? `${selectedDiagnosis.favorite ? "★ " : ""}${selectedDiagnosis.label} · ${selectedDiagnosis.code}` : undefined}</SelectValue></SelectTrigger><SelectContent>{visibleDiagnosisCatalog.map((item) => <SelectItem key={item.id} value={item.id}>{item.favorite ? "★ " : ""}{item.label} · {item.code}</SelectItem>)}</SelectContent></Select>
+              <Select value={diagnosisId} onValueChange={(value) => value && setDiagnosisId(value)}><SelectTrigger className="min-w-0 flex-1"><SelectValue placeholder="Выберите диагноз">{selectedDiagnosis ? `${selectedDiagnosis.favorite ? "★ " : ""}${selectedDiagnosis.label}` : undefined}</SelectValue></SelectTrigger><SelectContent>{visibleDiagnosisCatalog.map((item) => <SelectItem key={item.id} value={item.id}>{item.favorite ? "★ " : ""}{item.label}</SelectItem>)}</SelectContent></Select>
               <Button type="button" size="icon" variant="outline" disabled={!selectedDiagnosis || saving} onClick={toggleFavorite} aria-label={selectedDiagnosis?.favorite ? "Убрать диагноз из избранного" : "Добавить диагноз в избранное"}><Star className={selectedDiagnosis?.favorite ? "fill-current" : ""} /></Button>
             </div>
             {!data.diagnosisCatalog.length && <p className="sm:col-span-2 text-sm text-muted-foreground">Для вида этого питомца нет активных диагнозов. Администратор может добавить их в справочник.</p>}
-            <div><Label className="mb-2 block">Клинический статус</Label><Select value={diagnosisStatus} onValueChange={(value) => value && setDiagnosisStatus(value as "preliminary" | "confirmed")}><SelectTrigger className="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="preliminary">Предварительный</SelectItem><SelectItem value="confirmed">Подтверждённый</SelectItem></SelectContent></Select></div>
+            <div><Label className="mb-2 block">Клинический статус</Label><Select value={diagnosisStatus} onValueChange={(value) => value && setDiagnosisStatus(value as "preliminary" | "confirmed")}><SelectTrigger className="w-full"><SelectValue>{diagnosisStatusLabels[diagnosisStatus]}</SelectValue></SelectTrigger><SelectContent><SelectItem value="preliminary">Предварительный</SelectItem><SelectItem value="confirmed">Подтверждённый</SelectItem></SelectContent></Select></div>
             <div><Label className="mb-2 block">Примечание</Label><Input value={diagnosisNote} onChange={(event) => setDiagnosisNote(event.target.value)} placeholder="Основание или уточнение" /></div>
             <div className="flex justify-end sm:col-span-2"><Button variant="outline" onClick={addDiagnosis} disabled={saving || !diagnosisId}>Добавить диагноз</Button></div>
           </div>}
@@ -292,7 +360,7 @@ export function ClinicalEpisodePanel({ appointmentId, revision = 0 }: { appointm
           </div>}
           {data.capabilities.canManageDiagnosisCatalog && <div className="mt-4 space-y-1">
             <p className="mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">Управление справочником</p>
-            {catalogItems.slice(0, 20).map((item) => <div key={item.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-sm"><span><b>{item.label}</b> · <span className="font-mono text-xs">{item.code}</span> · {item.status === "active" ? "активен" : "деактивирован"}</span><span className="flex gap-1"><Button size="icon-sm" variant="ghost" aria-label={`Редактировать диагноз ${item.label}`} onClick={() => editCatalogItem(item)}><Pencil /></Button><Button size="icon-sm" variant="ghost" aria-label={item.status === "active" ? `Деактивировать диагноз ${item.label}` : `Восстановить диагноз ${item.label}`} onClick={() => changeCatalogStatus(item)}>{item.status === "active" ? <Ban /> : <ArchiveRestore />}</Button></span></div>)}
+            {catalogItems.slice(0, 20).map((item) => <div key={item.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-sm"><span><b>{item.label}</b> · внутренний код <span className="font-mono text-xs">{item.code}</span> · {item.status === "active" ? "активен" : "деактивирован"}</span><span className="flex gap-1"><Button size="icon-sm" variant="ghost" aria-label={`Редактировать диагноз ${item.label}`} onClick={() => editCatalogItem(item)}><Pencil /></Button><Button size="icon-sm" variant="ghost" aria-label={item.status === "active" ? `Деактивировать диагноз ${item.label}` : `Восстановить диагноз ${item.label}`} onClick={() => changeCatalogStatus(item)}>{item.status === "active" ? <Ban /> : <ArchiveRestore />}</Button></span></div>)}
             {!catalogItems.length && <p className="text-sm text-muted-foreground">Справочник пуст.</p>}
             {catalogItems.length > 20 && <p className="text-xs text-muted-foreground">Показаны первые 20 записей из {catalogItems.length}.</p>}
           </div>}
@@ -300,9 +368,9 @@ export function ClinicalEpisodePanel({ appointmentId, revision = 0 }: { appointm
 
         {data.capabilities.canWriteMedical && data.medicalRecord && <div className="rounded-xl border p-3">
           <div className="flex items-center gap-2 font-medium"><ListPlus className="size-4" />Назначения и процедуры</div>
-          <div className="mt-3 space-y-1">{data.clinicalItems.filter((item) => item.status === "active" && item.itemType !== "diagnosis").map((item) => <div key={item.id} className="rounded-md bg-muted/50 px-3 py-2 text-sm"><b>{itemLabels[item.itemType] || item.itemType}:</b> {item.name}</div>)}</div>
+          <div className="mt-3 space-y-1">{data.clinicalItems.filter((item) => item.status === "active" && item.itemType !== "diagnosis").map((item) => <div key={item.id} className="rounded-md bg-muted/50 px-3 py-2 text-sm"><b>{itemLabels[item.itemType] || "Клиническая запись"}:</b> {item.name}</div>)}</div>
           {data.medicalRecord.status === "draft" && <div className="mt-3 grid gap-2 sm:grid-cols-[180px_minmax(0,1fr)]">
-            <Select value={itemType} onValueChange={(value) => value && setItemType(value)}><SelectTrigger className="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="prescription">Назначение</SelectItem><SelectItem value="procedure">Процедура</SelectItem><SelectItem value="medication">Препарат</SelectItem></SelectContent></Select>
+            <Select value={itemType} onValueChange={(value) => value && setItemType(value)}><SelectTrigger className="w-full"><SelectValue>{itemLabels[itemType] || "Клиническая запись"}</SelectValue></SelectTrigger><SelectContent><SelectItem value="prescription">Назначение</SelectItem><SelectItem value="procedure">Процедура</SelectItem><SelectItem value="medication">Препарат</SelectItem></SelectContent></Select>
             <Input value={itemName} onChange={(event) => setItemName(event.target.value)} placeholder="Название" />
             <Input className="sm:col-span-2" value={itemDetails} onChange={(event) => setItemDetails(event.target.value)} placeholder="Подробности, схема или ожидаемый результат" />
             <div className="flex justify-end sm:col-span-2"><Button variant="outline" onClick={addClinicalItem} disabled={saving}>Добавить назначение</Button></div>
@@ -319,7 +387,7 @@ export function ClinicalEpisodePanel({ appointmentId, revision = 0 }: { appointm
           </div>
           {!data.services.length && <p className="mt-3 text-sm text-muted-foreground">В справочнике нет активных услуг.</p>}
           <div className="mt-3 space-y-1">{data.performedServices.map((item) => <div key={item.id} className="flex justify-between gap-3 rounded-md bg-muted/50 px-3 py-2 text-sm"><span>{item.name} × {item.quantity}</span><span>{money(item.total)} · счёт №{item.invoiceId}</span></div>)}</div>
-          {data.invoices.map((invoice) => <p key={invoice.id} className="mt-2 text-xs text-muted-foreground">Счёт №{invoice.id}: {money(invoice.amount)} · {invoice.status === "draft" ? "черновик, оплата не проведена" : invoice.status}</p>)}
+          {data.invoices.map((invoice) => <p key={invoice.id} className="mt-2 text-xs text-muted-foreground">Счёт №{invoice.id}: {money(invoice.amount)} · {invoiceStatusLabels[invoice.status] || "Статус не определён"}</p>)}
         </div>}
 
         {data.capabilities.canCreateControl && <div className="rounded-xl border p-3">
@@ -339,6 +407,13 @@ export function ClinicalEpisodePanel({ appointmentId, revision = 0 }: { appointm
         <AlertDialogContent>
           <AlertDialogHeader><AlertDialogTitle>Деактивировать диагноз?</AlertDialogTitle><AlertDialogDescription>«{catalogStatusTarget?.label}» исчезнет из выбора для новых медкарт. Уже сохранённые диагнозы, их коды, названия и история останутся без изменений.</AlertDialogDescription></AlertDialogHeader>
           <AlertDialogFooter><AlertDialogCancel>Отмена</AlertDialogCancel><AlertDialogAction disabled={saving} onClick={() => catalogStatusTarget && persistCatalogStatus(catalogStatusTarget)}>Деактивировать</AlertDialogAction></AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+      <AlertDialog open={Boolean(checkpointTarget)} onOpenChange={(open) => { if (!open) setCheckpointTarget(null); }}>
+        <AlertDialogContent><AlertDialogHeader><AlertDialogTitle>{checkpointTarget?.status === "completed" ? "Отметить выполнение" : checkpointTarget?.status === "deviated" ? "Зафиксировать отклонение" : "Начать выполнение"}</AlertDialogTitle><AlertDialogDescription>Переход сохранится в неизменяемой истории плана лечения.</AlertDialogDescription></AlertDialogHeader>
+          {checkpointTarget?.status !== "in_progress" && <div><Label htmlFor="treatment-actual-cost" className="mb-2 block">Фактическая стоимость, ₽</Label><Input id="treatment-actual-cost" type="number" min="0" step="0.01" value={actualCost} onChange={(event) => setActualCost(event.target.value)} /></div>}
+          {checkpointTarget?.status === "deviated" && <div><Label htmlFor="treatment-deviation-reason" className="mb-2 block">Причина отклонения</Label><Textarea id="treatment-deviation-reason" value={deviationReason} onChange={(event) => setDeviationReason(event.target.value)} placeholder="Почему план изменён или не выполнен" /></div>}
+          <AlertDialogFooter><AlertDialogCancel>Отмена</AlertDialogCancel><AlertDialogAction disabled={saving} onClick={saveCheckpoint}>Подтвердить</AlertDialogAction></AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
     </Card>

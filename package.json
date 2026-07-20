@@ -37,6 +37,7 @@
     "test:client-operations": "node scripts/client-operations-smoke.mjs",
     "test:reception": "node scripts/reception-smoke.mjs",
     "test:clinical-episodes": "node scripts/clinical-episodes-smoke.mjs",
+    "test:treatment-plans": "node scripts/clinical-episodes-smoke.mjs",
     "test:diagnoses": "node scripts/diagnoses-smoke.mjs",
     "test:permissions": "node scripts/permissions-smoke.mjs",
     "test:billing": "node scripts/billing-smoke.mjs",
