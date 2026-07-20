@@ -102,6 +102,7 @@ import { TasksPage } from "@/components/tasks/tasks-page";
 import { TelephonyPage } from "@/components/telephony/telephony-page";
 import { IncomingCallPanel } from "@/components/telephony/incoming-call-panel";
 import { CopilotSidebar } from "@/components/ai/copilot-sidebar";
+import { ProfilePage } from "@/components/profile/profile-page";
 const PrintTemplatesPage = lazy(() =>
   import("@/components/documents/print-templates-page").then((module) => ({
     default: module.PrintTemplatesPage,
@@ -1595,6 +1596,7 @@ export const OwnerDashboard: React.FC = () => {
   const isTasksRoute = currentPath === "/tasks" || currentPath.startsWith("/tasks/");
   const isTelephonyRoute = currentPath === "/telephony";
   const isBillingRoute = currentPath === "/billing";
+  const isProfileRoute = currentPath === "/profile";
   const customObjectCode = currentPath.match(/^\/objects\/([a-z][a-z0-9_]*)$/)?.[1] || "";
   const isCustomObjectRoute = Boolean(customObjectCode);
   const isVaccinationsRoute = currentPath === "/vaccinations";
@@ -1680,6 +1682,7 @@ export const OwnerDashboard: React.FC = () => {
       (currentPath === "/settings/access" && permissions.includes("staff.manage"));
     const routeAllowed =
       (isDashboardRoute && canViewDashboard) ||
+      isProfileRoute ||
       (isDoctorWorkdayRoute && permissions.includes("appointments.view")) ||
       (isClientsRoute && permissions.includes("clients.view")) ||
       (isPetsRoute && permissions.includes("pets.view")) ||
@@ -1747,6 +1750,7 @@ export const OwnerDashboard: React.FC = () => {
     isMedicalRoute,
     isCustomObjectRoute,
     isPetsRoute,
+    isProfileRoute,
     isTasksRoute,
     isTelephonyRoute,
     isSettingsRoute,
@@ -2517,14 +2521,18 @@ export const OwnerDashboard: React.FC = () => {
               Настройки
             </Button>
           )}
-          <Button
-            variant="ghost"
-            className="w-full justify-start"
-            onClick={logout}
+          <button
+            type="button"
+            onClick={() => navigate("/profile")}
+            className={cn(
+              "flex w-full items-center gap-3 rounded-lg p-2 text-left transition-colors hover:bg-muted",
+              isProfileRoute && "bg-muted",
+            )}
           >
-            <LogOut className="size-4" />
-            Выйти
-          </Button>
+            {user?.avatarUrl ? <img src={user.avatarUrl} alt="" className="size-9 shrink-0 rounded-full border object-cover" /> : <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-zinc-900 text-xs font-semibold text-white">{(user?.name || user?.username || "?").split(/\s+/).slice(0, 2).map((part) => part.match(/[\p{L}\p{N}]/u)?.[0]?.toUpperCase()).filter(Boolean).join("") || "?"}</span>}
+            <span className="min-w-0 flex-1"><span className="block truncate text-sm font-medium">{user?.name || user?.username || "Пользователь"}</span><span className="block truncate text-xs text-muted-foreground">{user?.role === "clinic_owner" ? "Владелец клиники" : "Сотрудник клиники"}</span></span>
+            <ChevronUp className="size-4 shrink-0 text-muted-foreground" />
+          </button>
         </div>
       </aside>
 
@@ -2532,7 +2540,9 @@ export const OwnerDashboard: React.FC = () => {
         <header className="sticky top-0 z-20 border-b border-border bg-card">
           <div className="flex h-12 items-stretch justify-between"><Button variant="ghost" size="icon" className="m-2 mr-0 lg:hidden" aria-label="Открыть меню" onClick={()=>setMobileNavOpen(true)}><Menu/></Button>
             <div className="flex min-w-0 flex-1 items-stretch overflow-x-auto">
-              {isClientsRoute ? (
+              {isProfileRoute ? (
+                <div className="flex h-full items-center gap-2 px-4 text-sm font-medium"><UserRound className="size-4 text-muted-foreground" />Мой профиль</div>
+              ) : isClientsRoute ? (
                 <div className="flex h-full items-center gap-2 px-4 text-sm font-medium">
                   <Users className="size-4 text-muted-foreground" />
                   {selectedClientId ? "Карточка клиента" : "Клиенты"}
@@ -2720,7 +2730,7 @@ export const OwnerDashboard: React.FC = () => {
                   aria-haspopup="menu"
                   aria-expanded={isProfileMenuOpen}
                 >
-                  <CircleUserRound className="size-5 shrink-0 text-muted-foreground" />
+                  {user?.avatarUrl ? <img src={user.avatarUrl} alt="" className="size-7 shrink-0 rounded-full border object-cover" /> : <CircleUserRound className="size-5 shrink-0 text-muted-foreground" />}
                   <span className="truncate font-medium">
                     {user?.name || user?.username || "Пользователь"}
                   </span>
@@ -2737,13 +2747,9 @@ export const OwnerDashboard: React.FC = () => {
                     className="absolute right-2 top-[calc(100%+0.25rem)] z-50 w-48 rounded-lg border border-border bg-card p-1 shadow-lg"
                     role="menu"
                   >
-                    {(
-                      [
-                        ["Профиль", UserRound, ""],
-                        ["Настройки", Settings, "/settings/general"],
-                        ["Тариф", CreditCard, ""],
-                      ] as const
-                    ).map(([label, Icon, path]) => (
+                    {([[
+                      "Профиль", UserRound, "/profile",
+                    ]] as const).map(([label, Icon, path]) => (
                       <button
                         key={String(label)}
                         type="button"
@@ -2751,16 +2757,11 @@ export const OwnerDashboard: React.FC = () => {
                         role="menuitem"
                         onClick={() => {
                           setIsProfileMenuOpen(false);
-                          if (path) navigate(path);
-                          else
-                            toast.info(
-                              `Раздел «${String(label)}» скоро будет доступен`,
-                            );
+                          navigate(path);
                         }}
                       >
                         <Icon className="size-4 text-muted-foreground" />
                         {String(label)}
-                        {!path&&<span className="ml-auto text-[10px] text-muted-foreground">В разработке</span>}
                       </button>
                     ))}
                     <div className="my-1 border-t border-border" />
@@ -2783,7 +2784,9 @@ export const OwnerDashboard: React.FC = () => {
         {telephonyEnabled && <IncomingCallPanel navigate={navigate} />}
 
         <main className={cn("space-y-3 p-3 lg:p-4", isPetsRoute && isPetEditRoute && "lg:p-0 lg:space-y-0")}>
-          {isPetsRoute && isPetEditRoute ? (
+          {isProfileRoute ? (
+            <ProfilePage navigate={navigate} />
+          ) : isPetsRoute && isPetEditRoute ? (
             <PetEditPage petId={selectedPetId!} navigate={navigate} />
           ) : isDoctorWorkdayRoute ? (
             <DoctorWorkdayPage navigate={navigate} />

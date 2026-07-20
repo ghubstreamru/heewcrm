@@ -7,6 +7,7 @@ interface User {
   subdomain: string;
   role: 'super_admin' | 'clinic_owner' | 'doctor' | 'client';
   name: string;
+  avatarUrl?: string;
   clinic_name?: string;
   permissions: string[];
 }
@@ -40,6 +41,7 @@ interface AuthContextType {
   impersonateUser: (targetUserId: number) => Promise<void>;
   stopImpersonation: () => Promise<void>;
   refreshSettings: () => Promise<void>;
+  refreshSession: () => Promise<void>;
   isImpersonating: boolean;
 }
 
@@ -51,16 +53,24 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [settings, setSettings] = useState<PlatformSettings | null>(null);
   const [isAuthLoading, setIsAuthLoading] = useState(true);
 
+  const refreshSession = async () => {
+    const res = await fetch('/api/auth/session', { credentials: 'same-origin' });
+    if (res.status === 401) {
+      setUser(null);
+      setOriginalAdminUser(null);
+      return;
+    }
+    if (!res.ok) throw new Error('Не удалось восстановить сессию');
+    const data = await res.json();
+    setUser(data.user);
+    setOriginalAdminUser(data.originalAdminUser || null);
+  };
+
   // Восстановление сессии при первой загрузке
   useEffect(() => {
     const restoreSession = async () => {
       try {
-        const res = await fetch('/api/auth/session', { credentials: 'same-origin' });
-        if (res.ok) {
-          const data = await res.json();
-          setUser(data.user);
-          setOriginalAdminUser(data.originalAdminUser || null);
-        }
+        await refreshSession();
       } catch (err) {
         console.error('Ошибка восстановления сессии:', err);
       } finally {
@@ -253,6 +263,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         impersonateUser,
         stopImpersonation,
         refreshSettings,
+        refreshSession,
         isImpersonating: !!originalAdminUser
       }}
     >

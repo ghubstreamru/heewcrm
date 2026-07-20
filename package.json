@@ -11,6 +11,7 @@
     "lint": "oxlint",
     "baseline:client-custom-fields": "node scripts/client-custom-fields-baseline.mjs",
     "test:auth": "node scripts/auth-smoke.mjs",
+    "test:profile": "node scripts/profile-smoke.mjs",
     "test:clients": "node scripts/clients-smoke.mjs",
     "test:clients-metadata-write": "node scripts/clients-metadata-write-smoke.mjs",
     "test:clients-metadata-kill-switch": "node scripts/clients-metadata-kill-switch-smoke.mjs",

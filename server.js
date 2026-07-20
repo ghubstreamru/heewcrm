@@ -140,6 +140,7 @@ import {
   initializeTreatmentPlans,
   registerTreatmentPlanRoutes,
 } from "./src-server/clinical/treatment-plans.js";
+import { registerProfileRoutes } from "./src-server/profile/profile.js";
 
 const app = express();
 const PORT = Number(process.env.PORT || 5000);
@@ -282,6 +283,7 @@ function toPublicUser(user) {
     subdomain: user.subdomain || "",
     role: user.role,
     name: user.account_name || user.name,
+    avatarUrl: user.avatar_data_url || "",
     clinic_name: user.clinic_name || "",
     workspace_name: getWorkspaceName(user),
     permissions: user.permissions || [],
@@ -1932,7 +1934,8 @@ async function getMembershipById(id) {
     await db.get(
       `SELECT
        m.id AS membership_id, m.account_id, m.username, m.role, m.is_banned,
-       a.name AS account_name, a.email, a.phone, a.is_banned AS account_is_banned,
+       a.name AS account_name, a.email, a.phone, COALESCE(a.avatar_data_url, '') AS avatar_data_url,
+       a.is_banned AS account_is_banned,
        c.id AS clinic_id, COALESCE(c.subdomain, '') AS subdomain,
        COALESCE(c.name, '') AS clinic_name
      FROM memberships m
@@ -1953,7 +1956,8 @@ async function getSessionFromRequest(req) {
        s.id AS session_id, s.account_id, s.membership_id, s.pending_membership_ids,
        s.impersonator_account_id, s.impersonator_membership_id, s.expires_at,
        m.username, m.role, m.is_banned,
-       a.name AS account_name, a.email, a.phone, a.is_banned AS account_is_banned,
+       a.name AS account_name, a.email, a.phone, COALESCE(a.avatar_data_url, '') AS avatar_data_url,
+       a.is_banned AS account_is_banned,
        c.id AS clinic_id, COALESCE(c.subdomain, '') AS subdomain,
        COALESCE(c.name, '') AS clinic_name
      FROM sessions s
@@ -2409,6 +2413,14 @@ async function initDb() {
   registerClinicalEpisodeRoutes({ app, db, requirePermission });
   registerDiagnosisRoutes({ app, db, requirePermission });
   registerTreatmentPlanRoutes({ app, db, requirePermission });
+  registerProfileRoutes({
+    app,
+    db,
+    requireClinicUser,
+    verifyPassword,
+    hashPassword,
+    clinicDayRange,
+  });
   registerUnisenderRoutes({ app, db, requirePermission, audit: async (req, action, entityType, entityId, payload = {}) => db.run("INSERT INTO audit_log (clinic_id,account_id,membership_id,action,entity_type,entity_id,payload) VALUES (?,?,?,?,?,?,?)", [req.currentUser.clinic_id,req.currentUser.account_id,req.currentUser.id,action,entityType,String(entityId),JSON.stringify(payload)]) });
   customObjectService.setRecordEventPublisher(async (event) => {
     await Promise.all([
@@ -2902,7 +2914,8 @@ app.post("/api/auth/login", async (req, res) => {
     let memberships = await db.all(
       `SELECT
          m.id AS membership_id, m.account_id, m.username, m.role, m.is_banned,
-         a.name AS account_name, a.is_banned AS account_is_banned,
+         a.name AS account_name, COALESCE(a.avatar_data_url, '') AS avatar_data_url,
+         a.is_banned AS account_is_banned,
          c.id AS clinic_id, COALESCE(c.subdomain, '') AS subdomain,
          COALESCE(c.name, '') AS clinic_name
        FROM memberships m
