@@ -684,14 +684,18 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
   Проверено: `test:treatment-plans`/clinical episodes — 43 проверки, diagnoses — 34, auth — 17, permissions — 37, clients — 68, pets — 28, appointments — 80, billing — 15, tasks — 13; lint, production build и syntax checks. Browser QA на изолированной БД подтвердил owner create/deviation flow, обязательную причину, readiness, empty state, 390 px без горизонтального переполнения и отсутствие console warning/error.
 
   UX-коррекция 2026-07-19: presentation layer D2.1–D2.3 больше не показывает врачу служебные API-коды как выбранные значения. Важность, статус диагноза, тип назначения и статусы счёта имеют явные русские labels; `Intervention`, `Schedule`, `snapshot` и `ID` заменены пользовательскими русскими формулировками. Внутренний immutable код диагноза скрыт из клинического выбора и остаётся явно помеченным только в административном управлении справочником.
-- [ ] `D2.4` Лабораторные заявки, образцы, результаты и критические значения.
-  - [ ] `D2.4.1` Каталог исследований, panels и reference ranges по виду/возрасту/полу.
-  - [ ] `D2.4.2` Order из приема/медкарты и связь со счетом.
-  - [ ] `D2.4.3` Sample, container, barcode, collection и chain of custody.
-  - [ ] `D2.4.4` Статусы назначено/взято/отправлено/в работе/готово/подтверждено.
-  - [ ] `D2.4.5` Ручной ввод, файл и будущий instrument adapter.
-  - [ ] `D2.4.6` Critical flag и подтверждение ознакомления врачом.
-  - [ ] `D2.4.7` Версии исправленного результата без потери исходного.
+- [x] `D2.4` Лабораторные заявки, образцы, результаты и критические значения.
+
+  **ADR D2-LABORATORY (2026-07-21).** Лабораторный контур разделяет назначение, физический образец, выполнение исследования, опубликованный отчёт и клиническое ознакомление: у них независимые lifecycle и append-only history, а единый статус в UI является только вычисляемой сводкой. Каталог хранит immutable codes исследований, panels и показателей; требования к биоматериалу, контейнеру, методу, единицам, reference ranges и critical thresholds версионируются, а order/result сохраняют snapshots, поэтому изменение каталога не переписывает историю. Один order может содержать несколько исследований и образцов; barcode уникален внутри tenant, повторная печать аудируется, reject/recollect сохраняет исходную пробу и причину, каждое collection/transfer/receive событие фиксирует actor и время. Структурированные результаты являются источником данных, файл — проверенным приложением; ручной ввод и будущие instrument adapters входят через один idempotent adapter-neutral contract. Abnormal и critical различаются: critical report после лабораторного подтверждения создаёт отдельное неустранимое предупреждение, которое врач подтверждает с клиническим действием или обязательной причиной; открытие экрана не считается acknowledgment. Опубликованный результат не редактируется: correction создаёт новую версию с diff/reason/author, исходная версия сохраняется, а изменившееся critical значение требует нового acknowledgment. Связь со счётом добавляет услугу только в неоплаченный draft и не проводит оплату; отмена не переписывает issued/paid документы. Системные роли получают раздельные permissions на view/order/collect/result/verify/acknowledge/catalog; tenant всех patient, episode, provider, service и staff relations повторно проверяется backend. Миграция additive/idempotent; rollback скрывает UI/API и прекращает новые записи, сохраняя orders, specimens, reports, versions, acknowledgments, billing links и audit.
+  - [x] `D2.4.1` Каталог исследований, panels и reference ranges по виду/возрасту/полу.
+  - [x] `D2.4.2` Order из приема/медкарты и связь со счетом.
+  - [x] `D2.4.3` Sample, container, barcode, collection и chain of custody.
+  - [x] `D2.4.4` Статусы назначено/взято/отправлено/в работе/готово/подтверждено.
+  - [x] `D2.4.5` Ручной ввод, файл и будущий instrument adapter.
+  - [x] `D2.4.6` Critical flag и подтверждение ознакомления врачом.
+  - [x] `D2.4.7` Версии исправленного результата без потери исходного.
+
+  Фактический результат 2026-07-21: реализован tenant-scoped лабораторный вертикальный срез от назначения в активном клиническом эпизоде до подтверждённого результата и явного клинического acknowledgment. Добавлены versioned каталог исследований/панелей/показателей и reference ranges, providers, связь лабораторных услуг только с draft-счётом, образцы с tenant-unique barcode и append-only chain of custody, reject/recollect, вычисляемый lifecycle заявки, структурированный ручной ввод и проверенные PDF/JPEG/PNG-приложения, critical thresholds, раздельные permissions системных ролей, correction как новая версия и защита связанных строк счёта. UI содержит очередь, loading/empty/error/role-aware состояния, формы на компонентах общей дизайн-системы без нативных select, адаптивный layout и безопасные диалоги причин. Профильный smoke покрывает 45 положительных и отрицательных проверок, включая tenant/role границы, idempotency, snapshots диапазонов, critical acknowledgment и сохранение исходной версии результата; browser QA пройден для владельца и врача на desktop/390 px без горизонтального overflow и console warning/error.
 - [ ] `D2.5` Хирургический и анестезиологический протокол.
   - [ ] `D2.5.1` Pre-op checklist, consent и risk classification.
   - [ ] `D2.5.2` Команда, препараты, дозы, monitoring и events.

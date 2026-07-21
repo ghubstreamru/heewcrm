@@ -27,6 +27,7 @@ import {
   FileText,
   FileUp,
   FileHeart,
+  FlaskConical,
   GitBranch,
   GripVertical,
   LayoutDashboard,
@@ -85,6 +86,7 @@ import { AccessSettingsPage } from "@/components/settings/access-settings-page";
 import { AppointmentReasonsPage } from "@/components/settings/appointment-reasons-page";
 import { ResourcesPage } from "@/components/settings/resources-page";
 import { MedicalRecordsPage } from "@/components/medical/medical-records-page";
+import { LaboratoryPage } from "@/components/laboratory/laboratory-page";
 import { BillingPage } from "@/components/billing/billing-page";
 import { ClinicPreferencesPage } from "@/components/settings/clinic-preferences-page";
 import { ViewsLayoutsSettingsPage } from "@/components/settings/views-layouts-settings-page";
@@ -1611,6 +1613,7 @@ export const OwnerDashboard: React.FC = () => {
   const isReceptionRoute = currentPath === "/reception";
   const isUnisenderReportsRoute = currentPath === "/unisender-reports";
   const isMedicalRoute = currentPath === "/medical-records" || currentPath.startsWith("/medical-records/");
+  const isLaboratoryRoute = currentPath === "/laboratory";
   const isTasksRoute = currentPath === "/tasks" || currentPath.startsWith("/tasks/");
   const isTelephonyRoute = currentPath === "/telephony";
   const isBillingRoute = currentPath === "/billing";
@@ -1710,6 +1713,7 @@ export const OwnerDashboard: React.FC = () => {
       (isClientOperationsRoute && permissions.includes("communications.view")) ||
       (isUnisenderReportsRoute && permissions.includes("communications.view") && unisenderReportsEnabled !== false) ||
       (isMedicalRoute && permissions.includes("medical_records.view")) ||
+      (isLaboratoryRoute && permissions.includes("laboratory.view")) ||
       (isTasksRoute && permissions.includes("tasks.view")) ||
       (isTelephonyRoute && permissions.includes("telephony.view") && telephonyEnabled) ||
       (isVaccinationsRoute && permissions.includes("vaccinations.view")) ||
@@ -1767,6 +1771,7 @@ export const OwnerDashboard: React.FC = () => {
     isDashboardRoute,
     isDoctorWorkdayRoute,
     isMedicalRoute,
+    isLaboratoryRoute,
     isCustomObjectRoute,
     isPetsRoute,
     isProfileRoute,
@@ -2252,6 +2257,7 @@ export const OwnerDashboard: React.FC = () => {
       label: "Медицина",
       items: [
         { id: "medical-records", label: "Медкарты", path: "/medical-records", icon: FileHeart, active: isMedicalRoute, visible: Boolean(user?.permissions.includes("medical_records.view")) },
+        { id: "laboratory", label: "Лаборатория", path: "/laboratory", icon: FlaskConical, active: isLaboratoryRoute, visible: Boolean(user?.permissions.includes("laboratory.view")) },
         { id: "vaccinations", label: "Вакцинации", path: "/vaccinations", icon: Syringe, active: isVaccinationsRoute, visible: Boolean(user?.permissions.includes("vaccinations.view")) },
       ],
     },
@@ -2545,6 +2551,11 @@ export const OwnerDashboard: React.FC = () => {
                   <FileHeart className="size-4 text-muted-foreground" />
                   Медицинские карты
                 </div>
+              ) : isLaboratoryRoute ? (
+                <div className="flex h-full items-center gap-2 px-4 text-sm font-medium">
+                  <FlaskConical className="size-4 text-muted-foreground" />
+                  Лаборатория
+                </div>
               ) : isTasksRoute ? (
                 <div className="flex h-full items-center gap-2 px-4 text-sm font-medium">
                   <ListTodo className="size-4 text-muted-foreground" />
@@ -2786,6 +2797,8 @@ export const OwnerDashboard: React.FC = () => {
             <UnisenderReportsPage />
           ) : isMedicalRoute ? (
             <MedicalRecordsPage recordId={selectedMedicalRecordId} navigate={navigate} />
+          ) : isLaboratoryRoute ? (
+            <LaboratoryPage navigate={navigate} />
           ) : isTasksRoute ? (
             <TasksPage navigate={navigate} taskId={selectedTaskId} />
           ) : isTelephonyRoute ? (

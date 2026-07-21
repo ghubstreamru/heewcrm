@@ -140,6 +140,10 @@ import {
   initializeTreatmentPlans,
   registerTreatmentPlanRoutes,
 } from "./src-server/clinical/treatment-plans.js";
+import {
+  initializeLaboratory,
+  registerLaboratoryRoutes,
+} from "./src-server/clinical/laboratory.js";
 import { registerProfileRoutes } from "./src-server/profile/profile.js";
 
 const app = express();
@@ -550,6 +554,14 @@ async function ensureClinicAccessRoles(clinicId) {
       if (role) for (const permission of definition.permissions.filter((value) => value.startsWith("treatment_plans."))) await db.run("INSERT OR IGNORE INTO role_permissions (role_id,permission) VALUES (?,?)", [role.id,permission]);
     }
     await db.run("INSERT INTO settings (key,value) VALUES (?,'completed')", [treatmentPlanPermissionsMigrationKey]);
+  }
+  const laboratoryPermissionsMigrationKey = `migration:laboratory-permissions:v1:${clinicId}`;
+  if (!await db.get("SELECT value FROM settings WHERE key=?", [laboratoryPermissionsMigrationKey])) {
+    for (const definition of SYSTEM_ROLE_DEFINITIONS) {
+      const role = await db.get("SELECT id FROM clinic_roles WHERE clinic_id=? AND code=? AND is_system=1", [clinicId, definition.code]);
+      if (role) for (const permission of definition.permissions.filter((value) => value.startsWith("laboratory."))) await db.run("INSERT OR IGNORE INTO role_permissions (role_id,permission) VALUES (?,?)", [role.id, permission]);
+    }
+    await db.run("INSERT INTO settings (key,value) VALUES (?,'completed')", [laboratoryPermissionsMigrationKey]);
   }
   const petPermissionsMigrationKey = `migration:pet-entity-permissions:v1:${clinicId}`;
   const petPermissionsMigration = await db.get(
@@ -2362,6 +2374,7 @@ async function initDb() {
   await initializeClinicalEpisodes(db);
   await initializeDiagnoses(db);
   await initializeTreatmentPlans(db);
+  await initializeLaboratory(db);
   await initUnisenderSchema(db);
   await initializeImportJobs(db, IMPORT_STAGING_DIR);
   await initializePublicApi(db);
@@ -2413,6 +2426,7 @@ async function initDb() {
   registerClinicalEpisodeRoutes({ app, db, requirePermission });
   registerDiagnosisRoutes({ app, db, requirePermission });
   registerTreatmentPlanRoutes({ app, db, requirePermission });
+  registerLaboratoryRoutes({ app, db, requirePermission });
   registerProfileRoutes({
     app,
     db,
@@ -9392,6 +9406,15 @@ app.put(
       return res.status(409).json({
         error:
           "Позиции оказанных услуг управляются клиническим эпизодом и не могут быть скрыто заменены в счёте",
+      });
+    const laboratoryService = await db.get(
+      "SELECT id FROM laboratory_order_billing_links WHERE invoice_id=? LIMIT 1",
+      [invoice.id],
+    );
+    if (laboratoryService)
+      return res.status(409).json({
+        error:
+          "Позиции лабораторных исследований управляются заявкой и не могут быть скрыто заменены в счёте",
       });
     const items = normalizeInvoiceItems(req.body.items);
     if (!items.length)
