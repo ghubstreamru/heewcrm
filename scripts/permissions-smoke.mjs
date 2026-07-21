@@ -366,7 +366,9 @@ try {
   if (
     !doctorWorkday.response.ok ||
     !Array.isArray(doctorWorkday.body.appointments) ||
-    !Array.isArray(doctorWorkday.body.unfinishedRecords)
+    !Array.isArray(doctorWorkday.body.unfinishedRecords) ||
+    !Array.isArray(doctorWorkday.body.tasks) ||
+    typeof doctorWorkday.body.summary?.activeTasks !== "number"
   )
     throw new Error("Doctor workday access failed");
   const ownerWorkday = await request("/api/doctor/workday", {}, ownerCookie);

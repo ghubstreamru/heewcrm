@@ -22,6 +22,7 @@ import {
   BarChart3,
   CalendarDays,
   CalendarRange,
+  Check,
   ChevronLeft,
   ChevronRight,
   CirclePlay,
@@ -2761,48 +2762,62 @@ function ScheduleManager({
   return (
     <>
       <section className="space-y-3" aria-labelledby="schedule-heading">
-        <div className="rounded-xl border bg-white p-3 sm:p-4">
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="mr-auto min-w-56">
+        <div className="rounded-xl border bg-white p-4 shadow-xs">
+          <div className="flex flex-col gap-4 xl:flex-row xl:items-start">
+            <div className="min-w-56 xl:mr-auto">
               <h2 id="schedule-heading" className="text-lg font-semibold">
-                Графики сотрудников
+                Графики врачей
               </h2>
-              <p className="text-xs text-muted-foreground">
+              <p className="mt-0.5 text-sm text-muted-foreground">
                 {format(week, "d MMM", { locale: ru })} — {format(addDays(week, 27), "d MMM yyyy", { locale: ru })}
               </p>
             </div>
-            <div className="flex rounded-lg bg-muted p-1">
+            <div className="flex w-fit rounded-lg bg-muted p-1" aria-label="Режим графика">
               <Button size="sm" variant={scheduleMode === "team" ? "secondary" : "ghost"} onClick={() => setScheduleMode("team")}>
-                <UsersRound /> По сотрудникам
+                <UsersRound /> Врачи
               </Button>
               <Button size="sm" variant={scheduleMode === "coverage" ? "secondary" : "ghost"} onClick={() => setScheduleMode("coverage")}>
                 <BarChart3 /> Покрытие
               </Button>
             </div>
-            <EntitySelect
-              value={branchId}
-              onValueChange={setBranchId}
-              placeholder="Выберите филиал"
-              items={options.branches.map((branch) => ({ id: branch.id, label: branch.name }))}
-            />
-            <div className="flex items-center gap-1">
-              <Button variant="outline" size="icon" onClick={() => setWeek(subWeeks(week, 4))} aria-label="Предыдущие четыре недели"><ChevronLeft /></Button>
-              <Button variant="outline" size="sm" onClick={() => setWeek(startOfWeek(new Date(), { weekStartsOn: 1 }))}>Сегодня</Button>
-              <Button variant="outline" size="icon" onClick={() => setWeek(addWeeks(week, 4))} aria-label="Следующие четыре недели"><ChevronRight /></Button>
+          </div>
+          <div className="mt-4 grid gap-3 border-t pt-4 md:grid-cols-[minmax(240px,1fr)_auto] md:items-end">
+            <div className="space-y-1.5">
+              <Label className="text-xs text-muted-foreground">Филиал</Label>
+              <EntitySelect
+                value={branchId}
+                onValueChange={setBranchId}
+                placeholder="Выберите филиал"
+                items={options.branches.map((branch) => ({ id: branch.id, label: branch.name }))}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label className="text-xs text-muted-foreground">Период</Label>
+              <div className="flex items-center gap-1">
+                <Button variant="outline" size="icon" onClick={() => setWeek(subWeeks(week, 4))} aria-label="Предыдущие четыре недели"><ChevronLeft /></Button>
+                <Button variant="outline" size="sm" className="min-w-24" onClick={() => setWeek(startOfWeek(new Date(), { weekStartsOn: 1 }))}>Сегодня</Button>
+                <Button variant="outline" size="icon" onClick={() => setWeek(addWeeks(week, 4))} aria-label="Следующие четыре недели"><ChevronRight /></Button>
+              </div>
             </div>
           </div>
           {canManage && (
-            <div className="mt-3 flex flex-wrap items-center gap-2 border-t pt-3">
-              <span className="text-xs font-medium text-muted-foreground">Быстрая смена</span>
-              <div className="min-w-48">
-                <StringSelect
-                  value={activeTemplateId}
-                  onValueChange={setActiveTemplateId}
-                  items={templates.map((template) => ({ value: String(template.id), label: `${template.name} · ${template.startTime}–${template.endTime}` }))}
-                />
+            <div className="mt-4 flex flex-col gap-3 rounded-lg bg-muted/50 p-3 lg:flex-row lg:items-end">
+              <div className="min-w-0 flex-1 space-y-1.5 lg:max-w-md">
+                <Label className="text-xs text-muted-foreground">Шаблон быстрой смены</Label>
+                {templates.length ? (
+                  <StringSelect
+                    value={activeTemplateId}
+                    onValueChange={setActiveTemplateId}
+                    items={templates.map((template) => ({ value: String(template.id), label: `${template.name} · ${template.startTime}–${template.endTime}` }))}
+                  />
+                ) : (
+                  <div className="flex h-9 items-center rounded-md border bg-white px-3 text-sm text-muted-foreground">
+                    Шаблоны загружаются…
+                  </div>
+                )}
+                <p className="text-xs text-muted-foreground">Выберите врачей в списке и нажмите на нужный день.</p>
               </div>
-              <span className="hidden text-xs text-muted-foreground lg:inline">Выберите врачей слева и нажмите на день</span>
-              <div className="ml-auto flex flex-wrap gap-2">
+              <div className="flex flex-wrap gap-2 lg:ml-auto">
                 <Button size="sm" onClick={() => openPattern("day22")} disabled={!options.doctors.length}><CalendarRange /> Заполнить по циклу</Button>
                 <Button size="sm" variant="outline" onClick={() => setIsTemplatesOpen(true)}>Шаблоны</Button>
                 <Button size="sm" variant="outline" onClick={() => setCopyEditor({ mode: "week", sourceDate: week, targetDate: addWeeks(week, 1), doctorIds: bulkDoctorIds, clearTarget: false })} disabled={isSavingSchedule || !intervals.length || !bulkDoctorIds.length}><Copy /> Копировать</Button>
@@ -2821,7 +2836,7 @@ function ScheduleManager({
         <div className={cn("grid gap-3", editor && "xl:grid-cols-[minmax(0,1fr)_340px]") }>
           <div className="min-w-0 overflow-hidden rounded-xl border bg-white">
             {scheduleMode === "team" ? (
-              <div className="grid grid-cols-[210px_minmax(0,1fr)]">
+              <div className="grid grid-cols-[176px_minmax(0,1fr)] sm:grid-cols-[260px_minmax(0,1fr)]">
                 <div className="border-r bg-zinc-50/70">
                   <div className="flex h-20 flex-col justify-center gap-2 border-b p-3">
                     <div className="relative">
@@ -2845,12 +2860,22 @@ function ScheduleManager({
                       <button
                         type="button"
                         key={doctor.id}
-                        className={cn("flex h-24 w-full items-center gap-3 border-b px-3 text-left transition-colors", canManage && "hover:bg-muted/70", selected && canManage && "bg-primary/5")}
+                        className={cn("flex h-20 w-full items-center gap-3 border-b px-3 text-left transition-colors", canManage && "hover:bg-muted/70", selected && canManage && "bg-primary/5")}
                         onClick={() => canManage && setBulkDoctorIds(selected ? bulkDoctorIds.filter((id) => id !== doctor.id) : [...bulkDoctorIds, doctor.id])}
                       >
-                        {canManage && <span className={cn("grid size-4 shrink-0 place-items-center rounded border", selected && "border-primary bg-primary text-primary-foreground")}>{selected ? "✓" : ""}</span>}
+                        {canManage && (
+                          <span
+                            aria-hidden="true"
+                            className={cn(
+                              "grid size-5 shrink-0 place-items-center rounded-[5px] border bg-white text-transparent",
+                              selected && "border-primary bg-primary text-primary-foreground",
+                            )}
+                          >
+                            <Check className="size-3.5" strokeWidth={3} />
+                          </span>
+                        )}
                         <span className="min-w-0">
-                          <span className="block truncate text-sm font-medium">{doctor.name}</span>
+                          <span className="block text-sm font-medium leading-snug sm:line-clamp-2">{doctor.name}</span>
                           <span className="mt-1 block text-[11px] text-muted-foreground">{doctorIntervals.length ? `${doctorIntervals.length} смен за период` : "График не заполнен"}</span>
                         </span>
                       </button>
@@ -2874,7 +2899,7 @@ function ScheduleManager({
                       })}
                     </div>
                     {visibleDoctors.map((doctor) => (
-                      <div key={doctor.id} className="grid h-24" style={{ gridTemplateColumns: `repeat(${days.length}, 108px)` }}>
+                      <div key={doctor.id} className="grid h-20" style={{ gridTemplateColumns: `repeat(${days.length}, 108px)` }}>
                         {days.map((day, index) => {
                           const dayStart = startOfDay(day);
                           const dayEnd = addDays(dayStart, 1);
@@ -2903,7 +2928,7 @@ function ScheduleManager({
                               })}
                               {conflicts.length > 0 && <span className="absolute right-1 top-1 grid size-4 place-items-center rounded-full bg-rose-600 text-[9px] font-bold text-white" title="Приёмы вне графика">{conflicts.length}</span>}
                               {canManage && !cell.length && (
-                                <button type="button" onClick={() => openEditor(doctor.id, day)} className="grid size-full min-h-20 place-items-center rounded-md text-muted-foreground opacity-0 transition-opacity hover:bg-muted/60 group-hover:opacity-100 focus:opacity-100" aria-label={`Добавить смену: ${doctor.name}, ${format(day, "d MMMM", { locale: ru })}`}><Plus className="size-4" /></button>
+                                <button type="button" onClick={() => openEditor(doctor.id, day)} className="grid size-full min-h-16 place-items-center rounded-md text-muted-foreground opacity-0 transition-opacity hover:bg-muted/60 group-hover:opacity-100 focus:opacity-100" aria-label={`Добавить смену: ${doctor.name}, ${format(day, "d MMMM", { locale: ru })}`}><Plus className="size-4" /></button>
                               )}
                             </div>
                           );

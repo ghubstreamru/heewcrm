@@ -72,7 +72,12 @@ try {
   const clientCookie = await login("maria@mail.ru", "client123");
 
   const options = await request("/api/tasks/options", {}, ownerCookie);
-  if (!options.response.ok || options.body.assignees.length < 2)
+  if (
+    !options.response.ok ||
+    options.body.assignees.length < 2 ||
+    !options.body.currentMembershipId ||
+    options.body.assignees.some((item) => item.role === "client")
+  )
     throw new Error("Task assignee options failed");
 
   const records = await request("/api/medical-records", {}, ownerCookie);
@@ -90,6 +95,19 @@ try {
     throw new Error("Doctor client financial filter protection failed");
 
   const dueAt = new Date(Date.now() + 2 * 86400000).toISOString();
+  const callWithoutClient = await request(
+    "/api/tasks",
+    json("POST", {
+      taskType: "call",
+      title: "Некорректный звонок",
+      priority: "normal",
+      assigneeId: options.body.assignees[0].id,
+      dueAt,
+    }),
+    ownerCookie,
+  );
+  if (callWithoutClient.response.status !== 400)
+    throw new Error("Callback task client requirement failed");
   const created = await request(
     "/api/tasks",
     json("POST", {
@@ -116,8 +134,21 @@ try {
   const taskId = created.body.task.id;
 
   const listed = await request(`/api/tasks?clientId=${record.clientId}&query=Smoke`, {}, ownerCookie);
-  if (!listed.response.ok || !listed.body.items.some((item) => item.id === taskId))
+  if (
+    !listed.response.ok ||
+    !listed.body.items.some((item) => item.id === taskId) ||
+    typeof listed.body.summary?.active !== "number" ||
+    listed.body.total < 1 ||
+    listed.body.limit !== 50
+  )
     throw new Error("Task registry filters failed");
+
+  const mine = await request("/api/tasks?scope=mine&status=all&limit=1", {}, ownerCookie);
+  if (
+    !mine.response.ok ||
+    mine.body.limit !== 1 ||
+    mine.body.items.some((item) => item.assigneeId !== options.body.currentMembershipId)
+  ) throw new Error("Personal task scope or pagination failed");
 
   const detail = await request(`/api/tasks/${taskId}`, {}, doctorCookie);
   if (!detail.response.ok || detail.body.history.length !== 1 || detail.body.history[0].action !== "create")
@@ -137,6 +168,9 @@ try {
   const completed = await request(`/api/tasks/${taskId}/status`, json("POST", { status: "completed", note: "Клиент проинформирован" }), doctorCookie);
   if (!completed.response.ok || completed.body.task.status !== "completed" || !completed.body.task.completedAt)
     throw new Error("Task completion failed");
+  const reopened = await request(`/api/tasks/${taskId}/status`, json("POST", { status: "in_progress" }), doctorCookie);
+  if (reopened.response.status !== 409)
+    throw new Error("Terminal task transition protection failed");
 
   const completedDetail = await request(`/api/tasks/${taskId}`, {}, ownerCookie);
   if (completedDetail.body.history.length !== 4 || completedDetail.body.history.at(-1).toStatus !== "completed")
@@ -157,7 +191,7 @@ try {
   if (!audit.response.ok || !audit.body.items.some((item) => item.entityType === "task" && item.entityId === taskId))
     throw new Error("Task audit failed");
 
-  console.log("Tasks smoke passed: 13 checks.");
+  console.log("Tasks smoke passed: 17 checks.");
 } finally {
   server.kill();
   await new Promise((resolve) => server.once("exit", resolve));

@@ -1071,6 +1071,69 @@ try {
   if (restoredDetail.body.record?.status !== "draft")
     throw new Error("Restored medical record status failed");
 
+  const accessBeforeRoleChange = await request("/api/clinic/access", {}, ownerCookie);
+  const doctorMember = accessBeforeRoleChange.body.members?.find(
+    (member) => member.id === options.body.doctors[0].id,
+  );
+  const systemDoctorRole = accessBeforeRoleChange.body.roles?.find(
+    (role) => role.code === "doctor",
+  );
+  const ownerMember = accessBeforeRoleChange.body.members?.find(
+    (member) => member.legacyRole === "clinic_owner",
+  );
+  if (!doctorMember || !systemDoctorRole || !ownerMember)
+    throw new Error("Doctor role fixture is missing");
+  if (!options.body.doctors.some((item) => item.id === ownerMember.id))
+    throw new Error("Clinic owner is missing from clinical staff options");
+  const administratorRole = await request(
+    "/api/clinic/roles",
+    json("POST", {
+      name: "Smoke администратор",
+      description: "Проверка отделения актуальной роли от legacy-типа",
+      permissions: ["appointments.view", "schedules.view"],
+    }),
+    ownerCookie,
+  );
+  if (administratorRole.response.status !== 201)
+    throw new Error("Administrative role fixture create failed");
+  const assignedAdministratorRole = await request(
+    `/api/clinic/members/${doctorMember.id}/role`,
+    json("PUT", { roleId: administratorRole.body.id }),
+    ownerCookie,
+  );
+  if (!assignedAdministratorRole.response.ok)
+    throw new Error("Administrative role fixture assignment failed");
+  const optionsAfterRoleChange = await request(
+    "/api/appointments/options",
+    {},
+    ownerCookie,
+  );
+  if (
+    !optionsAfterRoleChange.response.ok ||
+    optionsAfterRoleChange.body.doctors.some((item) => item.id === doctorMember.id)
+  )
+    throw new Error("Assigned non-doctor role leaked into doctor options");
+  const nonDoctorSchedule = await request(
+    "/api/doctor-schedules",
+    json("POST", {
+      branchId: options.body.branches[0].id,
+      doctorId: doctorMember.id,
+      startsAt: new Date(scheduleFrom.getTime() + 180 * 86400000).toISOString(),
+      endsAt: new Date(scheduleTo.getTime() + 180 * 86400000).toISOString(),
+      intervalType: "work",
+    }),
+    ownerCookie,
+  );
+  if (nonDoctorSchedule.response.status !== 400)
+    throw new Error("Assigned non-doctor role schedule protection failed");
+  const restoredDoctorRole = await request(
+    `/api/clinic/members/${doctorMember.id}/role`,
+    json("PUT", { roleId: systemDoctorRole.id }),
+    ownerCookie,
+  );
+  if (!restoredDoctorRole.response.ok)
+    throw new Error("Doctor role fixture restore failed");
+
   const forbidden = await request(
     "/api/appointments/options",
     {},

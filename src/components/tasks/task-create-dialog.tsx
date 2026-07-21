@@ -40,7 +40,7 @@ export interface TaskContext {
 
 export function TaskCreateDialog({
   context = {},
-  label = "Задача / звонок",
+  label = "Новое поручение",
   variant = "outline",
   onCreated,
 }: {
@@ -98,14 +98,14 @@ export function TaskCreateDialog({
         }),
       });
       const data = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(data.error || "Не удалось создать задачу");
-      toast.success(taskType === "call" ? "Звонок запланирован" : "Задача создана");
+      if (!response.ok) throw new Error(data.error || "Не удалось создать поручение");
+      toast.success(taskType === "call" ? "Звонок добавлен в дела" : "Поручение создано");
       setOpen(false);
       setTitle("");
       setDescription("");
       onCreated?.();
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Не удалось создать задачу");
+      toast.error(error instanceof Error ? error.message : "Не удалось создать поручение");
     } finally {
       setLoading(false);
     }
@@ -126,19 +126,19 @@ export function TaskCreateDialog({
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="sm:max-w-lg">
           <DialogHeader>
-            <DialogTitle>Новая задача или звонок</DialogTitle>
+            <DialogTitle>Новое поручение</DialogTitle>
             <DialogDescription>
-              {contextLabel || "Операционная задача клиники"}
+              {contextLabel || "Ручное действие с ответственным и сроком"}
             </DialogDescription>
           </DialogHeader>
           <div className="grid gap-4 py-2 sm:grid-cols-2">
             <div className="space-y-2">
               <Label>Тип</Label>
               <Select value={taskType} onValueChange={(value) => value && setTaskType(value)}>
-                <SelectTrigger className="w-full"><SelectValue>{taskType === "call" ? "Звонок" : "Задача"}</SelectValue></SelectTrigger>
+                <SelectTrigger className="w-full"><SelectValue>{taskType === "call" ? "Перезвонить" : "Поручение"}</SelectValue></SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="task"><CheckSquare />Задача</SelectItem>
-                  <SelectItem value="call"><Phone />Звонок</SelectItem>
+                  <SelectItem value="task"><CheckSquare />Поручение</SelectItem>
+                  {context.clientId && <SelectItem value="call"><Phone />Перезвонить клиенту</SelectItem>}
                 </SelectContent>
               </Select>
             </div>
@@ -156,7 +156,7 @@ export function TaskCreateDialog({
             </div>
             <div className="space-y-2 sm:col-span-2">
               <Label>Название</Label>
-              <Input value={title} onChange={(event) => setTitle(event.target.value)} placeholder={taskType === "call" ? "Позвонить владельцу" : "Что нужно сделать"} />
+              <Input value={title} onChange={(event) => setTitle(event.target.value)} placeholder={taskType === "call" ? "Уточнить состояние питомца" : "Что нужно сделать"} />
             </div>
             <div className="space-y-2 sm:col-span-2">
               <Label>Описание</Label>

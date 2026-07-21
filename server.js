@@ -4490,6 +4490,28 @@ app.get(
         req.currentUser.membership_id,
       ],
     );
+    const assignedTasks = req.currentUser.permissions.includes("tasks.view")
+      ? await db.all(
+          `SELECT t.*, assignee.name AS assignee_name, creator.name AS creator_name,
+             c.full_name AS client_name, p.alias AS pet_name, ap.appointment_at,
+             mr.diagnosis AS medical_record_diagnosis
+           FROM clinic_tasks t
+           LEFT JOIN memberships am ON am.id = t.assignee_membership_id
+           LEFT JOIN accounts assignee ON assignee.id = am.account_id
+           LEFT JOIN accounts creator ON creator.id = t.created_by_account_id
+           LEFT JOIN clients c ON c.id = t.client_id
+           LEFT JOIN pets p ON p.id = t.pet_id
+           LEFT JOIN clinic_appointments ap ON ap.id = t.appointment_id
+           LEFT JOIN medical_records mr ON mr.id = t.medical_record_id
+           WHERE t.clinic_id = ? AND t.assignee_membership_id = ?
+             AND t.status IN ('new', 'in_progress')
+           ORDER BY CASE WHEN datetime(t.due_at) < datetime(?) THEN 0 ELSE 1 END,
+             CASE t.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END,
+             datetime(t.due_at), t.id DESC
+           LIMIT 8`,
+          [req.currentUser.clinic_id, req.currentUser.membership_id, now.toISOString()],
+        )
+      : [];
     const activeStatuses = new Set(["planned", "confirmed", "arrived"]);
     const nextAppointment = appointments.find(
       (item) =>
@@ -4514,10 +4536,17 @@ app.get(
           .length,
         late: lateCount,
         unfinishedRecords: unfinishedRecords.length,
+        activeTasks: assignedTasks.length,
+        overdueTasks: assignedTasks.filter(
+          (item) => new Date(item.due_at).getTime() < now.getTime(),
+        ).length,
       },
       nextAppointment: nextAppointment || null,
       appointments,
       unfinishedRecords,
+      tasks: assignedTasks.map((item) =>
+        taskDto(item, req.currentUser.permissions),
+      ),
     });
   },
 );
@@ -4866,7 +4895,14 @@ async function validateAppointmentReasonInput(req, input, existing = null) {
   if (allowedDoctorIds.length) {
     const placeholders = allowedDoctorIds.map(() => "?").join(",");
     const row = await db.get(
-      `SELECT COUNT(*) AS count FROM memberships WHERE clinic_id = ? AND role = 'doctor' AND is_banned = 0 AND id IN (${placeholders})`,
+      `SELECT COUNT(*) AS count FROM memberships m
+       WHERE m.clinic_id = ? AND m.is_banned = 0 AND m.id IN (${placeholders})
+         AND EXISTS (
+           SELECT 1 FROM membership_role_assignments mra
+           JOIN clinic_roles cr ON cr.id = mra.role_id
+           WHERE mra.membership_id = m.id AND cr.clinic_id = m.clinic_id
+             AND cr.code IN ('owner', 'doctor') AND cr.status = 'active'
+         )`,
       [req.currentUser.clinic_id, ...allowedDoctorIds],
     );
     if (row.count !== allowedDoctorIds.length)
@@ -6012,7 +6048,13 @@ async function validateAppointmentPayload(req, input, existing = null) {
         ? Promise.resolve({ id: null, name: existing.doctor_name })
         : db.get(
             `SELECT m.id, a.name FROM memberships m JOIN accounts a ON a.id = m.account_id
-         WHERE m.id = ? AND m.clinic_id = ? AND m.role = 'doctor' AND m.is_banned = 0 AND a.is_banned = 0`,
+         WHERE m.id = ? AND m.clinic_id = ? AND m.is_banned = 0 AND a.is_banned = 0
+           AND EXISTS (
+             SELECT 1 FROM membership_role_assignments mra
+             JOIN clinic_roles cr ON cr.id = mra.role_id
+             WHERE mra.membership_id = m.id AND cr.clinic_id = m.clinic_id
+               AND cr.code IN ('owner', 'doctor') AND cr.status = 'active'
+           )`,
             [doctorId, req.currentUser.clinic_id],
           ),
       reasonId
@@ -6286,7 +6328,13 @@ async function validateScheduleInterval(req, input) {
     validateBranchAccess(req, branchId),
     db.get(
       `SELECT m.id, a.name FROM memberships m JOIN accounts a ON a.id = m.account_id
-       WHERE m.id = ? AND m.clinic_id = ? AND m.role = 'doctor' AND m.is_banned = 0 AND a.is_banned = 0`,
+       WHERE m.id = ? AND m.clinic_id = ? AND m.is_banned = 0 AND a.is_banned = 0
+         AND EXISTS (
+           SELECT 1 FROM membership_role_assignments mra
+           JOIN clinic_roles cr ON cr.id = mra.role_id
+           WHERE mra.membership_id = m.id AND cr.clinic_id = m.clinic_id
+             AND cr.code IN ('owner', 'doctor') AND cr.status = 'active'
+         )`,
       [doctorId, req.currentUser.clinic_id],
     ),
   ]);
@@ -6982,7 +7030,14 @@ app.get(
       ),
       db.all(
         `SELECT m.id, a.name FROM memberships m JOIN accounts a ON a.id = m.account_id
-       WHERE m.clinic_id = ? AND m.role = 'doctor' AND m.is_banned = 0 AND a.is_banned = 0 ORDER BY a.name`,
+       WHERE m.clinic_id = ? AND m.is_banned = 0 AND a.is_banned = 0
+         AND EXISTS (
+           SELECT 1 FROM membership_role_assignments mra
+           JOIN clinic_roles cr ON cr.id = mra.role_id
+           WHERE mra.membership_id = m.id AND cr.clinic_id = m.clinic_id
+             AND cr.code IN ('owner', 'doctor') AND cr.status = 'active'
+         )
+       ORDER BY a.name`,
         [req.currentUser.clinic_id],
       ),
       db.all(
@@ -8066,7 +8121,11 @@ async function getClinicTask(req, id) {
   );
 }
 
-function taskDto(item) {
+function taskDto(item, permissions = []) {
+  const canViewClients = permissions.includes("clients.view");
+  const canViewPets = permissions.includes("pets.view");
+  const canViewAppointments = permissions.includes("appointments.view");
+  const canViewMedicalRecords = permissions.includes("medical_records.view");
   return {
     id: item.id,
     taskType: item.task_type,
@@ -8077,14 +8136,16 @@ function taskDto(item) {
     assigneeId: item.assignee_membership_id,
     assigneeName: item.assignee_name || "",
     dueAt: item.due_at,
-    clientId: item.client_id,
-    clientName: item.client_name || "",
-    petId: item.pet_id,
-    petName: item.pet_name || "",
-    appointmentId: item.appointment_id,
-    appointmentAt: item.appointment_at,
-    medicalRecordId: item.medical_record_id,
-    medicalRecordDiagnosis: item.medical_record_diagnosis || "",
+    clientId: canViewClients ? item.client_id : null,
+    clientName: canViewClients ? item.client_name || "" : "",
+    petId: canViewPets ? item.pet_id : null,
+    petName: canViewPets ? item.pet_name || "" : "",
+    appointmentId: canViewAppointments ? item.appointment_id : null,
+    appointmentAt: canViewAppointments ? item.appointment_at : null,
+    medicalRecordId: canViewMedicalRecords ? item.medical_record_id : null,
+    medicalRecordDiagnosis: canViewMedicalRecords
+      ? item.medical_record_diagnosis || ""
+      : "",
     creatorName: item.creator_name || "",
     completedAt: item.completed_at,
     createdAt: item.created_at,
@@ -8114,11 +8175,19 @@ async function validateTaskPayload(req, input, existing = null) {
     return { error: "Некорректный тип или приоритет задачи" };
   if (!title || !assigneeId || Number.isNaN(dueDate.getTime()))
     return { error: "Укажите название, ответственного и срок" };
+  if (taskType === "call" && !clientId)
+    return { error: "Для поручения «Перезвонить» выберите клиента" };
 
   const [assignee, client, pet, appointment, medicalRecord] = await Promise.all([
     db.get(
       `SELECT m.id FROM memberships m JOIN accounts a ON a.id = m.account_id
-       WHERE m.id = ? AND m.clinic_id = ? AND m.is_banned = 0 AND a.is_banned = 0`,
+       WHERE m.id = ? AND m.clinic_id = ? AND m.is_banned = 0 AND a.is_banned = 0
+         AND EXISTS (
+           SELECT 1 FROM membership_role_assignments mra
+           JOIN clinic_roles cr ON cr.id = mra.role_id
+           WHERE mra.membership_id = m.id AND cr.clinic_id = m.clinic_id
+             AND cr.status = 'active'
+         )`,
       [assigneeId, req.currentUser.clinic_id],
     ),
     clientId
@@ -8209,10 +8278,19 @@ app.get(
       `SELECT m.id, a.name, m.role FROM memberships m
        JOIN accounts a ON a.id = m.account_id
        WHERE m.clinic_id = ? AND m.is_banned = 0 AND a.is_banned = 0
+         AND EXISTS (
+           SELECT 1 FROM membership_role_assignments mra
+           JOIN clinic_roles cr ON cr.id = mra.role_id
+           WHERE mra.membership_id = m.id AND cr.clinic_id = m.clinic_id
+             AND cr.status = 'active'
+         )
        ORDER BY a.name`,
       [req.currentUser.clinic_id],
     );
-    res.json({ assignees });
+    res.json({
+      assignees,
+      currentMembershipId: req.currentUser.membership_id,
+    });
   },
 );
 
@@ -8220,59 +8298,124 @@ app.get(
   "/api/tasks",
   requirePermission("tasks.view"),
   async (req, res) => {
-    const where = ["t.clinic_id = ?"];
-    const params = [req.currentUser.clinic_id];
-    if (req.query.status && TASK_STATUSES.has(String(req.query.status))) {
-      where.push("t.status = ?");
-      params.push(String(req.query.status));
+    const baseWhere = ["t.clinic_id = ?"];
+    const baseParams = [req.currentUser.clinic_id];
+    const scope = String(req.query.scope || "all");
+    if (scope === "mine") {
+      baseWhere.push("t.assignee_membership_id = ?");
+      baseParams.push(req.currentUser.membership_id);
+    } else if (scope === "created") {
+      baseWhere.push("t.created_by_account_id = ?");
+      baseParams.push(req.currentUser.account_id);
+    } else if (scope !== "all") {
+      return res.status(400).json({ error: "Некорректная область поручений" });
     }
     if (req.query.taskType && TASK_TYPES.has(String(req.query.taskType))) {
-      where.push("t.task_type = ?");
-      params.push(String(req.query.taskType));
+      baseWhere.push("t.task_type = ?");
+      baseParams.push(String(req.query.taskType));
     }
     if (req.query.assigneeId) {
-      where.push("t.assignee_membership_id = ?");
-      params.push(Number(req.query.assigneeId));
+      baseWhere.push("t.assignee_membership_id = ?");
+      baseParams.push(Number(req.query.assigneeId));
     }
     if (req.query.clientId) {
-      where.push("t.client_id = ?");
-      params.push(Number(req.query.clientId));
+      baseWhere.push("t.client_id = ?");
+      baseParams.push(Number(req.query.clientId));
     }
     if (req.query.appointmentId) {
-      where.push("t.appointment_id = ?");
-      params.push(Number(req.query.appointmentId));
+      baseWhere.push("t.appointment_id = ?");
+      baseParams.push(Number(req.query.appointmentId));
     }
     if (req.query.medicalRecordId) {
-      where.push("t.medical_record_id = ?");
-      params.push(Number(req.query.medicalRecordId));
+      baseWhere.push("t.medical_record_id = ?");
+      baseParams.push(Number(req.query.medicalRecordId));
     }
     if (req.query.query) {
       const query = `%${String(req.query.query).trim()}%`;
-      where.push(
+      baseWhere.push(
         "(t.title LIKE ? COLLATE NOCASE OR t.description LIKE ? COLLATE NOCASE OR c.full_name LIKE ? COLLATE NOCASE OR p.alias LIKE ? COLLATE NOCASE)",
       );
-      params.push(query, query, query, query);
+      baseParams.push(query, query, query, query);
     }
-    const items = await db.all(
-      `SELECT t.*, assignee.name AS assignee_name, creator.name AS creator_name,
-         c.full_name AS client_name, p.alias AS pet_name, ap.appointment_at,
-         mr.diagnosis AS medical_record_diagnosis
-       FROM clinic_tasks t
+    const where = [...baseWhere];
+    const params = [...baseParams];
+    const status = String(req.query.status || "active");
+    if (status === "active") where.push("t.status IN ('new', 'in_progress')");
+    else if (TASK_STATUSES.has(status)) {
+      where.push("t.status = ?");
+      params.push(status);
+    } else if (status !== "all") {
+      return res.status(400).json({ error: "Некорректный статус поручений" });
+    }
+    const clinic = await db.get("SELECT timezone FROM clinics WHERE id = ?", [
+      req.currentUser.clinic_id,
+    ]);
+    const now = new Date();
+    const { start, end } = clinicDayRange(clinic?.timezone || "Europe/Moscow", now);
+    const due = String(req.query.due || "all");
+    if (due === "overdue") {
+      where.push("datetime(t.due_at) < datetime(?)");
+      params.push(now.toISOString());
+    } else if (due === "today") {
+      where.push(
+        "datetime(t.due_at) >= datetime(?) AND datetime(t.due_at) < datetime(?)",
+      );
+      params.push(start.toISOString(), end.toISOString());
+    } else if (due === "upcoming") {
+      where.push("datetime(t.due_at) >= datetime(?)");
+      params.push(end.toISOString());
+    } else if (due !== "all") {
+      return res.status(400).json({ error: "Некорректный период поручений" });
+    }
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 50));
+    const offset = (page - 1) * limit;
+    const joins = `FROM clinic_tasks t
        LEFT JOIN memberships am ON am.id = t.assignee_membership_id
        LEFT JOIN accounts assignee ON assignee.id = am.account_id
        LEFT JOIN accounts creator ON creator.id = t.created_by_account_id
        LEFT JOIN clients c ON c.id = t.client_id
        LEFT JOIN pets p ON p.id = t.pet_id
        LEFT JOIN clinic_appointments ap ON ap.id = t.appointment_id
-       LEFT JOIN medical_records mr ON mr.id = t.medical_record_id
-       WHERE ${where.join(" AND ")}
-       ORDER BY CASE t.status WHEN 'new' THEN 0 WHEN 'in_progress' THEN 1 ELSE 2 END,
-         CASE t.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END,
-         datetime(t.due_at), t.id DESC
-       LIMIT 1000`,
-      params,
-    );
-    res.json({ items: items.map(taskDto), total: items.length });
+       LEFT JOIN medical_records mr ON mr.id = t.medical_record_id`;
+    const [items, totalRow, summary] = await Promise.all([
+      db.all(
+        `SELECT t.*, assignee.name AS assignee_name, creator.name AS creator_name,
+           c.full_name AS client_name, p.alias AS pet_name, ap.appointment_at,
+           mr.diagnosis AS medical_record_diagnosis
+         ${joins}
+         WHERE ${where.join(" AND ")}
+         ORDER BY CASE t.status WHEN 'new' THEN 0 WHEN 'in_progress' THEN 1 ELSE 2 END,
+           CASE WHEN datetime(t.due_at) < datetime(?) THEN 0 ELSE 1 END,
+           CASE t.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END,
+           datetime(t.due_at), t.id DESC
+         LIMIT ? OFFSET ?`,
+        [...params, now.toISOString(), limit, offset],
+      ),
+      db.get(
+        `SELECT COUNT(*) AS count ${joins} WHERE ${where.join(" AND ")}`,
+        params,
+      ),
+      db.get(
+        `SELECT
+           SUM(CASE WHEN t.status IN ('new','in_progress') THEN 1 ELSE 0 END) AS active,
+           SUM(CASE WHEN t.status IN ('new','in_progress') AND datetime(t.due_at) < datetime(?) THEN 1 ELSE 0 END) AS overdue,
+           SUM(CASE WHEN t.status IN ('new','in_progress') AND datetime(t.due_at) >= datetime(?) AND datetime(t.due_at) < datetime(?) THEN 1 ELSE 0 END) AS today
+         ${joins} WHERE ${baseWhere.join(" AND ")}`,
+        [now.toISOString(), start.toISOString(), end.toISOString(), ...baseParams],
+      ),
+    ]);
+    res.json({
+      items: items.map((item) => taskDto(item, req.currentUser.permissions)),
+      total: Number(totalRow?.count || 0),
+      page,
+      limit,
+      summary: {
+        active: Number(summary?.active || 0),
+        overdue: Number(summary?.overdue || 0),
+        today: Number(summary?.today || 0),
+      },
+    });
   },
 );
 
@@ -8289,7 +8432,10 @@ app.get(
        WHERE h.clinic_id = ? AND h.task_id = ? ORDER BY datetime(h.created_at), h.id`,
       [req.currentUser.clinic_id, task.id],
     );
-    res.json({ task: taskDto(task), history });
+    res.json({
+      task: taskDto(task, req.currentUser.permissions),
+      history,
+    });
   },
 );
 
@@ -8330,7 +8476,12 @@ app.post(
       return created;
     });
     await writeAudit(req, "create", "task", result.lastID, value);
-    res.status(201).json({ task: taskDto(await getClinicTask(req, result.lastID)) });
+    res.status(201).json({
+      task: taskDto(
+        await getClinicTask(req, result.lastID),
+        req.currentUser.permissions,
+      ),
+    });
   },
 );
 
@@ -8364,7 +8515,12 @@ app.put(
     );
     await recordTaskHistory(req, existing.id, "update", existing.status, existing.status);
     await writeAudit(req, "update", "task", existing.id, value);
-    res.json({ task: taskDto(await getClinicTask(req, existing.id)) });
+    res.json({
+      task: taskDto(
+        await getClinicTask(req, existing.id),
+        req.currentUser.permissions,
+      ),
+    });
   },
 );
 
@@ -8377,6 +8533,21 @@ app.post(
     const status = String(req.body.status || "");
     if (!TASK_STATUSES.has(status))
       return res.status(400).json({ error: "Некорректный статус задачи" });
+    const allowedTransitions = {
+      new: new Set(["in_progress", "completed", "cancelled"]),
+      in_progress: new Set(["completed", "cancelled"]),
+      completed: new Set(),
+      cancelled: new Set(),
+    };
+    if (!allowedTransitions[existing.status]?.has(status))
+      return res
+        .status(409)
+        .json({ error: "Недопустимый переход статуса поручения" });
+    const note = String(req.body.note || "").trim().slice(0, 1000);
+    if (status === "cancelled" && !note)
+      return res
+        .status(400)
+        .json({ error: "Укажите причину отмены поручения" });
     const permission = status === "completed" ? "tasks.complete" : "tasks.manage";
     if (!req.currentUser.permissions?.includes(permission))
       return res.status(403).json({ error: "Недостаточно прав", permission });
@@ -8396,7 +8567,7 @@ app.post(
           existing.id,
           existing.status,
           status,
-          String(req.body.note || "").trim().slice(0, 1000),
+          note,
           req.currentUser.account_id,
         ],
       );
@@ -8405,7 +8576,12 @@ app.post(
       from: existing.status,
       to: status,
     });
-    res.json({ task: taskDto(await getClinicTask(req, existing.id)) });
+    res.json({
+      task: taskDto(
+        await getClinicTask(req, existing.id),
+        req.currentUser.permissions,
+      ),
+    });
   },
 );
 
