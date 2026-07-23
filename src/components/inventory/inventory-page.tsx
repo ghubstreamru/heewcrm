@@ -3,12 +3,14 @@ import {
   AlertCircle,
   Archive,
   ArrowDownToLine,
+  ArrowRightLeft,
   Bookmark,
   Boxes,
   History,
   Loader2,
   ListOrdered,
   PackagePlus,
+  PackageCheck,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -95,6 +97,46 @@ type Movement = {
   reversesMovementId: string | null;
   actorName: string;
   createdAt: string;
+};
+type Transfer = {
+  id: string;
+  documentNumber: string;
+  documentDate: string;
+  status: "draft" | "shipped" | "received" | "cancelled";
+  note: string;
+  discrepancyReason: string;
+  cancelReason: string;
+  fromWarehouseId: string;
+  fromWarehouseName: string;
+  toWarehouseId: string;
+  toWarehouseName: string;
+  createdAt: string;
+  shippedAt: string | null;
+  receivedAt: string | null;
+  cancelledAt: string | null;
+  createdBy: string;
+  shippedBy: string | null;
+  receivedBy: string | null;
+  cancelledBy: string | null;
+  hasDiscrepancy: boolean;
+  lines: Array<{
+    id: string;
+    itemId: string;
+    itemName: string;
+    unit: string;
+    requestedQuantity: number;
+    allocations: Array<{
+      id: string;
+      batchId: string;
+      batchNumber: string;
+      serialNumber: string;
+      expiresAt: string | null;
+      shippedQuantity: number;
+      unitCost: number;
+      receivedQuantity: number | null;
+      varianceQuantity: number | null;
+    }>;
+  }>;
 };
 type DepletionPreview = {
   item: { id: string; name: string; unit: string };
@@ -229,12 +271,13 @@ export function InventoryPage() {
   const canManage = Boolean(user?.permissions.includes("inventory.manage"));
   const canUseAppointmentSource = Boolean(user?.permissions.includes("appointments.view"));
   const canUseOrderSource = Boolean(user?.permissions.includes("billing.invoices.view"));
-  const [tab, setTab] = useState<"items" | "reservations" | "purchases" | "movements" | "directories">("items");
+  const [tab, setTab] = useState<"items" | "reservations" | "transfers" | "purchases" | "movements" | "directories">("items");
   const [options, setOptions] = useState<InventoryOptions>(emptyOptions);
   const [items, setItems] = useState<Item[]>([]);
   const [purchases, setPurchases] = useState<Purchase[]>([]);
   const [movements, setMovements] = useState<Movement[]>([]);
   const [reservations, setReservations] = useState<Reservation[]>([]);
+  const [transfers, setTransfers] = useState<Transfer[]>([]);
   const [query, setQuery] = useState("");
   const [showArchived, setShowArchived] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -245,6 +288,13 @@ export function InventoryPage() {
   const [previewOpen, setPreviewOpen] = useState(false);
   const [purchaseOpen, setPurchaseOpen] = useState(false);
   const [reservationOpen, setReservationOpen] = useState(false);
+  const [transferOpen, setTransferOpen] = useState(false);
+  const [transferToShip, setTransferToShip] = useState<Transfer | null>(null);
+  const [transferToReceive, setTransferToReceive] = useState<Transfer | null>(null);
+  const [transferToCancel, setTransferToCancel] = useState<Transfer | null>(null);
+  const [transferReceipt, setTransferReceipt] = useState<Array<{ allocationId: string; receivedQuantity: number }>>([]);
+  const [transferDiscrepancyReason, setTransferDiscrepancyReason] = useState("");
+  const [transferCancelReason, setTransferCancelReason] = useState("");
   const [reservationSources, setReservationSources] = useState<ReservationSource[]>([]);
   const [reservationSourcesLoading, setReservationSourcesLoading] = useState(false);
   const [reservationToRelease, setReservationToRelease] = useState<Reservation | null>(null);
@@ -311,6 +361,14 @@ export function InventoryPage() {
     note: "",
     lines: [{ itemId: "", quantity: 1 }],
   });
+  const [transferForm, setTransferForm] = useState({
+    documentNumber: "",
+    documentDate: new Date().toISOString().slice(0, 10),
+    fromWarehouseId: "",
+    toWarehouseId: "",
+    note: "",
+    lines: [{ itemId: "", quantity: 1 }],
+  });
 
   const load = useCallback(async (quiet = false) => {
     if (quiet) setRefreshing(true);
@@ -318,16 +376,18 @@ export function InventoryPage() {
     setError("");
     try {
       const status = showArchived ? "deactivated" : "active";
-      const [nextOptions, nextItems, nextReservations, nextPurchases, nextMovements] = await Promise.all([
+      const [nextOptions, nextItems, nextReservations, nextTransfers, nextPurchases, nextMovements] = await Promise.all([
         api<InventoryOptions>("/api/inventory/options"),
         api<{ items: Item[] }>(`/api/inventory/items?limit=100&status=${status}&query=${encodeURIComponent(query)}`),
         api<{ items: Reservation[] }>("/api/inventory/reservations?limit=100"),
+        api<{ items: Transfer[] }>("/api/inventory/transfers?limit=100"),
         api<{ items: Purchase[] }>("/api/inventory/purchases?limit=100"),
         api<{ items: Movement[] }>("/api/inventory/movements?limit=100"),
       ]);
       setOptions(nextOptions);
       setItems(nextItems.items);
       setReservations(nextReservations.items);
+      setTransfers(nextTransfers.items);
       setPurchases(nextPurchases.items);
       setMovements(nextMovements.items);
     } catch (nextError) {
@@ -448,6 +508,29 @@ export function InventoryPage() {
     void loadReservationSources(sourceType);
   };
 
+  const openTransfer = () => {
+    const activeWarehouses = options.warehouses.filter((entry) => entry.status === "active");
+    const now = new Date().toISOString();
+    setTransferForm({
+      documentNumber: `TR-${now.slice(0, 10).replaceAll("-", "")}-${now.slice(11, 19).replaceAll(":", "")}`,
+      documentDate: now.slice(0, 10),
+      fromWarehouseId: activeWarehouses[0]?.id || "",
+      toWarehouseId: activeWarehouses[1]?.id || "",
+      note: "",
+      lines: [{ itemId: "", quantity: 1 }],
+    });
+    setTransferOpen(true);
+  };
+
+  const openTransferReceipt = (transfer: Transfer) => {
+    setTransferToReceive(transfer);
+    setTransferReceipt(transfer.lines.flatMap((line) => line.allocations.map((allocation) => ({
+      allocationId: allocation.id,
+      receivedQuantity: allocation.shippedQuantity,
+    }))));
+    setTransferDiscrepancyReason("");
+  };
+
   const purchaseTotal = useMemo(
     () =>
       purchaseForm.lines.reduce(
@@ -459,6 +542,7 @@ export function InventoryPage() {
   const inventoryTabs: Array<{ value: typeof tab; label: string; icon: typeof Boxes }> = [
     { value: "items", label: "Остатки", icon: Boxes },
     { value: "reservations", label: "Резервы", icon: Bookmark },
+    { value: "transfers", label: "Перемещения", icon: ArrowRightLeft },
     { value: "purchases", label: "Поступления", icon: ArrowDownToLine },
     { value: "movements", label: "Движения", icon: History },
     { value: "directories", label: "Справочники", icon: Settings2 },
@@ -513,6 +597,10 @@ export function InventoryPage() {
                   Новый резерв
                 </Button>
               )}
+              <Button variant="outline" size="sm" onClick={openTransfer} disabled={options.warehouses.filter((entry) => entry.status === "active").length < 2}>
+                <ArrowRightLeft />
+                Перемещение
+              </Button>
               <Button
                 variant="outline"
                 size="sm"
@@ -768,6 +856,122 @@ export function InventoryPage() {
         </Card>
       )}
 
+      {tab === "transfers" && (
+        <Card>
+          <CardHeader className="gap-2 border-b sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <CardTitle className="text-base">Перемещения между складами</CardTitle>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Отправка списывает партии со склада-источника, приёмка ставит фактическое количество на склад назначения.
+              </p>
+            </div>
+            {canManage && (
+              <Button size="sm" onClick={openTransfer} disabled={options.warehouses.filter((entry) => entry.status === "active").length < 2}>
+                <ArrowRightLeft />
+                Новое перемещение
+              </Button>
+            )}
+          </CardHeader>
+          <CardContent className="p-0">
+            <div className="divide-y">
+              {transfers.map((transfer) => (
+                <div key={transfer.id} className="space-y-3 p-4">
+                  <div className="flex flex-col justify-between gap-3 lg:flex-row lg:items-start">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <b>{transfer.documentNumber}</b>
+                        <span className={cn(
+                          "rounded-full px-2 py-1 text-xs",
+                          transfer.status === "received" && !transfer.hasDiscrepancy && "bg-emerald-100 text-emerald-800",
+                          transfer.status === "received" && transfer.hasDiscrepancy && "bg-amber-100 text-amber-800",
+                          transfer.status === "shipped" && "bg-blue-100 text-blue-800",
+                          transfer.status === "draft" && "bg-muted text-foreground",
+                          transfer.status === "cancelled" && "bg-muted text-muted-foreground",
+                        )}>
+                          {transfer.status === "draft" ? "Черновик" : transfer.status === "shipped" ? "В пути" : transfer.status === "cancelled" ? "Отменён" : transfer.hasDiscrepancy ? "Принят с расхождением" : "Принят"}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-sm">{transfer.fromWarehouseName} → {transfer.toWarehouseName}</p>
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        {date(transfer.documentDate)} · создано {new Date(transfer.createdAt).toLocaleString("ru-RU")}
+                        {transfer.createdBy ? ` · ${transfer.createdBy}` : ""}
+                      </p>
+                    </div>
+                    {canManage && (
+                      <div className="flex flex-wrap gap-2">
+                        {transfer.status === "draft" && <>
+                          <Button size="sm" onClick={() => setTransferToShip(transfer)}>
+                            Отправить
+                          </Button>
+                          <Button variant="outline" size="sm" onClick={() => {
+                            setTransferToCancel(transfer);
+                            setTransferCancelReason("");
+                          }}>
+                            Отменить
+                          </Button>
+                        </>}
+                        {transfer.status === "shipped" && (
+                          <Button size="sm" onClick={() => openTransferReceipt(transfer)}>
+                            <PackageCheck />
+                            Принять
+                          </Button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                  <div className="grid gap-2 lg:grid-cols-2">
+                    {transfer.lines.map((line) => (
+                      <div key={line.id} className="rounded-lg border p-3 text-sm">
+                        <div className="flex items-center justify-between gap-3">
+                          <b>{line.itemName}</b>
+                          <b className="tabular-nums">{line.requestedQuantity.toLocaleString("ru-RU")} {line.unit}</b>
+                        </div>
+                        {line.allocations.length > 0 && (
+                          <div className="mt-2 space-y-1 text-xs text-muted-foreground">
+                            {line.allocations.map((allocation) => (
+                              <p key={allocation.id}>
+                                {allocation.serialNumber ? `серия ${allocation.serialNumber}` : allocation.batchNumber ? `партия ${allocation.batchNumber}` : "без номера"}
+                                {" · отправлено "}
+                                {allocation.shippedQuantity.toLocaleString("ru-RU")} {line.unit}
+                                {allocation.receivedQuantity !== null && (
+                                  <> · принято {allocation.receivedQuantity.toLocaleString("ru-RU")} {line.unit}
+                                    {allocation.varianceQuantity ? ` · расхождение ${allocation.varianceQuantity.toLocaleString("ru-RU")}` : ""}
+                                  </>
+                                )}
+                              </p>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                  {transfer.note && <p className="text-sm text-muted-foreground">{transfer.note}</p>}
+                  {transfer.discrepancyReason && (
+                    <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+                      Причина расхождения: {transfer.discrepancyReason}
+                    </p>
+                  )}
+                  {transfer.cancelReason && <p className="text-xs text-muted-foreground">Причина отмены: {transfer.cancelReason}</p>}
+                </div>
+              ))}
+              {!transfers.length && (
+                <div className="flex min-h-52 flex-col items-center justify-center gap-2 p-8 text-center">
+                  <ArrowRightLeft className="size-8 text-muted-foreground/60" />
+                  <p className="font-medium">Перемещений пока нет</p>
+                  <p className="max-w-md text-sm text-muted-foreground">
+                    {canManage
+                      ? options.warehouses.filter((entry) => entry.status === "active").length < 2
+                        ? "Для перемещения нужны минимум два активных склада."
+                        : "Создайте черновик, затем отдельно подтвердите отправку и приёмку."
+                      : "Отправленные и завершённые перемещения появятся здесь."}
+                  </p>
+                </div>
+              )}
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
       {tab === "purchases" && (
         <Card>
           <CardHeader>
@@ -868,12 +1072,20 @@ export function InventoryPage() {
                         {movement.quantityDelta > 0 ? "+" : ""}{movement.quantityDelta.toLocaleString("ru-RU")} {movement.unit}
                       </td>
                       <td className="px-4 py-3 text-xs">
-                        {movement.movementType === "opening" ? "Начальный остаток" : movement.movementType === "receipt" ? "Поставка" : "Сторно"}
+                        {movement.sourceType === "transfer_shipment"
+                          ? "Перемещение · отправка"
+                          : movement.sourceType === "transfer_receipt"
+                            ? "Перемещение · приёмка"
+                            : movement.movementType === "opening"
+                              ? "Начальный остаток"
+                              : movement.movementType === "receipt"
+                                ? "Поставка"
+                                : "Сторно"}
                         {movement.note && <span className="block max-w-64 text-muted-foreground">{movement.note}</span>}
                       </td>
                       <td className="px-4 py-3">{movement.actorName || "Система"}</td>
                       <td className="px-4 py-3 text-right">
-                        {canManage && movement.movementType !== "reversal" && (
+                        {canManage && movement.movementType !== "reversal" && !movement.sourceType.startsWith("transfer_") && (
                           <Button
                             variant="ghost"
                             size="sm"
@@ -961,6 +1173,234 @@ export function InventoryPage() {
           />
         </div>
       )}
+
+      <Dialog open={transferOpen} onOpenChange={setTransferOpen}>
+        <DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-3xl">
+          <DialogHeader>
+            <DialogTitle>Новое перемещение</DialogTitle>
+            <DialogDescription>
+              Черновик не меняет остатки. Партии будут подобраны по FEFO/FIFO только при подтверждении отправки.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Номер перемещения">
+              <Input value={transferForm.documentNumber} onChange={(event) => setTransferForm({ ...transferForm, documentNumber: event.target.value })} />
+            </Field>
+            <Field label="Дата">
+              <Input type="date" value={transferForm.documentDate} onChange={(event) => setTransferForm({ ...transferForm, documentDate: event.target.value })} />
+            </Field>
+            <Field label="Склад отправления">
+              <NativeSelect value={transferForm.fromWarehouseId} onChange={(value) => setTransferForm({ ...transferForm, fromWarehouseId: value })}>
+                <option value="">Выберите склад</option>
+                {options.warehouses.filter((entry) => entry.status === "active").map((entry) => (
+                  <option key={entry.id} value={entry.id}>{entry.name}</option>
+                ))}
+              </NativeSelect>
+            </Field>
+            <Field label="Склад назначения">
+              <NativeSelect value={transferForm.toWarehouseId} onChange={(value) => setTransferForm({ ...transferForm, toWarehouseId: value })}>
+                <option value="">Выберите склад</option>
+                {options.warehouses.filter((entry) => entry.status === "active" && entry.id !== transferForm.fromWarehouseId).map((entry) => (
+                  <option key={entry.id} value={entry.id}>{entry.name}</option>
+                ))}
+              </NativeSelect>
+            </Field>
+          </div>
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-3">
+              <h3 className="text-sm font-semibold">Позиции</h3>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={transferForm.lines.length >= 100}
+                onClick={() => setTransferForm({ ...transferForm, lines: [...transferForm.lines, { itemId: "", quantity: 1 }] })}
+              >
+                <Plus />
+                Строка
+              </Button>
+            </div>
+            {transferForm.lines.map((line, index) => {
+              const item = items.find((entry) => entry.id === line.itemId);
+              return (
+                <div key={index} className="grid gap-3 rounded-lg border p-3 sm:grid-cols-[1fr_180px_auto]">
+                  <Field label="Позиция">
+                    <NativeSelect value={line.itemId} onChange={(value) => {
+                      const lines = [...transferForm.lines];
+                      lines[index] = { ...line, itemId: value };
+                      setTransferForm({ ...transferForm, lines });
+                    }}>
+                      <option value="">Выберите позицию</option>
+                      {items.filter((entry) => entry.status === "active").map((entry) => (
+                        <option key={entry.id} value={entry.id}>{entry.name}</option>
+                      ))}
+                    </NativeSelect>
+                  </Field>
+                  <Field label={`Количество${item ? `, ${item.storageUnitSymbol}` : ""}`}>
+                    <Input type="number" min="0.000001" step="0.001" value={line.quantity} onChange={(event) => {
+                      const lines = [...transferForm.lines];
+                      lines[index] = { ...line, quantity: Number(event.target.value) };
+                      setTransferForm({ ...transferForm, lines });
+                    }} />
+                  </Field>
+                  <div className="flex items-end">
+                    <Button variant="ghost" disabled={transferForm.lines.length === 1} onClick={() => setTransferForm({
+                      ...transferForm,
+                      lines: transferForm.lines.filter((_, lineIndex) => lineIndex !== index),
+                    })}>Удалить</Button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          <Field label="Комментарий">
+            <Textarea value={transferForm.note} onChange={(event) => setTransferForm({ ...transferForm, note: event.target.value })} />
+          </Field>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setTransferOpen(false)}>Отмена</Button>
+            <Button
+              disabled={
+                busy ||
+                !transferForm.documentNumber.trim() ||
+                !transferForm.documentDate ||
+                !transferForm.fromWarehouseId ||
+                !transferForm.toWarehouseId ||
+                transferForm.fromWarehouseId === transferForm.toWarehouseId ||
+                transferForm.lines.some((line) => !line.itemId || line.quantity <= 0)
+              }
+              onClick={() => void run(async () => {
+                await api("/api/inventory/transfers", json(transferForm));
+                setTransferOpen(false);
+                setTab("transfers");
+              }, "Черновик перемещения сохранён")}
+            >
+              {busy && <Loader2 className="animate-spin" />}
+              Сохранить черновик
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={Boolean(transferToShip)} onOpenChange={(open) => !open && setTransferToShip(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Подтвердить отправку?</DialogTitle>
+            <DialogDescription>
+              {transferToShip?.documentNumber}: {transferToShip?.fromWarehouseName} → {transferToShip?.toWarehouseName}. Партии будут зафиксированы, а отправленное количество сразу покинет доступный остаток склада-источника.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="rounded-lg border bg-muted/30 p-3 text-sm">
+            После отправки документ нельзя отменить или вернуть в черновик. Следующий шаг — приёмка на складе назначения.
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setTransferToShip(null)}>Назад</Button>
+            <Button onClick={() => void run(async () => {
+              await api(`/api/inventory/transfers/${transferToShip?.id}/ship`, { method: "POST" });
+              setTransferToShip(null);
+            }, "Перемещение отправлено")}>
+              {busy && <Loader2 className="animate-spin" />}
+              Подтвердить отправку
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={Boolean(transferToReceive)} onOpenChange={(open) => !open && setTransferToReceive(null)}>
+        <DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-3xl">
+          <DialogHeader>
+            <DialogTitle>Приёмка · {transferToReceive?.documentNumber}</DialogTitle>
+            <DialogDescription>
+              Укажите фактически принятое количество по каждой партии. Превышение отправленного количества запрещено.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            {transferToReceive?.lines.flatMap((line) => line.allocations.map((allocation) => {
+              const receipt = transferReceipt.find((entry) => entry.allocationId === allocation.id);
+              return (
+                <div key={allocation.id} className="grid gap-3 rounded-lg border p-3 sm:grid-cols-[1fr_190px] sm:items-end">
+                  <div>
+                    <b className="text-sm">{line.itemName}</b>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      {allocation.serialNumber ? `Серия ${allocation.serialNumber}` : allocation.batchNumber ? `Партия ${allocation.batchNumber}` : "Без номера партии"}
+                      {" · отправлено "}
+                      {allocation.shippedQuantity.toLocaleString("ru-RU")} {line.unit}
+                    </p>
+                  </div>
+                  <Field label={`Принято, ${line.unit}`}>
+                    <Input
+                      type="number"
+                      min="0"
+                      max={allocation.shippedQuantity}
+                      step="0.001"
+                      value={receipt?.receivedQuantity ?? 0}
+                      onChange={(event) => setTransferReceipt((current) => current.map((entry) => (
+                        entry.allocationId === allocation.id ? { ...entry, receivedQuantity: Number(event.target.value) } : entry
+                      )))}
+                    />
+                  </Field>
+                </div>
+              );
+            }))}
+          </div>
+          {transferToReceive && transferReceipt.some((entry) => {
+            const allocation = transferToReceive.lines.flatMap((line) => line.allocations).find((candidate) => candidate.id === entry.allocationId);
+            return allocation && Math.abs(allocation.shippedQuantity - entry.receivedQuantity) > 0.0000001;
+          }) && (
+            <Field label="Причина расхождения" hint="Обязательна при недостаче; будет сохранена в аудите и истории перемещения.">
+              <Textarea value={transferDiscrepancyReason} onChange={(event) => setTransferDiscrepancyReason(event.target.value)} placeholder="Например: повреждение при перевозке" />
+            </Field>
+          )}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setTransferToReceive(null)}>Отмена</Button>
+            <Button
+              disabled={busy || transferReceipt.some((entry) => {
+                const allocation = transferToReceive?.lines.flatMap((line) => line.allocations).find((candidate) => candidate.id === entry.allocationId);
+                return !allocation || entry.receivedQuantity < 0 || entry.receivedQuantity > allocation.shippedQuantity;
+              }) || Boolean(transferToReceive && transferReceipt.some((entry) => {
+                const allocation = transferToReceive.lines.flatMap((line) => line.allocations).find((candidate) => candidate.id === entry.allocationId);
+                return allocation && Math.abs(allocation.shippedQuantity - entry.receivedQuantity) > 0.0000001;
+              }) && !transferDiscrepancyReason.trim())}
+              onClick={() => void run(async () => {
+                await api(`/api/inventory/transfers/${transferToReceive?.id}/receive`, json({
+                  allocations: transferReceipt,
+                  discrepancyReason: transferDiscrepancyReason,
+                }));
+                setTransferToReceive(null);
+              }, "Перемещение принято")}
+            >
+              {busy && <Loader2 className="animate-spin" />}
+              Подтвердить приёмку
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={Boolean(transferToCancel)} onOpenChange={(open) => !open && setTransferToCancel(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Отменить черновик?</DialogTitle>
+            <DialogDescription>
+              {transferToCancel?.documentNumber}. Остатки не изменятся, документ сохранится в истории со статусом «Отменён».
+            </DialogDescription>
+          </DialogHeader>
+          <Field label="Причина отмены">
+            <Textarea value={transferCancelReason} onChange={(event) => setTransferCancelReason(event.target.value)} />
+          </Field>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setTransferToCancel(null)}>Назад</Button>
+            <Button
+              variant="destructive"
+              disabled={busy || !transferCancelReason.trim()}
+              onClick={() => void run(async () => {
+                await api(`/api/inventory/transfers/${transferToCancel?.id}/cancel`, json({ reason: transferCancelReason }));
+                setTransferToCancel(null);
+              }, "Черновик перемещения отменён")}
+            >
+              {busy && <Loader2 className="animate-spin" />}
+              Отменить черновик
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={reservationOpen} onOpenChange={setReservationOpen}>
         <DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-3xl">

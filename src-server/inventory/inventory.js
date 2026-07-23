@@ -5,6 +5,7 @@ const ITEM_STATUSES = new Set(["active", "deactivated"]);
 const PURCHASE_STATUSES = new Set(["draft", "posted", "cancelled"]);
 const RESERVATION_STATUSES = new Set(["active", "released"]);
 const RESERVATION_SOURCE_TYPES = new Set(["appointment", "order"]);
+const TRANSFER_STATUSES = new Set(["draft", "shipped", "received", "cancelled"]);
 
 function problem(status, code, message) {
   return Object.assign(new Error(message), { status, code });
@@ -228,11 +229,11 @@ async function depletionPlan(db, current, itemId, warehouseId, requestedQuantity
        WHERE clinic_id=? AND item_id=? AND warehouse_id=?
        GROUP BY batch_id
      ), reserved AS (
-       SELECT a.batch_id,SUM(a.quantity) reserved_quantity
+       SELECT a.batch_id,r.warehouse_id,SUM(a.quantity) reserved_quantity
        FROM inventory_reservation_allocations a
        JOIN inventory_reservations r ON r.id=a.reservation_id AND r.clinic_id=a.clinic_id
-       WHERE a.clinic_id=? AND r.status='active'
-       GROUP BY a.batch_id
+       WHERE a.clinic_id=? AND r.warehouse_id=? AND r.status='active'
+       GROUP BY a.batch_id,r.warehouse_id
      )
      SELECT b.id,b.batch_number AS batchNumber,b.serial_number AS serialNumber,
        b.expires_at AS expiresAt,b.purchase_price AS unitCost,b.created_at AS receivedAt,
@@ -240,8 +241,8 @@ async function depletionPlan(db, current, itemId, warehouseId, requestedQuantity
        l.on_hand_quantity-COALESCE(r.reserved_quantity,0) AS availableQuantity
      FROM inventory_batches b
      JOIN ledger l ON l.batch_id=b.id
-     LEFT JOIN reserved r ON r.batch_id=b.id
-     WHERE b.clinic_id=? AND b.item_id=? AND b.warehouse_id=?
+     LEFT JOIN reserved r ON r.batch_id=b.id AND r.warehouse_id=?
+     WHERE b.clinic_id=? AND b.item_id=?
        AND (b.expires_at IS NULL OR b.expires_at>=date('now'))
        AND l.on_hand_quantity-COALESCE(r.reserved_quantity,0)>0.0000001
      ORDER BY ${orderBy}`,
@@ -250,9 +251,10 @@ async function depletionPlan(db, current, itemId, warehouseId, requestedQuantity
       item.id,
       warehouse.id,
       current.clinicId,
+      warehouse.id,
+      warehouse.id,
       current.clinicId,
       item.id,
-      warehouse.id,
     ],
   );
   let remaining = requestedQuantity;
@@ -594,6 +596,123 @@ export async function initializeInventory(db) {
       BEGIN
         SELECT RAISE(ABORT, 'inventory reservation allocations are append-only');
       END;
+
+    CREATE TABLE IF NOT EXISTS inventory_transfer_documents (
+      id TEXT PRIMARY KEY,
+      clinic_id INTEGER NOT NULL REFERENCES clinics(id) ON DELETE RESTRICT,
+      from_warehouse_id TEXT NOT NULL REFERENCES inventory_warehouses(id) ON DELETE RESTRICT,
+      to_warehouse_id TEXT NOT NULL REFERENCES inventory_warehouses(id) ON DELETE RESTRICT,
+      document_number TEXT NOT NULL,
+      document_date DATE NOT NULL,
+      status TEXT NOT NULL DEFAULT 'draft' CHECK(status IN ('draft','shipped','received','cancelled')),
+      note TEXT NOT NULL DEFAULT '',
+      discrepancy_reason TEXT NOT NULL DEFAULT '',
+      cancel_reason TEXT NOT NULL DEFAULT '',
+      created_by_account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+      shipped_by_account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+      received_by_account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+      cancelled_by_account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      shipped_at DATETIME,
+      received_at DATETIME,
+      cancelled_at DATETIME,
+      CHECK(from_warehouse_id<>to_warehouse_id),
+      UNIQUE(clinic_id,document_number)
+    );
+    CREATE INDEX IF NOT EXISTS idx_inventory_transfers_clinic
+      ON inventory_transfer_documents(clinic_id,status,document_date DESC,created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS inventory_transfer_lines (
+      id TEXT PRIMARY KEY,
+      clinic_id INTEGER NOT NULL REFERENCES clinics(id) ON DELETE RESTRICT,
+      transfer_id TEXT NOT NULL REFERENCES inventory_transfer_documents(id) ON DELETE RESTRICT,
+      item_id TEXT NOT NULL REFERENCES inventory_items(id) ON DELETE RESTRICT,
+      requested_quantity REAL NOT NULL CHECK(requested_quantity>0),
+      UNIQUE(transfer_id,item_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_inventory_transfer_lines_document
+      ON inventory_transfer_lines(clinic_id,transfer_id);
+
+    CREATE TABLE IF NOT EXISTS inventory_transfer_allocations (
+      id TEXT PRIMARY KEY,
+      clinic_id INTEGER NOT NULL REFERENCES clinics(id) ON DELETE RESTRICT,
+      transfer_id TEXT NOT NULL REFERENCES inventory_transfer_documents(id) ON DELETE RESTRICT,
+      line_id TEXT NOT NULL REFERENCES inventory_transfer_lines(id) ON DELETE RESTRICT,
+      batch_id TEXT NOT NULL REFERENCES inventory_batches(id) ON DELETE RESTRICT,
+      shipped_quantity REAL NOT NULL CHECK(shipped_quantity>0),
+      unit_cost REAL NOT NULL DEFAULT 0 CHECK(unit_cost>=0),
+      shipment_movement_id TEXT NOT NULL REFERENCES inventory_stock_movements(id) ON DELETE RESTRICT,
+      UNIQUE(line_id,batch_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_inventory_transfer_allocations_document
+      ON inventory_transfer_allocations(clinic_id,transfer_id,line_id);
+
+    CREATE TABLE IF NOT EXISTS inventory_transfer_receipts (
+      id TEXT PRIMARY KEY,
+      clinic_id INTEGER NOT NULL REFERENCES clinics(id) ON DELETE RESTRICT,
+      transfer_id TEXT NOT NULL REFERENCES inventory_transfer_documents(id) ON DELETE RESTRICT,
+      allocation_id TEXT NOT NULL REFERENCES inventory_transfer_allocations(id) ON DELETE RESTRICT,
+      expected_quantity REAL NOT NULL CHECK(expected_quantity>0),
+      received_quantity REAL NOT NULL CHECK(received_quantity>=0 AND received_quantity<=expected_quantity),
+      variance_quantity REAL NOT NULL CHECK(variance_quantity<=0),
+      receipt_movement_id TEXT REFERENCES inventory_stock_movements(id) ON DELETE RESTRICT,
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE(allocation_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_inventory_transfer_receipts_document
+      ON inventory_transfer_receipts(clinic_id,transfer_id);
+
+    CREATE TRIGGER IF NOT EXISTS trg_inventory_transfers_no_delete
+      BEFORE DELETE ON inventory_transfer_documents FOR EACH ROW
+      BEGIN
+        SELECT RAISE(ABORT, 'inventory transfer history is immutable');
+      END;
+    CREATE TRIGGER IF NOT EXISTS trg_inventory_transfers_lifecycle_only
+      BEFORE UPDATE ON inventory_transfer_documents FOR EACH ROW
+      WHEN NOT (
+        ((OLD.status='draft' AND NEW.status IN ('shipped','cancelled')) OR (OLD.status='shipped' AND NEW.status='received'))
+        AND OLD.clinic_id IS NEW.clinic_id
+        AND OLD.from_warehouse_id IS NEW.from_warehouse_id
+        AND OLD.to_warehouse_id IS NEW.to_warehouse_id
+        AND OLD.document_number IS NEW.document_number
+        AND OLD.document_date IS NEW.document_date
+        AND OLD.note IS NEW.note
+        AND OLD.created_by_account_id IS NEW.created_by_account_id
+        AND OLD.created_at IS NEW.created_at
+      )
+      BEGIN
+        SELECT RAISE(ABORT, 'inventory transfer can only advance through its lifecycle');
+      END;
+    CREATE TRIGGER IF NOT EXISTS trg_inventory_transfer_lines_append_only_update
+      BEFORE UPDATE ON inventory_transfer_lines FOR EACH ROW
+      BEGIN
+        SELECT RAISE(ABORT, 'inventory transfer lines are append-only');
+      END;
+    CREATE TRIGGER IF NOT EXISTS trg_inventory_transfer_lines_append_only_delete
+      BEFORE DELETE ON inventory_transfer_lines FOR EACH ROW
+      BEGIN
+        SELECT RAISE(ABORT, 'inventory transfer lines are append-only');
+      END;
+    CREATE TRIGGER IF NOT EXISTS trg_inventory_transfer_allocations_append_only_update
+      BEFORE UPDATE ON inventory_transfer_allocations FOR EACH ROW
+      BEGIN
+        SELECT RAISE(ABORT, 'inventory transfer allocations are append-only');
+      END;
+    CREATE TRIGGER IF NOT EXISTS trg_inventory_transfer_allocations_append_only_delete
+      BEFORE DELETE ON inventory_transfer_allocations FOR EACH ROW
+      BEGIN
+        SELECT RAISE(ABORT, 'inventory transfer allocations are append-only');
+      END;
+    CREATE TRIGGER IF NOT EXISTS trg_inventory_transfer_receipts_append_only_update
+      BEFORE UPDATE ON inventory_transfer_receipts FOR EACH ROW
+      BEGIN
+        SELECT RAISE(ABORT, 'inventory transfer receipts are append-only');
+      END;
+    CREATE TRIGGER IF NOT EXISTS trg_inventory_transfer_receipts_append_only_delete
+      BEFORE DELETE ON inventory_transfer_receipts FOR EACH ROW
+      BEGIN
+        SELECT RAISE(ABORT, 'inventory transfer receipts are append-only');
+      END;
   `);
 
   const clinics = await db.all("SELECT id,subdomain FROM clinics ORDER BY id");
@@ -832,6 +951,94 @@ export function registerInventoryRoutes({ app, db, requirePermission }) {
     });
   }));
 
+  app.get("/api/inventory/transfers", ...requirePermission("inventory.view"), route(async (req, res) => {
+    const current = actor(req);
+    const { page, limit, offset } = pagination(req.query);
+    const requestedStatus = String(req.query.status || "");
+    const where = ["t.clinic_id=?"];
+    const params = [current.clinicId];
+    if (TRANSFER_STATUSES.has(requestedStatus)) {
+      where.push("t.status=?");
+      params.push(requestedStatus);
+    }
+    const total = await db.get(`SELECT COUNT(*) count FROM inventory_transfer_documents t WHERE ${where.join(" AND ")}`, params);
+    const transfers = await db.all(
+      `SELECT t.id,t.document_number AS documentNumber,t.document_date AS documentDate,t.status,t.note,
+        t.discrepancy_reason AS discrepancyReason,t.cancel_reason AS cancelReason,
+        t.created_at AS createdAt,t.shipped_at AS shippedAt,t.received_at AS receivedAt,t.cancelled_at AS cancelledAt,
+        fw.id fromWarehouseId,fw.name fromWarehouseName,tw.id toWarehouseId,tw.name toWarehouseName,
+        creator.name createdBy,shipper.name shippedBy,receiver.name receivedBy,canceller.name cancelledBy
+       FROM inventory_transfer_documents t
+       JOIN inventory_warehouses fw ON fw.id=t.from_warehouse_id AND fw.clinic_id=t.clinic_id
+       JOIN inventory_warehouses tw ON tw.id=t.to_warehouse_id AND tw.clinic_id=t.clinic_id
+       LEFT JOIN accounts creator ON creator.id=t.created_by_account_id
+       LEFT JOIN accounts shipper ON shipper.id=t.shipped_by_account_id
+       LEFT JOIN accounts receiver ON receiver.id=t.received_by_account_id
+       LEFT JOIN accounts canceller ON canceller.id=t.cancelled_by_account_id
+       WHERE ${where.join(" AND ")}
+       ORDER BY CASE t.status WHEN 'shipped' THEN 0 WHEN 'draft' THEN 1 ELSE 2 END,
+         date(t.document_date) DESC,datetime(t.created_at) DESC,t.id
+       LIMIT ? OFFSET ?`,
+      [...params, limit, offset],
+    );
+    if (!transfers.length) return res.json({ items: [], page, limit, total: Number(total.count) });
+    const placeholders = transfers.map(() => "?").join(",");
+    const rows = await db.all(
+      `SELECT l.id lineId,l.transfer_id AS transferId,l.requested_quantity AS requestedQuantity,
+        i.id itemId,i.name itemName,u.symbol unit,
+        a.id allocationId,a.batch_id AS batchId,a.shipped_quantity AS shippedQuantity,a.unit_cost AS unitCost,
+        b.batch_number AS batchNumber,b.serial_number AS serialNumber,b.expires_at AS expiresAt,
+        r.id receiptId,r.received_quantity AS receivedQuantity,r.variance_quantity AS varianceQuantity
+       FROM inventory_transfer_lines l
+       JOIN inventory_items i ON i.id=l.item_id AND i.clinic_id=l.clinic_id
+       JOIN inventory_units u ON u.id=i.storage_unit_id AND u.clinic_id=i.clinic_id
+       LEFT JOIN inventory_transfer_allocations a ON a.line_id=l.id AND a.transfer_id=l.transfer_id AND a.clinic_id=l.clinic_id
+       LEFT JOIN inventory_batches b ON b.id=a.batch_id AND b.clinic_id=l.clinic_id
+       LEFT JOIN inventory_transfer_receipts r ON r.allocation_id=a.id AND r.transfer_id=l.transfer_id AND r.clinic_id=l.clinic_id
+       WHERE l.clinic_id=? AND l.transfer_id IN (${placeholders})
+       ORDER BY l.rowid,a.rowid`,
+      [current.clinicId, ...transfers.map((entry) => entry.id)],
+    );
+    const linesByTransfer = new Map();
+    for (const row of rows) {
+      if (!linesByTransfer.has(row.transferId)) linesByTransfer.set(row.transferId, new Map());
+      const transferLines = linesByTransfer.get(row.transferId);
+      if (!transferLines.has(row.lineId)) {
+        transferLines.set(row.lineId, {
+          id: row.lineId,
+          itemId: row.itemId,
+          itemName: row.itemName,
+          unit: row.unit,
+          requestedQuantity: Number(row.requestedQuantity),
+          allocations: [],
+        });
+      }
+      if (row.allocationId) {
+        transferLines.get(row.lineId).allocations.push({
+          id: row.allocationId,
+          batchId: row.batchId,
+          batchNumber: row.batchNumber,
+          serialNumber: row.serialNumber,
+          expiresAt: row.expiresAt,
+          shippedQuantity: Number(row.shippedQuantity),
+          unitCost: Number(row.unitCost),
+          receivedQuantity: row.receiptId ? Number(row.receivedQuantity) : null,
+          varianceQuantity: row.receiptId ? Number(row.varianceQuantity) : null,
+        });
+      }
+    }
+    res.json({
+      items: transfers.map((transfer) => ({
+        ...transfer,
+        hasDiscrepancy: Boolean(transfer.discrepancyReason),
+        lines: [...(linesByTransfer.get(transfer.id)?.values() || [])],
+      })),
+      page,
+      limit,
+      total: Number(total.count),
+    });
+  }));
+
   app.get("/api/inventory/movements", ...requirePermission("inventory.view"), route(async (req, res) => {
     const current = actor(req);
     const { page, limit, offset } = pagination(req.query);
@@ -1019,6 +1226,256 @@ export function registerInventoryRoutes({ app, db, requirePermission }) {
       return { id: reservation.id, status: "released", replayed: false };
     });
     res.json(result);
+  }));
+
+  app.post("/api/inventory/transfers", ...requirePermission("inventory.manage"), route(async (req, res) => {
+    const current = actor(req);
+    const lines = Array.isArray(req.body.lines) ? req.body.lines : [];
+    if (!lines.length || lines.length > 100) {
+      throw problem(400, "invalid_transfer_lines", "Перемещение должно содержать от 1 до 100 позиций");
+    }
+    const id = crypto.randomUUID();
+    await withTransaction(db, async (tx) => {
+      const fromWarehouse = await activeRow(tx, "inventory_warehouses", current.clinicId, req.body.fromWarehouseId, "Склад отправления");
+      const toWarehouse = await activeRow(tx, "inventory_warehouses", current.clinicId, req.body.toWarehouseId, "Склад назначения");
+      if (fromWarehouse.id === toWarehouse.id) {
+        throw problem(400, "same_transfer_warehouse", "Склады отправления и назначения должны различаться");
+      }
+      const seenItems = new Set();
+      const normalizedLines = [];
+      for (const input of lines) {
+        const item = await activeRow(tx, "inventory_items", current.clinicId, input.itemId, "Позиция");
+        if (seenItems.has(item.id)) {
+          throw problem(400, "duplicate_transfer_item", "Одна позиция не должна повторяться в перемещении");
+        }
+        seenItems.add(item.id);
+        normalizedLines.push({
+          id: crypto.randomUUID(),
+          item,
+          quantity: positiveNumber(input.quantity, "Количество"),
+        });
+      }
+      const documentNumber = requiredText(req.body.documentNumber, "Номер перемещения", 120);
+      const documentDate = isoDate(req.body.documentDate, "Дата перемещения", true);
+      await tx.run(
+        `INSERT INTO inventory_transfer_documents
+         (id,clinic_id,from_warehouse_id,to_warehouse_id,document_number,document_date,note,created_by_account_id)
+         VALUES (?,?,?,?,?,?,?,?)`,
+        [id, current.clinicId, fromWarehouse.id, toWarehouse.id, documentNumber, documentDate, optionalText(req.body.note), current.accountId],
+      );
+      for (const line of normalizedLines) {
+        await tx.run(
+          `INSERT INTO inventory_transfer_lines
+           (id,clinic_id,transfer_id,item_id,requested_quantity) VALUES (?,?,?,?,?)`,
+          [line.id, current.clinicId, id, line.item.id, line.quantity],
+        );
+      }
+      await audit(tx, req, "create", "inventory_transfer", id, {
+        documentNumber,
+        fromWarehouseId: fromWarehouse.id,
+        toWarehouseId: toWarehouse.id,
+        lineCount: normalizedLines.length,
+      });
+    });
+    res.status(201).json({ id, status: "draft" });
+  }));
+
+  app.post("/api/inventory/transfers/:id/ship", ...requirePermission("inventory.manage"), route(async (req, res) => {
+    const current = actor(req);
+    const result = await withTransaction(db, async (tx) => {
+      const transfer = await tenantRow(tx, "inventory_transfer_documents", current.clinicId, req.params.id, "Перемещение");
+      if (transfer.status !== "draft") {
+        throw problem(409, "transfer_not_draft", "Отправить можно только черновик перемещения");
+      }
+      await activeRow(tx, "inventory_warehouses", current.clinicId, transfer.from_warehouse_id, "Склад отправления");
+      await activeRow(tx, "inventory_warehouses", current.clinicId, transfer.to_warehouse_id, "Склад назначения");
+      const lines = await tx.all(
+        `SELECT l.id,l.item_id,l.requested_quantity,i.status item_status
+         FROM inventory_transfer_lines l
+         JOIN inventory_items i ON i.id=l.item_id AND i.clinic_id=l.clinic_id
+         WHERE l.clinic_id=? AND l.transfer_id=? ORDER BY l.rowid`,
+        [current.clinicId, transfer.id],
+      );
+      const allocationIds = [];
+      const movementIds = [];
+      for (const line of lines) {
+        if (line.item_status !== "active") {
+          throw problem(409, "transfer_item_inactive", "В перемещении есть деактивированная позиция");
+        }
+        const plan = await depletionPlan(tx, current, line.item_id, transfer.from_warehouse_id, Number(line.requested_quantity));
+        if (!plan.sufficient) {
+          throw problem(
+            409,
+            "insufficient_inventory",
+            `Недостаточно «${plan.item.name}»: доступно ${plan.allocatedQuantity} ${plan.item.unit}, требуется ${line.requested_quantity}`,
+          );
+        }
+        for (const allocation of plan.allocations) {
+          const allocationId = crypto.randomUUID();
+          const movementId = await appendMovement(tx, current, {
+            itemId: line.item_id,
+            warehouseId: transfer.from_warehouse_id,
+            batchId: allocation.batchId,
+            movementType: "receipt",
+            quantityDelta: -allocation.quantity,
+            unitCost: allocation.unitCost,
+            sourceType: "transfer_shipment",
+            sourceId: transfer.id,
+            sourceLineId: allocationId,
+            note: `${transfer.document_number} · отправка`,
+          });
+          await tx.run(
+            `INSERT INTO inventory_transfer_allocations
+             (id,clinic_id,transfer_id,line_id,batch_id,shipped_quantity,unit_cost,shipment_movement_id)
+             VALUES (?,?,?,?,?,?,?,?)`,
+            [allocationId, current.clinicId, transfer.id, line.id, allocation.batchId, allocation.quantity, allocation.unitCost, movementId],
+          );
+          allocationIds.push(allocationId);
+          movementIds.push(movementId);
+        }
+      }
+      await tx.run(
+        `UPDATE inventory_transfer_documents
+         SET status='shipped',shipped_by_account_id=?,shipped_at=CURRENT_TIMESTAMP
+         WHERE clinic_id=? AND id=? AND status='draft'`,
+        [current.accountId, current.clinicId, transfer.id],
+      );
+      await audit(tx, req, "ship", "inventory_transfer", transfer.id, {
+        fromWarehouseId: transfer.from_warehouse_id,
+        toWarehouseId: transfer.to_warehouse_id,
+        allocationIds,
+        movementIds,
+      });
+      return { allocationIds, movementIds };
+    });
+    res.json({ id: req.params.id, status: "shipped", ...result });
+  }));
+
+  app.post("/api/inventory/transfers/:id/receive", ...requirePermission("inventory.manage"), route(async (req, res) => {
+    const current = actor(req);
+    const submitted = Array.isArray(req.body.allocations) ? req.body.allocations : [];
+    const result = await withTransaction(db, async (tx) => {
+      const transfer = await tenantRow(tx, "inventory_transfer_documents", current.clinicId, req.params.id, "Перемещение");
+      if (transfer.status !== "shipped") {
+        throw problem(409, "transfer_not_shipped", "Принять можно только отправленное перемещение");
+      }
+      await tenantRow(tx, "inventory_warehouses", current.clinicId, transfer.to_warehouse_id, "Склад назначения");
+      const allocations = await tx.all(
+        `SELECT a.*,l.item_id,i.track_serials
+         FROM inventory_transfer_allocations a
+         JOIN inventory_transfer_lines l ON l.id=a.line_id AND l.transfer_id=a.transfer_id AND l.clinic_id=a.clinic_id
+         JOIN inventory_items i ON i.id=l.item_id AND i.clinic_id=l.clinic_id
+         WHERE a.clinic_id=? AND a.transfer_id=? ORDER BY a.rowid`,
+        [current.clinicId, transfer.id],
+      );
+      if (submitted.length !== allocations.length) {
+        throw problem(400, "invalid_transfer_receipt", "Укажите принятое количество для каждой отправленной партии");
+      }
+      const submittedById = new Map();
+      for (const input of submitted) {
+        const allocationId = String(input.allocationId || "");
+        if (!allocationId || submittedById.has(allocationId)) {
+          throw problem(400, "invalid_transfer_receipt", "Каждая отправленная партия должна встречаться один раз");
+        }
+        submittedById.set(allocationId, positiveNumber(input.receivedQuantity, "Принятое количество", { allowZero: true }));
+      }
+      const normalized = [];
+      let hasDiscrepancy = false;
+      for (const allocation of allocations) {
+        if (!submittedById.has(allocation.id)) {
+          throw problem(400, "invalid_transfer_receipt", "В приёмке отсутствует отправленная партия");
+        }
+        const receivedQuantity = submittedById.get(allocation.id);
+        const shippedQuantity = Number(allocation.shipped_quantity);
+        if (receivedQuantity - shippedQuantity > 0.0000001) {
+          throw problem(409, "transfer_receipt_overage", "Принятое количество не может превышать отправленное");
+        }
+        if (allocation.track_serials && receivedQuantity !== 0 && Math.abs(receivedQuantity - shippedQuantity) > 0.0000001) {
+          throw problem(400, "serial_transfer_quantity_invalid", "Серийная позиция принимается полностью либо отмечается как непринятая");
+        }
+        const varianceQuantity = Math.round((receivedQuantity - shippedQuantity) * 1e6) / 1e6;
+        if (Math.abs(varianceQuantity) > 0.0000001) hasDiscrepancy = true;
+        normalized.push({ allocation, shippedQuantity, receivedQuantity, varianceQuantity });
+      }
+      const discrepancyReason = optionalText(req.body.discrepancyReason, 500);
+      if (hasDiscrepancy && !discrepancyReason) {
+        throw problem(400, "transfer_discrepancy_reason_required", "Укажите причину расхождения");
+      }
+      const receiptIds = [];
+      const movementIds = [];
+      for (const entry of normalized) {
+        let movementId = null;
+        if (entry.receivedQuantity > 0.0000001) {
+          movementId = await appendMovement(tx, current, {
+            itemId: entry.allocation.item_id,
+            warehouseId: transfer.to_warehouse_id,
+            batchId: entry.allocation.batch_id,
+            movementType: "receipt",
+            quantityDelta: entry.receivedQuantity,
+            unitCost: Number(entry.allocation.unit_cost),
+            sourceType: "transfer_receipt",
+            sourceId: transfer.id,
+            sourceLineId: entry.allocation.id,
+            note: `${transfer.document_number} · приёмка${entry.varianceQuantity ? " с расхождением" : ""}`,
+          });
+          movementIds.push(movementId);
+        }
+        const receiptId = crypto.randomUUID();
+        await tx.run(
+          `INSERT INTO inventory_transfer_receipts
+           (id,clinic_id,transfer_id,allocation_id,expected_quantity,received_quantity,variance_quantity,receipt_movement_id)
+           VALUES (?,?,?,?,?,?,?,?)`,
+          [
+            receiptId,
+            current.clinicId,
+            transfer.id,
+            entry.allocation.id,
+            entry.shippedQuantity,
+            entry.receivedQuantity,
+            entry.varianceQuantity,
+            movementId,
+          ],
+        );
+        receiptIds.push(receiptId);
+      }
+      await tx.run(
+        `UPDATE inventory_transfer_documents
+         SET status='received',discrepancy_reason=?,received_by_account_id=?,received_at=CURRENT_TIMESTAMP
+         WHERE clinic_id=? AND id=? AND status='shipped'`,
+        [discrepancyReason, current.accountId, current.clinicId, transfer.id],
+      );
+      await audit(tx, req, "receive", "inventory_transfer", transfer.id, {
+        fromWarehouseId: transfer.from_warehouse_id,
+        toWarehouseId: transfer.to_warehouse_id,
+        hasDiscrepancy,
+        discrepancyReason,
+        receiptIds,
+        movementIds,
+        totalShipped: normalized.reduce((sum, entry) => sum + entry.shippedQuantity, 0),
+        totalReceived: normalized.reduce((sum, entry) => sum + entry.receivedQuantity, 0),
+      });
+      return { hasDiscrepancy, receiptIds, movementIds };
+    });
+    res.json({ id: req.params.id, status: "received", ...result });
+  }));
+
+  app.post("/api/inventory/transfers/:id/cancel", ...requirePermission("inventory.manage"), route(async (req, res) => {
+    const current = actor(req);
+    const reason = requiredText(req.body.reason, "Причина отмены", 500);
+    await withTransaction(db, async (tx) => {
+      const transfer = await tenantRow(tx, "inventory_transfer_documents", current.clinicId, req.params.id, "Перемещение");
+      if (transfer.status !== "draft") {
+        throw problem(409, "transfer_not_draft", "Отменить можно только черновик перемещения");
+      }
+      await tx.run(
+        `UPDATE inventory_transfer_documents
+         SET status='cancelled',cancel_reason=?,cancelled_by_account_id=?,cancelled_at=CURRENT_TIMESTAMP
+         WHERE clinic_id=? AND id=? AND status='draft'`,
+        [reason, current.accountId, current.clinicId, transfer.id],
+      );
+      await audit(tx, req, "cancel", "inventory_transfer", transfer.id, { reason });
+    });
+    res.json({ id: req.params.id, status: "cancelled" });
   }));
 
   app.post("/api/inventory/categories", ...requirePermission("inventory.manage"), route(async (req, res) => {
@@ -1306,6 +1763,9 @@ export function registerInventoryRoutes({ app, db, requirePermission }) {
     const reversalId = await withTransaction(db, async (tx) => {
       const movement = await tenantRow(tx, "inventory_stock_movements", current.clinicId, req.params.id, "Движение");
       if (movement.movement_type === "reversal") throw problem(409, "reversal_of_reversal_forbidden", "Компенсирующее движение нельзя сторнировать повторно");
+      if (movement.source_type === "transfer_shipment" || movement.source_type === "transfer_receipt") {
+        throw problem(409, "transfer_movement_reversal_forbidden", "Движение перемещения исправляется через складской документ, а не отдельным сторно");
+      }
       const already = await tx.get("SELECT id FROM inventory_stock_movements WHERE clinic_id=? AND reverses_movement_id=?", [current.clinicId, movement.id]);
       if (already) throw problem(409, "movement_already_reversed", "Движение уже сторнировано");
       const id = await appendMovement(tx, current, {

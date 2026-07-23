@@ -113,6 +113,13 @@ try {
     responsibleMembershipIds: [ownerOptions.body.memberships[0].id],
   }), ownerCookie);
   check(warehouse.response.status === 201, `Warehouse create failed: ${JSON.stringify(warehouse.body)}`);
+  const destinationWarehouse = await request("/api/inventory/warehouses", json({
+    code: "transfer_target_smoke",
+    name: "Склад назначения smoke",
+    branchId: ownerOptions.body.branches[0]?.id || null,
+    responsibleMembershipIds: [ownerOptions.body.memberships[0].id],
+  }), ownerCookie);
+  check(destinationWarehouse.response.status === 201, `Destination warehouse create failed: ${JSON.stringify(destinationWarehouse.body)}`);
 
   const item = await request("/api/inventory/items", json({
     code: "nobivac_smoke",
@@ -394,6 +401,198 @@ try {
   check((await request("/api/inventory/opening-balances", json(serialOpening), ownerCookie)).response.status === 201, "Serial opening failed");
   check((await request("/api/inventory/opening-balances", json(serialOpening), ownerCookie)).response.status === 409, "Duplicate serial was accepted");
 
+  const doctorTransferWrite = await request("/api/inventory/transfers", json({
+    documentNumber: "FORBIDDEN-TR",
+    documentDate: "2026-07-24",
+    fromWarehouseId: warehouse.body.id,
+    toWarehouseId: destinationWarehouse.body.id,
+    lines: [{ itemId: allocationItem.body.id, quantity: 1 }],
+  }), doctorCookie);
+  check(doctorTransferWrite.response.status === 403, "Inventory viewer created a transfer");
+  const sameWarehouseTransfer = await request("/api/inventory/transfers", json({
+    documentNumber: "SAME-TR",
+    documentDate: "2026-07-24",
+    fromWarehouseId: warehouse.body.id,
+    toWarehouseId: warehouse.body.id,
+    lines: [{ itemId: allocationItem.body.id, quantity: 1 }],
+  }), ownerCookie);
+  check(sameWarehouseTransfer.response.status === 400, "Transfer accepted the same source and destination warehouse");
+  const transfer = await request("/api/inventory/transfers", json({
+    documentNumber: "SMOKE-TR-1",
+    documentDate: "2026-07-24",
+    fromWarehouseId: warehouse.body.id,
+    toWarehouseId: destinationWarehouse.body.id,
+    note: "Smoke transfer",
+    clinicId: 999999,
+    lines: [{ itemId: allocationItem.body.id, quantity: 5 }],
+  }), ownerCookie);
+  check(transfer.response.status === 201 && transfer.body.status === "draft", `Transfer draft failed: ${JSON.stringify(transfer.body)}`);
+  const beforeShipSource = await request(
+    `/api/inventory/depletion-preview?itemId=${allocationItem.body.id}&warehouseId=${warehouse.body.id}&quantity=6`,
+    {},
+    ownerCookie,
+  );
+  check(beforeShipSource.response.ok && beforeShipSource.body.sufficient, "Transfer draft changed source availability");
+  const shipped = await request(`/api/inventory/transfers/${transfer.body.id}/ship`, { method: "POST" }, ownerCookie);
+  check(
+    shipped.response.ok && shipped.body.status === "shipped" && shipped.body.allocationIds.length === 2 && shipped.body.movementIds.length === 2,
+    `Transfer shipment failed: ${JSON.stringify(shipped.body)}`,
+  );
+  const duplicateShip = await request(`/api/inventory/transfers/${transfer.body.id}/ship`, { method: "POST" }, ownerCookie);
+  check(duplicateShip.response.status === 409, "Transfer was shipped twice");
+  const afterShipSource = await request(
+    `/api/inventory/depletion-preview?itemId=${allocationItem.body.id}&warehouseId=${warehouse.body.id}&quantity=2`,
+    {},
+    ownerCookie,
+  );
+  check(
+    afterShipSource.response.ok && afterShipSource.body.allocatedQuantity === 1 && afterShipSource.body.shortageQuantity === 1,
+    `Transfer shipment did not reduce source availability: ${JSON.stringify(afterShipSource.body)}`,
+  );
+  const inTransitDestination = await request(
+    `/api/inventory/depletion-preview?itemId=${allocationItem.body.id}&warehouseId=${destinationWarehouse.body.id}&quantity=1`,
+    {},
+    ownerCookie,
+  );
+  check(inTransitDestination.response.ok && !inTransitDestination.body.sufficient, "In-transit stock appeared at destination before receipt");
+  const transferList = await request("/api/inventory/transfers?limit=100", {}, doctorCookie);
+  const listedTransfer = transferList.body.items?.find((entry) => entry.id === transfer.body.id);
+  check(
+    transferList.response.ok &&
+      listedTransfer?.status === "shipped" &&
+      listedTransfer.lines[0].allocations.length === 2 &&
+      !Object.hasOwn(listedTransfer, "clinicId"),
+    `Transfer viewer DTO is incomplete or unsafe: ${JSON.stringify(transferList.body)}`,
+  );
+  const shipmentMovements = (
+    await request(`/api/inventory/movements?itemId=${allocationItem.body.id}&warehouseId=${warehouse.body.id}`, {}, ownerCookie)
+  ).body.items.filter((entry) => entry.sourceType === "transfer_shipment");
+  const transferReverse = await request(
+    `/api/inventory/movements/${shipmentMovements[0].id}/reverse`,
+    json({ reason: "Forbidden transfer correction" }),
+    ownerCookie,
+  );
+  check(transferReverse.response.status === 409, "Transfer shipment exposed generic movement reversal");
+  const receiptAllocations = listedTransfer.lines[0].allocations.map((allocation, index) => ({
+    allocationId: allocation.id,
+    receivedQuantity: index === 0 ? allocation.shippedQuantity : Math.max(0, allocation.shippedQuantity - 1),
+  }));
+  const receiptWithoutReason = await request(
+    `/api/inventory/transfers/${transfer.body.id}/receive`,
+    json({ allocations: receiptAllocations }),
+    ownerCookie,
+  );
+  check(receiptWithoutReason.response.status === 400, "Transfer discrepancy was accepted without a reason");
+  const receiptWithOverage = await request(
+    `/api/inventory/transfers/${transfer.body.id}/receive`,
+    json({
+      allocations: listedTransfer.lines[0].allocations.map((allocation) => ({
+        allocationId: allocation.id,
+        receivedQuantity: allocation.shippedQuantity + 1,
+      })),
+      discrepancyReason: "Invalid overage",
+    }),
+    ownerCookie,
+  );
+  check(receiptWithOverage.response.status === 409, "Transfer receipt created an overage");
+  const received = await request(
+    `/api/inventory/transfers/${transfer.body.id}/receive`,
+    json({ allocations: receiptAllocations, discrepancyReason: "Smoke transit loss" }),
+    ownerCookie,
+  );
+  check(received.response.ok && received.body.status === "received" && received.body.hasDiscrepancy, `Transfer receipt failed: ${JSON.stringify(received.body)}`);
+  const duplicateReceipt = await request(
+    `/api/inventory/transfers/${transfer.body.id}/receive`,
+    json({ allocations: receiptAllocations, discrepancyReason: "Retry" }),
+    ownerCookie,
+  );
+  check(duplicateReceipt.response.status === 409, "Transfer was received twice");
+  const receivedList = await request("/api/inventory/transfers?status=received&limit=100", {}, ownerCookie);
+  const receivedTransfer = receivedList.body.items.find((entry) => entry.id === transfer.body.id);
+  check(
+    receivedTransfer?.hasDiscrepancy &&
+      receivedTransfer.discrepancyReason === "Smoke transit loss" &&
+      receivedTransfer.lines[0].allocations.some((allocation) => allocation.varianceQuantity < 0),
+    "Transfer discrepancy was not preserved in the read model",
+  );
+  const destinationBalance = await request(
+    `/api/inventory/depletion-preview?itemId=${allocationItem.body.id}&warehouseId=${destinationWarehouse.body.id}&quantity=${receiptAllocations[0].receivedQuantity}`,
+    {},
+    ownerCookie,
+  );
+  check(destinationBalance.response.ok && destinationBalance.body.sufficient, "Received transfer stock is unavailable at destination");
+  const destinationReservation = await request("/api/inventory/reservations", json({
+    sourceType: "order",
+    sourceId: orderSources.body.items[0].id,
+    warehouseId: destinationWarehouse.body.id,
+    lines: [{ itemId: allocationItem.body.id, quantity: 1 }],
+  }), ownerCookie);
+  check(destinationReservation.response.status === 201, "Destination warehouse could not reserve a received batch");
+  const sourceAfterDestinationReservation = await request(
+    `/api/inventory/depletion-preview?itemId=${allocationItem.body.id}&warehouseId=${warehouse.body.id}&quantity=1`,
+    {},
+    ownerCookie,
+  );
+  check(
+    sourceAfterDestinationReservation.response.ok &&
+      sourceAfterDestinationReservation.body.sufficient &&
+      sourceAfterDestinationReservation.body.allocations[0].reservedQuantity === 0,
+    "Destination reservation leaked into source warehouse availability",
+  );
+  await request(
+    `/api/inventory/reservations/${destinationReservation.body.id}/release`,
+    json({ reason: "Smoke cleanup" }),
+    ownerCookie,
+  );
+  const cancellableTransfer = await request("/api/inventory/transfers", json({
+    documentNumber: "SMOKE-TR-CANCEL",
+    documentDate: "2026-07-24",
+    fromWarehouseId: warehouse.body.id,
+    toWarehouseId: destinationWarehouse.body.id,
+    lines: [{ itemId: allocationItem.body.id, quantity: 1 }],
+  }), ownerCookie);
+  const cancelledTransfer = await request(
+    `/api/inventory/transfers/${cancellableTransfer.body.id}/cancel`,
+    json({ reason: "Smoke cancellation" }),
+    ownerCookie,
+  );
+  check(cancelledTransfer.response.ok && cancelledTransfer.body.status === "cancelled", "Transfer draft cancellation failed");
+  const shipCancelled = await request(`/api/inventory/transfers/${cancellableTransfer.body.id}/ship`, { method: "POST" }, ownerCookie);
+  check(shipCancelled.response.status === 409, "Cancelled transfer was shipped");
+  const serialTransfer = await request("/api/inventory/transfers", json({
+    documentNumber: "SMOKE-TR-SERIAL",
+    documentDate: "2026-07-24",
+    fromWarehouseId: warehouse.body.id,
+    toWarehouseId: destinationWarehouse.body.id,
+    lines: [{ itemId: serialItem.body.id, quantity: 1 }],
+  }), ownerCookie);
+  const shippedSerial = await request(`/api/inventory/transfers/${serialTransfer.body.id}/ship`, { method: "POST" }, ownerCookie);
+  check(shippedSerial.response.ok && shippedSerial.body.allocationIds.length === 1, "Serial transfer shipment failed");
+  const serialTransferList = await request("/api/inventory/transfers?status=shipped&limit=100", {}, ownerCookie);
+  const listedSerialTransfer = serialTransferList.body.items.find((entry) => entry.id === serialTransfer.body.id);
+  const receivedSerial = await request(
+    `/api/inventory/transfers/${serialTransfer.body.id}/receive`,
+    json({
+      allocations: [{
+        allocationId: listedSerialTransfer.lines[0].allocations[0].id,
+        receivedQuantity: 1,
+      }],
+    }),
+    ownerCookie,
+  );
+  check(receivedSerial.response.ok && !receivedSerial.body.hasDiscrepancy, "Serial transfer receipt failed");
+  const serialDestination = await request(
+    `/api/inventory/depletion-preview?itemId=${serialItem.body.id}&warehouseId=${destinationWarehouse.body.id}&quantity=1`,
+    {},
+    ownerCookie,
+  );
+  check(
+    serialDestination.response.ok &&
+      serialDestination.body.sufficient &&
+      serialDestination.body.allocations[0].serialNumber === "SN-SMOKE-1",
+    "Serial traceability was lost during transfer",
+  );
+
   const db = await open({ filename: databasePath, driver: sqlite3.Database });
   const createdItem = await db.get("SELECT clinic_id FROM inventory_items WHERE id=?", [item.body.id]);
   const owner = await db.get("SELECT clinic_id FROM memberships WHERE username='owner' AND role='clinic_owner'");
@@ -402,6 +601,8 @@ try {
   let directDeleteRejected = false;
   let reservationAllocationUpdateRejected = false;
   let reservationDeleteRejected = false;
+  let transferAllocationUpdateRejected = false;
+  let transferDeleteRejected = false;
   try {
     await db.run("UPDATE inventory_stock_movements SET quantity_delta=999 WHERE id=?", [opening.body.movementId]);
   } catch (error) {
@@ -425,6 +626,19 @@ try {
   } catch (error) {
     reservationDeleteRejected = /immutable/.test(String(error.message));
   }
+  try {
+    await db.run(
+      "UPDATE inventory_transfer_allocations SET shipped_quantity=999 WHERE transfer_id=?",
+      [transfer.body.id],
+    );
+  } catch (error) {
+    transferAllocationUpdateRejected = /append-only/.test(String(error.message));
+  }
+  try {
+    await db.run("DELETE FROM inventory_transfer_documents WHERE id=?", [transfer.body.id]);
+  } catch (error) {
+    transferDeleteRejected = /immutable/.test(String(error.message));
+  }
   await db.close();
   check(createdItem.clinic_id === owner.clinic_id, "Body clinicId overrode the session tenant");
   check(auditEvents.some((entry) => entry.entity_type === "inventory_purchase" && entry.action === "post"), "Purchase posting audit is missing");
@@ -432,8 +646,12 @@ try {
   check(auditEvents.some((entry) => entry.entity_type === "inventory_category" && entry.action === "depletion_strategy_update"), "Depletion strategy audit is missing");
   check(auditEvents.some((entry) => entry.entity_type === "inventory_reservation" && entry.action === "create"), "Reservation create audit is missing");
   check(auditEvents.some((entry) => entry.entity_type === "inventory_reservation" && entry.action === "release"), "Reservation release audit is missing");
+  check(auditEvents.some((entry) => entry.entity_type === "inventory_transfer" && entry.action === "ship"), "Transfer shipment audit is missing");
+  check(auditEvents.some((entry) => entry.entity_type === "inventory_transfer" && entry.action === "receive"), "Transfer receipt audit is missing");
+  check(auditEvents.some((entry) => entry.entity_type === "inventory_transfer" && entry.action === "cancel"), "Transfer cancellation audit is missing");
   check(directUpdateRejected && directDeleteRejected, "Database triggers did not protect the append-only ledger");
   check(reservationAllocationUpdateRejected && reservationDeleteRejected, "Database triggers did not protect reservation history");
+  check(transferAllocationUpdateRejected && transferDeleteRejected, "Database triggers did not protect transfer history");
 
   console.log(JSON.stringify({ ok: true, checks }));
 } finally {
