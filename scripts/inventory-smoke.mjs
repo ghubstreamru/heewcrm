@@ -1,0 +1,242 @@
+import { spawn } from "node:child_process";
+import { copyFile, mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import sqlite3 from "sqlite3";
+import { open } from "sqlite";
+
+const projectRoot = path.resolve(import.meta.dirname, "..");
+const tempDir = await mkdtemp(path.join(os.tmpdir(), "heew-inventory-smoke-"));
+const databasePath = path.join(tempDir, "database.sqlite");
+const sourceDatabase = process.env.INVENTORY_SMOKE_DATABASE || path.join(projectRoot, "database.sqlite");
+const port = 5124;
+const baseUrl = `http://127.0.0.1:${port}`;
+await copyFile(sourceDatabase, databasePath);
+
+const server = spawn(process.execPath, [path.join(projectRoot, "server.js")], {
+  cwd: tempDir,
+  env: { ...process.env, HOST: "127.0.0.1", PORT: String(port), NODE_ENV: "test" },
+  stdio: ["ignore", "pipe", "pipe"],
+  windowsHide: true,
+});
+let stderr = "";
+server.stderr.on("data", (chunk) => { stderr += chunk.toString(); });
+
+async function waitForServer() {
+  for (let attempt = 0; attempt < 240; attempt += 1) {
+    try {
+      const response = await fetch(`${baseUrl}/api/settings`);
+      if (response.ok) return;
+    } catch {
+      // Startup is still in progress.
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error(`Inventory test server did not start. ${stderr}`);
+}
+
+async function request(url, options = {}, cookie = "") {
+  const headers = new Headers(options.headers || {});
+  if (cookie) headers.set("Cookie", cookie);
+  const response = await fetch(`${baseUrl}${url}`, { ...options, headers });
+  const body = await response.json().catch(() => ({}));
+  return { response, body };
+}
+
+const json = (body, method = "POST") => ({
+  method,
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(body),
+});
+
+async function login(identifier, password) {
+  const result = await request("/api/auth/login", json({ identifier, password }));
+  if (!result.response.ok || result.body.requiresWorkspaceSelection) {
+    throw new Error(`Login failed: ${JSON.stringify(result.body)}`);
+  }
+  return (result.response.headers.get("set-cookie") || "").split(";")[0];
+}
+
+let checks = 0;
+function check(condition, message) {
+  checks += 1;
+  if (!condition) throw new Error(message);
+}
+
+try {
+  await waitForServer();
+  const anonymous = await request("/api/inventory/options");
+  check(anonymous.response.status === 401, "Anonymous inventory read was not rejected");
+
+  const ownerCookie = await login("owner", "owner123");
+  const doctorCookie = await login("anna@ibolit.ru", "doctor123");
+  const ownerOptions = await request("/api/inventory/options", {}, ownerCookie);
+  check(ownerOptions.response.ok, `Owner options failed: ${JSON.stringify(ownerOptions.body)}`);
+  check(ownerOptions.body.categories.length > 0 && ownerOptions.body.units.length >= 5 && ownerOptions.body.warehouses.length > 0, "Inventory defaults are missing");
+  const doctorOptions = await request("/api/inventory/options", {}, doctorCookie);
+  check(doctorOptions.response.ok, "Inventory viewer cannot read options");
+  const doctorWrite = await request("/api/inventory/categories", json({ code: "forbidden", name: "Forbidden" }), doctorCookie);
+  check(doctorWrite.response.status === 403, "Inventory viewer created a category");
+
+  const category = await request("/api/inventory/categories", json({
+    code: "vaccines_smoke",
+    name: "Вакцины smoke",
+    depletionStrategy: "fefo",
+    clinicId: 999999,
+  }), ownerCookie);
+  check(category.response.status === 201, `Category create failed: ${JSON.stringify(category.body)}`);
+  const unit = await request("/api/inventory/units", json({
+    code: "vial_smoke",
+    name: "Флакон smoke",
+    symbol: "фл",
+    precision: 0,
+  }), ownerCookie);
+  check(unit.response.status === 201, `Unit create failed: ${JSON.stringify(unit.body)}`);
+  const supplier = await request("/api/inventory/suppliers", json({
+    code: "supplier_smoke",
+    name: "Поставщик smoke",
+    taxId: "7700000000",
+    phone: "+70000000000",
+  }), ownerCookie);
+  check(supplier.response.status === 201, `Supplier create failed: ${JSON.stringify(supplier.body)}`);
+
+  const invalidBranch = await request("/api/inventory/warehouses", json({
+    code: "foreign_branch",
+    name: "Чужой филиал",
+    branchId: 999999,
+  }), ownerCookie);
+  check(invalidBranch.response.status === 404, "Warehouse accepted an unavailable branch");
+  const warehouse = await request("/api/inventory/warehouses", json({
+    code: "cold_smoke",
+    name: "Холодильник smoke",
+    branchId: ownerOptions.body.branches[0]?.id || null,
+    responsibleMembershipIds: [ownerOptions.body.memberships[0].id],
+  }), ownerCookie);
+  check(warehouse.response.status === 201, `Warehouse create failed: ${JSON.stringify(warehouse.body)}`);
+
+  const item = await request("/api/inventory/items", json({
+    code: "nobivac_smoke",
+    name: "Nobivac smoke",
+    categoryId: category.body.id,
+    barcode: "4600000000001",
+    storageUnitId: unit.body.id,
+    saleUnitId: unit.body.id,
+    saleToStorageFactor: 1,
+    taxRate: 10,
+    trackBatches: true,
+    trackSerials: false,
+    minStock: 5,
+    clinicId: 999999,
+  }), ownerCookie);
+  check(item.response.status === 201, `Item create failed: ${JSON.stringify(item.body)}`);
+
+  const missingBatch = await request("/api/inventory/opening-balances", json({
+    itemId: item.body.id,
+    warehouseId: warehouse.body.id,
+    quantity: 2,
+    unitCost: 100,
+  }), ownerCookie);
+  check(missingBatch.response.status === 400, "Batch-tracked item accepted an opening balance without batch");
+  const opening = await request("/api/inventory/opening-balances", json({
+    itemId: item.body.id,
+    warehouseId: warehouse.body.id,
+    quantity: 2,
+    unitCost: 100,
+    batchNumber: "OPEN-1",
+    expiresAt: "2027-12-31",
+    note: "Smoke opening",
+  }), ownerCookie);
+  check(opening.response.status === 201, `Opening balance failed: ${JSON.stringify(opening.body)}`);
+
+  const afterOpening = await request("/api/inventory/items?limit=100", {}, ownerCookie);
+  const openedItem = afterOpening.body.items.find((entry) => entry.id === item.body.id);
+  check(openedItem?.quantity === 2 && openedItem.nearestExpiry === "2027-12-31", "Opening movement did not produce the expected balance");
+
+  const purchase = await request("/api/inventory/purchases", json({
+    supplierId: supplier.body.id,
+    warehouseId: warehouse.body.id,
+    documentNumber: "SMOKE-PO-1",
+    documentDate: "2026-07-23",
+    note: "Smoke purchase",
+    lines: [{
+      itemId: item.body.id,
+      quantity: 3,
+      unitPrice: 125,
+      taxRate: 10,
+      batchNumber: "PO-1",
+      expiresAt: "2028-06-30",
+    }],
+  }), ownerCookie);
+  check(purchase.response.status === 201 && purchase.body.status === "draft", `Purchase draft failed: ${JSON.stringify(purchase.body)}`);
+  const beforePost = await request("/api/inventory/items?limit=100", {}, ownerCookie);
+  check(beforePost.body.items.find((entry) => entry.id === item.body.id)?.quantity === 2, "Draft purchase changed the balance");
+  const posted = await request(`/api/inventory/purchases/${purchase.body.id}/post`, { method: "POST" }, ownerCookie);
+  check(posted.response.ok && posted.body.movementIds.length === 1, `Purchase posting failed: ${JSON.stringify(posted.body)}`);
+  const duplicatePost = await request(`/api/inventory/purchases/${purchase.body.id}/post`, { method: "POST" }, ownerCookie);
+  check(duplicatePost.response.status === 409, "Posted purchase was posted twice");
+  const afterPost = await request("/api/inventory/items?limit=100", {}, ownerCookie);
+  check(afterPost.body.items.find((entry) => entry.id === item.body.id)?.quantity === 5, "Posted purchase did not update the ledger balance");
+
+  const movementList = await request(`/api/inventory/movements?itemId=${item.body.id}`, {}, ownerCookie);
+  check(movementList.response.ok && movementList.body.items.length === 2, "Movement history is incomplete");
+  const receipt = movementList.body.items.find((entry) => entry.movementType === "receipt");
+  const reverse = await request(`/api/inventory/movements/${receipt.id}/reverse`, json({ reason: "Smoke correction" }), ownerCookie);
+  check(reverse.response.status === 201, `Movement reversal failed: ${JSON.stringify(reverse.body)}`);
+  const duplicateReverse = await request(`/api/inventory/movements/${receipt.id}/reverse`, json({ reason: "Again" }), ownerCookie);
+  check(duplicateReverse.response.status === 409, "Movement was reversed twice");
+  const afterReverse = await request("/api/inventory/items?limit=100", {}, ownerCookie);
+  check(afterReverse.body.items.find((entry) => entry.id === item.body.id)?.quantity === 2, "Reversal did not compensate the receipt");
+  const directMutation = await request(`/api/inventory/movements/${opening.body.movementId}`, json({ quantityDelta: 999 }, "PATCH"), ownerCookie);
+  check(directMutation.response.status === 404, "Ledger exposed a direct mutation route");
+
+  const serialItem = await request("/api/inventory/items", json({
+    code: "device_smoke",
+    name: "Прибор smoke",
+    categoryId: category.body.id,
+    storageUnitId: unit.body.id,
+    saleUnitId: unit.body.id,
+    saleToStorageFactor: 1,
+    taxRate: 20,
+    trackSerials: true,
+    minStock: 0,
+  }), ownerCookie);
+  check(serialItem.response.status === 201, "Serial item create failed");
+  const serialOpening = {
+    itemId: serialItem.body.id,
+    warehouseId: warehouse.body.id,
+    quantity: 1,
+    unitCost: 5000,
+    batchNumber: "SERIAL",
+    serialNumber: "SN-SMOKE-1",
+  };
+  check((await request("/api/inventory/opening-balances", json(serialOpening), ownerCookie)).response.status === 201, "Serial opening failed");
+  check((await request("/api/inventory/opening-balances", json(serialOpening), ownerCookie)).response.status === 409, "Duplicate serial was accepted");
+
+  const db = await open({ filename: databasePath, driver: sqlite3.Database });
+  const createdItem = await db.get("SELECT clinic_id FROM inventory_items WHERE id=?", [item.body.id]);
+  const owner = await db.get("SELECT clinic_id FROM memberships WHERE username='owner' AND role='clinic_owner'");
+  const auditEvents = await db.all("SELECT action,entity_type,payload FROM audit_log WHERE entity_type LIKE 'inventory_%'");
+  let directUpdateRejected = false;
+  let directDeleteRejected = false;
+  try {
+    await db.run("UPDATE inventory_stock_movements SET quantity_delta=999 WHERE id=?", [opening.body.movementId]);
+  } catch (error) {
+    directUpdateRejected = /append-only/.test(String(error.message));
+  }
+  try {
+    await db.run("DELETE FROM inventory_stock_movements WHERE id=?", [opening.body.movementId]);
+  } catch (error) {
+    directDeleteRejected = /append-only/.test(String(error.message));
+  }
+  await db.close();
+  check(createdItem.clinic_id === owner.clinic_id, "Body clinicId overrode the session tenant");
+  check(auditEvents.some((entry) => entry.entity_type === "inventory_purchase" && entry.action === "post"), "Purchase posting audit is missing");
+  check(auditEvents.some((entry) => entry.entity_type === "inventory_movement" && entry.action === "reverse"), "Movement reversal audit is missing");
+  check(directUpdateRejected && directDeleteRejected, "Database triggers did not protect the append-only ledger");
+
+  console.log(JSON.stringify({ ok: true, checks }));
+} finally {
+  server.kill();
+  await new Promise((resolve) => server.once("exit", resolve));
+  await rm(tempDir, { recursive: true, force: true });
+}

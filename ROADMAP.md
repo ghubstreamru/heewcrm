@@ -719,12 +719,17 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
 
 ### D3 — операционный контур
 
-- [ ] `D3.1` Полный склад: номенклатура, поставщики, партии, сроки и движения.
-  - [ ] `D3.1.1` Categories, units, barcodes, tax и sale/storage units.
-  - [ ] `D3.1.2` Warehouses и materially responsible memberships.
-  - [ ] `D3.1.3` Suppliers, purchase documents и purchase price.
-  - [ ] `D3.1.4` Batch, serial, expiry и traceability.
-  - [ ] `D3.1.5` Immutable stock ledger вместо прямого редактирования quantity.
+- [x] `D3.1` Полный склад: номенклатура, поставщики, партии, сроки и движения.
+  - **ADR D3.1 (2026-07-23).** Новый складской write owner создаётся как отдельный tenant-scoped модуль и не расширяет legacy `clinic_stock_items`: номенклатура хранит immutable code, категорию, раздельные storage/sale units и коэффициент пересчёта, barcode, налоговую ставку и признаки batch/serial tracking; склады могут быть связаны только с филиалом той же клиники и имеют явных materially responsible memberships; поставка проходит draft → posted либо cancelled, а проведение одной транзакцией создаёт/находит партии и добавляет receipt entries в append-only stock ledger. Фактический остаток всегда вычисляется как сумма ledger delta по item/warehouse/batch; API не предоставляет UPDATE/DELETE движений и проведённых строк. Исправление выполняется компенсирующим reversal movement, а не переписыванием истории. Серия уникальна для serial-tracked позиции в tenant, партия различается по item/warehouse/batch/expiry/purchase price. Legacy dashboard-остатки остаются read-only compatibility fallback до подтверждённого backfill и переключения dashboard; rollback отключает новые routes/UI без удаления новых таблиц и движений.
+  - [x] `D3.1.1` Categories, units, barcodes, tax и sale/storage units.
+  - [x] `D3.1.2` Warehouses и materially responsible memberships.
+  - [x] `D3.1.3` Suppliers, purchase documents и purchase price.
+  - [x] `D3.1.4` Batch, serial, expiry и traceability.
+  - [x] `D3.1.5` Immutable stock ledger вместо прямого редактирования quantity.
+
+  Фактический результат 2026-07-23: добавлен отдельный `/inventory` для `inventory.view` с номенклатурой, активным/деактивированным состоянием, поиском, минимальным и вычисляемым остатком, ближайшим сроком, справочниками категорий и единиц, складами/филиалами/материально ответственными, поставщиками, приходными документами и журналом движений. `inventory.manage` открывает создание справочников и позиций, начальные остатки, draft поставки, отдельное проведение/отмену и обязательное сторно с причиной; viewer получает только чтение. Позиция хранит immutable code, barcode, налог, storage/sale units и коэффициент, batch/serial flags; serial уникален в tenant. Проведение поставки атомарно создаёт партии и receipt movements, черновик остаток не меняет, повторное проведение запрещено. Остаток является суммой append-only ledger; `UPDATE`/`DELETE` запрещены и API, и SQLite triggers. Audit фиксирует codes/IDs, количество, стоимость и причины без секретов. Legacy `clinic_stock_items` не получает новый write path и остаётся fallback старого dashboard до отдельного backfill/switch.
+
+  Проверено: inventory smoke — 31 проверка, auth — 17, permissions — 37, clients — 79, appointments — 80; lint, production build, syntax и `git diff --check`. Browser QA на изолированной базе подтвердил owner create category/item/opening flow, обязательные доступные labels, empty и populated states, doctor read-only без управляющих действий, 390 px без page overflow и отсутствие console warning/error. Production database, deploy и legacy stock data не изменялись.
 - [ ] `D3.2` FEFO/FIFO, резервы, перемещения и инвентаризации.
   - [ ] `D3.2.1` Настраиваемая стратегия списания по категории.
   - [ ] `D3.2.2` Резерв под appointment/order и освобождение резерва.

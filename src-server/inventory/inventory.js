@@ -1,0 +1,885 @@
+import crypto from "node:crypto";
+import { withTransaction } from "../db/transactions.js";
+
+const ITEM_STATUSES = new Set(["active", "deactivated"]);
+const PURCHASE_STATUSES = new Set(["draft", "posted", "cancelled"]);
+
+function problem(status, code, message) {
+  return Object.assign(new Error(message), { status, code });
+}
+
+function route(handler) {
+  return async (req, res, next) => {
+    try {
+      await handler(req, res);
+    } catch (error) {
+      next(error);
+    }
+  };
+}
+
+function actor(req) {
+  return {
+    clinicId: req.currentUser.clinic_id,
+    accountId: req.currentUser.account_id,
+    membershipId: req.currentUser.id,
+    subdomain: req.currentUser.subdomain,
+  };
+}
+
+function requiredText(value, label, limit = 160) {
+  const normalized = String(value || "").trim();
+  if (!normalized) throw problem(400, "invalid_input", `${label}: заполните поле`);
+  return normalized.slice(0, limit);
+}
+
+function optionalText(value, limit = 500) {
+  return String(value || "").trim().slice(0, limit);
+}
+
+function internalCode(value, label = "Код") {
+  const normalized = String(value || "").trim().toLowerCase();
+  if (!/^[a-z][a-z0-9_]{1,63}$/.test(normalized)) {
+    throw problem(400, "invalid_code", `${label}: 2–64 латинских символа, цифры или подчёркивание`);
+  }
+  return normalized;
+}
+
+function positiveNumber(value, label, { allowZero = false } = {}) {
+  const normalized = Number(value);
+  if (!Number.isFinite(normalized) || (allowZero ? normalized < 0 : normalized <= 0)) {
+    throw problem(400, "invalid_number", `${label}: укажите ${allowZero ? "неотрицательное" : "положительное"} число`);
+  }
+  return Math.round(normalized * 1e6) / 1e6;
+}
+
+function pagination(query) {
+  const page = Math.max(1, Math.min(100000, Number.parseInt(query.page, 10) || 1));
+  const limit = Math.max(1, Math.min(100, Number.parseInt(query.limit, 10) || 50));
+  return { page, limit, offset: (page - 1) * limit };
+}
+
+function isoDate(value, label, required = false) {
+  const normalized = String(value || "").trim();
+  if (!normalized) {
+    if (required) throw problem(400, "invalid_date", `${label}: укажите дату`);
+    return null;
+  }
+  const parsed = new Date(`${normalized.slice(0, 10)}T00:00:00.000Z`);
+  if (!Number.isFinite(parsed.getTime())) throw problem(400, "invalid_date", `${label}: некорректная дата`);
+  return normalized.slice(0, 10);
+}
+
+async function audit(tx, req, action, entityType, entityId, payload = {}) {
+  const current = actor(req);
+  await tx.run(
+    "INSERT INTO audit_log (clinic_id,account_id,membership_id,action,entity_type,entity_id,payload) VALUES (?,?,?,?,?,?,?)",
+    [current.clinicId, current.accountId, current.membershipId, action, entityType, entityId, JSON.stringify(payload)],
+  );
+}
+
+async function tenantRow(db, table, clinicId, id, label) {
+  const row = await db.get(`SELECT * FROM ${table} WHERE clinic_id=? AND id=?`, [clinicId, id]);
+  if (!row) throw problem(404, "inventory_reference_not_found", `${label} не найден`);
+  return row;
+}
+
+async function activeRow(db, table, clinicId, id, label) {
+  const row = await tenantRow(db, table, clinicId, id, label);
+  if (row.status !== "active") throw problem(409, "inventory_reference_inactive", `${label} деактивирован`);
+  return row;
+}
+
+function itemDto(row) {
+  return {
+    id: row.id,
+    code: row.code,
+    name: row.name,
+    categoryId: row.category_id,
+    categoryName: row.category_name || "",
+    barcode: row.barcode || "",
+    storageUnitId: row.storage_unit_id,
+    storageUnitName: row.storage_unit_name || "",
+    storageUnitSymbol: row.storage_unit_symbol || "",
+    saleUnitId: row.sale_unit_id,
+    saleUnitName: row.sale_unit_name || "",
+    saleUnitSymbol: row.sale_unit_symbol || "",
+    saleToStorageFactor: Number(row.sale_to_storage_factor),
+    taxRate: Number(row.tax_rate),
+    trackBatches: Boolean(row.track_batches),
+    trackSerials: Boolean(row.track_serials),
+    minStock: Number(row.min_stock),
+    quantity: Number(row.quantity || 0),
+    nearestExpiry: row.nearest_expiry || null,
+    status: row.status,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+async function validateBranch(tx, current, branchId) {
+  if (!branchId) return null;
+  const branch = await tx.get(
+    "SELECT b.id FROM clinic_branches b JOIN clinics c ON c.subdomain=b.subdomain WHERE c.id=? AND b.id=?",
+    [current.clinicId, Number(branchId)],
+  );
+  if (!branch) throw problem(404, "inventory_branch_not_found", "Филиал не найден в текущей клинике");
+  return branch.id;
+}
+
+async function validateResponsibles(tx, current, values) {
+  const ids = [...new Set((Array.isArray(values) ? values : []).map(Number).filter(Number.isInteger))];
+  if (!ids.length) return [];
+  const placeholders = ids.map(() => "?").join(",");
+  const rows = await tx.all(
+    `SELECT id FROM memberships WHERE clinic_id=? AND id IN (${placeholders}) AND is_banned=0`,
+    [current.clinicId, ...ids],
+  );
+  if (rows.length !== ids.length) throw problem(404, "inventory_membership_not_found", "Один из ответственных сотрудников недоступен");
+  return ids;
+}
+
+async function validateTracking(item, input) {
+  const batchNumber = optionalText(input.batchNumber, 120);
+  const serialNumber = optionalText(input.serialNumber, 120);
+  const expiresAt = isoDate(input.expiresAt, "Срок годности");
+  if (item.track_batches && !batchNumber) throw problem(400, "batch_required", "Для позиции обязателен номер партии");
+  if (item.track_serials && !serialNumber) throw problem(400, "serial_required", "Для позиции обязателен серийный номер");
+  return { batchNumber, serialNumber, expiresAt };
+}
+
+async function findOrCreateBatch(tx, current, item, warehouse, input, purchasePrice, sourceLineId = null) {
+  const tracking = await validateTracking(item, input);
+  if (item.track_serials) {
+    const duplicate = await tx.get(
+      "SELECT id FROM inventory_batches WHERE clinic_id=? AND item_id=? AND serial_number=?",
+      [current.clinicId, item.id, tracking.serialNumber],
+    );
+    if (duplicate) throw problem(409, "serial_already_received", "Серийный номер уже принят на склад");
+  }
+  let batch = null;
+  if (!item.track_serials) {
+    batch = await tx.get(
+      `SELECT * FROM inventory_batches
+       WHERE clinic_id=? AND item_id=? AND warehouse_id=? AND batch_number=?
+         AND COALESCE(expires_at,'')=COALESCE(?,'') AND purchase_price=?
+       ORDER BY created_at LIMIT 1`,
+      [current.clinicId, item.id, warehouse.id, tracking.batchNumber, tracking.expiresAt, purchasePrice],
+    );
+  }
+  if (batch) return batch;
+  const id = crypto.randomUUID();
+  await tx.run(
+    `INSERT INTO inventory_batches
+     (id,clinic_id,item_id,warehouse_id,batch_number,serial_number,expires_at,purchase_price,source_purchase_line_id,created_by_account_id)
+     VALUES (?,?,?,?,?,?,?,?,?,?)`,
+    [id, current.clinicId, item.id, warehouse.id, tracking.batchNumber, tracking.serialNumber, tracking.expiresAt, purchasePrice, sourceLineId, current.accountId],
+  );
+  return tx.get("SELECT * FROM inventory_batches WHERE id=?", [id]);
+}
+
+async function appendMovement(tx, current, {
+  itemId,
+  warehouseId,
+  batchId,
+  movementType,
+  quantityDelta,
+  unitCost,
+  sourceType,
+  sourceId,
+  sourceLineId = null,
+  note = "",
+  reversesMovementId = null,
+}) {
+  if (!Number.isFinite(quantityDelta) || quantityDelta === 0) throw problem(400, "invalid_movement", "Движение не может быть нулевым");
+  const id = crypto.randomUUID();
+  await tx.run(
+    `INSERT INTO inventory_stock_movements
+     (id,clinic_id,item_id,warehouse_id,batch_id,movement_type,quantity_delta,unit_cost,source_type,source_id,source_line_id,note,reverses_movement_id,actor_membership_id,actor_account_id)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    [id, current.clinicId, itemId, warehouseId, batchId, movementType, quantityDelta, unitCost, sourceType, sourceId, sourceLineId, note, reversesMovementId, current.membershipId, current.accountId],
+  );
+  return id;
+}
+
+export async function initializeInventory(db) {
+  await db.exec(`
+    CREATE TABLE IF NOT EXISTS inventory_categories (
+      id TEXT PRIMARY KEY,
+      clinic_id INTEGER NOT NULL REFERENCES clinics(id) ON DELETE RESTRICT,
+      code TEXT NOT NULL,
+      name TEXT NOT NULL,
+      depletion_strategy TEXT NOT NULL DEFAULT 'fefo' CHECK(depletion_strategy IN ('fefo','fifo')),
+      status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','deactivated')),
+      created_by_account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE(clinic_id,code)
+    );
+    CREATE INDEX IF NOT EXISTS idx_inventory_categories_clinic ON inventory_categories(clinic_id,status,name);
+
+    CREATE TABLE IF NOT EXISTS inventory_units (
+      id TEXT PRIMARY KEY,
+      clinic_id INTEGER NOT NULL REFERENCES clinics(id) ON DELETE RESTRICT,
+      code TEXT NOT NULL,
+      name TEXT NOT NULL,
+      symbol TEXT NOT NULL,
+      precision INTEGER NOT NULL DEFAULT 0 CHECK(precision BETWEEN 0 AND 6),
+      status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','deactivated')),
+      created_by_account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE(clinic_id,code)
+    );
+    CREATE INDEX IF NOT EXISTS idx_inventory_units_clinic ON inventory_units(clinic_id,status,name);
+
+    CREATE TABLE IF NOT EXISTS inventory_items (
+      id TEXT PRIMARY KEY,
+      clinic_id INTEGER NOT NULL REFERENCES clinics(id) ON DELETE RESTRICT,
+      code TEXT NOT NULL,
+      name TEXT NOT NULL,
+      category_id TEXT NOT NULL REFERENCES inventory_categories(id) ON DELETE RESTRICT,
+      barcode TEXT NOT NULL DEFAULT '',
+      storage_unit_id TEXT NOT NULL REFERENCES inventory_units(id) ON DELETE RESTRICT,
+      sale_unit_id TEXT NOT NULL REFERENCES inventory_units(id) ON DELETE RESTRICT,
+      sale_to_storage_factor REAL NOT NULL DEFAULT 1 CHECK(sale_to_storage_factor>0),
+      tax_rate REAL NOT NULL DEFAULT 0 CHECK(tax_rate>=0 AND tax_rate<=100),
+      track_batches INTEGER NOT NULL DEFAULT 1 CHECK(track_batches IN (0,1)),
+      track_serials INTEGER NOT NULL DEFAULT 0 CHECK(track_serials IN (0,1)),
+      min_stock REAL NOT NULL DEFAULT 0 CHECK(min_stock>=0),
+      status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','deactivated')),
+      created_by_account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+      updated_by_account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      deactivated_at DATETIME,
+      UNIQUE(clinic_id,code)
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_inventory_items_barcode
+      ON inventory_items(clinic_id,barcode) WHERE barcode<>'';
+    CREATE INDEX IF NOT EXISTS idx_inventory_items_catalog ON inventory_items(clinic_id,status,name);
+
+    CREATE TABLE IF NOT EXISTS inventory_warehouses (
+      id TEXT PRIMARY KEY,
+      clinic_id INTEGER NOT NULL REFERENCES clinics(id) ON DELETE RESTRICT,
+      branch_id INTEGER REFERENCES clinic_branches(id) ON DELETE RESTRICT,
+      code TEXT NOT NULL,
+      name TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','deactivated')),
+      created_by_account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE(clinic_id,code)
+    );
+    CREATE INDEX IF NOT EXISTS idx_inventory_warehouses_clinic ON inventory_warehouses(clinic_id,status,name);
+
+    CREATE TABLE IF NOT EXISTS inventory_warehouse_responsibles (
+      clinic_id INTEGER NOT NULL REFERENCES clinics(id) ON DELETE RESTRICT,
+      warehouse_id TEXT NOT NULL REFERENCES inventory_warehouses(id) ON DELETE CASCADE,
+      membership_id INTEGER NOT NULL REFERENCES memberships(id) ON DELETE RESTRICT,
+      assigned_by_account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+      assigned_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY(warehouse_id,membership_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_inventory_responsibles_membership
+      ON inventory_warehouse_responsibles(clinic_id,membership_id);
+
+    CREATE TABLE IF NOT EXISTS inventory_suppliers (
+      id TEXT PRIMARY KEY,
+      clinic_id INTEGER NOT NULL REFERENCES clinics(id) ON DELETE RESTRICT,
+      code TEXT NOT NULL,
+      name TEXT NOT NULL,
+      tax_id TEXT NOT NULL DEFAULT '',
+      phone TEXT NOT NULL DEFAULT '',
+      email TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','deactivated')),
+      created_by_account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE(clinic_id,code)
+    );
+    CREATE INDEX IF NOT EXISTS idx_inventory_suppliers_clinic ON inventory_suppliers(clinic_id,status,name);
+
+    CREATE TABLE IF NOT EXISTS inventory_purchase_documents (
+      id TEXT PRIMARY KEY,
+      clinic_id INTEGER NOT NULL REFERENCES clinics(id) ON DELETE RESTRICT,
+      supplier_id TEXT NOT NULL REFERENCES inventory_suppliers(id) ON DELETE RESTRICT,
+      warehouse_id TEXT NOT NULL REFERENCES inventory_warehouses(id) ON DELETE RESTRICT,
+      document_number TEXT NOT NULL,
+      document_date DATE NOT NULL,
+      status TEXT NOT NULL DEFAULT 'draft' CHECK(status IN ('draft','posted','cancelled')),
+      note TEXT NOT NULL DEFAULT '',
+      subtotal REAL NOT NULL DEFAULT 0,
+      tax_total REAL NOT NULL DEFAULT 0,
+      total REAL NOT NULL DEFAULT 0,
+      created_by_account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+      posted_by_account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      posted_at DATETIME,
+      cancelled_at DATETIME,
+      UNIQUE(clinic_id,supplier_id,document_number)
+    );
+    CREATE INDEX IF NOT EXISTS idx_inventory_purchases_clinic
+      ON inventory_purchase_documents(clinic_id,status,document_date DESC,created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS inventory_purchase_lines (
+      id TEXT PRIMARY KEY,
+      clinic_id INTEGER NOT NULL REFERENCES clinics(id) ON DELETE RESTRICT,
+      purchase_id TEXT NOT NULL REFERENCES inventory_purchase_documents(id) ON DELETE RESTRICT,
+      item_id TEXT NOT NULL REFERENCES inventory_items(id) ON DELETE RESTRICT,
+      quantity REAL NOT NULL CHECK(quantity>0),
+      unit_price REAL NOT NULL CHECK(unit_price>=0),
+      tax_rate REAL NOT NULL CHECK(tax_rate>=0 AND tax_rate<=100),
+      batch_number TEXT NOT NULL DEFAULT '',
+      serial_number TEXT NOT NULL DEFAULT '',
+      expires_at DATE,
+      subtotal REAL NOT NULL,
+      tax_amount REAL NOT NULL,
+      total REAL NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_inventory_purchase_lines_document
+      ON inventory_purchase_lines(clinic_id,purchase_id);
+
+    CREATE TABLE IF NOT EXISTS inventory_batches (
+      id TEXT PRIMARY KEY,
+      clinic_id INTEGER NOT NULL REFERENCES clinics(id) ON DELETE RESTRICT,
+      item_id TEXT NOT NULL REFERENCES inventory_items(id) ON DELETE RESTRICT,
+      warehouse_id TEXT NOT NULL REFERENCES inventory_warehouses(id) ON DELETE RESTRICT,
+      batch_number TEXT NOT NULL DEFAULT '',
+      serial_number TEXT NOT NULL DEFAULT '',
+      expires_at DATE,
+      purchase_price REAL NOT NULL DEFAULT 0 CHECK(purchase_price>=0),
+      source_purchase_line_id TEXT REFERENCES inventory_purchase_lines(id) ON DELETE RESTRICT,
+      created_by_account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_inventory_batches_serial
+      ON inventory_batches(clinic_id,item_id,serial_number) WHERE serial_number<>'';
+    CREATE INDEX IF NOT EXISTS idx_inventory_batches_lookup
+      ON inventory_batches(clinic_id,item_id,warehouse_id,batch_number,expires_at);
+
+    CREATE TABLE IF NOT EXISTS inventory_stock_movements (
+      id TEXT PRIMARY KEY,
+      clinic_id INTEGER NOT NULL REFERENCES clinics(id) ON DELETE RESTRICT,
+      item_id TEXT NOT NULL REFERENCES inventory_items(id) ON DELETE RESTRICT,
+      warehouse_id TEXT NOT NULL REFERENCES inventory_warehouses(id) ON DELETE RESTRICT,
+      batch_id TEXT NOT NULL REFERENCES inventory_batches(id) ON DELETE RESTRICT,
+      movement_type TEXT NOT NULL CHECK(movement_type IN ('opening','receipt','reversal')),
+      quantity_delta REAL NOT NULL CHECK(quantity_delta<>0),
+      unit_cost REAL NOT NULL DEFAULT 0 CHECK(unit_cost>=0),
+      source_type TEXT NOT NULL,
+      source_id TEXT NOT NULL,
+      source_line_id TEXT,
+      note TEXT NOT NULL DEFAULT '',
+      reverses_movement_id TEXT REFERENCES inventory_stock_movements(id) ON DELETE RESTRICT,
+      actor_membership_id INTEGER REFERENCES memberships(id) ON DELETE SET NULL,
+      actor_account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_inventory_movement_reversal
+      ON inventory_stock_movements(reverses_movement_id) WHERE reverses_movement_id IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_inventory_movements_balance
+      ON inventory_stock_movements(clinic_id,item_id,warehouse_id,batch_id,created_at);
+    CREATE TRIGGER IF NOT EXISTS trg_inventory_stock_movements_append_only_update
+      BEFORE UPDATE ON inventory_stock_movements FOR EACH ROW
+      BEGIN
+        SELECT RAISE(ABORT, 'inventory stock ledger is append-only');
+      END;
+    CREATE TRIGGER IF NOT EXISTS trg_inventory_stock_movements_append_only_delete
+      BEFORE DELETE ON inventory_stock_movements FOR EACH ROW
+      BEGIN
+        SELECT RAISE(ABORT, 'inventory stock ledger is append-only');
+      END;
+  `);
+
+  const clinics = await db.all("SELECT id,subdomain FROM clinics ORDER BY id");
+  for (const clinic of clinics) {
+    for (const unit of [
+      ["piece", "Штука", "шт", 0],
+      ["dose", "Доза", "доз", 3],
+      ["milliliter", "Миллилитр", "мл", 3],
+      ["gram", "Грамм", "г", 3],
+      ["package", "Упаковка", "уп", 0],
+    ]) {
+      await db.run(
+        `INSERT OR IGNORE INTO inventory_units
+         (id,clinic_id,code,name,symbol,precision) VALUES (?,?,?,?,?,?)`,
+        [crypto.randomUUID(), clinic.id, ...unit],
+      );
+    }
+    const existingCategory = await db.get(
+      "SELECT id FROM inventory_categories WHERE clinic_id=? AND code='general'",
+      [clinic.id],
+    );
+    if (!existingCategory) {
+      await db.run(
+        "INSERT INTO inventory_categories (id,clinic_id,code,name) VALUES (?,?,'general','Без категории')",
+        [crypto.randomUUID(), clinic.id],
+      );
+    }
+    const branches = await db.all(
+      "SELECT id,name FROM clinic_branches WHERE subdomain=? AND status='active' ORDER BY id",
+      [clinic.subdomain],
+    );
+    if (!branches.length) {
+      const existingWarehouse = await db.get(
+        "SELECT id FROM inventory_warehouses WHERE clinic_id=? AND code='main'",
+        [clinic.id],
+      );
+      if (!existingWarehouse) {
+        await db.run(
+          "INSERT INTO inventory_warehouses (id,clinic_id,code,name) VALUES (?,?,'main','Основной склад')",
+          [crypto.randomUUID(), clinic.id],
+        );
+      }
+    } else {
+      for (const branch of branches) {
+        const warehouseCode = `branch_${branch.id}`;
+        const existingWarehouse = await db.get(
+          "SELECT id FROM inventory_warehouses WHERE clinic_id=? AND code=?",
+          [clinic.id, warehouseCode],
+        );
+        if (!existingWarehouse) {
+          await db.run(
+            "INSERT INTO inventory_warehouses (id,clinic_id,branch_id,code,name) VALUES (?,?,?,?,?)",
+            [crypto.randomUUID(), clinic.id, branch.id, warehouseCode, `Склад · ${branch.name}`],
+          );
+        }
+      }
+    }
+  }
+}
+
+export function registerInventoryRoutes({ app, db, requirePermission }) {
+  app.get("/api/inventory/options", ...requirePermission("inventory.view"), route(async (req, res) => {
+    const current = actor(req);
+    const [categories, units, warehouses, suppliers, memberships, branches] = await Promise.all([
+      db.all("SELECT id,code,name,depletion_strategy AS depletionStrategy,status FROM inventory_categories WHERE clinic_id=? ORDER BY status,name", [current.clinicId]),
+      db.all("SELECT id,code,name,symbol,precision,status FROM inventory_units WHERE clinic_id=? ORDER BY status,name", [current.clinicId]),
+      db.all(`SELECT w.id,w.code,w.name,w.branch_id AS branchId,w.status,
+        COALESCE(json_group_array(json_object('id',m.id,'name',a.name)) FILTER(WHERE m.id IS NOT NULL),'[]') responsiblesJson
+        FROM inventory_warehouses w
+        LEFT JOIN inventory_warehouse_responsibles r ON r.warehouse_id=w.id AND r.clinic_id=w.clinic_id
+        LEFT JOIN memberships m ON m.id=r.membership_id AND m.clinic_id=w.clinic_id
+        LEFT JOIN accounts a ON a.id=m.account_id
+        WHERE w.clinic_id=? GROUP BY w.id ORDER BY w.status,w.name`, [current.clinicId]),
+      db.all("SELECT id,code,name,tax_id AS taxId,phone,email,status FROM inventory_suppliers WHERE clinic_id=? ORDER BY status,name", [current.clinicId]),
+      db.all(`SELECT m.id,a.name FROM memberships m JOIN accounts a ON a.id=m.account_id
+        WHERE m.clinic_id=? AND m.is_banned=0 AND a.is_banned=0 ORDER BY a.name`, [current.clinicId]),
+      db.all(`SELECT b.id,b.name FROM clinic_branches b JOIN clinics c ON c.subdomain=b.subdomain
+        WHERE c.id=? AND b.status='active' ORDER BY b.name`, [current.clinicId]),
+    ]);
+    res.json({
+      categories,
+      units,
+      warehouses: warehouses.map((row) => ({ ...row, responsibles: JSON.parse(row.responsiblesJson || "[]"), responsiblesJson: undefined })),
+      suppliers,
+      memberships,
+      branches,
+    });
+  }));
+
+  app.get("/api/inventory/items", ...requirePermission("inventory.view"), route(async (req, res) => {
+    const current = actor(req);
+    const { page, limit, offset } = pagination(req.query);
+    const query = optionalText(req.query.query, 120);
+    const status = ITEM_STATUSES.has(req.query.status) ? req.query.status : "active";
+    const where = ["i.clinic_id=?", "i.status=?"];
+    const params = [current.clinicId, status];
+    if (query) {
+      where.push("(lower(i.name) LIKE lower(?) OR lower(i.code) LIKE lower(?) OR i.barcode=?)");
+      params.push(`%${query}%`, `%${query}%`, query);
+    }
+    const total = await db.get(`SELECT COUNT(*) count FROM inventory_items i WHERE ${where.join(" AND ")}`, params);
+    const rows = await db.all(
+      `SELECT i.*,c.name category_name,su.name storage_unit_name,su.symbol storage_unit_symbol,
+        au.name sale_unit_name,au.symbol sale_unit_symbol,
+        COALESCE(SUM(m.quantity_delta),0) quantity,
+        MIN(CASE WHEN b.expires_at>=date('now') AND COALESCE(bb.balance,0)>0 THEN b.expires_at END) nearest_expiry
+       FROM inventory_items i
+       JOIN inventory_categories c ON c.id=i.category_id AND c.clinic_id=i.clinic_id
+       JOIN inventory_units su ON su.id=i.storage_unit_id AND su.clinic_id=i.clinic_id
+       JOIN inventory_units au ON au.id=i.sale_unit_id AND au.clinic_id=i.clinic_id
+       LEFT JOIN inventory_stock_movements m ON m.item_id=i.id AND m.clinic_id=i.clinic_id
+       LEFT JOIN inventory_batches b ON b.id=m.batch_id AND b.clinic_id=i.clinic_id
+       LEFT JOIN (
+         SELECT batch_id,SUM(quantity_delta) balance FROM inventory_stock_movements
+         WHERE clinic_id=? GROUP BY batch_id
+       ) bb ON bb.batch_id=b.id
+       WHERE ${where.join(" AND ")}
+       GROUP BY i.id ORDER BY i.name LIMIT ? OFFSET ?`,
+      [current.clinicId, ...params, limit, offset],
+    );
+    res.json({ items: rows.map(itemDto), page, limit, total: Number(total.count) });
+  }));
+
+  app.get("/api/inventory/movements", ...requirePermission("inventory.view"), route(async (req, res) => {
+    const current = actor(req);
+    const { page, limit, offset } = pagination(req.query);
+    const where = ["m.clinic_id=?"];
+    const params = [current.clinicId];
+    if (req.query.itemId) {
+      where.push("m.item_id=?");
+      params.push(String(req.query.itemId));
+    }
+    if (req.query.warehouseId) {
+      where.push("m.warehouse_id=?");
+      params.push(String(req.query.warehouseId));
+    }
+    const total = await db.get(`SELECT COUNT(*) count FROM inventory_stock_movements m WHERE ${where.join(" AND ")}`, params);
+    const items = await db.all(
+      `SELECT m.id,m.movement_type AS movementType,m.quantity_delta AS quantityDelta,m.unit_cost AS unitCost,
+        m.source_type AS sourceType,m.source_id AS sourceId,m.note,m.reverses_movement_id AS reversesMovementId,m.created_at AS createdAt,
+        i.id itemId,i.name itemName,u.symbol unit,w.id warehouseId,w.name warehouseName,
+        b.batch_number AS batchNumber,b.serial_number AS serialNumber,b.expires_at AS expiresAt,
+        a.name actorName
+       FROM inventory_stock_movements m
+       JOIN inventory_items i ON i.id=m.item_id AND i.clinic_id=m.clinic_id
+       JOIN inventory_units u ON u.id=i.storage_unit_id AND u.clinic_id=i.clinic_id
+       JOIN inventory_warehouses w ON w.id=m.warehouse_id AND w.clinic_id=m.clinic_id
+       JOIN inventory_batches b ON b.id=m.batch_id AND b.clinic_id=m.clinic_id
+       LEFT JOIN accounts a ON a.id=m.actor_account_id
+       WHERE ${where.join(" AND ")} ORDER BY datetime(m.created_at) DESC,m.id DESC LIMIT ? OFFSET ?`,
+      [...params, limit, offset],
+    );
+    res.json({ items, page, limit, total: Number(total.count) });
+  }));
+
+  app.get("/api/inventory/purchases", ...requirePermission("inventory.view"), route(async (req, res) => {
+    const current = actor(req);
+    const { page, limit, offset } = pagination(req.query);
+    const requestedStatus = String(req.query.status || "");
+    const where = ["p.clinic_id=?"];
+    const params = [current.clinicId];
+    if (PURCHASE_STATUSES.has(requestedStatus)) {
+      where.push("p.status=?");
+      params.push(requestedStatus);
+    }
+    const total = await db.get(`SELECT COUNT(*) count FROM inventory_purchase_documents p WHERE ${where.join(" AND ")}`, params);
+    const items = await db.all(
+      `SELECT p.id,p.document_number AS documentNumber,p.document_date AS documentDate,p.status,p.note,
+        p.subtotal,p.tax_total AS taxTotal,p.total,p.created_at AS createdAt,p.posted_at AS postedAt,
+        s.id supplierId,s.name supplierName,w.id warehouseId,w.name warehouseName,COUNT(l.id) lineCount
+       FROM inventory_purchase_documents p
+       JOIN inventory_suppliers s ON s.id=p.supplier_id AND s.clinic_id=p.clinic_id
+       JOIN inventory_warehouses w ON w.id=p.warehouse_id AND w.clinic_id=p.clinic_id
+       LEFT JOIN inventory_purchase_lines l ON l.purchase_id=p.id AND l.clinic_id=p.clinic_id
+       WHERE ${where.join(" AND ")} GROUP BY p.id
+       ORDER BY date(p.document_date) DESC,datetime(p.created_at) DESC LIMIT ? OFFSET ?`,
+      [...params, limit, offset],
+    );
+    res.json({ items, page, limit, total: Number(total.count) });
+  }));
+
+  app.get("/api/inventory/purchases/:id", ...requirePermission("inventory.view"), route(async (req, res) => {
+    const current = actor(req);
+    const purchase = await tenantRow(db, "inventory_purchase_documents", current.clinicId, req.params.id, "Поставка");
+    const lines = await db.all(
+      `SELECT l.id,l.item_id AS itemId,i.name itemName,u.symbol unit,l.quantity,l.unit_price AS unitPrice,
+        l.tax_rate AS taxRate,l.batch_number AS batchNumber,l.serial_number AS serialNumber,l.expires_at AS expiresAt,
+        l.subtotal,l.tax_amount AS taxAmount,l.total
+       FROM inventory_purchase_lines l
+       JOIN inventory_items i ON i.id=l.item_id AND i.clinic_id=l.clinic_id
+       JOIN inventory_units u ON u.id=i.storage_unit_id AND u.clinic_id=i.clinic_id
+       WHERE l.clinic_id=? AND l.purchase_id=? ORDER BY l.rowid`,
+      [current.clinicId, purchase.id],
+    );
+    res.json({ purchase: {
+      id: purchase.id,
+      supplierId: purchase.supplier_id,
+      warehouseId: purchase.warehouse_id,
+      documentNumber: purchase.document_number,
+      documentDate: purchase.document_date,
+      status: purchase.status,
+      note: purchase.note,
+      subtotal: Number(purchase.subtotal),
+      taxTotal: Number(purchase.tax_total),
+      total: Number(purchase.total),
+      createdAt: purchase.created_at,
+      postedAt: purchase.posted_at,
+    }, lines });
+  }));
+
+  app.post("/api/inventory/categories", ...requirePermission("inventory.manage"), route(async (req, res) => {
+    const current = actor(req);
+    const id = crypto.randomUUID();
+    const categoryCode = internalCode(req.body.code, "Код категории");
+    const name = requiredText(req.body.name, "Название категории");
+    const strategy = req.body.depletionStrategy === "fifo" ? "fifo" : "fefo";
+    await db.run(
+      "INSERT INTO inventory_categories (id,clinic_id,code,name,depletion_strategy,created_by_account_id) VALUES (?,?,?,?,?,?)",
+      [id, current.clinicId, categoryCode, name, strategy, current.accountId],
+    );
+    await audit(db, req, "create", "inventory_category", id, { code: categoryCode, depletionStrategy: strategy });
+    res.status(201).json({ id });
+  }));
+
+  app.post("/api/inventory/units", ...requirePermission("inventory.manage"), route(async (req, res) => {
+    const current = actor(req);
+    const id = crypto.randomUUID();
+    const unitCode = internalCode(req.body.code, "Код единицы");
+    const name = requiredText(req.body.name, "Название единицы");
+    const symbol = requiredText(req.body.symbol, "Обозначение", 20);
+    const precision = Math.max(0, Math.min(6, Number.parseInt(req.body.precision, 10) || 0));
+    await db.run(
+      "INSERT INTO inventory_units (id,clinic_id,code,name,symbol,precision,created_by_account_id) VALUES (?,?,?,?,?,?,?)",
+      [id, current.clinicId, unitCode, name, symbol, precision, current.accountId],
+    );
+    await audit(db, req, "create", "inventory_unit", id, { code: unitCode, precision });
+    res.status(201).json({ id });
+  }));
+
+  app.post("/api/inventory/warehouses", ...requirePermission("inventory.manage"), route(async (req, res) => {
+    const current = actor(req);
+    const id = crypto.randomUUID();
+    const warehouseCode = internalCode(req.body.code, "Код склада");
+    const name = requiredText(req.body.name, "Название склада");
+    await withTransaction(db, async (tx) => {
+      const branchId = await validateBranch(tx, current, req.body.branchId);
+      const responsibleIds = await validateResponsibles(tx, current, req.body.responsibleMembershipIds);
+      await tx.run(
+        "INSERT INTO inventory_warehouses (id,clinic_id,branch_id,code,name,created_by_account_id) VALUES (?,?,?,?,?,?)",
+        [id, current.clinicId, branchId, warehouseCode, name, current.accountId],
+      );
+      for (const membershipId of responsibleIds) {
+        await tx.run(
+          "INSERT INTO inventory_warehouse_responsibles (clinic_id,warehouse_id,membership_id,assigned_by_account_id) VALUES (?,?,?,?)",
+          [current.clinicId, id, membershipId, current.accountId],
+        );
+      }
+      await audit(tx, req, "create", "inventory_warehouse", id, { code: warehouseCode, branchId, responsibleMembershipIds: responsibleIds });
+    });
+    res.status(201).json({ id });
+  }));
+
+  app.put("/api/inventory/warehouses/:id/responsibles", ...requirePermission("inventory.manage"), route(async (req, res) => {
+    const current = actor(req);
+    await withTransaction(db, async (tx) => {
+      await tenantRow(tx, "inventory_warehouses", current.clinicId, req.params.id, "Склад");
+      const responsibleIds = await validateResponsibles(tx, current, req.body.responsibleMembershipIds);
+      await tx.run("DELETE FROM inventory_warehouse_responsibles WHERE clinic_id=? AND warehouse_id=?", [current.clinicId, req.params.id]);
+      for (const membershipId of responsibleIds) {
+        await tx.run(
+          "INSERT INTO inventory_warehouse_responsibles (clinic_id,warehouse_id,membership_id,assigned_by_account_id) VALUES (?,?,?,?)",
+          [current.clinicId, req.params.id, membershipId, current.accountId],
+        );
+      }
+      await audit(tx, req, "responsibles_update", "inventory_warehouse", req.params.id, { responsibleMembershipIds: responsibleIds });
+    });
+    res.json({ ok: true });
+  }));
+
+  app.post("/api/inventory/suppliers", ...requirePermission("inventory.manage"), route(async (req, res) => {
+    const current = actor(req);
+    const id = crypto.randomUUID();
+    const supplierCode = internalCode(req.body.code, "Код поставщика");
+    await db.run(
+      "INSERT INTO inventory_suppliers (id,clinic_id,code,name,tax_id,phone,email,created_by_account_id) VALUES (?,?,?,?,?,?,?,?)",
+      [id, current.clinicId, supplierCode, requiredText(req.body.name, "Название поставщика"), optionalText(req.body.taxId, 20), optionalText(req.body.phone, 40), optionalText(req.body.email, 200), current.accountId],
+    );
+    await audit(db, req, "create", "inventory_supplier", id, { code: supplierCode });
+    res.status(201).json({ id });
+  }));
+
+  app.post("/api/inventory/items", ...requirePermission("inventory.manage"), route(async (req, res) => {
+    const current = actor(req);
+    const id = crypto.randomUUID();
+    const itemCode = internalCode(req.body.code, "Код позиции");
+    await withTransaction(db, async (tx) => {
+      const category = await activeRow(tx, "inventory_categories", current.clinicId, req.body.categoryId, "Категория");
+      const storageUnit = await activeRow(tx, "inventory_units", current.clinicId, req.body.storageUnitId, "Единица хранения");
+      const saleUnit = await activeRow(tx, "inventory_units", current.clinicId, req.body.saleUnitId, "Единица продажи");
+      const trackSerials = Boolean(req.body.trackSerials);
+      const trackBatches = trackSerials || req.body.trackBatches !== false;
+      await tx.run(
+        `INSERT INTO inventory_items
+         (id,clinic_id,code,name,category_id,barcode,storage_unit_id,sale_unit_id,sale_to_storage_factor,tax_rate,track_batches,track_serials,min_stock,created_by_account_id,updated_by_account_id)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        [
+          id, current.clinicId, itemCode, requiredText(req.body.name, "Название позиции"), category.id,
+          optionalText(req.body.barcode, 80), storageUnit.id, saleUnit.id,
+          positiveNumber(req.body.saleToStorageFactor ?? 1, "Коэффициент продажи"),
+          Math.min(100, positiveNumber(req.body.taxRate ?? 0, "Ставка налога", { allowZero: true })),
+          trackBatches ? 1 : 0, trackSerials ? 1 : 0,
+          positiveNumber(req.body.minStock ?? 0, "Минимальный остаток", { allowZero: true }),
+          current.accountId, current.accountId,
+        ],
+      );
+      await audit(tx, req, "create", "inventory_item", id, {
+        code: itemCode,
+        categoryCode: category.code,
+        storageUnitCode: storageUnit.code,
+        saleUnitCode: saleUnit.code,
+        trackBatches,
+        trackSerials,
+      });
+    });
+    res.status(201).json({ id });
+  }));
+
+  app.patch("/api/inventory/items/:id/status", ...requirePermission("inventory.manage"), route(async (req, res) => {
+    const current = actor(req);
+    const status = String(req.body.status || "");
+    if (!ITEM_STATUSES.has(status)) throw problem(400, "invalid_status", "Некорректный статус позиции");
+    const item = await tenantRow(db, "inventory_items", current.clinicId, req.params.id, "Позиция");
+    if (item.status === status) return res.json({ id: item.id, status });
+    await db.run(
+      "UPDATE inventory_items SET status=?,deactivated_at=CASE WHEN ?='deactivated' THEN CURRENT_TIMESTAMP ELSE NULL END,updated_by_account_id=?,updated_at=CURRENT_TIMESTAMP WHERE clinic_id=? AND id=?",
+      [status, status, current.accountId, current.clinicId, item.id],
+    );
+    await audit(db, req, status === "deactivated" ? "deactivate" : "restore", "inventory_item", item.id, { status });
+    res.json({ id: item.id, status });
+  }));
+
+  app.post("/api/inventory/opening-balances", ...requirePermission("inventory.manage"), route(async (req, res) => {
+    const current = actor(req);
+    const sourceId = crypto.randomUUID();
+    const result = await withTransaction(db, async (tx) => {
+      const item = await activeRow(tx, "inventory_items", current.clinicId, req.body.itemId, "Позиция");
+      const warehouse = await activeRow(tx, "inventory_warehouses", current.clinicId, req.body.warehouseId, "Склад");
+      const quantity = positiveNumber(req.body.quantity, "Количество");
+      const unitCost = positiveNumber(req.body.unitCost ?? 0, "Себестоимость", { allowZero: true });
+      const batch = await findOrCreateBatch(tx, current, item, warehouse, req.body, unitCost);
+      const movementId = await appendMovement(tx, current, {
+        itemId: item.id,
+        warehouseId: warehouse.id,
+        batchId: batch.id,
+        movementType: "opening",
+        quantityDelta: quantity,
+        unitCost,
+        sourceType: "opening_balance",
+        sourceId,
+        note: optionalText(req.body.note, 500),
+      });
+      await audit(tx, req, "opening_balance", "inventory_movement", movementId, { itemId: item.id, warehouseId: warehouse.id, batchId: batch.id, quantity });
+      return { movementId, batchId: batch.id };
+    });
+    res.status(201).json(result);
+  }));
+
+  app.post("/api/inventory/purchases", ...requirePermission("inventory.manage"), route(async (req, res) => {
+    const current = actor(req);
+    const id = crypto.randomUUID();
+    const lines = Array.isArray(req.body.lines) ? req.body.lines : [];
+    if (!lines.length || lines.length > 200) throw problem(400, "invalid_purchase_lines", "Поставка должна содержать от 1 до 200 строк");
+    await withTransaction(db, async (tx) => {
+      const supplier = await activeRow(tx, "inventory_suppliers", current.clinicId, req.body.supplierId, "Поставщик");
+      const warehouse = await activeRow(tx, "inventory_warehouses", current.clinicId, req.body.warehouseId, "Склад");
+      const normalizedLines = [];
+      for (const input of lines) {
+        const item = await activeRow(tx, "inventory_items", current.clinicId, input.itemId, "Позиция");
+        const quantity = positiveNumber(input.quantity, "Количество");
+        if (item.track_serials && quantity !== 1) throw problem(400, "serial_quantity_invalid", "Серийная позиция принимается отдельной строкой в количестве 1");
+        const unitPrice = positiveNumber(input.unitPrice ?? 0, "Закупочная цена", { allowZero: true });
+        const taxRate = Math.min(100, positiveNumber(input.taxRate ?? item.tax_rate, "Ставка налога", { allowZero: true }));
+        const tracking = await validateTracking(item, input);
+        const subtotal = Math.round(quantity * unitPrice * 100) / 100;
+        const taxAmount = Math.round(subtotal * taxRate) / 100;
+        normalizedLines.push({ id: crypto.randomUUID(), item, quantity, unitPrice, taxRate, ...tracking, subtotal, taxAmount, total: subtotal + taxAmount });
+      }
+      const subtotal = normalizedLines.reduce((sum, line) => sum + line.subtotal, 0);
+      const taxTotal = normalizedLines.reduce((sum, line) => sum + line.taxAmount, 0);
+      await tx.run(
+        `INSERT INTO inventory_purchase_documents
+         (id,clinic_id,supplier_id,warehouse_id,document_number,document_date,note,subtotal,tax_total,total,created_by_account_id)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+        [id, current.clinicId, supplier.id, warehouse.id, requiredText(req.body.documentNumber, "Номер документа", 120), isoDate(req.body.documentDate, "Дата документа", true), optionalText(req.body.note), subtotal, taxTotal, subtotal + taxTotal, current.accountId],
+      );
+      for (const line of normalizedLines) {
+        await tx.run(
+          `INSERT INTO inventory_purchase_lines
+           (id,clinic_id,purchase_id,item_id,quantity,unit_price,tax_rate,batch_number,serial_number,expires_at,subtotal,tax_amount,total)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+          [line.id, current.clinicId, id, line.item.id, line.quantity, line.unitPrice, line.taxRate, line.batchNumber, line.serialNumber, line.expiresAt, line.subtotal, line.taxAmount, line.total],
+        );
+      }
+      await audit(tx, req, "create", "inventory_purchase", id, { supplierId: supplier.id, warehouseId: warehouse.id, lineCount: normalizedLines.length, total: subtotal + taxTotal });
+    });
+    res.status(201).json({ id, status: "draft" });
+  }));
+
+  app.post("/api/inventory/purchases/:id/post", ...requirePermission("inventory.manage"), route(async (req, res) => {
+    const current = actor(req);
+    const movements = await withTransaction(db, async (tx) => {
+      const purchase = await tenantRow(tx, "inventory_purchase_documents", current.clinicId, req.params.id, "Поставка");
+      if (purchase.status !== "draft") throw problem(409, "purchase_not_draft", "Провести можно только черновик поставки");
+      const supplier = await activeRow(tx, "inventory_suppliers", current.clinicId, purchase.supplier_id, "Поставщик");
+      const warehouse = await activeRow(tx, "inventory_warehouses", current.clinicId, purchase.warehouse_id, "Склад");
+      const lines = await tx.all(
+        `SELECT l.*,i.track_batches,i.track_serials,i.status item_status
+         FROM inventory_purchase_lines l JOIN inventory_items i ON i.id=l.item_id AND i.clinic_id=l.clinic_id
+         WHERE l.clinic_id=? AND l.purchase_id=? ORDER BY l.rowid`,
+        [current.clinicId, purchase.id],
+      );
+      const movementIds = [];
+      for (const line of lines) {
+        if (line.item_status !== "active") throw problem(409, "purchase_item_inactive", "В поставке есть деактивированная позиция");
+        const batch = await findOrCreateBatch(tx, current, {
+          id: line.item_id,
+          track_batches: line.track_batches,
+          track_serials: line.track_serials,
+        }, warehouse, {
+          batchNumber: line.batch_number,
+          serialNumber: line.serial_number,
+          expiresAt: line.expires_at,
+        }, Number(line.unit_price), line.id);
+        movementIds.push(await appendMovement(tx, current, {
+          itemId: line.item_id,
+          warehouseId: warehouse.id,
+          batchId: batch.id,
+          movementType: "receipt",
+          quantityDelta: Number(line.quantity),
+          unitCost: Number(line.unit_price),
+          sourceType: "purchase",
+          sourceId: purchase.id,
+          sourceLineId: line.id,
+          note: `${supplier.name} · ${purchase.document_number}`,
+        }));
+      }
+      await tx.run(
+        "UPDATE inventory_purchase_documents SET status='posted',posted_by_account_id=?,posted_at=CURRENT_TIMESTAMP WHERE clinic_id=? AND id=? AND status='draft'",
+        [current.accountId, current.clinicId, purchase.id],
+      );
+      await audit(tx, req, "post", "inventory_purchase", purchase.id, { movementIds, lineCount: lines.length });
+      return movementIds;
+    });
+    res.json({ id: req.params.id, status: "posted", movementIds: movements });
+  }));
+
+  app.post("/api/inventory/purchases/:id/cancel", ...requirePermission("inventory.manage"), route(async (req, res) => {
+    const current = actor(req);
+    const purchase = await tenantRow(db, "inventory_purchase_documents", current.clinicId, req.params.id, "Поставка");
+    if (purchase.status !== "draft") throw problem(409, "purchase_not_draft", "Отменить можно только черновик поставки");
+    await db.run(
+      "UPDATE inventory_purchase_documents SET status='cancelled',cancelled_at=CURRENT_TIMESTAMP WHERE clinic_id=? AND id=? AND status='draft'",
+      [current.clinicId, purchase.id],
+    );
+    await audit(db, req, "cancel", "inventory_purchase", purchase.id, { reasonCode: optionalText(req.body.reasonCode, 80) || "user_cancelled" });
+    res.json({ id: purchase.id, status: "cancelled" });
+  }));
+
+  app.post("/api/inventory/movements/:id/reverse", ...requirePermission("inventory.manage"), route(async (req, res) => {
+    const current = actor(req);
+    const reason = requiredText(req.body.reason, "Причина", 500);
+    const reversalId = await withTransaction(db, async (tx) => {
+      const movement = await tenantRow(tx, "inventory_stock_movements", current.clinicId, req.params.id, "Движение");
+      if (movement.movement_type === "reversal") throw problem(409, "reversal_of_reversal_forbidden", "Компенсирующее движение нельзя сторнировать повторно");
+      const already = await tx.get("SELECT id FROM inventory_stock_movements WHERE clinic_id=? AND reverses_movement_id=?", [current.clinicId, movement.id]);
+      if (already) throw problem(409, "movement_already_reversed", "Движение уже сторнировано");
+      const id = await appendMovement(tx, current, {
+        itemId: movement.item_id,
+        warehouseId: movement.warehouse_id,
+        batchId: movement.batch_id,
+        movementType: "reversal",
+        quantityDelta: -Number(movement.quantity_delta),
+        unitCost: Number(movement.unit_cost),
+        sourceType: "movement_reversal",
+        sourceId: movement.id,
+        note: reason,
+        reversesMovementId: movement.id,
+      });
+      await audit(tx, req, "reverse", "inventory_movement", id, { reversesMovementId: movement.id, reason });
+      return id;
+    });
+    res.status(201).json({ id: reversalId, reversesMovementId: req.params.id });
+  }));
+}

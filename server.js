@@ -144,6 +144,10 @@ import {
   initializeLaboratory,
   registerLaboratoryRoutes,
 } from "./src-server/clinical/laboratory.js";
+import {
+  initializeInventory,
+  registerInventoryRoutes,
+} from "./src-server/inventory/inventory.js";
 import { registerProfileRoutes } from "./src-server/profile/profile.js";
 
 const app = express();
@@ -2375,6 +2379,7 @@ async function initDb() {
   await initializeDiagnoses(db);
   await initializeTreatmentPlans(db);
   await initializeLaboratory(db);
+  await initializeInventory(db);
   await initUnisenderSchema(db);
   await initializeImportJobs(db, IMPORT_STAGING_DIR);
   await initializePublicApi(db);
@@ -2427,6 +2432,7 @@ async function initDb() {
   registerDiagnosisRoutes({ app, db, requirePermission });
   registerTreatmentPlanRoutes({ app, db, requirePermission });
   registerLaboratoryRoutes({ app, db, requirePermission });
+  registerInventoryRoutes({ app, db, requirePermission });
   registerProfileRoutes({
     app,
     db,

@@ -1,0 +1,1050 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  AlertCircle,
+  Archive,
+  ArrowDownToLine,
+  Boxes,
+  History,
+  Loader2,
+  PackagePlus,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  Settings2,
+  Warehouse,
+} from "lucide-react";
+import { toast } from "sonner";
+import { useAuth } from "@/context/auth-context";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
+import { Textarea } from "@/components/ui/textarea";
+import { cn } from "@/lib/utils";
+
+type Option = { id: string; code: string; name: string; status: string };
+type Unit = Option & { symbol: string; precision: number };
+type WarehouseOption = Option & {
+  branchId: number | null;
+  responsibles: Array<{ id: number; name: string }>;
+};
+type Supplier = Option & { taxId: string; phone: string; email: string };
+type InventoryOptions = {
+  categories: Array<Option & { depletionStrategy: "fefo" | "fifo" }>;
+  units: Unit[];
+  warehouses: WarehouseOption[];
+  suppliers: Supplier[];
+  memberships: Array<{ id: number; name: string }>;
+  branches: Array<{ id: number; name: string }>;
+};
+type Item = {
+  id: string;
+  code: string;
+  name: string;
+  categoryName: string;
+  barcode: string;
+  storageUnitSymbol: string;
+  saleUnitSymbol: string;
+  saleToStorageFactor: number;
+  taxRate: number;
+  trackBatches: boolean;
+  trackSerials: boolean;
+  minStock: number;
+  quantity: number;
+  nearestExpiry: string | null;
+  status: "active" | "deactivated";
+};
+type Purchase = {
+  id: string;
+  documentNumber: string;
+  documentDate: string;
+  status: "draft" | "posted" | "cancelled";
+  supplierName: string;
+  warehouseName: string;
+  lineCount: number;
+  total: number;
+};
+type Movement = {
+  id: string;
+  movementType: "opening" | "receipt" | "reversal";
+  quantityDelta: number;
+  unitCost: number;
+  itemName: string;
+  unit: string;
+  warehouseName: string;
+  batchNumber: string;
+  serialNumber: string;
+  expiresAt: string | null;
+  sourceType: string;
+  note: string;
+  reversesMovementId: string | null;
+  actorName: string;
+  createdAt: string;
+};
+
+const emptyOptions: InventoryOptions = {
+  categories: [],
+  units: [],
+  warehouses: [],
+  suppliers: [],
+  memberships: [],
+  branches: [],
+};
+
+async function api<T>(url: string, options?: RequestInit): Promise<T> {
+  const response = await fetch(url, { credentials: "same-origin", ...options });
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(body.error || "Не удалось выполнить операцию");
+  return body;
+}
+
+const json = (body: unknown, method = "POST"): RequestInit => ({
+  method,
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(body),
+});
+
+const money = (value: number) =>
+  new Intl.NumberFormat("ru-RU", { style: "currency", currency: "RUB", maximumFractionDigits: 2 }).format(value || 0);
+
+const date = (value?: string | null) =>
+  value ? new Intl.DateTimeFormat("ru-RU").format(new Date(value)) : "—";
+
+function Field({
+  label,
+  children,
+  hint,
+}: {
+  label: string;
+  children: React.ReactNode;
+  hint?: string;
+}) {
+  return (
+    <div className="space-y-1.5">
+      <Label className="block space-y-1.5">
+        <span className="block">{label}</span>
+        {children}
+      </Label>
+      {hint && <p className="text-xs text-muted-foreground">{hint}</p>}
+    </div>
+  );
+}
+
+function NativeSelect({
+  value,
+  onChange,
+  children,
+  disabled,
+}: {
+  value: string | number;
+  onChange: (value: string) => void;
+  children: React.ReactNode;
+  disabled?: boolean;
+}) {
+  return (
+    <select
+      value={value}
+      disabled={disabled}
+      onChange={(event) => onChange(event.target.value)}
+      className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-sm outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+    >
+      {children}
+    </select>
+  );
+}
+
+export function InventoryPage() {
+  const { user } = useAuth();
+  const canManage = Boolean(user?.permissions.includes("inventory.manage"));
+  const [tab, setTab] = useState<"items" | "purchases" | "movements" | "directories">("items");
+  const [options, setOptions] = useState<InventoryOptions>(emptyOptions);
+  const [items, setItems] = useState<Item[]>([]);
+  const [purchases, setPurchases] = useState<Purchase[]>([]);
+  const [movements, setMovements] = useState<Movement[]>([]);
+  const [query, setQuery] = useState("");
+  const [showArchived, setShowArchived] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState("");
+  const [itemOpen, setItemOpen] = useState(false);
+  const [openingOpen, setOpeningOpen] = useState(false);
+  const [purchaseOpen, setPurchaseOpen] = useState(false);
+  const [directory, setDirectory] = useState<"category" | "unit" | "warehouse" | "supplier" | null>(null);
+  const [reverseMovement, setReverseMovement] = useState<Movement | null>(null);
+  const [reverseReason, setReverseReason] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [selectedItem, setSelectedItem] = useState<Item | null>(null);
+
+  const [itemForm, setItemForm] = useState({
+    code: "",
+    name: "",
+    categoryId: "",
+    barcode: "",
+    storageUnitId: "",
+    saleUnitId: "",
+    saleToStorageFactor: 1,
+    taxRate: 20,
+    trackBatches: true,
+    trackSerials: false,
+    minStock: 0,
+  });
+  const [openingForm, setOpeningForm] = useState({
+    warehouseId: "",
+    quantity: 1,
+    unitCost: 0,
+    batchNumber: "",
+    serialNumber: "",
+    expiresAt: "",
+    note: "",
+  });
+  const [directoryForm, setDirectoryForm] = useState({
+    code: "",
+    name: "",
+    depletionStrategy: "fefo",
+    symbol: "",
+    precision: 0,
+    branchId: "",
+    responsibleMembershipIds: [] as number[],
+    taxId: "",
+    phone: "",
+    email: "",
+  });
+  const [purchaseForm, setPurchaseForm] = useState({
+    supplierId: "",
+    warehouseId: "",
+    documentNumber: "",
+    documentDate: new Date().toISOString().slice(0, 10),
+    note: "",
+    lines: [
+      { itemId: "", quantity: 1, unitPrice: 0, taxRate: 20, batchNumber: "", serialNumber: "", expiresAt: "" },
+    ],
+  });
+
+  const load = useCallback(async (quiet = false) => {
+    if (quiet) setRefreshing(true);
+    else setLoading(true);
+    setError("");
+    try {
+      const status = showArchived ? "deactivated" : "active";
+      const [nextOptions, nextItems, nextPurchases, nextMovements] = await Promise.all([
+        api<InventoryOptions>("/api/inventory/options"),
+        api<{ items: Item[] }>(`/api/inventory/items?limit=100&status=${status}&query=${encodeURIComponent(query)}`),
+        api<{ items: Purchase[] }>("/api/inventory/purchases?limit=100"),
+        api<{ items: Movement[] }>("/api/inventory/movements?limit=100"),
+      ]);
+      setOptions(nextOptions);
+      setItems(nextItems.items);
+      setPurchases(nextPurchases.items);
+      setMovements(nextMovements.items);
+    } catch (nextError) {
+      setError(nextError instanceof Error ? nextError.message : "Не удалось загрузить склад");
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, [query, showArchived]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => void load(), 250);
+    return () => window.clearTimeout(timer);
+  }, [load]);
+
+  const resetItem = () => {
+    const unit = options.units.find((entry) => entry.status === "active");
+    const category = options.categories.find((entry) => entry.status === "active");
+    setItemForm({
+      code: "",
+      name: "",
+      categoryId: category?.id || "",
+      barcode: "",
+      storageUnitId: unit?.id || "",
+      saleUnitId: unit?.id || "",
+      saleToStorageFactor: 1,
+      taxRate: 20,
+      trackBatches: true,
+      trackSerials: false,
+      minStock: 0,
+    });
+  };
+
+  const run = async (operation: () => Promise<void>, success: string) => {
+    setBusy(true);
+    try {
+      await operation();
+      toast.success(success);
+      await load(true);
+    } catch (nextError) {
+      toast.error(nextError instanceof Error ? nextError.message : "Не удалось выполнить операцию");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openOpening = (item: Item) => {
+    setSelectedItem(item);
+    setOpeningForm({
+      warehouseId: options.warehouses.find((entry) => entry.status === "active")?.id || "",
+      quantity: 1,
+      unitCost: 0,
+      batchNumber: "",
+      serialNumber: "",
+      expiresAt: "",
+      note: "",
+    });
+    setOpeningOpen(true);
+  };
+
+  const purchaseTotal = useMemo(
+    () =>
+      purchaseForm.lines.reduce(
+        (sum, line) => sum + Number(line.quantity || 0) * Number(line.unitPrice || 0) * (1 + Number(line.taxRate || 0) / 100),
+        0,
+      ),
+    [purchaseForm.lines],
+  );
+  const inventoryTabs: Array<{ value: typeof tab; label: string; icon: typeof Boxes }> = [
+    { value: "items", label: "Остатки", icon: Boxes },
+    { value: "purchases", label: "Поступления", icon: ArrowDownToLine },
+    { value: "movements", label: "Движения", icon: History },
+    { value: "directories", label: "Справочники", icon: Settings2 },
+  ];
+
+  if (loading) {
+    return (
+      <div className="flex min-h-[420px] items-center justify-center text-sm text-muted-foreground">
+        <Loader2 className="mr-2 size-5 animate-spin" />
+        Загружаем склад…
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <Card className="border-destructive/30">
+        <CardContent className="flex min-h-[260px] flex-col items-center justify-center gap-3 text-center">
+          <AlertCircle className="size-8 text-destructive" />
+          <div>
+            <p className="font-medium">Склад временно недоступен</p>
+            <p className="mt-1 text-sm text-muted-foreground">{error}</p>
+          </div>
+          <Button variant="outline" onClick={() => void load()}>
+            <RefreshCw />
+            Повторить
+          </Button>
+        </CardContent>
+      </Card>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-start">
+        <div>
+          <h1 className="text-xl font-semibold">Склад</h1>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Номенклатура, поступления, партии и неизменяемая история движений.
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="outline" size="sm" disabled={refreshing} onClick={() => void load(true)}>
+            <RefreshCw className={cn(refreshing && "animate-spin")} />
+            Обновить
+          </Button>
+          {canManage && (
+            <>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setPurchaseOpen(true);
+                  setPurchaseForm((current) => ({
+                    ...current,
+                    supplierId: current.supplierId || options.suppliers.find((entry) => entry.status === "active")?.id || "",
+                    warehouseId: current.warehouseId || options.warehouses.find((entry) => entry.status === "active")?.id || "",
+                  }));
+                }}
+              >
+                <PackagePlus />
+                Новая поставка
+              </Button>
+              <Button
+                size="sm"
+                onClick={() => {
+                  resetItem();
+                  setItemOpen(true);
+                }}
+              >
+                <Plus />
+                Позиция
+              </Button>
+            </>
+          )}
+        </div>
+      </div>
+
+      <div className="flex gap-1 overflow-x-auto rounded-lg border bg-card p-1">
+        {inventoryTabs.map(({ value, label, icon: Icon }) => (
+          <button
+            key={value}
+            onClick={() => setTab(value)}
+            className={cn(
+              "flex shrink-0 items-center gap-2 rounded-md px-3 py-2 text-sm font-medium",
+              tab === value ? "bg-foreground text-background" : "text-muted-foreground hover:bg-muted hover:text-foreground",
+            )}
+          >
+            <Icon className="size-4" />
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {tab === "items" && (
+        <Card>
+          <CardHeader className="gap-3 border-b sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <CardTitle className="text-base">{showArchived ? "Деактивированная номенклатура" : "Фактические остатки"}</CardTitle>
+              <p className="mt-1 text-xs text-muted-foreground">Количество рассчитано по ledger, прямое редактирование недоступно.</p>
+            </div>
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <div className="relative">
+                <Search className="absolute left-2.5 top-2.5 size-4 text-muted-foreground" />
+                <Input
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                  className="pl-8 sm:w-64"
+                  placeholder="Название, код или штрихкод"
+                />
+              </div>
+              <Button variant="outline" size="sm" onClick={() => setShowArchived((value) => !value)}>
+                <Archive />
+                {showArchived ? "Активные" : "Архив"}
+              </Button>
+            </div>
+          </CardHeader>
+          <CardContent className="p-0">
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[860px] text-sm">
+                <thead className="border-b bg-muted/30 text-left text-xs text-muted-foreground">
+                  <tr>
+                    <th className="px-4 py-3 font-medium">Позиция</th>
+                    <th className="px-4 py-3 font-medium">Категория</th>
+                    <th className="px-4 py-3 text-right font-medium">Остаток</th>
+                    <th className="px-4 py-3 text-right font-medium">Минимум</th>
+                    <th className="px-4 py-3 font-medium">Учёт</th>
+                    <th className="px-4 py-3 font-medium">Ближайший срок</th>
+                    <th className="px-4 py-3" />
+                  </tr>
+                </thead>
+                <tbody className="divide-y">
+                  {items.map((item) => (
+                    <tr key={item.id} className="align-top hover:bg-muted/20">
+                      <td className="px-4 py-3">
+                        <div className="font-medium">{item.name}</div>
+                        <div className="mt-0.5 text-xs text-muted-foreground">
+                          {item.code}
+                          {item.barcode ? ` · ${item.barcode}` : ""}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3">{item.categoryName}</td>
+                      <td className={cn("px-4 py-3 text-right font-semibold tabular-nums", item.quantity <= item.minStock && "text-amber-700")}>
+                        {item.quantity.toLocaleString("ru-RU")} {item.storageUnitSymbol}
+                      </td>
+                      <td className="px-4 py-3 text-right tabular-nums">{item.minStock.toLocaleString("ru-RU")}</td>
+                      <td className="px-4 py-3 text-xs text-muted-foreground">
+                        {item.trackSerials ? "Серийный" : item.trackBatches ? "По партиям" : "Без партий"}
+                        {item.saleUnitSymbol !== item.storageUnitSymbol && (
+                          <span className="block">1 {item.saleUnitSymbol} = {item.saleToStorageFactor} {item.storageUnitSymbol}</span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3">{date(item.nearestExpiry)}</td>
+                      <td className="px-4 py-3 text-right">
+                        {canManage && item.status === "active" && (
+                          <div className="flex justify-end gap-1">
+                            <Button variant="outline" size="sm" onClick={() => openOpening(item)}>
+                              Начальный остаток
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() =>
+                                void run(
+                                  async () => {
+                                    await api(`/api/inventory/items/${item.id}/status`, json({ status: "deactivated" }, "PATCH"));
+                                  },
+                                  "Позиция деактивирована",
+                                )
+                              }
+                            >
+                              Деактивировать
+                            </Button>
+                          </div>
+                        )}
+                        {canManage && item.status === "deactivated" && (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() =>
+                              void run(
+                                async () => {
+                                  await api(`/api/inventory/items/${item.id}/status`, json({ status: "active" }, "PATCH"));
+                                },
+                                "Позиция восстановлена",
+                              )
+                            }
+                          >
+                            Восстановить
+                          </Button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            {!items.length && (
+              <div className="flex min-h-52 flex-col items-center justify-center gap-2 p-8 text-center">
+                <Boxes className="size-8 text-muted-foreground/60" />
+                <p className="font-medium">{showArchived ? "Деактивированных позиций нет" : "Номенклатура пока пуста"}</p>
+                <p className="max-w-md text-sm text-muted-foreground">
+                  {canManage ? "Создайте первую позицию, затем внесите начальный остаток или проведите поставку." : "Пользователь с правом управления складом ещё не добавил позиции."}
+                </p>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      )}
+
+      {tab === "purchases" && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Приходные документы</CardTitle>
+          </CardHeader>
+          <CardContent className="p-0">
+            <div className="divide-y">
+              {purchases.map((purchase) => (
+                <div key={purchase.id} className="grid gap-3 p-4 md:grid-cols-[1fr_1fr_140px_160px_auto] md:items-center">
+                  <div>
+                    <p className="font-medium">{purchase.documentNumber}</p>
+                    <p className="text-xs text-muted-foreground">{date(purchase.documentDate)} · {purchase.lineCount} поз.</p>
+                  </div>
+                  <div>
+                    <p>{purchase.supplierName}</p>
+                    <p className="text-xs text-muted-foreground">{purchase.warehouseName}</p>
+                  </div>
+                  <span className={cn(
+                    "w-fit rounded-full px-2 py-1 text-xs",
+                    purchase.status === "posted" && "bg-emerald-100 text-emerald-800",
+                    purchase.status === "draft" && "bg-amber-100 text-amber-800",
+                    purchase.status === "cancelled" && "bg-muted text-muted-foreground",
+                  )}>
+                    {purchase.status === "posted" ? "Проведён" : purchase.status === "draft" ? "Черновик" : "Отменён"}
+                  </span>
+                  <b className="tabular-nums">{money(purchase.total)}</b>
+                  {canManage && purchase.status === "draft" && (
+                    <div className="flex gap-1 md:justify-end">
+                      <Button
+                        size="sm"
+                        onClick={() =>
+                          void run(
+                            async () => {
+                              await api(`/api/inventory/purchases/${purchase.id}/post`, { method: "POST" });
+                            },
+                            "Поставка проведена, движения созданы",
+                          )
+                        }
+                      >
+                        Провести
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() =>
+                          void run(
+                            async () => {
+                              await api(`/api/inventory/purchases/${purchase.id}/cancel`, json({ reasonCode: "user_cancelled" }));
+                            },
+                            "Черновик отменён",
+                          )
+                        }
+                      >
+                        Отменить
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              ))}
+              {!purchases.length && <div className="p-10 text-center text-sm text-muted-foreground">Поставок пока нет</div>}
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {tab === "movements" && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Неизменяемый журнал движений</CardTitle>
+          </CardHeader>
+          <CardContent className="p-0">
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[900px] text-sm">
+                <thead className="border-b bg-muted/30 text-left text-xs text-muted-foreground">
+                  <tr>
+                    <th className="px-4 py-3 font-medium">Дата</th>
+                    <th className="px-4 py-3 font-medium">Позиция</th>
+                    <th className="px-4 py-3 font-medium">Склад / партия</th>
+                    <th className="px-4 py-3 text-right font-medium">Изменение</th>
+                    <th className="px-4 py-3 font-medium">Источник</th>
+                    <th className="px-4 py-3 font-medium">Автор</th>
+                    <th className="px-4 py-3" />
+                  </tr>
+                </thead>
+                <tbody className="divide-y">
+                  {movements.map((movement) => (
+                    <tr key={movement.id} className="align-top">
+                      <td className="px-4 py-3 whitespace-nowrap">{new Date(movement.createdAt).toLocaleString("ru-RU")}</td>
+                      <td className="px-4 py-3 font-medium">{movement.itemName}</td>
+                      <td className="px-4 py-3">
+                        {movement.warehouseName}
+                        <span className="block text-xs text-muted-foreground">
+                          {movement.serialNumber ? `серия ${movement.serialNumber}` : movement.batchNumber ? `партия ${movement.batchNumber}` : "без партии"}
+                          {movement.expiresAt ? ` · до ${date(movement.expiresAt)}` : ""}
+                        </span>
+                      </td>
+                      <td className={cn("px-4 py-3 text-right font-semibold tabular-nums", movement.quantityDelta > 0 ? "text-emerald-700" : "text-destructive")}>
+                        {movement.quantityDelta > 0 ? "+" : ""}{movement.quantityDelta.toLocaleString("ru-RU")} {movement.unit}
+                      </td>
+                      <td className="px-4 py-3 text-xs">
+                        {movement.movementType === "opening" ? "Начальный остаток" : movement.movementType === "receipt" ? "Поставка" : "Сторно"}
+                        {movement.note && <span className="block max-w-64 text-muted-foreground">{movement.note}</span>}
+                      </td>
+                      <td className="px-4 py-3">{movement.actorName || "Система"}</td>
+                      <td className="px-4 py-3 text-right">
+                        {canManage && movement.movementType !== "reversal" && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => {
+                              setReverseMovement(movement);
+                              setReverseReason("");
+                            }}
+                          >
+                            <RotateCcw />
+                            Сторно
+                          </Button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            {!movements.length && <div className="p-10 text-center text-sm text-muted-foreground">Движений пока нет</div>}
+          </CardContent>
+        </Card>
+      )}
+
+      {tab === "directories" && (
+        <div className="grid gap-4 xl:grid-cols-2">
+          <DirectoryCard
+            title="Категории"
+            action={canManage ? () => setDirectory("category") : undefined}
+            items={options.categories.map((entry) => ({
+              id: entry.id,
+              title: entry.name,
+              secondary: `${entry.code} · ${entry.depletionStrategy.toUpperCase()}`,
+              status: entry.status,
+            }))}
+          />
+          <DirectoryCard
+            title="Единицы измерения"
+            action={canManage ? () => setDirectory("unit") : undefined}
+            items={options.units.map((entry) => ({
+              id: entry.id,
+              title: `${entry.name} (${entry.symbol})`,
+              secondary: `${entry.code} · знаков после запятой: ${entry.precision}`,
+              status: entry.status,
+            }))}
+          />
+          <DirectoryCard
+            title="Склады и ответственные"
+            action={canManage ? () => setDirectory("warehouse") : undefined}
+            items={options.warehouses.map((entry) => ({
+              id: entry.id,
+              title: entry.name,
+              secondary: `${entry.code}${entry.responsibles.length ? ` · ${entry.responsibles.map((person) => person.name).join(", ")}` : " · ответственные не назначены"}`,
+              status: entry.status,
+            }))}
+          />
+          <DirectoryCard
+            title="Поставщики"
+            action={canManage ? () => setDirectory("supplier") : undefined}
+            items={options.suppliers.map((entry) => ({
+              id: entry.id,
+              title: entry.name,
+              secondary: `${entry.code}${entry.taxId ? ` · ИНН ${entry.taxId}` : ""}${entry.phone ? ` · ${entry.phone}` : ""}`,
+              status: entry.status,
+            }))}
+          />
+        </div>
+      )}
+
+      <Dialog open={itemOpen} onOpenChange={setItemOpen}>
+        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>Новая складская позиция</DialogTitle>
+            <DialogDescription>Внутренний код после создания не меняется.</DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Внутренний код"><Input value={itemForm.code} onChange={(event) => setItemForm({ ...itemForm, code: event.target.value })} placeholder="nobivac_dhppi" /></Field>
+            <Field label="Название"><Input value={itemForm.name} onChange={(event) => setItemForm({ ...itemForm, name: event.target.value })} /></Field>
+            <Field label="Категория">
+              <NativeSelect value={itemForm.categoryId} onChange={(value) => setItemForm({ ...itemForm, categoryId: value })}>
+                <option value="">Выберите категорию</option>
+                {options.categories.filter((entry) => entry.status === "active").map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
+              </NativeSelect>
+            </Field>
+            <Field label="Штрихкод"><Input value={itemForm.barcode} onChange={(event) => setItemForm({ ...itemForm, barcode: event.target.value })} /></Field>
+            <Field label="Единица хранения">
+              <NativeSelect value={itemForm.storageUnitId} onChange={(value) => setItemForm({ ...itemForm, storageUnitId: value })}>
+                <option value="">Выберите единицу</option>
+                {options.units.filter((entry) => entry.status === "active").map((entry) => <option key={entry.id} value={entry.id}>{entry.name} ({entry.symbol})</option>)}
+              </NativeSelect>
+            </Field>
+            <Field label="Единица продажи">
+              <NativeSelect value={itemForm.saleUnitId} onChange={(value) => setItemForm({ ...itemForm, saleUnitId: value })}>
+                <option value="">Выберите единицу</option>
+                {options.units.filter((entry) => entry.status === "active").map((entry) => <option key={entry.id} value={entry.id}>{entry.name} ({entry.symbol})</option>)}
+              </NativeSelect>
+            </Field>
+            <Field label="Единиц хранения в единице продажи"><Input type="number" min="0.000001" step="0.001" value={itemForm.saleToStorageFactor} onChange={(event) => setItemForm({ ...itemForm, saleToStorageFactor: Number(event.target.value) })} /></Field>
+            <Field label="Налог, %"><Input type="number" min="0" max="100" step="0.01" value={itemForm.taxRate} onChange={(event) => setItemForm({ ...itemForm, taxRate: Number(event.target.value) })} /></Field>
+            <Field label="Минимальный остаток"><Input type="number" min="0" step="0.001" value={itemForm.minStock} onChange={(event) => setItemForm({ ...itemForm, minStock: Number(event.target.value) })} /></Field>
+            <div className="space-y-3 rounded-lg border p-3">
+              <label className="flex items-center justify-between gap-3 text-sm">
+                Учёт по партиям
+                <Switch checked={itemForm.trackBatches} onCheckedChange={(checked) => setItemForm({ ...itemForm, trackBatches: checked })} />
+              </label>
+              <label className="flex items-center justify-between gap-3 text-sm">
+                Серийный учёт
+                <Switch checked={itemForm.trackSerials} onCheckedChange={(checked) => setItemForm({ ...itemForm, trackSerials: checked, trackBatches: checked || itemForm.trackBatches })} />
+              </label>
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setItemOpen(false)}>Отмена</Button>
+            <Button
+              disabled={busy}
+              onClick={() =>
+                void run(
+                  async () => {
+                    await api("/api/inventory/items", json(itemForm));
+                    setItemOpen(false);
+                  },
+                  "Позиция создана",
+                )
+              }
+            >
+              {busy && <Loader2 className="animate-spin" />}
+              Создать
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={openingOpen} onOpenChange={setOpeningOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Начальный остаток</DialogTitle>
+            <DialogDescription>{selectedItem?.name}. Будет добавлено неизменяемое движение; исправление выполняется сторно.</DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Склад">
+              <NativeSelect value={openingForm.warehouseId} onChange={(value) => setOpeningForm({ ...openingForm, warehouseId: value })}>
+                <option value="">Выберите склад</option>
+                {options.warehouses.filter((entry) => entry.status === "active").map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
+              </NativeSelect>
+            </Field>
+            <Field label="Количество"><Input type="number" min="0.000001" step="0.001" value={openingForm.quantity} onChange={(event) => setOpeningForm({ ...openingForm, quantity: Number(event.target.value) })} /></Field>
+            <Field label="Себестоимость за единицу"><Input type="number" min="0" step="0.01" value={openingForm.unitCost} onChange={(event) => setOpeningForm({ ...openingForm, unitCost: Number(event.target.value) })} /></Field>
+            {selectedItem?.trackBatches && <Field label="Номер партии"><Input value={openingForm.batchNumber} onChange={(event) => setOpeningForm({ ...openingForm, batchNumber: event.target.value })} /></Field>}
+            {selectedItem?.trackSerials && <Field label="Серийный номер"><Input value={openingForm.serialNumber} onChange={(event) => setOpeningForm({ ...openingForm, serialNumber: event.target.value })} /></Field>}
+            <Field label="Срок годности"><Input type="date" value={openingForm.expiresAt} onChange={(event) => setOpeningForm({ ...openingForm, expiresAt: event.target.value })} /></Field>
+            <div className="sm:col-span-2"><Field label="Комментарий"><Textarea value={openingForm.note} onChange={(event) => setOpeningForm({ ...openingForm, note: event.target.value })} /></Field></div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setOpeningOpen(false)}>Отмена</Button>
+            <Button
+              disabled={busy || !selectedItem}
+              onClick={() =>
+                void run(
+                  async () => {
+                    await api("/api/inventory/opening-balances", json({ itemId: selectedItem?.id, ...openingForm }));
+                    setOpeningOpen(false);
+                  },
+                  "Начальный остаток добавлен",
+                )
+              }
+            >
+              {busy && <Loader2 className="animate-spin" />}
+              Добавить движение
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={purchaseOpen} onOpenChange={setPurchaseOpen}>
+        <DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-4xl">
+          <DialogHeader>
+            <DialogTitle>Новая поставка</DialogTitle>
+            <DialogDescription>Сначала сохраняется черновик. Остатки изменятся только после отдельного проведения.</DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Поставщик">
+              <NativeSelect value={purchaseForm.supplierId} onChange={(value) => setPurchaseForm({ ...purchaseForm, supplierId: value })}>
+                <option value="">Выберите поставщика</option>
+                {options.suppliers.filter((entry) => entry.status === "active").map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
+              </NativeSelect>
+            </Field>
+            <Field label="Склад">
+              <NativeSelect value={purchaseForm.warehouseId} onChange={(value) => setPurchaseForm({ ...purchaseForm, warehouseId: value })}>
+                <option value="">Выберите склад</option>
+                {options.warehouses.filter((entry) => entry.status === "active").map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
+              </NativeSelect>
+            </Field>
+            <Field label="Номер документа"><Input value={purchaseForm.documentNumber} onChange={(event) => setPurchaseForm({ ...purchaseForm, documentNumber: event.target.value })} /></Field>
+            <Field label="Дата документа"><Input type="date" value={purchaseForm.documentDate} onChange={(event) => setPurchaseForm({ ...purchaseForm, documentDate: event.target.value })} /></Field>
+          </div>
+          <div className="space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold">Позиции поставки</h3>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setPurchaseForm({
+                  ...purchaseForm,
+                  lines: [...purchaseForm.lines, { itemId: "", quantity: 1, unitPrice: 0, taxRate: 20, batchNumber: "", serialNumber: "", expiresAt: "" }],
+                })}
+              >
+                <Plus />
+                Строка
+              </Button>
+            </div>
+            {purchaseForm.lines.map((line, index) => {
+              const item = items.find((entry) => entry.id === line.itemId);
+              return (
+                <div key={index} className="grid gap-3 rounded-lg border p-3 md:grid-cols-12">
+                  <div className="md:col-span-4">
+                    <Field label="Позиция">
+                      <NativeSelect
+                        value={line.itemId}
+                        onChange={(value) => {
+                          const selected = items.find((entry) => entry.id === value);
+                          const lines = [...purchaseForm.lines];
+                          lines[index] = { ...lines[index], itemId: value, taxRate: selected?.taxRate ?? 20, quantity: selected?.trackSerials ? 1 : lines[index].quantity };
+                          setPurchaseForm({ ...purchaseForm, lines });
+                        }}
+                      >
+                        <option value="">Выберите позицию</option>
+                        {items.filter((entry) => entry.status === "active").map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
+                      </NativeSelect>
+                    </Field>
+                  </div>
+                  <div className="md:col-span-2"><Field label="Количество"><Input type="number" min="0.000001" step="0.001" disabled={item?.trackSerials} value={line.quantity} onChange={(event) => {
+                    const lines = [...purchaseForm.lines]; lines[index] = { ...line, quantity: Number(event.target.value) }; setPurchaseForm({ ...purchaseForm, lines });
+                  }} /></Field></div>
+                  <div className="md:col-span-2"><Field label="Цена"><Input type="number" min="0" step="0.01" value={line.unitPrice} onChange={(event) => {
+                    const lines = [...purchaseForm.lines]; lines[index] = { ...line, unitPrice: Number(event.target.value) }; setPurchaseForm({ ...purchaseForm, lines });
+                  }} /></Field></div>
+                  <div className="md:col-span-2"><Field label="Налог, %"><Input type="number" min="0" max="100" step="0.01" value={line.taxRate} onChange={(event) => {
+                    const lines = [...purchaseForm.lines]; lines[index] = { ...line, taxRate: Number(event.target.value) }; setPurchaseForm({ ...purchaseForm, lines });
+                  }} /></Field></div>
+                  <div className="flex items-end md:col-span-2"><Button variant="ghost" className="w-full" disabled={purchaseForm.lines.length === 1} onClick={() => setPurchaseForm({ ...purchaseForm, lines: purchaseForm.lines.filter((_, lineIndex) => lineIndex !== index) })}>Удалить</Button></div>
+                  {item?.trackBatches && <div className="md:col-span-4"><Field label="Партия"><Input value={line.batchNumber} onChange={(event) => {
+                    const lines = [...purchaseForm.lines]; lines[index] = { ...line, batchNumber: event.target.value }; setPurchaseForm({ ...purchaseForm, lines });
+                  }} /></Field></div>}
+                  {item?.trackSerials && <div className="md:col-span-4"><Field label="Серийный номер"><Input value={line.serialNumber} onChange={(event) => {
+                    const lines = [...purchaseForm.lines]; lines[index] = { ...line, serialNumber: event.target.value }; setPurchaseForm({ ...purchaseForm, lines });
+                  }} /></Field></div>}
+                  <div className="md:col-span-4"><Field label="Срок годности"><Input type="date" value={line.expiresAt} onChange={(event) => {
+                    const lines = [...purchaseForm.lines]; lines[index] = { ...line, expiresAt: event.target.value }; setPurchaseForm({ ...purchaseForm, lines });
+                  }} /></Field></div>
+                </div>
+              );
+            })}
+          </div>
+          <Field label="Комментарий"><Textarea value={purchaseForm.note} onChange={(event) => setPurchaseForm({ ...purchaseForm, note: event.target.value })} /></Field>
+          <div className="flex items-center justify-between rounded-lg bg-muted p-3">
+            <span className="text-sm text-muted-foreground">Итого с налогом</span>
+            <b className="text-lg tabular-nums">{money(purchaseTotal)}</b>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setPurchaseOpen(false)}>Отмена</Button>
+            <Button
+              disabled={busy}
+              onClick={() =>
+                void run(
+                  async () => {
+                    await api("/api/inventory/purchases", json(purchaseForm));
+                    setPurchaseOpen(false);
+                    setTab("purchases");
+                  },
+                  "Черновик поставки сохранён",
+                )
+              }
+            >
+              {busy && <Loader2 className="animate-spin" />}
+              Сохранить черновик
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={Boolean(directory)} onOpenChange={(open) => !open && setDirectory(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>
+              {directory === "category" ? "Новая категория" : directory === "unit" ? "Новая единица" : directory === "warehouse" ? "Новый склад" : "Новый поставщик"}
+            </DialogTitle>
+            <DialogDescription>Код используется во внутренних ссылках и после создания не меняется.</DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Внутренний код"><Input value={directoryForm.code} onChange={(event) => setDirectoryForm({ ...directoryForm, code: event.target.value })} /></Field>
+            <Field label="Название"><Input value={directoryForm.name} onChange={(event) => setDirectoryForm({ ...directoryForm, name: event.target.value })} /></Field>
+            {directory === "category" && <Field label="Стратегия списания"><NativeSelect value={directoryForm.depletionStrategy} onChange={(value) => setDirectoryForm({ ...directoryForm, depletionStrategy: value })}><option value="fefo">FEFO</option><option value="fifo">FIFO</option></NativeSelect></Field>}
+            {directory === "unit" && <>
+              <Field label="Обозначение"><Input value={directoryForm.symbol} onChange={(event) => setDirectoryForm({ ...directoryForm, symbol: event.target.value })} /></Field>
+              <Field label="Точность"><Input type="number" min="0" max="6" value={directoryForm.precision} onChange={(event) => setDirectoryForm({ ...directoryForm, precision: Number(event.target.value) })} /></Field>
+            </>}
+            {directory === "warehouse" && <>
+              <Field label="Филиал"><NativeSelect value={directoryForm.branchId} onChange={(value) => setDirectoryForm({ ...directoryForm, branchId: value })}><option value="">Без филиала</option>{options.branches.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}</NativeSelect></Field>
+              <div className="sm:col-span-2">
+                <Field label="Материально ответственные">
+                  <div className="grid gap-2 rounded-lg border p-3 sm:grid-cols-2">
+                    {options.memberships.map((membership) => (
+                      <label key={membership.id} className="flex items-center gap-2 text-sm">
+                        <input
+                          type="checkbox"
+                          checked={directoryForm.responsibleMembershipIds.includes(membership.id)}
+                          onChange={(event) => setDirectoryForm({
+                            ...directoryForm,
+                            responsibleMembershipIds: event.target.checked
+                              ? [...directoryForm.responsibleMembershipIds, membership.id]
+                              : directoryForm.responsibleMembershipIds.filter((id) => id !== membership.id),
+                          })}
+                        />
+                        {membership.name}
+                      </label>
+                    ))}
+                  </div>
+                </Field>
+              </div>
+            </>}
+            {directory === "supplier" && <>
+              <Field label="ИНН"><Input value={directoryForm.taxId} onChange={(event) => setDirectoryForm({ ...directoryForm, taxId: event.target.value })} /></Field>
+              <Field label="Телефон"><Input value={directoryForm.phone} onChange={(event) => setDirectoryForm({ ...directoryForm, phone: event.target.value })} /></Field>
+              <Field label="Email"><Input type="email" value={directoryForm.email} onChange={(event) => setDirectoryForm({ ...directoryForm, email: event.target.value })} /></Field>
+            </>}
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setDirectory(null)}>Отмена</Button>
+            <Button
+              disabled={busy || !directory}
+              onClick={() =>
+                void run(
+                  async () => {
+                    const endpoint = directory === "category" ? "categories" : directory === "unit" ? "units" : directory === "warehouse" ? "warehouses" : "suppliers";
+                    await api(`/api/inventory/${endpoint}`, json({
+                      ...directoryForm,
+                      branchId: directoryForm.branchId ? Number(directoryForm.branchId) : null,
+                    }));
+                    setDirectory(null);
+                    setDirectoryForm({ code: "", name: "", depletionStrategy: "fefo", symbol: "", precision: 0, branchId: "", responsibleMembershipIds: [], taxId: "", phone: "", email: "" });
+                  },
+                  "Справочник обновлён",
+                )
+              }
+            >
+              {busy && <Loader2 className="animate-spin" />}
+              Создать
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={Boolean(reverseMovement)} onOpenChange={(open) => !open && setReverseMovement(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Сторнировать движение?</DialogTitle>
+            <DialogDescription>Исходная запись сохранится. Будет создано новое компенсирующее движение на противоположное количество.</DialogDescription>
+          </DialogHeader>
+          <Field label="Причина"><Textarea value={reverseReason} onChange={(event) => setReverseReason(event.target.value)} placeholder="Опишите причину исправления" /></Field>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setReverseMovement(null)}>Отмена</Button>
+            <Button
+              variant="destructive"
+              disabled={busy || !reverseReason.trim()}
+              onClick={() =>
+                void run(
+                  async () => {
+                    await api(`/api/inventory/movements/${reverseMovement?.id}/reverse`, json({ reason: reverseReason }));
+                    setReverseMovement(null);
+                  },
+                  "Компенсирующее движение создано",
+                )
+              }
+            >
+              {busy && <Loader2 className="animate-spin" />}
+              Создать сторно
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
+
+function DirectoryCard({
+  title,
+  items,
+  action,
+}: {
+  title: string;
+  items: Array<{ id: string; title: string; secondary: string; status: string }>;
+  action?: () => void;
+}) {
+  return (
+    <Card>
+      <CardHeader className="flex-row items-center justify-between">
+        <CardTitle className="text-base">{title}</CardTitle>
+        {action && <Button variant="outline" size="sm" onClick={action}><Plus />Добавить</Button>}
+      </CardHeader>
+      <CardContent className="space-y-2">
+        {items.map((item) => (
+          <div key={item.id} className="rounded-lg border p-3">
+            <div className="flex items-center justify-between gap-3">
+              <b className="text-sm">{item.title}</b>
+              {item.status !== "active" && <span className="rounded-full bg-muted px-2 py-1 text-xs text-muted-foreground">Деактивирован</span>}
+            </div>
+            <p className="mt-1 text-xs text-muted-foreground">{item.secondary}</p>
+          </div>
+        ))}
+        {!items.length && (
+          <div className="flex min-h-28 flex-col items-center justify-center text-sm text-muted-foreground">
+            <Warehouse className="mb-2 size-6 opacity-60" />
+            Пока пусто
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}

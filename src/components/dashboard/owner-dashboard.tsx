@@ -105,6 +105,7 @@ import { TelephonyPage } from "@/components/telephony/telephony-page";
 import { IncomingCallPanel } from "@/components/telephony/incoming-call-panel";
 import { CopilotSidebar } from "@/components/ai/copilot-sidebar";
 import { ProfilePage } from "@/components/profile/profile-page";
+import { InventoryPage } from "@/components/inventory/inventory-page";
 const PrintTemplatesPage = lazy(() =>
   import("@/components/documents/print-templates-page").then((module) => ({
     default: module.PrintTemplatesPage,
@@ -1617,6 +1618,7 @@ export const OwnerDashboard: React.FC = () => {
   const isTasksRoute = currentPath === "/tasks" || currentPath.startsWith("/tasks/");
   const isTelephonyRoute = currentPath === "/telephony";
   const isBillingRoute = currentPath === "/billing";
+  const isInventoryRoute = currentPath === "/inventory";
   const isProfileRoute = currentPath === "/profile";
   const availableSettingsPath = settingsEntryPath(user?.permissions);
   const customObjectCode = currentPath.match(/^\/objects\/([a-z][a-z0-9_]*)$/)?.[1] || "";
@@ -1718,6 +1720,7 @@ export const OwnerDashboard: React.FC = () => {
       (isTelephonyRoute && permissions.includes("telephony.view") && telephonyEnabled) ||
       (isVaccinationsRoute && permissions.includes("vaccinations.view")) ||
       (isBillingRoute && permissions.some((permission) => permission.startsWith("billing."))) ||
+      (isInventoryRoute && permissions.includes("inventory.view")) ||
       (isCustomObjectRoute && (permissions.includes("objects.manage") || !customObjectsLoaded || customObjects.some((object) => object.code === customObjectCode))) ||
       (isSettingsRoute && canOpenSettings);
 
@@ -1767,6 +1770,7 @@ export const OwnerDashboard: React.FC = () => {
     isClientOperationsRoute,
     isUnisenderReportsRoute,
     isBillingRoute,
+    isInventoryRoute,
     isClientsRoute,
     isDashboardRoute,
     isDoctorWorkdayRoute,
@@ -2266,6 +2270,7 @@ export const OwnerDashboard: React.FC = () => {
       label: "Учёт",
       items: [
         { id: "billing", label: "Финансы", path: "/billing", icon: CreditCard, active: isBillingRoute, visible: Boolean(user?.permissions.some((permission) => permission.startsWith("billing."))) },
+        { id: "inventory", label: "Склад", path: "/inventory", icon: Package, active: isInventoryRoute, visible: Boolean(user?.permissions.includes("inventory.view")) },
       ],
     },
     {
@@ -2494,10 +2499,12 @@ export const OwnerDashboard: React.FC = () => {
               <span className="truncate">{object.pluralLabel}</span>
             </button>
           ))}
-          <button onClick={()=>toast.info("Модуль «Склад» готовится к запуску",{description:"Раздел останется в основной навигации и откроется после завершения учёта партий и остатков."})} className="flex h-9 w-full items-center gap-2 rounded-lg px-3 text-sm font-medium text-muted-foreground hover:bg-muted hover:text-foreground">
-            <Package className="size-4" />
-            Склад
-          </button>
+          {user?.permissions.includes("inventory.view") && (
+            <button onClick={() => navigate("/inventory")} className={cn("flex h-9 w-full items-center gap-2 rounded-lg px-3 text-sm font-medium", isInventoryRoute ? "bg-zinc-900 text-white" : "text-muted-foreground hover:bg-muted hover:text-foreground")}>
+              <Package className="size-4" />
+              Склад
+            </button>
+          )}
           </div>
         </nav>
 
@@ -2575,6 +2582,11 @@ export const OwnerDashboard: React.FC = () => {
                 <div className="flex h-full items-center gap-2 px-4 text-sm font-medium">
                   <Syringe className="size-4 text-muted-foreground" />
                   Вакцинации
+                </div>
+              ) : isInventoryRoute ? (
+                <div className="flex h-full items-center gap-2 px-4 text-sm font-medium">
+                  <Package className="size-4 text-muted-foreground" />
+                  Склад
                 </div>
               ) : isCustomObjectRoute ? (
                 <div className="flex h-full items-center gap-2 px-4 text-sm font-medium">
@@ -2807,6 +2819,8 @@ export const OwnerDashboard: React.FC = () => {
             <BillingPage />
           ) : isVaccinationsRoute ? (
             <VaccinationsPage navigate={navigate} />
+          ) : isInventoryRoute ? (
+            <InventoryPage />
           ) : isCustomObjectRoute ? (
             <CustomObjectPage objectCode={customObjectCode} navigate={navigate} />
           ) : isSettingsRoute ? (
