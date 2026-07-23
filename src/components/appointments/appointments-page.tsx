@@ -20,6 +20,7 @@ import {
 import { ru } from "date-fns/locale";
 import {
   BarChart3,
+  Bookmark,
   CalendarDays,
   CalendarRange,
   Check,
@@ -100,6 +101,7 @@ import { ClinicalRichEditor } from "@/components/medical/clinical-rich-editor";
 import { TaskCreateDialog } from "@/components/tasks/task-create-dialog";
 import { ClinicalEpisodePanel } from "@/components/medical/clinical-episode-panel";
 import { animalTypeLabel } from "@/components/clients/animal-type-data";
+import { AppointmentReservationDialog } from "@/components/inventory/appointment-reservation-dialog";
 
 type View = "calendar" | "kanban" | "list" | "schedule";
 type CalendarMode = "day" | "week" | "month";
@@ -516,6 +518,7 @@ export function AppointmentsPage({
   const [editing, setEditing] = useState<Appointment | null>(null);
   const [form, setForm] = useState<AppointmentForm>(emptyForm());
   const [isFormOpen, setIsFormOpen] = useState(false);
+  const [reservationAppointment, setReservationAppointment] = useState<Appointment | null>(null);
   const [declineCancelConfirmation, setDeclineCancelConfirmation] = useState(false);
   const [declinedAutoCancel, setDeclinedAutoCancel] = useState(false);
   const [pendingCancelAppointment, setPendingCancelAppointment] = useState<Appointment | null>(null);
@@ -1800,6 +1803,18 @@ export function AppointmentsPage({
               {editing?.petId&&<Button variant="outline" onClick={()=>navigate(`/pets/${editing.petId}`)}>Питомец</Button>}
               {editing?.clientId&&<Button variant="outline" onClick={()=>navigate(`/clients/${editing.clientId}`)}>Владелец</Button>}
               {editing &&
+                user?.permissions.includes("inventory.manage") &&
+                !["cancelled", "no_show", "completed"].includes(editing.status) && (
+                  <Button
+                    variant="outline"
+                    onClick={() => setReservationAppointment(editing)}
+                    disabled={isSaving}
+                  >
+                    <Bookmark />
+                    Зарезервировать
+                  </Button>
+                )}
+              {editing &&
                 user?.permissions.includes("appointments.start") &&
                 !["cancelled", "no_show", "completed"].includes(
                   editing.status,
@@ -1855,6 +1870,17 @@ export function AppointmentsPage({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {reservationAppointment && (
+        <AppointmentReservationDialog
+          appointmentId={reservationAppointment.id}
+          appointmentLabel={`Приём #${reservationAppointment.id} · ${reservationAppointment.petName}`}
+          open
+          onOpenChange={(open) => {
+            if (!open) setReservationAppointment(null);
+          }}
+        />
+      )}
 
       <Dialog
         open={Boolean(repeatSource)}

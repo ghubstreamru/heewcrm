@@ -3,6 +3,8 @@ import { withTransaction } from "../db/transactions.js";
 
 const ITEM_STATUSES = new Set(["active", "deactivated"]);
 const PURCHASE_STATUSES = new Set(["draft", "posted", "cancelled"]);
+const RESERVATION_STATUSES = new Set(["active", "released"]);
+const RESERVATION_SOURCE_TYPES = new Set(["appointment", "order"]);
 
 function problem(status, code, message) {
   return Object.assign(new Error(message), { status, code });
@@ -203,6 +205,125 @@ async function appendMovement(tx, current, {
   return id;
 }
 
+async function depletionPlan(db, current, itemId, warehouseId, requestedQuantity) {
+  const item = await db.get(
+    `SELECT i.id,i.name,i.status,u.symbol,c.depletion_strategy
+     FROM inventory_items i
+     JOIN inventory_units u ON u.id=i.storage_unit_id AND u.clinic_id=i.clinic_id
+     JOIN inventory_categories c ON c.id=i.category_id AND c.clinic_id=i.clinic_id
+     WHERE i.clinic_id=? AND i.id=?`,
+    [current.clinicId, String(itemId || "")],
+  );
+  if (!item) throw problem(404, "inventory_reference_not_found", "Позиция не найдена");
+  if (item.status !== "active") throw problem(409, "inventory_reference_inactive", "Позиция деактивирована");
+  const warehouse = await activeRow(db, "inventory_warehouses", current.clinicId, String(warehouseId || ""), "Склад");
+  const strategy = item.depletion_strategy === "fifo" ? "fifo" : "fefo";
+  const orderBy = strategy === "fefo"
+    ? "CASE WHEN b.expires_at IS NULL THEN 1 ELSE 0 END,b.expires_at,b.created_at,b.id"
+    : "b.created_at,b.id";
+  const batches = await db.all(
+    `WITH ledger AS (
+       SELECT batch_id,SUM(quantity_delta) on_hand_quantity
+       FROM inventory_stock_movements
+       WHERE clinic_id=? AND item_id=? AND warehouse_id=?
+       GROUP BY batch_id
+     ), reserved AS (
+       SELECT a.batch_id,SUM(a.quantity) reserved_quantity
+       FROM inventory_reservation_allocations a
+       JOIN inventory_reservations r ON r.id=a.reservation_id AND r.clinic_id=a.clinic_id
+       WHERE a.clinic_id=? AND r.status='active'
+       GROUP BY a.batch_id
+     )
+     SELECT b.id,b.batch_number AS batchNumber,b.serial_number AS serialNumber,
+       b.expires_at AS expiresAt,b.purchase_price AS unitCost,b.created_at AS receivedAt,
+       l.on_hand_quantity AS onHandQuantity,COALESCE(r.reserved_quantity,0) AS reservedQuantity,
+       l.on_hand_quantity-COALESCE(r.reserved_quantity,0) AS availableQuantity
+     FROM inventory_batches b
+     JOIN ledger l ON l.batch_id=b.id
+     LEFT JOIN reserved r ON r.batch_id=b.id
+     WHERE b.clinic_id=? AND b.item_id=? AND b.warehouse_id=?
+       AND (b.expires_at IS NULL OR b.expires_at>=date('now'))
+       AND l.on_hand_quantity-COALESCE(r.reserved_quantity,0)>0.0000001
+     ORDER BY ${orderBy}`,
+    [
+      current.clinicId,
+      item.id,
+      warehouse.id,
+      current.clinicId,
+      current.clinicId,
+      item.id,
+      warehouse.id,
+    ],
+  );
+  let remaining = requestedQuantity;
+  const allocations = [];
+  for (const batch of batches) {
+    if (remaining <= 0.0000001) break;
+    const availableQuantity = Number(batch.availableQuantity);
+    const quantity = Math.min(availableQuantity, remaining);
+    allocations.push({
+      batchId: batch.id,
+      batchNumber: batch.batchNumber,
+      serialNumber: batch.serialNumber,
+      expiresAt: batch.expiresAt,
+      receivedAt: batch.receivedAt,
+      unitCost: Number(batch.unitCost),
+      onHandQuantity: Number(batch.onHandQuantity),
+      reservedQuantity: Number(batch.reservedQuantity),
+      availableQuantity,
+      quantity: Math.round(quantity * 1e6) / 1e6,
+    });
+    remaining = Math.round((remaining - quantity) * 1e6) / 1e6;
+  }
+  const allocatedQuantity = Math.round((requestedQuantity - Math.max(0, remaining)) * 1e6) / 1e6;
+  return {
+    item: { id: item.id, name: item.name, unit: item.symbol },
+    warehouse: { id: warehouse.id, name: warehouse.name },
+    strategy,
+    requestedQuantity,
+    allocatedQuantity,
+    shortageQuantity: Math.max(0, remaining),
+    sufficient: remaining <= 0.0000001,
+    allocations,
+  };
+}
+
+async function validateReservationSource(db, current, user, sourceType, rawSourceId) {
+  if (!RESERVATION_SOURCE_TYPES.has(sourceType)) {
+    throw problem(400, "invalid_reservation_source", "Источник резерва должен быть приёмом или заказом");
+  }
+  const sourceId = Number(rawSourceId);
+  if (!Number.isInteger(sourceId) || sourceId <= 0) {
+    throw problem(400, "invalid_reservation_source", "Выберите источник резерва");
+  }
+  if (sourceType === "appointment") {
+    if (!user.permissions?.includes("appointments.view")) {
+      throw problem(403, "forbidden", "Нет права просмотра приёмов");
+    }
+    const appointment = await db.get(
+      "SELECT id,status FROM clinic_appointments WHERE id=? AND subdomain=?",
+      [sourceId, current.subdomain],
+    );
+    if (!appointment) throw problem(404, "reservation_source_not_found", "Приём не найден");
+    if (["completed", "cancelled", "no_show"].includes(appointment.status)) {
+      throw problem(409, "reservation_source_closed", "Для завершённого или отменённого приёма резерв недоступен");
+    }
+    return { sourceId: String(appointment.id), sourceLabel: `Приём #${appointment.id}` };
+  }
+  if (!user.permissions?.includes("billing.invoices.view")) {
+    throw problem(403, "forbidden", "Нет права просмотра заказов");
+  }
+  const order = await db.get(
+    "SELECT id,status FROM clinic_invoices WHERE id=? AND subdomain=?",
+    [sourceId, current.subdomain],
+  );
+  if (!order) throw problem(404, "reservation_source_not_found", "Заказ не найден");
+  if (order.status === "cancelled") {
+    throw problem(409, "reservation_source_closed", "Для отменённого заказа резерв недоступен");
+  }
+  return { sourceId: String(order.id), sourceLabel: `Заказ #${order.id}` };
+}
+
 export async function initializeInventory(db) {
   await db.exec(`
     CREATE TABLE IF NOT EXISTS inventory_categories (
@@ -390,6 +511,89 @@ export async function initializeInventory(db) {
       BEGIN
         SELECT RAISE(ABORT, 'inventory stock ledger is append-only');
       END;
+
+    CREATE TABLE IF NOT EXISTS inventory_reservations (
+      id TEXT PRIMARY KEY,
+      clinic_id INTEGER NOT NULL REFERENCES clinics(id) ON DELETE RESTRICT,
+      warehouse_id TEXT NOT NULL REFERENCES inventory_warehouses(id) ON DELETE RESTRICT,
+      source_type TEXT NOT NULL CHECK(source_type IN ('appointment','order')),
+      source_id TEXT NOT NULL,
+      source_label TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','released')),
+      note TEXT NOT NULL DEFAULT '',
+      release_reason TEXT NOT NULL DEFAULT '',
+      created_by_account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+      released_by_account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      released_at DATETIME
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_inventory_reservations_active_source
+      ON inventory_reservations(clinic_id,warehouse_id,source_type,source_id) WHERE status='active';
+    CREATE INDEX IF NOT EXISTS idx_inventory_reservations_clinic
+      ON inventory_reservations(clinic_id,status,created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS inventory_reservation_lines (
+      id TEXT PRIMARY KEY,
+      clinic_id INTEGER NOT NULL REFERENCES clinics(id) ON DELETE RESTRICT,
+      reservation_id TEXT NOT NULL REFERENCES inventory_reservations(id) ON DELETE RESTRICT,
+      item_id TEXT NOT NULL REFERENCES inventory_items(id) ON DELETE RESTRICT,
+      requested_quantity REAL NOT NULL CHECK(requested_quantity>0),
+      UNIQUE(reservation_id,item_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_inventory_reservation_lines_document
+      ON inventory_reservation_lines(clinic_id,reservation_id);
+
+    CREATE TABLE IF NOT EXISTS inventory_reservation_allocations (
+      id TEXT PRIMARY KEY,
+      clinic_id INTEGER NOT NULL REFERENCES clinics(id) ON DELETE RESTRICT,
+      reservation_id TEXT NOT NULL REFERENCES inventory_reservations(id) ON DELETE RESTRICT,
+      line_id TEXT NOT NULL REFERENCES inventory_reservation_lines(id) ON DELETE RESTRICT,
+      batch_id TEXT NOT NULL REFERENCES inventory_batches(id) ON DELETE RESTRICT,
+      quantity REAL NOT NULL CHECK(quantity>0),
+      UNIQUE(line_id,batch_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_inventory_reservation_allocations_batch
+      ON inventory_reservation_allocations(clinic_id,batch_id,reservation_id);
+
+    CREATE TRIGGER IF NOT EXISTS trg_inventory_reservations_no_delete
+      BEFORE DELETE ON inventory_reservations FOR EACH ROW
+      BEGIN
+        SELECT RAISE(ABORT, 'inventory reservation history is immutable');
+      END;
+    CREATE TRIGGER IF NOT EXISTS trg_inventory_reservations_release_only
+      BEFORE UPDATE ON inventory_reservations FOR EACH ROW
+      WHEN OLD.status<>'active' OR NEW.status<>'released'
+        OR OLD.clinic_id IS NOT NEW.clinic_id
+        OR OLD.warehouse_id IS NOT NEW.warehouse_id
+        OR OLD.source_type IS NOT NEW.source_type
+        OR OLD.source_id IS NOT NEW.source_id
+        OR OLD.source_label IS NOT NEW.source_label
+        OR OLD.note IS NOT NEW.note
+        OR OLD.created_by_account_id IS NOT NEW.created_by_account_id
+        OR OLD.created_at IS NOT NEW.created_at
+      BEGIN
+        SELECT RAISE(ABORT, 'inventory reservation can only be released');
+      END;
+    CREATE TRIGGER IF NOT EXISTS trg_inventory_reservation_lines_append_only_update
+      BEFORE UPDATE ON inventory_reservation_lines FOR EACH ROW
+      BEGIN
+        SELECT RAISE(ABORT, 'inventory reservation lines are append-only');
+      END;
+    CREATE TRIGGER IF NOT EXISTS trg_inventory_reservation_lines_append_only_delete
+      BEFORE DELETE ON inventory_reservation_lines FOR EACH ROW
+      BEGIN
+        SELECT RAISE(ABORT, 'inventory reservation lines are append-only');
+      END;
+    CREATE TRIGGER IF NOT EXISTS trg_inventory_reservation_allocations_append_only_update
+      BEFORE UPDATE ON inventory_reservation_allocations FOR EACH ROW
+      BEGIN
+        SELECT RAISE(ABORT, 'inventory reservation allocations are append-only');
+      END;
+    CREATE TRIGGER IF NOT EXISTS trg_inventory_reservation_allocations_append_only_delete
+      BEFORE DELETE ON inventory_reservation_allocations FOR EACH ROW
+      BEGIN
+        SELECT RAISE(ABORT, 'inventory reservation allocations are append-only');
+      END;
   `);
 
   const clinics = await db.all("SELECT id,subdomain FROM clinics ORDER BY id");
@@ -516,68 +720,115 @@ export function registerInventoryRoutes({ app, db, requirePermission }) {
   app.get("/api/inventory/depletion-preview", ...requirePermission("inventory.view"), route(async (req, res) => {
     const current = actor(req);
     const requestedQuantity = positiveNumber(req.query.quantity, "Количество");
-    const item = await db.get(
-      `SELECT i.id,i.name,i.status,u.symbol,c.depletion_strategy
-       FROM inventory_items i
-       JOIN inventory_units u ON u.id=i.storage_unit_id AND u.clinic_id=i.clinic_id
-       JOIN inventory_categories c ON c.id=i.category_id AND c.clinic_id=i.clinic_id
-       WHERE i.clinic_id=? AND i.id=?`,
-      [current.clinicId, String(req.query.itemId || "")],
-    );
-    if (!item) throw problem(404, "inventory_reference_not_found", "Позиция не найдена");
-    if (item.status !== "active") throw problem(409, "inventory_reference_inactive", "Позиция деактивирована");
-    const warehouse = await activeRow(
-      db,
-      "inventory_warehouses",
-      current.clinicId,
-      String(req.query.warehouseId || ""),
-      "Склад",
-    );
-    const strategy = item.depletion_strategy === "fifo" ? "fifo" : "fefo";
-    const orderBy = strategy === "fefo"
-      ? "CASE WHEN b.expires_at IS NULL THEN 1 ELSE 0 END,b.expires_at,b.created_at,b.id"
-      : "b.created_at,b.id";
-    const batches = await db.all(
-      `SELECT b.id,b.batch_number AS batchNumber,b.serial_number AS serialNumber,
-        b.expires_at AS expiresAt,b.purchase_price AS unitCost,b.created_at AS receivedAt,
-        SUM(m.quantity_delta) AS availableQuantity
-       FROM inventory_batches b
-       JOIN inventory_stock_movements m
-         ON m.batch_id=b.id AND m.clinic_id=b.clinic_id
-       WHERE b.clinic_id=? AND b.item_id=? AND b.warehouse_id=?
-         AND (b.expires_at IS NULL OR b.expires_at>=date('now'))
-       GROUP BY b.id HAVING SUM(m.quantity_delta)>0.0000001
-       ORDER BY ${orderBy}`,
-      [current.clinicId, item.id, warehouse.id],
-    );
-    let remaining = requestedQuantity;
-    const allocations = [];
-    for (const batch of batches) {
-      if (remaining <= 0.0000001) break;
-      const availableQuantity = Number(batch.availableQuantity);
-      const quantity = Math.min(availableQuantity, remaining);
-      allocations.push({
-        batchId: batch.id,
-        batchNumber: batch.batchNumber,
-        serialNumber: batch.serialNumber,
-        expiresAt: batch.expiresAt,
-        receivedAt: batch.receivedAt,
-        unitCost: Number(batch.unitCost),
-        availableQuantity,
-        quantity: Math.round(quantity * 1e6) / 1e6,
-      });
-      remaining = Math.round((remaining - quantity) * 1e6) / 1e6;
+    res.json(await depletionPlan(db, current, req.query.itemId, req.query.warehouseId, requestedQuantity));
+  }));
+
+  app.get("/api/inventory/reservation-sources", ...requirePermission("inventory.manage"), route(async (req, res) => {
+    const current = actor(req);
+    const sourceType = String(req.query.type || "");
+    if (!RESERVATION_SOURCE_TYPES.has(sourceType)) {
+      throw problem(400, "invalid_reservation_source", "Источник резерва должен быть приёмом или заказом");
     }
-    const allocatedQuantity = Math.round((requestedQuantity - Math.max(0, remaining)) * 1e6) / 1e6;
+    if (sourceType === "appointment") {
+      if (!req.currentUser.permissions?.includes("appointments.view")) {
+        throw problem(403, "forbidden", "Нет права просмотра приёмов");
+      }
+      const items = await db.all(
+        `SELECT id,appointment_at AS occurredAt,status,
+          'Приём #' || id || ' · ' || pet_name AS label
+         FROM clinic_appointments
+         WHERE subdomain=? AND status NOT IN ('completed','cancelled','no_show')
+         ORDER BY datetime(appointment_at),id LIMIT 100`,
+        [current.subdomain],
+      );
+      return res.json({ items });
+    }
+    if (!req.currentUser.permissions?.includes("billing.invoices.view")) {
+      throw problem(403, "forbidden", "Нет права просмотра заказов");
+    }
+    const items = await db.all(
+      `SELECT i.id,i.invoice_date AS occurredAt,i.status,
+        'Заказ #' || i.id || CASE WHEN c.full_name IS NULL THEN '' ELSE ' · ' || c.full_name END AS label
+       FROM clinic_invoices i
+       LEFT JOIN clients c ON c.id=i.canonical_client_id AND c.clinic_id=?
+       WHERE i.subdomain=? AND i.status<>'cancelled'
+       ORDER BY datetime(i.invoice_date) DESC,i.id DESC LIMIT 100`,
+      [current.clinicId, current.subdomain],
+    );
+    res.json({ items });
+  }));
+
+  app.get("/api/inventory/reservations", ...requirePermission("inventory.view"), route(async (req, res) => {
+    const current = actor(req);
+    const { page, limit, offset } = pagination(req.query);
+    const requestedStatus = String(req.query.status || "");
+    const where = ["r.clinic_id=?"];
+    const params = [current.clinicId];
+    if (RESERVATION_STATUSES.has(requestedStatus)) {
+      where.push("r.status=?");
+      params.push(requestedStatus);
+    }
+    const total = await db.get(`SELECT COUNT(*) count FROM inventory_reservations r WHERE ${where.join(" AND ")}`, params);
+    const reservations = await db.all(
+      `SELECT r.id,r.source_type AS sourceType,r.source_id AS sourceId,r.source_label AS sourceLabel,
+        r.status,r.note,r.release_reason AS releaseReason,r.created_at AS createdAt,r.released_at AS releasedAt,
+        w.id warehouseId,w.name warehouseName,creator.name createdBy,releaser.name releasedBy
+       FROM inventory_reservations r
+       JOIN inventory_warehouses w ON w.id=r.warehouse_id AND w.clinic_id=r.clinic_id
+       LEFT JOIN accounts creator ON creator.id=r.created_by_account_id
+       LEFT JOIN accounts releaser ON releaser.id=r.released_by_account_id
+       WHERE ${where.join(" AND ")}
+       ORDER BY CASE r.status WHEN 'active' THEN 0 ELSE 1 END,datetime(r.created_at) DESC,r.id
+       LIMIT ? OFFSET ?`,
+      [...params, limit, offset],
+    );
+    if (!reservations.length) return res.json({ items: [], page, limit, total: Number(total.count) });
+    const placeholders = reservations.map(() => "?").join(",");
+    const lines = await db.all(
+      `SELECT l.id,l.reservation_id AS reservationId,l.requested_quantity AS requestedQuantity,
+        i.id itemId,i.name itemName,u.symbol unit,
+        a.id allocationId,a.quantity,b.id batchId,b.batch_number AS batchNumber,
+        b.serial_number AS serialNumber,b.expires_at AS expiresAt
+       FROM inventory_reservation_lines l
+       JOIN inventory_items i ON i.id=l.item_id AND i.clinic_id=l.clinic_id
+       JOIN inventory_units u ON u.id=i.storage_unit_id AND u.clinic_id=i.clinic_id
+       JOIN inventory_reservation_allocations a ON a.line_id=l.id AND a.reservation_id=l.reservation_id AND a.clinic_id=l.clinic_id
+       JOIN inventory_batches b ON b.id=a.batch_id AND b.clinic_id=l.clinic_id
+       WHERE l.clinic_id=? AND l.reservation_id IN (${placeholders})
+       ORDER BY l.rowid,a.rowid`,
+      [current.clinicId, ...reservations.map((entry) => entry.id)],
+    );
+    const linesByReservation = new Map();
+    for (const row of lines) {
+      if (!linesByReservation.has(row.reservationId)) linesByReservation.set(row.reservationId, new Map());
+      const reservationLines = linesByReservation.get(row.reservationId);
+      if (!reservationLines.has(row.id)) {
+        reservationLines.set(row.id, {
+          id: row.id,
+          itemId: row.itemId,
+          itemName: row.itemName,
+          unit: row.unit,
+          requestedQuantity: Number(row.requestedQuantity),
+          allocations: [],
+        });
+      }
+      reservationLines.get(row.id).allocations.push({
+        id: row.allocationId,
+        batchId: row.batchId,
+        batchNumber: row.batchNumber,
+        serialNumber: row.serialNumber,
+        expiresAt: row.expiresAt,
+        quantity: Number(row.quantity),
+      });
+    }
     res.json({
-      item: { id: item.id, name: item.name, unit: item.symbol },
-      warehouse: { id: warehouse.id, name: warehouse.name },
-      strategy,
-      requestedQuantity,
-      allocatedQuantity,
-      shortageQuantity: Math.max(0, remaining),
-      sufficient: remaining <= 0.0000001,
-      allocations,
+      items: reservations.map((reservation) => ({
+        ...reservation,
+        lines: [...(linesByReservation.get(reservation.id)?.values() || [])],
+      })),
+      page,
+      limit,
+      total: Number(total.count),
     });
   }));
 
@@ -666,6 +917,108 @@ export function registerInventoryRoutes({ app, db, requirePermission }) {
       createdAt: purchase.created_at,
       postedAt: purchase.posted_at,
     }, lines });
+  }));
+
+  app.post("/api/inventory/reservations", ...requirePermission("inventory.manage"), route(async (req, res) => {
+    const current = actor(req);
+    const sourceType = String(req.body.sourceType || "");
+    const lines = Array.isArray(req.body.lines) ? req.body.lines : [];
+    if (!lines.length || lines.length > 100) {
+      throw problem(400, "invalid_reservation_lines", "Резерв должен содержать от 1 до 100 позиций");
+    }
+    const reservationId = crypto.randomUUID();
+    await withTransaction(db, async (tx) => {
+      const warehouse = await activeRow(tx, "inventory_warehouses", current.clinicId, req.body.warehouseId, "Склад");
+      const source = await validateReservationSource(tx, current, req.currentUser, sourceType, req.body.sourceId);
+      const duplicate = await tx.get(
+        `SELECT id FROM inventory_reservations
+         WHERE clinic_id=? AND warehouse_id=? AND source_type=? AND source_id=? AND status='active'`,
+        [current.clinicId, warehouse.id, sourceType, source.sourceId],
+      );
+      if (duplicate) {
+        throw problem(409, "active_reservation_exists", "Для этого источника и склада уже существует активный резерв");
+      }
+      const seenItems = new Set();
+      const normalizedLines = [];
+      for (const input of lines) {
+        const itemId = String(input.itemId || "");
+        if (seenItems.has(itemId)) {
+          throw problem(400, "duplicate_reservation_item", "Одна позиция не должна повторяться в резерве");
+        }
+        seenItems.add(itemId);
+        const quantity = positiveNumber(input.quantity, "Количество");
+        const plan = await depletionPlan(tx, current, itemId, warehouse.id, quantity);
+        if (!plan.sufficient) {
+          throw problem(
+            409,
+            "insufficient_inventory",
+            `Недостаточно «${plan.item.name}»: доступно ${plan.allocatedQuantity} ${plan.item.unit}, требуется ${quantity}`,
+          );
+        }
+        normalizedLines.push({ id: crypto.randomUUID(), plan, quantity });
+      }
+      await tx.run(
+        `INSERT INTO inventory_reservations
+         (id,clinic_id,warehouse_id,source_type,source_id,source_label,note,created_by_account_id)
+         VALUES (?,?,?,?,?,?,?,?)`,
+        [
+          reservationId,
+          current.clinicId,
+          warehouse.id,
+          sourceType,
+          source.sourceId,
+          source.sourceLabel,
+          optionalText(req.body.note, 500),
+          current.accountId,
+        ],
+      );
+      for (const line of normalizedLines) {
+        await tx.run(
+          `INSERT INTO inventory_reservation_lines
+           (id,clinic_id,reservation_id,item_id,requested_quantity) VALUES (?,?,?,?,?)`,
+          [line.id, current.clinicId, reservationId, line.plan.item.id, line.quantity],
+        );
+        for (const allocation of line.plan.allocations) {
+          await tx.run(
+            `INSERT INTO inventory_reservation_allocations
+             (id,clinic_id,reservation_id,line_id,batch_id,quantity) VALUES (?,?,?,?,?,?)`,
+            [crypto.randomUUID(), current.clinicId, reservationId, line.id, allocation.batchId, allocation.quantity],
+          );
+        }
+      }
+      await audit(tx, req, "create", "inventory_reservation", reservationId, {
+        sourceType,
+        sourceId: source.sourceId,
+        warehouseId: warehouse.id,
+        lineCount: normalizedLines.length,
+        totalQuantity: normalizedLines.reduce((sum, line) => sum + line.quantity, 0),
+      });
+    });
+    res.status(201).json({ id: reservationId, status: "active" });
+  }));
+
+  app.post("/api/inventory/reservations/:id/release", ...requirePermission("inventory.manage"), route(async (req, res) => {
+    const current = actor(req);
+    const reason = requiredText(req.body.reason, "Причина", 500);
+    const result = await withTransaction(db, async (tx) => {
+      const reservation = await tenantRow(tx, "inventory_reservations", current.clinicId, req.params.id, "Резерв");
+      if (reservation.status === "released") {
+        return { id: reservation.id, status: "released", replayed: true };
+      }
+      await tx.run(
+        `UPDATE inventory_reservations
+         SET status='released',release_reason=?,released_by_account_id=?,released_at=CURRENT_TIMESTAMP
+         WHERE clinic_id=? AND id=? AND status='active'`,
+        [reason, current.accountId, current.clinicId, reservation.id],
+      );
+      await audit(tx, req, "release", "inventory_reservation", reservation.id, {
+        sourceType: reservation.source_type,
+        sourceId: reservation.source_id,
+        reason,
+      });
+      return { id: reservation.id, status: "released", replayed: false };
+    });
+    res.json(result);
   }));
 
   app.post("/api/inventory/categories", ...requirePermission("inventory.manage"), route(async (req, res) => {

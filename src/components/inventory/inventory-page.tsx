@@ -3,6 +3,7 @@ import {
   AlertCircle,
   Archive,
   ArrowDownToLine,
+  Bookmark,
   Boxes,
   History,
   Loader2,
@@ -13,6 +14,7 @@ import {
   RotateCcw,
   Search,
   Settings2,
+  Unlock,
   Warehouse,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -109,9 +111,46 @@ type DepletionPreview = {
     expiresAt: string | null;
     receivedAt: string;
     unitCost: number;
+    onHandQuantity: number;
+    reservedQuantity: number;
     availableQuantity: number;
     quantity: number;
   }>;
+};
+type Reservation = {
+  id: string;
+  sourceType: "appointment" | "order";
+  sourceId: string;
+  sourceLabel: string;
+  warehouseName: string;
+  status: "active" | "released";
+  note: string;
+  releaseReason: string;
+  createdAt: string;
+  releasedAt: string | null;
+  createdBy: string;
+  releasedBy: string | null;
+  lines: Array<{
+    id: string;
+    itemId: string;
+    itemName: string;
+    unit: string;
+    requestedQuantity: number;
+    allocations: Array<{
+      id: string;
+      batchId: string;
+      batchNumber: string;
+      serialNumber: string;
+      expiresAt: string | null;
+      quantity: number;
+    }>;
+  }>;
+};
+type ReservationSource = {
+  id: number;
+  label: string;
+  status: string;
+  occurredAt: string;
 };
 
 const emptyOptions: InventoryOptions = {
@@ -188,11 +227,14 @@ function NativeSelect({
 export function InventoryPage() {
   const { user } = useAuth();
   const canManage = Boolean(user?.permissions.includes("inventory.manage"));
-  const [tab, setTab] = useState<"items" | "purchases" | "movements" | "directories">("items");
+  const canUseAppointmentSource = Boolean(user?.permissions.includes("appointments.view"));
+  const canUseOrderSource = Boolean(user?.permissions.includes("billing.invoices.view"));
+  const [tab, setTab] = useState<"items" | "reservations" | "purchases" | "movements" | "directories">("items");
   const [options, setOptions] = useState<InventoryOptions>(emptyOptions);
   const [items, setItems] = useState<Item[]>([]);
   const [purchases, setPurchases] = useState<Purchase[]>([]);
   const [movements, setMovements] = useState<Movement[]>([]);
+  const [reservations, setReservations] = useState<Reservation[]>([]);
   const [query, setQuery] = useState("");
   const [showArchived, setShowArchived] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -202,6 +244,11 @@ export function InventoryPage() {
   const [openingOpen, setOpeningOpen] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [purchaseOpen, setPurchaseOpen] = useState(false);
+  const [reservationOpen, setReservationOpen] = useState(false);
+  const [reservationSources, setReservationSources] = useState<ReservationSource[]>([]);
+  const [reservationSourcesLoading, setReservationSourcesLoading] = useState(false);
+  const [reservationToRelease, setReservationToRelease] = useState<Reservation | null>(null);
+  const [releaseReason, setReleaseReason] = useState("");
   const [directory, setDirectory] = useState<"category" | "unit" | "warehouse" | "supplier" | null>(null);
   const [reverseMovement, setReverseMovement] = useState<Movement | null>(null);
   const [reverseReason, setReverseReason] = useState("");
@@ -257,6 +304,13 @@ export function InventoryPage() {
       { itemId: "", quantity: 1, unitPrice: 0, taxRate: 20, batchNumber: "", serialNumber: "", expiresAt: "" },
     ],
   });
+  const [reservationForm, setReservationForm] = useState({
+    sourceType: "appointment" as "appointment" | "order",
+    sourceId: "",
+    warehouseId: "",
+    note: "",
+    lines: [{ itemId: "", quantity: 1 }],
+  });
 
   const load = useCallback(async (quiet = false) => {
     if (quiet) setRefreshing(true);
@@ -264,14 +318,16 @@ export function InventoryPage() {
     setError("");
     try {
       const status = showArchived ? "deactivated" : "active";
-      const [nextOptions, nextItems, nextPurchases, nextMovements] = await Promise.all([
+      const [nextOptions, nextItems, nextReservations, nextPurchases, nextMovements] = await Promise.all([
         api<InventoryOptions>("/api/inventory/options"),
         api<{ items: Item[] }>(`/api/inventory/items?limit=100&status=${status}&query=${encodeURIComponent(query)}`),
+        api<{ items: Reservation[] }>("/api/inventory/reservations?limit=100"),
         api<{ items: Purchase[] }>("/api/inventory/purchases?limit=100"),
         api<{ items: Movement[] }>("/api/inventory/movements?limit=100"),
       ]);
       setOptions(nextOptions);
       setItems(nextItems.items);
+      setReservations(nextReservations.items);
       setPurchases(nextPurchases.items);
       setMovements(nextMovements.items);
     } catch (nextError) {
@@ -360,6 +416,38 @@ export function InventoryPage() {
     }
   };
 
+  const loadReservationSources = async (sourceType: "appointment" | "order") => {
+    setReservationSourcesLoading(true);
+    try {
+      const result = await api<{ items: ReservationSource[] }>(`/api/inventory/reservation-sources?type=${sourceType}`);
+      setReservationSources(result.items);
+      setReservationForm((current) => ({
+        ...current,
+        sourceType,
+        sourceId: result.items[0] ? String(result.items[0].id) : "",
+      }));
+    } catch (nextError) {
+      setReservationSources([]);
+      toast.error(nextError instanceof Error ? nextError.message : "Не удалось загрузить источники резерва");
+    } finally {
+      setReservationSourcesLoading(false);
+    }
+  };
+
+  const openReservation = () => {
+    const sourceType = canUseAppointmentSource ? "appointment" : "order";
+    setReservationForm({
+      sourceType,
+      sourceId: "",
+      warehouseId: options.warehouses.find((entry) => entry.status === "active")?.id || "",
+      note: "",
+      lines: [{ itemId: "", quantity: 1 }],
+    });
+    setReservationSources([]);
+    setReservationOpen(true);
+    void loadReservationSources(sourceType);
+  };
+
   const purchaseTotal = useMemo(
     () =>
       purchaseForm.lines.reduce(
@@ -370,6 +458,7 @@ export function InventoryPage() {
   );
   const inventoryTabs: Array<{ value: typeof tab; label: string; icon: typeof Boxes }> = [
     { value: "items", label: "Остатки", icon: Boxes },
+    { value: "reservations", label: "Резервы", icon: Bookmark },
     { value: "purchases", label: "Поступления", icon: ArrowDownToLine },
     { value: "movements", label: "Движения", icon: History },
     { value: "directories", label: "Справочники", icon: Settings2 },
@@ -418,6 +507,12 @@ export function InventoryPage() {
           </Button>
           {canManage && (
             <>
+              {(canUseAppointmentSource || canUseOrderSource) && (
+                <Button variant="outline" size="sm" onClick={openReservation}>
+                  <Bookmark />
+                  Новый резерв
+                </Button>
+              )}
               <Button
                 variant="outline"
                 size="sm"
@@ -582,6 +677,93 @@ export function InventoryPage() {
                 </p>
               </div>
             )}
+          </CardContent>
+        </Card>
+      )}
+
+      {tab === "reservations" && (
+        <Card>
+          <CardHeader className="gap-2 border-b sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <CardTitle className="text-base">Резервы по партиям</CardTitle>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Активные резервы уменьшают доступность в FEFO/FIFO preview, но не меняют фактический ledger-остаток.
+              </p>
+            </div>
+            {canManage && (canUseAppointmentSource || canUseOrderSource) && (
+              <Button size="sm" onClick={openReservation}><Bookmark />Новый резерв</Button>
+            )}
+          </CardHeader>
+          <CardContent className="p-0">
+            <div className="divide-y">
+              {reservations.map((reservation) => (
+                <div key={reservation.id} className="space-y-3 p-4">
+                  <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-start">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <b>{reservation.sourceLabel}</b>
+                        <span className={cn(
+                          "rounded-full px-2 py-1 text-xs",
+                          reservation.status === "active" ? "bg-blue-100 text-blue-800" : "bg-muted text-muted-foreground",
+                        )}>
+                          {reservation.status === "active" ? "Активен" : "Освобождён"}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        {reservation.warehouseName} · {new Date(reservation.createdAt).toLocaleString("ru-RU")}
+                        {reservation.createdBy ? ` · ${reservation.createdBy}` : ""}
+                      </p>
+                    </div>
+                    {canManage && reservation.status === "active" && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => {
+                          setReservationToRelease(reservation);
+                          setReleaseReason("");
+                        }}
+                      >
+                        <Unlock />
+                        Освободить
+                      </Button>
+                    )}
+                  </div>
+                  <div className="grid gap-2 lg:grid-cols-2">
+                    {reservation.lines.map((line) => (
+                      <div key={line.id} className="rounded-lg border p-3 text-sm">
+                        <div className="flex items-center justify-between gap-3">
+                          <b>{line.itemName}</b>
+                          <b className="tabular-nums">{line.requestedQuantity.toLocaleString("ru-RU")} {line.unit}</b>
+                        </div>
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          {line.allocations.map((allocation) => (
+                            allocation.serialNumber
+                              ? `серия ${allocation.serialNumber}: ${allocation.quantity.toLocaleString("ru-RU")}`
+                              : `${allocation.batchNumber || "без номера"}: ${allocation.quantity.toLocaleString("ru-RU")}`
+                          )).join(" · ")}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                  {reservation.note && <p className="text-sm text-muted-foreground">{reservation.note}</p>}
+                  {reservation.status === "released" && (
+                    <p className="text-xs text-muted-foreground">
+                      Освобождён{reservation.releasedBy ? ` · ${reservation.releasedBy}` : ""}
+                      {reservation.releaseReason ? ` · ${reservation.releaseReason}` : ""}
+                    </p>
+                  )}
+                </div>
+              ))}
+              {!reservations.length && (
+                <div className="flex min-h-52 flex-col items-center justify-center gap-2 p-8 text-center">
+                  <Bookmark className="size-8 text-muted-foreground/60" />
+                  <p className="font-medium">Резервов пока нет</p>
+                  <p className="max-w-md text-sm text-muted-foreground">
+                    {canManage ? "Создайте резерв под предстоящий приём или заказ." : "Активные и освобождённые резервы появятся здесь."}
+                  </p>
+                </div>
+              )}
+            </div>
           </CardContent>
         </Card>
       )}
@@ -780,6 +962,157 @@ export function InventoryPage() {
         </div>
       )}
 
+      <Dialog open={reservationOpen} onOpenChange={setReservationOpen}>
+        <DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-3xl">
+          <DialogHeader>
+            <DialogTitle>Новый резерв</DialogTitle>
+            <DialogDescription>
+              Партии фиксируются атомарно по текущей FEFO/FIFO стратегии. Фактическое списание и движение не создаются.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Тип источника">
+              <NativeSelect
+                value={reservationForm.sourceType}
+                onChange={(value) => {
+                  const sourceType = value as "appointment" | "order";
+                  setReservationForm({ ...reservationForm, sourceType, sourceId: "" });
+                  void loadReservationSources(sourceType);
+                }}
+              >
+                {canUseAppointmentSource && <option value="appointment">Приём</option>}
+                {canUseOrderSource && <option value="order">Заказ</option>}
+              </NativeSelect>
+            </Field>
+            <Field label={reservationForm.sourceType === "appointment" ? "Приём" : "Заказ"}>
+              <NativeSelect
+                value={reservationForm.sourceId}
+                onChange={(value) => setReservationForm({ ...reservationForm, sourceId: value })}
+                disabled={reservationSourcesLoading}
+              >
+                <option value="">{reservationSourcesLoading ? "Загружаем…" : "Выберите источник"}</option>
+                {reservationSources.map((source) => (
+                  <option key={source.id} value={source.id}>
+                    {source.label} · {date(source.occurredAt)}
+                  </option>
+                ))}
+              </NativeSelect>
+            </Field>
+            <Field label="Склад">
+              <NativeSelect
+                value={reservationForm.warehouseId}
+                onChange={(value) => setReservationForm({ ...reservationForm, warehouseId: value })}
+              >
+                <option value="">Выберите склад</option>
+                {options.warehouses.filter((entry) => entry.status === "active").map((entry) => (
+                  <option key={entry.id} value={entry.id}>{entry.name}</option>
+                ))}
+              </NativeSelect>
+            </Field>
+            <Field label="Комментарий">
+              <Input value={reservationForm.note} onChange={(event) => setReservationForm({ ...reservationForm, note: event.target.value })} />
+            </Field>
+          </div>
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-3">
+              <h3 className="text-sm font-semibold">Позиции резерва</h3>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={reservationForm.lines.length >= 100}
+                onClick={() => setReservationForm({
+                  ...reservationForm,
+                  lines: [...reservationForm.lines, { itemId: "", quantity: 1 }],
+                })}
+              >
+                <Plus />
+                Строка
+              </Button>
+            </div>
+            {reservationForm.lines.map((line, index) => {
+              const item = items.find((entry) => entry.id === line.itemId);
+              return (
+                <div key={index} className="grid gap-3 rounded-lg border p-3 sm:grid-cols-[1fr_180px_auto]">
+                  <Field label="Позиция">
+                    <NativeSelect
+                      value={line.itemId}
+                      onChange={(value) => {
+                        const lines = [...reservationForm.lines];
+                        lines[index] = { ...line, itemId: value };
+                        setReservationForm({ ...reservationForm, lines });
+                      }}
+                    >
+                      <option value="">Выберите позицию</option>
+                      {items.filter((entry) => entry.status === "active").map((entry) => (
+                        <option key={entry.id} value={entry.id}>{entry.name}</option>
+                      ))}
+                    </NativeSelect>
+                  </Field>
+                  <Field label={`Количество${item ? `, ${item.storageUnitSymbol}` : ""}`}>
+                    <Input
+                      type="number"
+                      min="0.000001"
+                      step="0.001"
+                      value={line.quantity}
+                      onChange={(event) => {
+                        const lines = [...reservationForm.lines];
+                        lines[index] = { ...line, quantity: Number(event.target.value) };
+                        setReservationForm({ ...reservationForm, lines });
+                      }}
+                    />
+                  </Field>
+                  <div className="flex items-end">
+                    <Button
+                      variant="ghost"
+                      disabled={reservationForm.lines.length === 1}
+                      onClick={() => setReservationForm({
+                        ...reservationForm,
+                        lines: reservationForm.lines.filter((_, lineIndex) => lineIndex !== index),
+                      })}
+                    >
+                      Удалить
+                    </Button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          {!reservationSourcesLoading && !reservationSources.length && (
+            <div role="status" className="rounded-lg border bg-muted/30 p-3 text-sm text-muted-foreground">
+              Доступных {reservationForm.sourceType === "appointment" ? "приёмов" : "заказов"} для резерва нет.
+            </div>
+          )}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setReservationOpen(false)}>Отмена</Button>
+            <Button
+              disabled={
+                busy ||
+                reservationSourcesLoading ||
+                !reservationForm.sourceId ||
+                !reservationForm.warehouseId ||
+                reservationForm.lines.some((line) => !line.itemId || line.quantity <= 0)
+              }
+              onClick={() =>
+                void run(
+                  async () => {
+                    await api("/api/inventory/reservations", json({
+                      ...reservationForm,
+                      sourceId: Number(reservationForm.sourceId),
+                    }));
+                    setReservationOpen(false);
+                    setTab("reservations");
+                  },
+                  "Резерв создан по выбранным партиям",
+                )
+              }
+            >
+              {busy && <Loader2 className="animate-spin" />}
+              Создать резерв
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       <Dialog open={previewOpen} onOpenChange={setPreviewOpen}>
         <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
           <DialogHeader>
@@ -839,6 +1172,9 @@ export function InventoryPage() {
                         {allocation.expiresAt ? `годен до ${date(allocation.expiresAt)}` : "без срока"}
                         {" · "}
                         доступно {allocation.availableQuantity.toLocaleString("ru-RU")} {preview.item.unit}
+                        {allocation.reservedQuantity > 0 && (
+                          <> · в других резервах {allocation.reservedQuantity.toLocaleString("ru-RU")} {preview.item.unit}</>
+                        )}
                       </p>
                     </div>
                     <b className="tabular-nums">−{allocation.quantity.toLocaleString("ru-RU")} {preview.item.unit}</b>
@@ -924,12 +1260,12 @@ export function InventoryPage() {
       </Dialog>
 
       <Dialog open={openingOpen} onOpenChange={setOpeningOpen}>
-        <DialogContent>
+        <DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>Начальный остаток</DialogTitle>
             <DialogDescription>{selectedItem?.name}. Будет добавлено неизменяемое движение; исправление выполняется сторно.</DialogDescription>
           </DialogHeader>
-          <div className="grid gap-4 sm:grid-cols-2">
+          <div className="grid gap-4">
             <Field label="Склад">
               <NativeSelect value={openingForm.warehouseId} onChange={(value) => setOpeningForm({ ...openingForm, warehouseId: value })}>
                 <option value="">Выберите склад</option>
@@ -941,7 +1277,7 @@ export function InventoryPage() {
             {selectedItem?.trackBatches && <Field label="Номер партии"><Input value={openingForm.batchNumber} onChange={(event) => setOpeningForm({ ...openingForm, batchNumber: event.target.value })} /></Field>}
             {selectedItem?.trackSerials && <Field label="Серийный номер"><Input value={openingForm.serialNumber} onChange={(event) => setOpeningForm({ ...openingForm, serialNumber: event.target.value })} /></Field>}
             <Field label="Срок годности"><Input type="date" value={openingForm.expiresAt} onChange={(event) => setOpeningForm({ ...openingForm, expiresAt: event.target.value })} /></Field>
-            <div className="sm:col-span-2"><Field label="Комментарий"><Textarea value={openingForm.note} onChange={(event) => setOpeningForm({ ...openingForm, note: event.target.value })} /></Field></div>
+            <Field label="Комментарий"><Textarea value={openingForm.note} onChange={(event) => setOpeningForm({ ...openingForm, note: event.target.value })} /></Field>
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setOpeningOpen(false)}>Отмена</Button>
@@ -1138,6 +1474,45 @@ export function InventoryPage() {
             >
               {busy && <Loader2 className="animate-spin" />}
               Создать
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={Boolean(reservationToRelease)} onOpenChange={(open) => !open && setReservationToRelease(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Освободить резерв?</DialogTitle>
+            <DialogDescription>
+              {reservationToRelease?.sourceLabel}. Партии снова станут доступны для новых резервов; история и allocations сохранятся.
+            </DialogDescription>
+          </DialogHeader>
+          <Field label="Причина освобождения">
+            <Textarea
+              value={releaseReason}
+              onChange={(event) => setReleaseReason(event.target.value)}
+              placeholder="Например: приём отменён или заказ изменён"
+            />
+          </Field>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setReservationToRelease(null)}>Отмена</Button>
+            <Button
+              disabled={busy || !releaseReason.trim()}
+              onClick={() =>
+                void run(
+                  async () => {
+                    await api(
+                      `/api/inventory/reservations/${reservationToRelease?.id}/release`,
+                      json({ reason: releaseReason }),
+                    );
+                    setReservationToRelease(null);
+                  },
+                  "Резерв освобождён",
+                )
+              }
+            >
+              {busy && <Loader2 className="animate-spin" />}
+              Освободить
             </Button>
           </DialogFooter>
         </DialogContent>

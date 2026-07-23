@@ -193,16 +193,118 @@ try {
     {},
     ownerCookie,
   );
+  const fifoKeys = fifoPreview.body.allocations.map((entry) => `${entry.receivedAt}|${entry.batchId}`);
   check(
     fifoPreview.response.ok &&
       fifoPreview.body.strategy === "fifo" &&
-      fifoPreview.body.allocations[0].batchNumber === "FIFO-FIRST" &&
-      fifoPreview.body.allocations[0].quantity === 2 &&
-      fifoPreview.body.allocations[1].batchNumber === "FEFO-FIRST" &&
+      fifoKeys.join("\n") === [...fifoKeys].sort().join("\n") &&
+      fifoPreview.body.allocatedQuantity === 6 &&
       fifoPreview.body.shortageQuantity === 1 &&
       fifoPreview.body.sufficient === false,
     `FIFO allocation or shortage is incorrect: ${JSON.stringify(fifoPreview.body)}`,
   );
+  const doctorReservationSources = await request(
+    "/api/inventory/reservation-sources?type=appointment",
+    {},
+    doctorCookie,
+  );
+  check(doctorReservationSources.response.status === 403, "Inventory viewer listed reservation sources");
+  const appointmentSources = await request(
+    "/api/inventory/reservation-sources?type=appointment",
+    {},
+    ownerCookie,
+  );
+  check(appointmentSources.response.ok && appointmentSources.body.items.length > 0, "Reservation appointment sources are missing");
+  const source = appointmentSources.body.items[0];
+  const movementCountBeforeReservation = (
+    await request(`/api/inventory/movements?itemId=${allocationItem.body.id}`, {}, ownerCookie)
+  ).body.items.length;
+  const reservation = await request("/api/inventory/reservations", json({
+    sourceType: "appointment",
+    sourceId: source.id,
+    warehouseId: warehouse.body.id,
+    note: "Smoke reservation",
+    clinicId: 999999,
+    lines: [{ itemId: allocationItem.body.id, quantity: 5 }],
+  }), ownerCookie);
+  check(
+    reservation.response.status === 201 && reservation.body.status === "active",
+    `Reservation create failed: ${JSON.stringify(reservation.body)}`,
+  );
+  const duplicateReservation = await request("/api/inventory/reservations", json({
+    sourceType: "appointment",
+    sourceId: source.id,
+    warehouseId: warehouse.body.id,
+    lines: [{ itemId: allocationItem.body.id, quantity: 1 }],
+  }), ownerCookie);
+  check(duplicateReservation.response.status === 409, "Duplicate active reservation was accepted");
+  const afterReservationPreview = await request(
+    `/api/inventory/depletion-preview?itemId=${allocationItem.body.id}&warehouseId=${warehouse.body.id}&quantity=2`,
+    {},
+    ownerCookie,
+  );
+  check(
+    afterReservationPreview.response.ok &&
+      afterReservationPreview.body.allocatedQuantity === 1 &&
+      afterReservationPreview.body.shortageQuantity === 1 &&
+      afterReservationPreview.body.allocations[0].reservedQuantity > 0 &&
+      afterReservationPreview.body.allocations[0].onHandQuantity -
+        afterReservationPreview.body.allocations[0].reservedQuantity === 1,
+    `Active reservation was not subtracted from availability: ${JSON.stringify(afterReservationPreview.body)}`,
+  );
+  const orderSources = await request("/api/inventory/reservation-sources?type=order", {}, ownerCookie);
+  check(orderSources.response.ok && orderSources.body.items.length > 0, "Reservation order sources are missing");
+  const overbook = await request("/api/inventory/reservations", json({
+    sourceType: "order",
+    sourceId: orderSources.body.items[0].id,
+    warehouseId: warehouse.body.id,
+    lines: [{ itemId: allocationItem.body.id, quantity: 2 }],
+  }), ownerCookie);
+  check(overbook.response.status === 409, "Reservation overbooked the remaining quantity");
+  const reservationList = await request("/api/inventory/reservations?limit=100", {}, doctorCookie);
+  const listedReservation = reservationList.body.items?.find((entry) => entry.id === reservation.body.id);
+  check(
+    reservationList.response.ok &&
+      listedReservation?.sourceLabel === `Приём #${source.id}` &&
+      listedReservation.lines[0].requestedQuantity === 5 &&
+      listedReservation.lines[0].allocations.length === 2,
+    `Reservation read DTO is incomplete or unsafe: ${JSON.stringify(reservationList.body)}`,
+  );
+  const doctorRelease = await request(
+    `/api/inventory/reservations/${reservation.body.id}/release`,
+    json({ reason: "Forbidden" }),
+    doctorCookie,
+  );
+  check(doctorRelease.response.status === 403, "Inventory viewer released a reservation");
+  const released = await request(
+    `/api/inventory/reservations/${reservation.body.id}/release`,
+    json({ reason: "Smoke appointment changed" }),
+    ownerCookie,
+  );
+  check(released.response.ok && released.body.status === "released" && !released.body.replayed, "Reservation release failed");
+  const replayedRelease = await request(
+    `/api/inventory/reservations/${reservation.body.id}/release`,
+    json({ reason: "Retry" }),
+    ownerCookie,
+  );
+  check(replayedRelease.response.ok && replayedRelease.body.replayed, "Reservation release is not idempotent");
+  const afterReleasePreview = await request(
+    `/api/inventory/depletion-preview?itemId=${allocationItem.body.id}&warehouseId=${warehouse.body.id}&quantity=6`,
+    {},
+    ownerCookie,
+  );
+  check(afterReleasePreview.response.ok && afterReleasePreview.body.sufficient, "Released quantity did not return to availability");
+  const movementCountAfterRelease = (
+    await request(`/api/inventory/movements?itemId=${allocationItem.body.id}`, {}, ownerCookie)
+  ).body.items.length;
+  check(movementCountAfterRelease === movementCountBeforeReservation, "Reservation lifecycle changed the stock ledger");
+  const missingOrder = await request("/api/inventory/reservations", json({
+    sourceType: "order",
+    sourceId: 999999999,
+    warehouseId: warehouse.body.id,
+    lines: [{ itemId: allocationItem.body.id, quantity: 1 }],
+  }), ownerCookie);
+  check(missingOrder.response.status === 404, "Reservation accepted a missing or foreign order");
   const missingPreviewItem = await request(
     `/api/inventory/depletion-preview?itemId=missing-item&warehouseId=${warehouse.body.id}&quantity=1`,
     {},
@@ -298,6 +400,8 @@ try {
   const auditEvents = await db.all("SELECT action,entity_type,payload FROM audit_log WHERE entity_type LIKE 'inventory_%'");
   let directUpdateRejected = false;
   let directDeleteRejected = false;
+  let reservationAllocationUpdateRejected = false;
+  let reservationDeleteRejected = false;
   try {
     await db.run("UPDATE inventory_stock_movements SET quantity_delta=999 WHERE id=?", [opening.body.movementId]);
   } catch (error) {
@@ -308,12 +412,28 @@ try {
   } catch (error) {
     directDeleteRejected = /append-only/.test(String(error.message));
   }
+  try {
+    await db.run(
+      "UPDATE inventory_reservation_allocations SET quantity=999 WHERE reservation_id=?",
+      [reservation.body.id],
+    );
+  } catch (error) {
+    reservationAllocationUpdateRejected = /append-only/.test(String(error.message));
+  }
+  try {
+    await db.run("DELETE FROM inventory_reservations WHERE id=?", [reservation.body.id]);
+  } catch (error) {
+    reservationDeleteRejected = /immutable/.test(String(error.message));
+  }
   await db.close();
   check(createdItem.clinic_id === owner.clinic_id, "Body clinicId overrode the session tenant");
   check(auditEvents.some((entry) => entry.entity_type === "inventory_purchase" && entry.action === "post"), "Purchase posting audit is missing");
   check(auditEvents.some((entry) => entry.entity_type === "inventory_movement" && entry.action === "reverse"), "Movement reversal audit is missing");
   check(auditEvents.some((entry) => entry.entity_type === "inventory_category" && entry.action === "depletion_strategy_update"), "Depletion strategy audit is missing");
+  check(auditEvents.some((entry) => entry.entity_type === "inventory_reservation" && entry.action === "create"), "Reservation create audit is missing");
+  check(auditEvents.some((entry) => entry.entity_type === "inventory_reservation" && entry.action === "release"), "Reservation release audit is missing");
   check(directUpdateRejected && directDeleteRejected, "Database triggers did not protect the append-only ledger");
+  check(reservationAllocationUpdateRejected && reservationDeleteRejected, "Database triggers did not protect reservation history");
 
   console.log(JSON.stringify({ ok: true, checks }));
 } finally {
