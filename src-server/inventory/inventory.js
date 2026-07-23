@@ -97,6 +97,7 @@ function itemDto(row) {
     name: row.name,
     categoryId: row.category_id,
     categoryName: row.category_name || "",
+    depletionStrategy: row.depletion_strategy === "fifo" ? "fifo" : "fefo",
     barcode: row.barcode || "",
     storageUnitId: row.storage_unit_id,
     storageUnitName: row.storage_unit_name || "",
@@ -491,7 +492,7 @@ export function registerInventoryRoutes({ app, db, requirePermission }) {
     }
     const total = await db.get(`SELECT COUNT(*) count FROM inventory_items i WHERE ${where.join(" AND ")}`, params);
     const rows = await db.all(
-      `SELECT i.*,c.name category_name,su.name storage_unit_name,su.symbol storage_unit_symbol,
+      `SELECT i.*,c.name category_name,c.depletion_strategy,su.name storage_unit_name,su.symbol storage_unit_symbol,
         au.name sale_unit_name,au.symbol sale_unit_symbol,
         COALESCE(SUM(m.quantity_delta),0) quantity,
         MIN(CASE WHEN b.expires_at>=date('now') AND COALESCE(bb.balance,0)>0 THEN b.expires_at END) nearest_expiry
@@ -510,6 +511,74 @@ export function registerInventoryRoutes({ app, db, requirePermission }) {
       [current.clinicId, ...params, limit, offset],
     );
     res.json({ items: rows.map(itemDto), page, limit, total: Number(total.count) });
+  }));
+
+  app.get("/api/inventory/depletion-preview", ...requirePermission("inventory.view"), route(async (req, res) => {
+    const current = actor(req);
+    const requestedQuantity = positiveNumber(req.query.quantity, "Количество");
+    const item = await db.get(
+      `SELECT i.id,i.name,i.status,u.symbol,c.depletion_strategy
+       FROM inventory_items i
+       JOIN inventory_units u ON u.id=i.storage_unit_id AND u.clinic_id=i.clinic_id
+       JOIN inventory_categories c ON c.id=i.category_id AND c.clinic_id=i.clinic_id
+       WHERE i.clinic_id=? AND i.id=?`,
+      [current.clinicId, String(req.query.itemId || "")],
+    );
+    if (!item) throw problem(404, "inventory_reference_not_found", "Позиция не найдена");
+    if (item.status !== "active") throw problem(409, "inventory_reference_inactive", "Позиция деактивирована");
+    const warehouse = await activeRow(
+      db,
+      "inventory_warehouses",
+      current.clinicId,
+      String(req.query.warehouseId || ""),
+      "Склад",
+    );
+    const strategy = item.depletion_strategy === "fifo" ? "fifo" : "fefo";
+    const orderBy = strategy === "fefo"
+      ? "CASE WHEN b.expires_at IS NULL THEN 1 ELSE 0 END,b.expires_at,b.created_at,b.id"
+      : "b.created_at,b.id";
+    const batches = await db.all(
+      `SELECT b.id,b.batch_number AS batchNumber,b.serial_number AS serialNumber,
+        b.expires_at AS expiresAt,b.purchase_price AS unitCost,b.created_at AS receivedAt,
+        SUM(m.quantity_delta) AS availableQuantity
+       FROM inventory_batches b
+       JOIN inventory_stock_movements m
+         ON m.batch_id=b.id AND m.clinic_id=b.clinic_id
+       WHERE b.clinic_id=? AND b.item_id=? AND b.warehouse_id=?
+         AND (b.expires_at IS NULL OR b.expires_at>=date('now'))
+       GROUP BY b.id HAVING SUM(m.quantity_delta)>0.0000001
+       ORDER BY ${orderBy}`,
+      [current.clinicId, item.id, warehouse.id],
+    );
+    let remaining = requestedQuantity;
+    const allocations = [];
+    for (const batch of batches) {
+      if (remaining <= 0.0000001) break;
+      const availableQuantity = Number(batch.availableQuantity);
+      const quantity = Math.min(availableQuantity, remaining);
+      allocations.push({
+        batchId: batch.id,
+        batchNumber: batch.batchNumber,
+        serialNumber: batch.serialNumber,
+        expiresAt: batch.expiresAt,
+        receivedAt: batch.receivedAt,
+        unitCost: Number(batch.unitCost),
+        availableQuantity,
+        quantity: Math.round(quantity * 1e6) / 1e6,
+      });
+      remaining = Math.round((remaining - quantity) * 1e6) / 1e6;
+    }
+    const allocatedQuantity = Math.round((requestedQuantity - Math.max(0, remaining)) * 1e6) / 1e6;
+    res.json({
+      item: { id: item.id, name: item.name, unit: item.symbol },
+      warehouse: { id: warehouse.id, name: warehouse.name },
+      strategy,
+      requestedQuantity,
+      allocatedQuantity,
+      shortageQuantity: Math.max(0, remaining),
+      sufficient: remaining <= 0.0000001,
+      allocations,
+    });
   }));
 
   app.get("/api/inventory/movements", ...requirePermission("inventory.view"), route(async (req, res) => {
@@ -611,6 +680,27 @@ export function registerInventoryRoutes({ app, db, requirePermission }) {
     );
     await audit(db, req, "create", "inventory_category", id, { code: categoryCode, depletionStrategy: strategy });
     res.status(201).json({ id });
+  }));
+
+  app.patch("/api/inventory/categories/:id/depletion-strategy", ...requirePermission("inventory.manage"), route(async (req, res) => {
+    const current = actor(req);
+    const strategy = String(req.body.depletionStrategy || "").toLowerCase();
+    if (!["fefo", "fifo"].includes(strategy)) {
+      throw problem(400, "invalid_depletion_strategy", "Стратегия списания должна быть FEFO или FIFO");
+    }
+    const category = await tenantRow(db, "inventory_categories", current.clinicId, req.params.id, "Категория");
+    if (category.depletion_strategy === strategy) {
+      return res.json({ id: category.id, depletionStrategy: strategy });
+    }
+    await db.run(
+      "UPDATE inventory_categories SET depletion_strategy=?,updated_at=CURRENT_TIMESTAMP WHERE clinic_id=? AND id=?",
+      [strategy, current.clinicId, category.id],
+    );
+    await audit(db, req, "depletion_strategy_update", "inventory_category", category.id, {
+      previousStrategy: category.depletion_strategy,
+      depletionStrategy: strategy,
+    });
+    res.json({ id: category.id, depletionStrategy: strategy });
   }));
 
   app.post("/api/inventory/units", ...requirePermission("inventory.manage"), route(async (req, res) => {

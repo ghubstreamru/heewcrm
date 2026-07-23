@@ -6,6 +6,7 @@ import {
   Boxes,
   History,
   Loader2,
+  ListOrdered,
   PackagePlus,
   Plus,
   RefreshCw,
@@ -51,7 +52,9 @@ type Item = {
   id: string;
   code: string;
   name: string;
+  categoryId: string;
   categoryName: string;
+  depletionStrategy: "fefo" | "fifo";
   barcode: string;
   storageUnitSymbol: string;
   saleUnitSymbol: string;
@@ -90,6 +93,25 @@ type Movement = {
   reversesMovementId: string | null;
   actorName: string;
   createdAt: string;
+};
+type DepletionPreview = {
+  item: { id: string; name: string; unit: string };
+  warehouse: { id: string; name: string };
+  strategy: "fefo" | "fifo";
+  requestedQuantity: number;
+  allocatedQuantity: number;
+  shortageQuantity: number;
+  sufficient: boolean;
+  allocations: Array<{
+    batchId: string;
+    batchNumber: string;
+    serialNumber: string;
+    expiresAt: string | null;
+    receivedAt: string;
+    unitCost: number;
+    availableQuantity: number;
+    quantity: number;
+  }>;
 };
 
 const emptyOptions: InventoryOptions = {
@@ -178,12 +200,18 @@ export function InventoryPage() {
   const [error, setError] = useState("");
   const [itemOpen, setItemOpen] = useState(false);
   const [openingOpen, setOpeningOpen] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
   const [purchaseOpen, setPurchaseOpen] = useState(false);
   const [directory, setDirectory] = useState<"category" | "unit" | "warehouse" | "supplier" | null>(null);
   const [reverseMovement, setReverseMovement] = useState<Movement | null>(null);
   const [reverseReason, setReverseReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [selectedItem, setSelectedItem] = useState<Item | null>(null);
+  const [previewWarehouseId, setPreviewWarehouseId] = useState("");
+  const [previewQuantity, setPreviewQuantity] = useState(1);
+  const [preview, setPreview] = useState<DepletionPreview | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState("");
 
   const [itemForm, setItemForm] = useState({
     code: "",
@@ -302,6 +330,34 @@ export function InventoryPage() {
       note: "",
     });
     setOpeningOpen(true);
+  };
+
+  const openPreview = (item: Item) => {
+    setSelectedItem(item);
+    setPreviewWarehouseId(options.warehouses.find((entry) => entry.status === "active")?.id || "");
+    setPreviewQuantity(1);
+    setPreview(null);
+    setPreviewError("");
+    setPreviewOpen(true);
+  };
+
+  const loadPreview = async () => {
+    if (!selectedItem || !previewWarehouseId || previewQuantity <= 0) return;
+    setPreviewLoading(true);
+    setPreviewError("");
+    try {
+      const params = new URLSearchParams({
+        itemId: selectedItem.id,
+        warehouseId: previewWarehouseId,
+        quantity: String(previewQuantity),
+      });
+      setPreview(await api<DepletionPreview>(`/api/inventory/depletion-preview?${params}`));
+    } catch (nextError) {
+      setPreview(null);
+      setPreviewError(nextError instanceof Error ? nextError.message : "Не удалось подобрать партии");
+    } finally {
+      setPreviewLoading(false);
+    }
   };
 
   const purchaseTotal = useMemo(
@@ -468,25 +524,31 @@ export function InventoryPage() {
                       </td>
                       <td className="px-4 py-3">{date(item.nearestExpiry)}</td>
                       <td className="px-4 py-3 text-right">
-                        {canManage && item.status === "active" && (
+                        {item.status === "active" && (
                           <div className="flex justify-end gap-1">
-                            <Button variant="outline" size="sm" onClick={() => openOpening(item)}>
-                              Начальный остаток
+                            <Button variant="outline" size="sm" onClick={() => openPreview(item)}>
+                              <ListOrdered />
+                              Подбор партий
                             </Button>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onClick={() =>
-                                void run(
-                                  async () => {
-                                    await api(`/api/inventory/items/${item.id}/status`, json({ status: "deactivated" }, "PATCH"));
-                                  },
-                                  "Позиция деактивирована",
-                                )
-                              }
-                            >
-                              Деактивировать
-                            </Button>
+                            {canManage && <>
+                              <Button variant="outline" size="sm" onClick={() => openOpening(item)}>
+                                Начальный остаток
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                onClick={() =>
+                                  void run(
+                                    async () => {
+                                      await api(`/api/inventory/items/${item.id}/status`, json({ status: "deactivated" }, "PATCH"));
+                                    },
+                                    "Позиция деактивирована",
+                                  )
+                                }
+                              >
+                                Деактивировать
+                              </Button>
+                            </>}
                           </div>
                         )}
                         {canManage && item.status === "deactivated" && (
@@ -663,6 +725,26 @@ export function InventoryPage() {
               title: entry.name,
               secondary: `${entry.code} · ${entry.depletionStrategy.toUpperCase()}`,
               status: entry.status,
+              control: canManage ? (
+                <NativeSelect
+                  value={entry.depletionStrategy}
+                  onChange={(value) =>
+                    void run(
+                      async () => {
+                        await api(
+                          `/api/inventory/categories/${entry.id}/depletion-strategy`,
+                          json({ depletionStrategy: value }, "PATCH"),
+                        );
+                      },
+                      `Стратегия ${value.toUpperCase()} сохранена`,
+                    )
+                  }
+                  disabled={busy}
+                >
+                  <option value="fefo">FEFO · ближайший срок</option>
+                  <option value="fifo">FIFO · ранняя поставка</option>
+                </NativeSelect>
+              ) : undefined,
             }))}
           />
           <DirectoryCard
@@ -697,6 +779,86 @@ export function InventoryPage() {
           />
         </div>
       )}
+
+      <Dialog open={previewOpen} onOpenChange={setPreviewOpen}>
+        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>Подбор партий · {selectedItem?.name}</DialogTitle>
+            <DialogDescription>
+              Preview не резервирует остаток. Истёкшие и пустые партии не участвуют в подборе.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Склад">
+              <NativeSelect value={previewWarehouseId} onChange={(value) => {
+                setPreviewWarehouseId(value);
+                setPreview(null);
+              }}>
+                <option value="">Выберите склад</option>
+                {options.warehouses.filter((entry) => entry.status === "active").map((entry) => (
+                  <option key={entry.id} value={entry.id}>{entry.name}</option>
+                ))}
+              </NativeSelect>
+            </Field>
+            <Field label={`Количество, ${selectedItem?.storageUnitSymbol || "ед."}`}>
+              <Input
+                type="number"
+                min="0.000001"
+                step="0.001"
+                value={previewQuantity}
+                onChange={(event) => {
+                  setPreviewQuantity(Number(event.target.value));
+                  setPreview(null);
+                }}
+              />
+            </Field>
+          </div>
+          {previewError && (
+            <div role="alert" className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">
+              {previewError}
+            </div>
+          )}
+          {preview && (
+            <div className="space-y-3">
+              <div className={cn(
+                "rounded-lg border p-3 text-sm",
+                preview.sufficient ? "border-emerald-200 bg-emerald-50 text-emerald-900" : "border-amber-200 bg-amber-50 text-amber-900",
+              )}>
+                <b>{preview.strategy.toUpperCase()}</b>
+                {" · "}
+                подобрано {preview.allocatedQuantity.toLocaleString("ru-RU")} из {preview.requestedQuantity.toLocaleString("ru-RU")} {preview.item.unit}
+                {!preview.sufficient && ` · дефицит ${preview.shortageQuantity.toLocaleString("ru-RU")} ${preview.item.unit}`}
+              </div>
+              <div className="divide-y rounded-lg border">
+                {preview.allocations.map((allocation, index) => (
+                  <div key={allocation.batchId} className="grid gap-2 p-3 text-sm sm:grid-cols-[36px_1fr_auto] sm:items-center">
+                    <span className="text-muted-foreground">{index + 1}</span>
+                    <div>
+                      <b>{allocation.serialNumber ? `Серия ${allocation.serialNumber}` : allocation.batchNumber ? `Партия ${allocation.batchNumber}` : "Без номера партии"}</b>
+                      <p className="text-xs text-muted-foreground">
+                        {allocation.expiresAt ? `годен до ${date(allocation.expiresAt)}` : "без срока"}
+                        {" · "}
+                        доступно {allocation.availableQuantity.toLocaleString("ru-RU")} {preview.item.unit}
+                      </p>
+                    </div>
+                    <b className="tabular-nums">−{allocation.quantity.toLocaleString("ru-RU")} {preview.item.unit}</b>
+                  </div>
+                ))}
+                {!preview.allocations.length && (
+                  <div className="p-6 text-center text-sm text-muted-foreground">Пригодных партий с остатком нет</div>
+                )}
+              </div>
+            </div>
+          )}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setPreviewOpen(false)}>Закрыть</Button>
+            <Button disabled={previewLoading || !previewWarehouseId || previewQuantity <= 0} onClick={() => void loadPreview()}>
+              {previewLoading && <Loader2 className="animate-spin" />}
+              Рассчитать
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={itemOpen} onOpenChange={setItemOpen}>
         <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
@@ -1019,7 +1181,7 @@ function DirectoryCard({
   action,
 }: {
   title: string;
-  items: Array<{ id: string; title: string; secondary: string; status: string }>;
+  items: Array<{ id: string; title: string; secondary: string; status: string; control?: React.ReactNode }>;
   action?: () => void;
 }) {
   return (
@@ -1036,6 +1198,7 @@ function DirectoryCard({
               {item.status !== "active" && <span className="rounded-full bg-muted px-2 py-1 text-xs text-muted-foreground">Деактивирован</span>}
             </div>
             <p className="mt-1 text-xs text-muted-foreground">{item.secondary}</p>
+            {item.control && <div className="mt-3 max-w-xs">{item.control}</div>}
           </div>
         ))}
         {!items.length && (

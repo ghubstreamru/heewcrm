@@ -731,11 +731,16 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
 
   Проверено: inventory smoke — 31 проверка, auth — 17, permissions — 37, clients — 79, appointments — 80; lint, production build, syntax и `git diff --check`. Browser QA на изолированной базе подтвердил owner create category/item/opening flow, обязательные доступные labels, empty и populated states, doctor read-only без управляющих действий, 390 px без page overflow и отсутствие console warning/error. Production database, deploy и legacy stock data не изменялись.
 - [ ] `D3.2` FEFO/FIFO, резервы, перемещения и инвентаризации.
-  - [ ] `D3.2.1` Настраиваемая стратегия списания по категории.
+  - **ADR D3.2 (2026-07-23).** Стратегия списания задаётся на tenant-scoped категории и применяется ко всем её позициям: FEFO сначала выбирает пригодные партии с ближайшим сроком, затем партии без срока; FIFO выбирает по времени создания партии. В обоих случаях равенство разрешается immutable batch ID, нулевые остатки и истёкшие партии исключаются, а доступность вычисляется только из суммы append-only ledger. Первый срез предоставляет permission-aware read-only preview по позиции, складу и количеству с явным дефицитом; он не создаёт резерв или движение и поэтому не обещает блокировку остатка до D3.2.2. Изменение стратегии требует `inventory.manage`, аудируется и не меняет уже проведённые движения. Rollback отключает route/UI и возвращает прежнее значение стратегии, не изменяя ledger и партии.
+  - [x] `D3.2.1` Настраиваемая стратегия списания по категории.
   - [ ] `D3.2.2` Резерв под appointment/order и освобождение резерва.
   - [ ] `D3.2.3` Transfer с отправкой, приемкой и расхождениями.
   - [ ] `D3.2.4` Inventory count, recount, variance и approval.
   - [ ] `D3.2.5` Минимальные остатки, ожидаемые приходы и expiry alerts.
+
+  Фактический результат D3.2.1 2026-07-23: в справочнике категорий владелец склада переключает FEFO/FIFO с аудитом предыдущего и нового значения; пользователь с `inventory.view` видит стратегию, но не получает управляющий control. Новый tenant-scoped preview принимает позицию, склад и количество, рассчитывает доступность только по append-only ledger и возвращает детерминированный порядок партий, подобранное количество и явный дефицит. FEFO сначала расходует пригодные партии с ближайшим сроком, затем партии без срока; FIFO — партии по времени создания. Истёкшие и пустые партии исключаются. Preview доступен из строки остатка owner и viewer, не создаёт резервов или движений и явно сообщает об этом до D3.2.2.
+
+  Проверено: inventory smoke — 44 проверки, включая FEFO/FIFO, истёкшую партию, дефицит, invalid strategy, viewer write denial, tenant-safe missing reference и audit; auth — 17, permissions — 37, clients — 79, appointments — 80; lint, production build и syntax. Browser QA на изолированной базе подтвердил owner strategy switch, owner/viewer preview, отсутствие управляющих действий у врача, явный дефицит, 390 px без page/dialog overflow и отсутствие console warning/error. Миграция с новыми таблицами не потребовалась; rollback отключает route/UI и возвращает значение категории, ledger не изменяется.
 - [ ] `D3.3` Автосписание из счета, вакцинации, медкарты и стационара.
   - [ ] `D3.3.1` Service recipe/consumption norm.
   - [ ] `D3.3.2` Preview партии и доступности до проведения.

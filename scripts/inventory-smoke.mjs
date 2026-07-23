@@ -130,6 +130,86 @@ try {
   }), ownerCookie);
   check(item.response.status === 201, `Item create failed: ${JSON.stringify(item.body)}`);
 
+  const allocationItem = await request("/api/inventory/items", json({
+    code: "allocation_smoke",
+    name: "Allocation smoke",
+    categoryId: category.body.id,
+    storageUnitId: unit.body.id,
+    saleUnitId: unit.body.id,
+    saleToStorageFactor: 1,
+    taxRate: 10,
+    trackBatches: true,
+    minStock: 0,
+  }), ownerCookie);
+  check(allocationItem.response.status === 201, "Allocation preview item create failed");
+  for (const balance of [
+    { quantity: 2, batchNumber: "FIFO-FIRST", expiresAt: "2099-12-31" },
+    { quantity: 4, batchNumber: "FEFO-FIRST", expiresAt: "2098-12-31" },
+    { quantity: 20, batchNumber: "EXPIRED", expiresAt: "2020-01-01" },
+  ]) {
+    const created = await request("/api/inventory/opening-balances", json({
+      itemId: allocationItem.body.id,
+      warehouseId: warehouse.body.id,
+      unitCost: 10,
+      ...balance,
+    }), ownerCookie);
+    check(created.response.status === 201, `Allocation batch create failed: ${JSON.stringify(created.body)}`);
+  }
+  const fefoPreview = await request(
+    `/api/inventory/depletion-preview?itemId=${allocationItem.body.id}&warehouseId=${warehouse.body.id}&quantity=5`,
+    {},
+    doctorCookie,
+  );
+  check(fefoPreview.response.ok && fefoPreview.body.strategy === "fefo", "Inventory viewer cannot preview FEFO allocation");
+  check(
+    fefoPreview.body.allocations.length === 2 &&
+      fefoPreview.body.allocations[0].batchNumber === "FEFO-FIRST" &&
+      fefoPreview.body.allocations[0].quantity === 4 &&
+      fefoPreview.body.allocations[1].batchNumber === "FIFO-FIRST" &&
+      fefoPreview.body.allocations[1].quantity === 1,
+    `FEFO allocation order is incorrect: ${JSON.stringify(fefoPreview.body)}`,
+  );
+  check(!fefoPreview.body.allocations.some((entry) => entry.batchNumber === "EXPIRED"), "Expired batch was offered for depletion");
+  const doctorStrategyWrite = await request(
+    `/api/inventory/categories/${category.body.id}/depletion-strategy`,
+    json({ depletionStrategy: "fifo" }, "PATCH"),
+    doctorCookie,
+  );
+  check(doctorStrategyWrite.response.status === 403, "Inventory viewer changed the depletion strategy");
+  const invalidStrategy = await request(
+    `/api/inventory/categories/${category.body.id}/depletion-strategy`,
+    json({ depletionStrategy: "lifo" }, "PATCH"),
+    ownerCookie,
+  );
+  check(invalidStrategy.response.status === 400, "Invalid depletion strategy was accepted");
+  const strategyUpdate = await request(
+    `/api/inventory/categories/${category.body.id}/depletion-strategy`,
+    json({ depletionStrategy: "fifo" }, "PATCH"),
+    ownerCookie,
+  );
+  check(strategyUpdate.response.ok && strategyUpdate.body.depletionStrategy === "fifo", "FIFO strategy update failed");
+  const fifoPreview = await request(
+    `/api/inventory/depletion-preview?itemId=${allocationItem.body.id}&warehouseId=${warehouse.body.id}&quantity=7`,
+    {},
+    ownerCookie,
+  );
+  check(
+    fifoPreview.response.ok &&
+      fifoPreview.body.strategy === "fifo" &&
+      fifoPreview.body.allocations[0].batchNumber === "FIFO-FIRST" &&
+      fifoPreview.body.allocations[0].quantity === 2 &&
+      fifoPreview.body.allocations[1].batchNumber === "FEFO-FIRST" &&
+      fifoPreview.body.shortageQuantity === 1 &&
+      fifoPreview.body.sufficient === false,
+    `FIFO allocation or shortage is incorrect: ${JSON.stringify(fifoPreview.body)}`,
+  );
+  const missingPreviewItem = await request(
+    `/api/inventory/depletion-preview?itemId=missing-item&warehouseId=${warehouse.body.id}&quantity=1`,
+    {},
+    ownerCookie,
+  );
+  check(missingPreviewItem.response.status === 404, "Allocation preview leaked a missing or foreign item");
+
   const missingBatch = await request("/api/inventory/opening-balances", json({
     itemId: item.body.id,
     warehouseId: warehouse.body.id,
@@ -232,6 +312,7 @@ try {
   check(createdItem.clinic_id === owner.clinic_id, "Body clinicId overrode the session tenant");
   check(auditEvents.some((entry) => entry.entity_type === "inventory_purchase" && entry.action === "post"), "Purchase posting audit is missing");
   check(auditEvents.some((entry) => entry.entity_type === "inventory_movement" && entry.action === "reverse"), "Movement reversal audit is missing");
+  check(auditEvents.some((entry) => entry.entity_type === "inventory_category" && entry.action === "depletion_strategy_update"), "Depletion strategy audit is missing");
   check(directUpdateRejected && directDeleteRejected, "Database triggers did not protect the append-only ledger");
 
   console.log(JSON.stringify({ ok: true, checks }));
