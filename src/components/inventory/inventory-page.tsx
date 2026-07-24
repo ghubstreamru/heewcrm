@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertCircle,
+  AlertTriangle,
   Archive,
   ArrowDownToLine,
   ArrowRightLeft,
@@ -12,6 +13,8 @@ import {
   ListOrdered,
   PackagePlus,
   PackageCheck,
+  Bell,
+  ClipboardList,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -76,11 +79,81 @@ type Purchase = {
   id: string;
   documentNumber: string;
   documentDate: string;
+  expectedAt: string | null;
   status: "draft" | "posted" | "cancelled";
   supplierName: string;
   warehouseName: string;
   lineCount: number;
   total: number;
+};
+type InventoryAlerts = {
+  generatedAt: string;
+  expiryDays: number;
+  totals: { lowStock: number; expectedReceipts: number; expiry: number };
+  lowStock: Array<{
+    itemId: string;
+    itemName: string;
+    unit: string;
+    minStock: number;
+    onHandQuantity: number;
+    expectedPurchaseQuantity: number;
+    inTransitQuantity: number;
+  }>;
+  expectedReceipts: Array<{
+    sourceType: "purchase" | "transfer";
+    sourceId: string;
+    sourceLineId: string;
+    documentNumber: string;
+    expectedAt: string | null;
+    itemId: string;
+    itemName: string;
+    unit: string;
+    quantity: number;
+    warehouseId: string;
+    warehouseName: string;
+    counterpartyName: string;
+  }>;
+  expiryAlerts: Array<{
+    batchId: string;
+    batchNumber: string;
+    serialNumber: string;
+    expiresAt: string;
+    quantity: number;
+    itemId: string;
+    itemName: string;
+    unit: string;
+    warehouseId: string;
+    warehouseName: string;
+    daysUntilExpiry: number;
+  }>;
+};
+type ServiceOption = { id: number; name: string; status: "active" | "archived" };
+type ServiceRecipe = {
+  id: string;
+  serviceId: number;
+  serviceName: string;
+  serviceStatus: "active" | "archived";
+  version: number;
+  status: "draft" | "published" | "deactivated";
+  note: string;
+  createdAt: string;
+  publishedAt: string | null;
+  deactivatedAt: string | null;
+  createdBy: string;
+  publishedBy: string;
+  deactivatedBy: string;
+  lines: Array<{
+    id: string;
+    itemId: string;
+    itemName: string;
+    itemCode: string;
+    itemStatus: "active" | "deactivated";
+    unit: string;
+    quantity: number;
+    isRequired: boolean;
+    allowSubstitution: boolean;
+    note: string;
+  }>;
 };
 type Movement = {
   id: string;
@@ -314,16 +387,22 @@ export function InventoryPage() {
   const { user } = useAuth();
   const canManage = Boolean(user?.permissions.includes("inventory.manage"));
   const canApprove = Boolean(user?.permissions.includes("inventory.approve"));
+  const canViewRecipes = Boolean(user?.permissions.includes("billing.services.view"));
+  const canManageRecipes = canManage && Boolean(user?.permissions.includes("billing.services.manage"));
   const canUseAppointmentSource = Boolean(user?.permissions.includes("appointments.view"));
   const canUseOrderSource = Boolean(user?.permissions.includes("billing.invoices.view"));
-  const [tab, setTab] = useState<"items" | "reservations" | "transfers" | "counts" | "purchases" | "movements" | "directories">("items");
+  const [tab, setTab] = useState<"alerts" | "recipes" | "items" | "reservations" | "transfers" | "counts" | "purchases" | "movements" | "directories">("alerts");
   const [options, setOptions] = useState<InventoryOptions>(emptyOptions);
   const [items, setItems] = useState<Item[]>([]);
+  const [recipeItems, setRecipeItems] = useState<Item[]>([]);
   const [purchases, setPurchases] = useState<Purchase[]>([]);
   const [movements, setMovements] = useState<Movement[]>([]);
   const [reservations, setReservations] = useState<Reservation[]>([]);
   const [transfers, setTransfers] = useState<Transfer[]>([]);
   const [counts, setCounts] = useState<InventoryCount[]>([]);
+  const [alerts, setAlerts] = useState<InventoryAlerts | null>(null);
+  const [services, setServices] = useState<ServiceOption[]>([]);
+  const [serviceRecipes, setServiceRecipes] = useState<ServiceRecipe[]>([]);
   const [query, setQuery] = useState("");
   const [showArchived, setShowArchived] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -356,6 +435,12 @@ export function InventoryPage() {
   const [reverseReason, setReverseReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [selectedItem, setSelectedItem] = useState<Item | null>(null);
+  const [minStockItem, setMinStockItem] = useState<Item | null>(null);
+  const [minStockValue, setMinStockValue] = useState(0);
+  const [recipeOpen, setRecipeOpen] = useState(false);
+  const [editingRecipe, setEditingRecipe] = useState<ServiceRecipe | null>(null);
+  const [recipeAction, setRecipeAction] = useState<{ recipe: ServiceRecipe; type: "publish" | "deactivate" } | null>(null);
+  const [recipeActionReason, setRecipeActionReason] = useState("");
   const [previewWarehouseId, setPreviewWarehouseId] = useState("");
   const [previewQuantity, setPreviewQuantity] = useState(1);
   const [preview, setPreview] = useState<DepletionPreview | null>(null);
@@ -401,6 +486,7 @@ export function InventoryPage() {
     warehouseId: "",
     documentNumber: "",
     documentDate: new Date().toISOString().slice(0, 10),
+    expectedAt: "",
     note: "",
     lines: [
       { itemId: "", quantity: 1, unitPrice: 0, taxRate: 20, batchNumber: "", serialNumber: "", expiresAt: "" },
@@ -428,6 +514,11 @@ export function InventoryPage() {
     note: "",
     itemIds: [] as string[],
   });
+  const [recipeForm, setRecipeForm] = useState({
+    serviceId: "",
+    note: "",
+    lines: [{ itemId: "", quantity: 1, isRequired: true, allowSubstitution: false, note: "" }],
+  });
 
   const load = useCallback(async (quiet = false) => {
     if (quiet) setRefreshing(true);
@@ -435,29 +526,41 @@ export function InventoryPage() {
     setError("");
     try {
       const status = showArchived ? "deactivated" : "active";
-      const [nextOptions, nextItems, nextReservations, nextTransfers, nextCounts, nextPurchases, nextMovements] = await Promise.all([
+      const [nextOptions, nextItems, nextAlerts, nextReservations, nextTransfers, nextCounts, nextPurchases, nextMovements, nextServices, nextRecipes, nextRecipeItems] = await Promise.all([
         api<InventoryOptions>("/api/inventory/options"),
         api<{ items: Item[] }>(`/api/inventory/items?limit=100&status=${status}&query=${encodeURIComponent(query)}`),
+        api<InventoryAlerts>("/api/inventory/alerts?limit=100&expiryDays=30"),
         api<{ items: Reservation[] }>("/api/inventory/reservations?limit=100"),
         api<{ items: Transfer[] }>("/api/inventory/transfers?limit=100"),
         api<{ items: InventoryCount[] }>("/api/inventory/counts?limit=100"),
         api<{ items: Purchase[] }>("/api/inventory/purchases?limit=100"),
         api<{ items: Movement[] }>("/api/inventory/movements?limit=100"),
+        canViewRecipes ? api<{ items: ServiceOption[] }>("/api/services?includeArchived=true") : Promise.resolve({ items: [] }),
+        canViewRecipes
+          ? api<{ items: ServiceRecipe[] }>(`/api/inventory/service-recipes?limit=100${canManageRecipes ? "&includeDraft=true" : ""}`)
+          : Promise.resolve({ items: [] }),
+        canViewRecipes
+          ? api<{ items: Item[] }>("/api/inventory/items?limit=100&status=active")
+          : Promise.resolve({ items: [] }),
       ]);
       setOptions(nextOptions);
       setItems(nextItems.items);
+      setAlerts(nextAlerts);
       setReservations(nextReservations.items);
       setTransfers(nextTransfers.items);
       setCounts(nextCounts.items);
       setPurchases(nextPurchases.items);
       setMovements(nextMovements.items);
+      setServices(nextServices.items);
+      setServiceRecipes(nextRecipes.items);
+      setRecipeItems(nextRecipeItems.items);
     } catch (nextError) {
       setError(nextError instanceof Error ? nextError.message : "Не удалось загрузить склад");
     } finally {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [query, showArchived]);
+  }, [canManageRecipes, canViewRecipes, query, showArchived]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => void load(), 250);
@@ -604,6 +707,24 @@ export function InventoryPage() {
     setCountOpen(true);
   };
 
+  const openRecipe = (source?: ServiceRecipe, edit = false) => {
+    setEditingRecipe(edit && source ? source : null);
+    setRecipeForm({
+      serviceId: source ? String(source.serviceId) : String(services.find((entry) => entry.status === "active")?.id || ""),
+      note: source?.note || "",
+      lines: source?.lines.length
+        ? source.lines.map((line) => ({
+            itemId: line.itemId,
+            quantity: line.quantity,
+            isRequired: line.isRequired,
+            allowSubstitution: line.allowSubstitution,
+            note: line.note,
+          }))
+        : [{ itemId: "", quantity: 1, isRequired: true, allowSubstitution: false, note: "" }],
+    });
+    setRecipeOpen(true);
+  };
+
   const openCountSubmit = (count: InventoryCount) => {
     setCountToSubmit(count);
     setCountEntries(count.lines.map((line) => ({ lineId: line.id, countedQuantity: "" })));
@@ -622,6 +743,8 @@ export function InventoryPage() {
     [purchaseForm.lines],
   );
   const inventoryTabs: Array<{ value: typeof tab; label: string; icon: typeof Boxes }> = [
+    { value: "alerts", label: `Контроль${alerts && (alerts.totals.lowStock + alerts.totals.expiry) > 0 ? ` · ${alerts.totals.lowStock + alerts.totals.expiry}` : ""}`, icon: Bell },
+    ...(canViewRecipes ? [{ value: "recipes" as const, label: "Нормы услуг", icon: ClipboardList }] : []),
     { value: "items", label: "Остатки", icon: Boxes },
     { value: "reservations", label: "Резервы", icon: Bookmark },
     { value: "transfers", label: "Перемещения", icon: ArrowRightLeft },
@@ -734,6 +857,202 @@ export function InventoryPage() {
         ))}
       </div>
 
+      {tab === "alerts" && alerts && (
+        <div className="grid gap-4 xl:grid-cols-3">
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2 text-base">
+                <AlertTriangle className="size-4 text-amber-600" />
+                Ниже минимума · {alerts.totals.lowStock}
+              </CardTitle>
+              <p className="text-xs text-muted-foreground">Фактический clinic-wide ledger без прибавления ожидаемых поставок.</p>
+            </CardHeader>
+            <CardContent className="space-y-2">
+              {alerts.lowStock.map((entry) => (
+                <div key={entry.itemId} className="rounded-lg border p-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <b className="text-sm">{entry.itemName}</b>
+                    <span className="text-sm font-semibold tabular-nums text-amber-700">
+                      {entry.onHandQuantity.toLocaleString("ru-RU")} / {entry.minStock.toLocaleString("ru-RU")} {entry.unit}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    В draft-поставках: {entry.expectedPurchaseQuantity.toLocaleString("ru-RU")} {entry.unit}
+                    {" · "}в пути: {entry.inTransitQuantity.toLocaleString("ru-RU")} {entry.unit}
+                  </p>
+                </div>
+              ))}
+              {!alerts.lowStock.length && <div className="py-10 text-center text-sm text-muted-foreground">Все позиции выше заданного минимума</div>}
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2 text-base">
+                <PackagePlus className="size-4 text-blue-600" />
+                Ожидаемые приходы · {alerts.totals.expectedReceipts}
+              </CardTitle>
+              <p className="text-xs text-muted-foreground">План не влияет на фактический или доступный остаток.</p>
+            </CardHeader>
+            <CardContent className="space-y-2">
+              {alerts.expectedReceipts.map((entry) => (
+                <div key={`${entry.sourceType}:${entry.sourceId}:${entry.sourceLineId}`} className="rounded-lg border p-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <b className="text-sm">{entry.itemName}</b>
+                      <p className="text-xs text-muted-foreground">
+                        {entry.sourceType === "purchase" ? "Поставка" : "Перемещение"} {entry.documentNumber} · {entry.counterpartyName}
+                      </p>
+                    </div>
+                    <span className="font-semibold tabular-nums">{entry.quantity.toLocaleString("ru-RU")} {entry.unit}</span>
+                  </div>
+                  <p className="mt-2 text-xs text-muted-foreground">
+                    {entry.warehouseName} · {entry.expectedAt ? `ожидается ${date(entry.expectedAt)}` : entry.sourceType === "transfer" ? "отправлено, ожидает приёмки" : "дата не задана"}
+                  </p>
+                </div>
+              ))}
+              {!alerts.expectedReceipts.length && <div className="py-10 text-center text-sm text-muted-foreground">Ожидаемых приходов нет</div>}
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2 text-base">
+                <AlertCircle className="size-4 text-destructive" />
+                Сроки партий · {alerts.totals.expiry}
+              </CardTitle>
+              <p className="text-xs text-muted-foreground">Положительный остаток, истёкший или истекающий в ближайшие {alerts.expiryDays} дней.</p>
+            </CardHeader>
+            <CardContent className="space-y-2">
+              {alerts.expiryAlerts.map((entry) => (
+                <div key={`${entry.batchId}:${entry.warehouseId}`} className={cn("rounded-lg border p-3", entry.daysUntilExpiry < 0 && "border-destructive/40 bg-destructive/5")}>
+                  <div className="flex items-start justify-between gap-3">
+                    <b className="text-sm">{entry.itemName}</b>
+                    <span className={cn("text-xs font-semibold", entry.daysUntilExpiry < 0 ? "text-destructive" : "text-amber-700")}>
+                      {entry.daysUntilExpiry < 0 ? `истёк ${Math.abs(entry.daysUntilExpiry)} дн. назад` : entry.daysUntilExpiry === 0 ? "истекает сегодня" : `${entry.daysUntilExpiry} дн.`}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    {entry.serialNumber ? `серия ${entry.serialNumber}` : entry.batchNumber ? `партия ${entry.batchNumber}` : "без номера"} · до {date(entry.expiresAt)}
+                  </p>
+                  <p className="mt-1 text-xs text-muted-foreground">{entry.warehouseName} · {entry.quantity.toLocaleString("ru-RU")} {entry.unit}</p>
+                </div>
+              ))}
+              {!alerts.expiryAlerts.length && <div className="py-10 text-center text-sm text-muted-foreground">Партий с близким сроком нет</div>}
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {tab === "recipes" && canViewRecipes && (
+        <Card>
+          <CardHeader className="gap-3 border-b sm:flex-row sm:items-start sm:justify-between">
+            <div>
+              <CardTitle className="text-base">Нормы расхода по услугам</CardTitle>
+              <p className="mt-1 max-w-3xl text-xs text-muted-foreground">
+                Версия задаёт ожидаемое количество в единицах хранения. На этом этапе норма не резервирует товар, не выбирает партии и не создаёт складские движения.
+              </p>
+            </div>
+            {canManageRecipes && (
+              <Button size="sm" onClick={() => openRecipe()}>
+                <Plus />
+                Новая норма
+              </Button>
+            )}
+          </CardHeader>
+          <CardContent className="p-0">
+            <div className="divide-y">
+              {serviceRecipes.map((recipe) => (
+                <div key={recipe.id} className="space-y-3 p-4">
+                  <div className="flex flex-col justify-between gap-3 lg:flex-row lg:items-start">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <b>{recipe.serviceName}</b>
+                        <span className="rounded-full bg-muted px-2 py-1 text-xs">Версия {recipe.version}</span>
+                        <span className={cn(
+                          "rounded-full px-2 py-1 text-xs",
+                          recipe.status === "published" && "bg-emerald-100 text-emerald-800",
+                          recipe.status === "draft" && "bg-amber-100 text-amber-800",
+                          recipe.status === "deactivated" && "bg-muted text-muted-foreground",
+                        )}>
+                          {recipe.status === "published" ? "Опубликована" : recipe.status === "draft" ? "Черновик" : "Деактивирована"}
+                        </span>
+                        {recipe.serviceStatus !== "active" && (
+                          <span className="rounded-full bg-muted px-2 py-1 text-xs text-muted-foreground">Услуга в архиве</span>
+                        )}
+                      </div>
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        Создано {new Date(recipe.createdAt).toLocaleString("ru-RU")}
+                        {recipe.createdBy ? ` · ${recipe.createdBy}` : ""}
+                        {recipe.publishedAt ? ` · опубликовано ${new Date(recipe.publishedAt).toLocaleString("ru-RU")}` : ""}
+                      </p>
+                      {recipe.note && <p className="mt-2 max-w-3xl text-sm text-muted-foreground">{recipe.note}</p>}
+                    </div>
+                    {canManageRecipes && (
+                      <div className="flex flex-wrap gap-2">
+                        {recipe.status === "draft" && (
+                          <>
+                            <Button variant="outline" size="sm" onClick={() => openRecipe(recipe, true)}>Редактировать</Button>
+                            <Button size="sm" onClick={() => {
+                              setRecipeAction({ recipe, type: "publish" });
+                              setRecipeActionReason("");
+                            }}>Опубликовать</Button>
+                          </>
+                        )}
+                        {recipe.status === "published" && (
+                          <>
+                            <Button variant="outline" size="sm" onClick={() => openRecipe(recipe)}>Новая версия</Button>
+                            <Button variant="outline" size="sm" onClick={() => {
+                              setRecipeAction({ recipe, type: "deactivate" });
+                              setRecipeActionReason("");
+                            }}>Деактивировать</Button>
+                          </>
+                        )}
+                        {recipe.status === "draft" && (
+                          <Button variant="ghost" size="sm" onClick={() => {
+                            setRecipeAction({ recipe, type: "deactivate" });
+                            setRecipeActionReason("");
+                          }}>Отбросить черновик</Button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                  <div className="grid gap-2 md:grid-cols-2 xl:grid-cols-3">
+                    {recipe.lines.map((line) => (
+                      <div key={line.id} className="rounded-lg border p-3">
+                        <div className="flex items-start justify-between gap-3">
+                          <div>
+                            <b className="text-sm">{line.itemName}</b>
+                            <p className="text-xs text-muted-foreground">{line.itemCode}</p>
+                          </div>
+                          <span className="font-semibold tabular-nums">{line.quantity.toLocaleString("ru-RU")} {line.unit}</span>
+                        </div>
+                        <p className="mt-2 text-xs text-muted-foreground">
+                          {line.isRequired ? "Обязательная позиция" : "Необязательная позиция"}
+                          {" · "}{line.allowSubstitution ? "замена разрешена" : "без замены"}
+                        </p>
+                        {line.note && <p className="mt-1 text-xs text-muted-foreground">{line.note}</p>}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+              {!serviceRecipes.length && (
+                <div className="flex min-h-52 flex-col items-center justify-center gap-2 p-8 text-center">
+                  <ClipboardList className="size-8 text-muted-foreground/60" />
+                  <p className="font-medium">Норм расхода пока нет</p>
+                  <p className="max-w-lg text-sm text-muted-foreground">
+                    {canManageRecipes
+                      ? "Создайте черновик для активной услуги, проверьте состав и опубликуйте версию."
+                      : "Опубликованные нормы появятся здесь после настройки владельцем склада."}
+                  </p>
+                </div>
+              )}
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
       {tab === "items" && (
         <Card>
           <CardHeader className="gap-3 border-b sm:flex-row sm:items-center sm:justify-between">
@@ -801,6 +1120,16 @@ export function InventoryPage() {
                               Подбор партий
                             </Button>
                             {canManage && <>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => {
+                                  setMinStockItem(item);
+                                  setMinStockValue(item.minStock);
+                                }}
+                              >
+                                Минимум
+                              </Button>
                               <Button variant="outline" size="sm" onClick={() => openOpening(item)}>
                                 Начальный остаток
                               </Button>
@@ -1205,6 +1534,7 @@ export function InventoryPage() {
                   <div>
                     <p className="font-medium">{purchase.documentNumber}</p>
                     <p className="text-xs text-muted-foreground">{date(purchase.documentDate)} · {purchase.lineCount} поз.</p>
+                    {purchase.expectedAt && <p className="text-xs text-muted-foreground">Ожидается {date(purchase.expectedAt)}</p>}
                   </div>
                   <div>
                     <p>{purchase.supplierName}</p>
@@ -1622,7 +1952,7 @@ export function InventoryPage() {
               </Button>
             </div>
             {transferForm.lines.map((line, index) => {
-              const item = items.find((entry) => entry.id === line.itemId);
+              const item = recipeItems.find((entry) => entry.id === line.itemId);
               return (
                 <div key={index} className="grid gap-3 rounded-lg border p-3 sm:grid-cols-[1fr_180px_auto]">
                   <Field label="Позиция">
@@ -2038,6 +2368,170 @@ export function InventoryPage() {
         </DialogContent>
       </Dialog>
 
+      <Dialog open={recipeOpen} onOpenChange={setRecipeOpen}>
+        <DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-3xl">
+          <DialogHeader>
+            <DialogTitle>{editingRecipe ? "Редактировать черновик нормы" : "Новая версия нормы расхода"}</DialogTitle>
+            <DialogDescription>
+              Количество задаётся в единицах хранения. Публикация выполняется отдельно после проверки состава.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Услуга">
+              <NativeSelect
+                value={recipeForm.serviceId}
+                disabled={Boolean(editingRecipe)}
+                onChange={(value) => setRecipeForm({ ...recipeForm, serviceId: value })}
+              >
+                <option value="">Выберите услугу</option>
+                {services.filter((entry) => entry.status === "active").map((entry) => (
+                  <option key={entry.id} value={entry.id}>{entry.name}</option>
+                ))}
+              </NativeSelect>
+            </Field>
+            <Field label="Комментарий к версии">
+              <Input value={recipeForm.note} onChange={(event) => setRecipeForm({ ...recipeForm, note: event.target.value })} placeholder="Что изменилось в норме" />
+            </Field>
+          </div>
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold">Состав нормы</h3>
+                <p className="text-xs text-muted-foreground">Одна складская позиция может присутствовать только один раз.</p>
+              </div>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setRecipeForm({
+                  ...recipeForm,
+                  lines: [...recipeForm.lines, { itemId: "", quantity: 1, isRequired: true, allowSubstitution: false, note: "" }],
+                })}
+              >
+                <Plus />
+                Позиция
+              </Button>
+            </div>
+            {recipeForm.lines.map((line, index) => {
+              const item = items.find((entry) => entry.id === line.itemId);
+              return (
+                <div key={index} className="grid gap-3 rounded-lg border p-3 md:grid-cols-12">
+                  <div className="md:col-span-5">
+                    <Field label="Складская позиция">
+                      <NativeSelect value={line.itemId} onChange={(value) => {
+                        const lines = [...recipeForm.lines];
+                        lines[index] = { ...line, itemId: value };
+                        setRecipeForm({ ...recipeForm, lines });
+                      }}>
+                        <option value="">Выберите позицию</option>
+                        {recipeItems.map((entry) => (
+                          <option key={entry.id} value={entry.id}>{entry.name} ({entry.storageUnitSymbol})</option>
+                        ))}
+                      </NativeSelect>
+                    </Field>
+                  </div>
+                  <div className="md:col-span-3">
+                    <Field label={`Количество${item ? `, ${item.storageUnitSymbol}` : ""}`}>
+                      <Input type="number" min="0.000001" step="0.001" value={line.quantity} onChange={(event) => {
+                        const lines = [...recipeForm.lines];
+                        lines[index] = { ...line, quantity: Number(event.target.value) };
+                        setRecipeForm({ ...recipeForm, lines });
+                      }} />
+                    </Field>
+                  </div>
+                  <div className="flex items-end md:col-span-4">
+                    <Button
+                      variant="ghost"
+                      className="w-full"
+                      disabled={recipeForm.lines.length === 1}
+                      onClick={() => setRecipeForm({ ...recipeForm, lines: recipeForm.lines.filter((_, lineIndex) => lineIndex !== index) })}
+                    >
+                      Удалить строку
+                    </Button>
+                  </div>
+                  <label className="flex items-center justify-between gap-3 rounded-lg border p-3 text-sm md:col-span-4">
+                    Обязательная
+                    <Switch checked={line.isRequired} onCheckedChange={(checked) => {
+                      const lines = [...recipeForm.lines];
+                      lines[index] = { ...line, isRequired: checked };
+                      setRecipeForm({ ...recipeForm, lines });
+                    }} />
+                  </label>
+                  <label className="flex items-center justify-between gap-3 rounded-lg border p-3 text-sm md:col-span-4">
+                    Разрешить замену
+                    <Switch checked={line.allowSubstitution} onCheckedChange={(checked) => {
+                      const lines = [...recipeForm.lines];
+                      lines[index] = { ...line, allowSubstitution: checked };
+                      setRecipeForm({ ...recipeForm, lines });
+                    }} />
+                  </label>
+                  <div className="md:col-span-4">
+                    <Field label="Примечание">
+                      <Input value={line.note} onChange={(event) => {
+                        const lines = [...recipeForm.lines];
+                        lines[index] = { ...line, note: event.target.value };
+                        setRecipeForm({ ...recipeForm, lines });
+                      }} placeholder="Например, допустимый аналог" />
+                    </Field>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setRecipeOpen(false)}>Отмена</Button>
+            <Button
+              disabled={busy || !recipeForm.serviceId || recipeForm.lines.some((line) => !line.itemId || line.quantity <= 0)}
+              onClick={() => void run(async () => {
+                const endpoint = editingRecipe
+                  ? `/api/inventory/service-recipes/${editingRecipe.id}`
+                  : "/api/inventory/service-recipes";
+                await api(endpoint, json({ ...recipeForm, serviceId: Number(recipeForm.serviceId) }, editingRecipe ? "PUT" : "POST"));
+                setRecipeOpen(false);
+                setTab("recipes");
+              }, editingRecipe ? "Черновик нормы обновлён" : "Черновик нормы создан")}
+            >
+              {busy && <Loader2 className="animate-spin" />}
+              Сохранить черновик
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={Boolean(recipeAction)} onOpenChange={(open) => !open && setRecipeAction(null)}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>{recipeAction?.type === "publish" ? "Опубликовать норму расхода?" : "Деактивировать норму?"}</DialogTitle>
+            <DialogDescription>
+              {recipeAction?.type === "publish"
+                ? `Версия ${recipeAction.recipe.version} станет рабочей. Предыдущая опубликованная версия этой услуги будет сохранена в истории как деактивированная.`
+                : "Норма перестанет быть рабочей, но её версия и строки сохранятся в неизменяемой истории."}
+            </DialogDescription>
+          </DialogHeader>
+          {recipeAction?.type === "deactivate" && (
+            <Field label="Причина">
+              <Textarea value={recipeActionReason} onChange={(event) => setRecipeActionReason(event.target.value)} placeholder="Почему норма больше не применяется" />
+            </Field>
+          )}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setRecipeAction(null)}>Отмена</Button>
+            <Button
+              disabled={busy || (recipeAction?.type === "deactivate" && !recipeActionReason.trim())}
+              onClick={() => void run(async () => {
+                if (!recipeAction) return;
+                await api(
+                  `/api/inventory/service-recipes/${recipeAction.recipe.id}/${recipeAction.type}`,
+                  json(recipeAction.type === "deactivate" ? { reason: recipeActionReason } : {}),
+                );
+                setRecipeAction(null);
+              }, recipeAction?.type === "publish" ? "Норма опубликована" : "Норма деактивирована")}
+            >
+              {busy && <Loader2 className="animate-spin" />}
+              {recipeAction?.type === "publish" ? "Опубликовать" : "Деактивировать"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       <Dialog open={itemOpen} onOpenChange={setItemOpen}>
         <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
           <DialogHeader>
@@ -2096,6 +2590,31 @@ export function InventoryPage() {
             >
               {busy && <Loader2 className="animate-spin" />}
               Создать
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={Boolean(minStockItem)} onOpenChange={(open) => !open && setMinStockItem(null)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Минимальный остаток</DialogTitle>
+            <DialogDescription>{minStockItem?.name}. Порог задаётся в единицах хранения и используется в контроле склада.</DialogDescription>
+          </DialogHeader>
+          <Field label={`Минимум, ${minStockItem?.storageUnitSymbol || ""}`}>
+            <Input type="number" min="0" step="0.001" value={minStockValue} onChange={(event) => setMinStockValue(Number(event.target.value))} />
+          </Field>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setMinStockItem(null)}>Отмена</Button>
+            <Button
+              disabled={busy || minStockValue < 0}
+              onClick={() => void run(async () => {
+                await api(`/api/inventory/items/${minStockItem?.id}/min-stock`, json({ minStock: minStockValue }, "PATCH"));
+                setMinStockItem(null);
+              }, "Минимальный остаток обновлён")}
+            >
+              {busy && <Loader2 className="animate-spin" />}
+              Сохранить
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -2163,6 +2682,7 @@ export function InventoryPage() {
             </Field>
             <Field label="Номер документа"><Input value={purchaseForm.documentNumber} onChange={(event) => setPurchaseForm({ ...purchaseForm, documentNumber: event.target.value })} /></Field>
             <Field label="Дата документа"><Input type="date" value={purchaseForm.documentDate} onChange={(event) => setPurchaseForm({ ...purchaseForm, documentDate: event.target.value })} /></Field>
+            <Field label="Ожидаемая дата прихода"><Input type="date" value={purchaseForm.expectedAt} onChange={(event) => setPurchaseForm({ ...purchaseForm, expectedAt: event.target.value })} /></Field>
           </div>
           <div className="space-y-3">
             <div className="flex items-center justify-between">

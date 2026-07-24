@@ -148,6 +148,10 @@ import {
   initializeInventory,
   registerInventoryRoutes,
 } from "./src-server/inventory/inventory.js";
+import {
+  initializeServiceRecipes,
+  registerServiceRecipeRoutes,
+} from "./src-server/inventory/service-recipes.js";
 import { registerProfileRoutes } from "./src-server/profile/profile.js";
 
 const app = express();
@@ -2380,6 +2384,7 @@ async function initDb() {
   await initializeTreatmentPlans(db);
   await initializeLaboratory(db);
   await initializeInventory(db);
+  await initializeServiceRecipes(db);
   await initUnisenderSchema(db);
   await initializeImportJobs(db, IMPORT_STAGING_DIR);
   await initializePublicApi(db);
@@ -2433,6 +2438,7 @@ async function initDb() {
   registerTreatmentPlanRoutes({ app, db, requirePermission });
   registerLaboratoryRoutes({ app, db, requirePermission });
   registerInventoryRoutes({ app, db, requirePermission });
+  registerServiceRecipeRoutes({ app, db, requirePermission });
   registerProfileRoutes({
     app,
     db,

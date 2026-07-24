@@ -74,6 +74,13 @@ function isoDate(value, label, required = false) {
   return normalized.slice(0, 10);
 }
 
+async function ensureColumn(db, table, column, definition) {
+  const columns = await db.all(`PRAGMA table_info(${table})`);
+  if (!columns.some((entry) => entry.name === column)) {
+    await db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  }
+}
+
 async function audit(tx, req, action, entityType, entityId, payload = {}) {
   const current = actor(req);
   await tx.run(
@@ -431,6 +438,7 @@ export async function initializeInventory(db) {
       warehouse_id TEXT NOT NULL REFERENCES inventory_warehouses(id) ON DELETE RESTRICT,
       document_number TEXT NOT NULL,
       document_date DATE NOT NULL,
+      expected_at DATE,
       status TEXT NOT NULL DEFAULT 'draft' CHECK(status IN ('draft','posted','cancelled')),
       note TEXT NOT NULL DEFAULT '',
       subtotal REAL NOT NULL DEFAULT 0,
@@ -835,6 +843,10 @@ export async function initializeInventory(db) {
         SELECT RAISE(ABORT, 'inventory count entries are append-only');
       END;
   `);
+  await ensureColumn(db, "inventory_purchase_documents", "expected_at", "DATE");
+  await db.exec(
+    "CREATE INDEX IF NOT EXISTS idx_inventory_purchases_expected ON inventory_purchase_documents(clinic_id,status,expected_at)",
+  );
 
   const clinics = await db.all("SELECT id,subdomain FROM clinics ORDER BY id");
   for (const clinic of clinics) {
@@ -955,6 +967,135 @@ export function registerInventoryRoutes({ app, db, requirePermission }) {
       [current.clinicId, ...params, limit, offset],
     );
     res.json({ items: rows.map(itemDto), page, limit, total: Number(total.count) });
+  }));
+
+  app.get("/api/inventory/alerts", ...requirePermission("inventory.view"), route(async (req, res) => {
+    const current = actor(req);
+    const { page, limit, offset } = pagination(req.query);
+    const expiryDays = Math.max(1, Math.min(365, Number.parseInt(req.query.expiryDays, 10) || 30));
+    const balanceCte = `WITH balances AS (
+      SELECT item_id,warehouse_id,batch_id,SUM(quantity_delta) quantity
+      FROM inventory_stock_movements
+      WHERE clinic_id=?
+      GROUP BY item_id,warehouse_id,batch_id
+    )`;
+    const [lowStockTotal, lowStock, expectedTotal, expectedReceipts, expiryTotal, expiryAlerts] = await Promise.all([
+      db.get(
+        `SELECT COUNT(*) count FROM (
+          SELECT i.id FROM inventory_items i
+          LEFT JOIN inventory_stock_movements m ON m.clinic_id=i.clinic_id AND m.item_id=i.id
+          WHERE i.clinic_id=? AND i.status='active' AND i.min_stock>0
+          GROUP BY i.id HAVING COALESCE(SUM(m.quantity_delta),0)<=i.min_stock
+        )`,
+        [current.clinicId],
+      ),
+      db.all(
+        `SELECT i.id itemId,i.name itemName,u.symbol unit,i.min_stock minStock,
+          COALESCE(SUM(m.quantity_delta),0) onHandQuantity,
+          COALESCE((SELECT SUM(l.quantity) FROM inventory_purchase_lines l
+            JOIN inventory_purchase_documents p ON p.id=l.purchase_id AND p.clinic_id=l.clinic_id
+            WHERE l.clinic_id=i.clinic_id AND l.item_id=i.id AND p.status='draft'),0) expectedPurchaseQuantity,
+          COALESCE((SELECT SUM(a.shipped_quantity) FROM inventory_transfer_allocations a
+            JOIN inventory_transfer_lines tl ON tl.id=a.line_id AND tl.clinic_id=a.clinic_id
+            JOIN inventory_transfer_documents t ON t.id=a.transfer_id AND t.clinic_id=a.clinic_id
+            WHERE a.clinic_id=i.clinic_id AND tl.item_id=i.id AND t.status='shipped'),0) inTransitQuantity
+         FROM inventory_items i
+         JOIN inventory_units u ON u.id=i.storage_unit_id AND u.clinic_id=i.clinic_id
+         LEFT JOIN inventory_stock_movements m ON m.clinic_id=i.clinic_id AND m.item_id=i.id
+         WHERE i.clinic_id=? AND i.status='active' AND i.min_stock>0
+         GROUP BY i.id
+         HAVING COALESCE(SUM(m.quantity_delta),0)<=i.min_stock
+         ORDER BY (i.min_stock-COALESCE(SUM(m.quantity_delta),0)) DESC,i.name
+         LIMIT ? OFFSET ?`,
+        [current.clinicId, limit, offset],
+      ),
+      db.get(
+        `SELECT
+          (SELECT COUNT(*) FROM inventory_purchase_lines l
+            JOIN inventory_purchase_documents p ON p.id=l.purchase_id AND p.clinic_id=l.clinic_id
+            WHERE l.clinic_id=? AND p.status='draft')
+          +(SELECT COUNT(*) FROM inventory_transfer_lines l
+            JOIN inventory_transfer_documents t ON t.id=l.transfer_id AND t.clinic_id=l.clinic_id
+            WHERE l.clinic_id=? AND t.status='shipped') count`,
+        [current.clinicId, current.clinicId],
+      ),
+      db.all(
+        `SELECT * FROM (
+          SELECT 'purchase' sourceType,p.id sourceId,l.id sourceLineId,p.document_number documentNumber,
+            p.expected_at expectedAt,p.created_at createdAt,l.item_id itemId,i.name itemName,
+            u.symbol unit,l.quantity,w.id warehouseId,w.name warehouseName,s.name counterpartyName
+          FROM inventory_purchase_lines l
+          JOIN inventory_purchase_documents p ON p.id=l.purchase_id AND p.clinic_id=l.clinic_id
+          JOIN inventory_items i ON i.id=l.item_id AND i.clinic_id=l.clinic_id
+          JOIN inventory_units u ON u.id=i.storage_unit_id AND u.clinic_id=i.clinic_id
+          JOIN inventory_warehouses w ON w.id=p.warehouse_id AND w.clinic_id=p.clinic_id
+          JOIN inventory_suppliers s ON s.id=p.supplier_id AND s.clinic_id=p.clinic_id
+          WHERE l.clinic_id=? AND p.status='draft'
+          UNION ALL
+          SELECT 'transfer' sourceType,t.id sourceId,l.id sourceLineId,t.document_number documentNumber,
+            NULL expectedAt,t.shipped_at createdAt,l.item_id itemId,i.name itemName,
+            u.symbol unit,SUM(a.shipped_quantity) quantity,w.id warehouseId,w.name warehouseName,
+            fw.name counterpartyName
+          FROM inventory_transfer_lines l
+          JOIN inventory_transfer_documents t ON t.id=l.transfer_id AND t.clinic_id=l.clinic_id
+          JOIN inventory_transfer_allocations a ON a.line_id=l.id AND a.transfer_id=t.id AND a.clinic_id=l.clinic_id
+          JOIN inventory_items i ON i.id=l.item_id AND i.clinic_id=l.clinic_id
+          JOIN inventory_units u ON u.id=i.storage_unit_id AND u.clinic_id=i.clinic_id
+          JOIN inventory_warehouses w ON w.id=t.to_warehouse_id AND w.clinic_id=t.clinic_id
+          JOIN inventory_warehouses fw ON fw.id=t.from_warehouse_id AND fw.clinic_id=t.clinic_id
+          WHERE l.clinic_id=? AND t.status='shipped'
+          GROUP BY l.id
+        ) ORDER BY expectedAt IS NULL,expectedAt,createdAt,documentNumber LIMIT ? OFFSET ?`,
+        [current.clinicId, current.clinicId, limit, offset],
+      ),
+      db.get(
+        `${balanceCte}
+         SELECT COUNT(*) count FROM balances x
+         JOIN inventory_batches b ON b.id=x.batch_id AND b.clinic_id=?
+         WHERE x.quantity>0.0000001 AND b.expires_at IS NOT NULL
+           AND b.expires_at<=date('now','+' || ? || ' days')`,
+        [current.clinicId, current.clinicId, expiryDays],
+      ),
+      db.all(
+        `${balanceCte}
+         SELECT b.id batchId,b.batch_number batchNumber,b.serial_number serialNumber,b.expires_at expiresAt,
+           x.quantity,i.id itemId,i.name itemName,u.symbol unit,w.id warehouseId,w.name warehouseName,
+           CAST(julianday(b.expires_at)-julianday(date('now')) AS INTEGER) daysUntilExpiry
+         FROM balances x
+         JOIN inventory_batches b ON b.id=x.batch_id AND b.clinic_id=?
+         JOIN inventory_items i ON i.id=x.item_id AND i.clinic_id=b.clinic_id
+         JOIN inventory_units u ON u.id=i.storage_unit_id AND u.clinic_id=i.clinic_id
+         JOIN inventory_warehouses w ON w.id=x.warehouse_id AND w.clinic_id=b.clinic_id
+         WHERE x.quantity>0.0000001 AND b.expires_at IS NOT NULL
+           AND b.expires_at<=date('now','+' || ? || ' days')
+         ORDER BY date(b.expires_at),i.name,w.name LIMIT ? OFFSET ?`,
+        [current.clinicId, current.clinicId, expiryDays, limit, offset],
+      ),
+    ]);
+    res.json({
+      generatedAt: new Date().toISOString(),
+      expiryDays,
+      page,
+      limit,
+      totals: {
+        lowStock: Number(lowStockTotal.count),
+        expectedReceipts: Number(expectedTotal.count),
+        expiry: Number(expiryTotal.count),
+      },
+      lowStock: lowStock.map((row) => ({
+        ...row,
+        minStock: Number(row.minStock),
+        onHandQuantity: Number(row.onHandQuantity),
+        expectedPurchaseQuantity: Number(row.expectedPurchaseQuantity),
+        inTransitQuantity: Number(row.inTransitQuantity),
+      })),
+      expectedReceipts: expectedReceipts.map((row) => ({ ...row, quantity: Number(row.quantity) })),
+      expiryAlerts: expiryAlerts.map((row) => ({
+        ...row,
+        quantity: Number(row.quantity),
+        daysUntilExpiry: Number(row.daysUntilExpiry),
+      })),
+    });
   }));
 
   app.get("/api/inventory/depletion-preview", ...requirePermission("inventory.view"), route(async (req, res) => {
@@ -1307,7 +1448,7 @@ export function registerInventoryRoutes({ app, db, requirePermission }) {
     const total = await db.get(`SELECT COUNT(*) count FROM inventory_purchase_documents p WHERE ${where.join(" AND ")}`, params);
     const items = await db.all(
       `SELECT p.id,p.document_number AS documentNumber,p.document_date AS documentDate,p.status,p.note,
-        p.subtotal,p.tax_total AS taxTotal,p.total,p.created_at AS createdAt,p.posted_at AS postedAt,
+        p.expected_at AS expectedAt,p.subtotal,p.tax_total AS taxTotal,p.total,p.created_at AS createdAt,p.posted_at AS postedAt,
         s.id supplierId,s.name supplierName,w.id warehouseId,w.name warehouseName,COUNT(l.id) lineCount
        FROM inventory_purchase_documents p
        JOIN inventory_suppliers s ON s.id=p.supplier_id AND s.clinic_id=p.clinic_id
@@ -1339,6 +1480,7 @@ export function registerInventoryRoutes({ app, db, requirePermission }) {
       warehouseId: purchase.warehouse_id,
       documentNumber: purchase.document_number,
       documentDate: purchase.document_date,
+      expectedAt: purchase.expected_at,
       status: purchase.status,
       note: purchase.note,
       subtotal: Number(purchase.subtotal),
@@ -2098,6 +2240,21 @@ export function registerInventoryRoutes({ app, db, requirePermission }) {
     res.json({ id: item.id, status });
   }));
 
+  app.patch("/api/inventory/items/:id/min-stock", ...requirePermission("inventory.manage"), route(async (req, res) => {
+    const current = actor(req);
+    const item = await tenantRow(db, "inventory_items", current.clinicId, req.params.id, "Позиция");
+    const minStock = positiveNumber(req.body.minStock, "Минимальный остаток", { allowZero: true });
+    await db.run(
+      "UPDATE inventory_items SET min_stock=?,updated_by_account_id=?,updated_at=CURRENT_TIMESTAMP WHERE clinic_id=? AND id=?",
+      [minStock, current.accountId, current.clinicId, item.id],
+    );
+    await audit(db, req, "min_stock_update", "inventory_item", item.id, {
+      previousMinStock: Number(item.min_stock),
+      minStock,
+    });
+    res.json({ id: item.id, minStock });
+  }));
+
   app.post("/api/inventory/opening-balances", ...requirePermission("inventory.manage"), route(async (req, res) => {
     const current = actor(req);
     const sourceId = crypto.randomUUID();
@@ -2148,9 +2305,9 @@ export function registerInventoryRoutes({ app, db, requirePermission }) {
       const taxTotal = normalizedLines.reduce((sum, line) => sum + line.taxAmount, 0);
       await tx.run(
         `INSERT INTO inventory_purchase_documents
-         (id,clinic_id,supplier_id,warehouse_id,document_number,document_date,note,subtotal,tax_total,total,created_by_account_id)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
-        [id, current.clinicId, supplier.id, warehouse.id, requiredText(req.body.documentNumber, "Номер документа", 120), isoDate(req.body.documentDate, "Дата документа", true), optionalText(req.body.note), subtotal, taxTotal, subtotal + taxTotal, current.accountId],
+         (id,clinic_id,supplier_id,warehouse_id,document_number,document_date,expected_at,note,subtotal,tax_total,total,created_by_account_id)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+        [id, current.clinicId, supplier.id, warehouse.id, requiredText(req.body.documentNumber, "Номер документа", 120), isoDate(req.body.documentDate, "Дата документа", true), isoDate(req.body.expectedAt, "Ожидаемая дата"), optionalText(req.body.note), subtotal, taxTotal, subtotal + taxTotal, current.accountId],
       );
       for (const line of normalizedLines) {
         await tx.run(

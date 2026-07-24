@@ -340,6 +340,76 @@ try {
   const afterOpening = await request("/api/inventory/items?limit=100", {}, ownerCookie);
   const openedItem = afterOpening.body.items.find((entry) => entry.id === item.body.id);
   check(openedItem?.quantity === 2 && openedItem.nearestExpiry === "2027-12-31", "Opening movement did not produce the expected balance");
+  const doctorMinStockWrite = await request(
+    `/api/inventory/items/${item.body.id}/min-stock`,
+    json({ minStock: 6 }, "PATCH"),
+    doctorCookie,
+  );
+  check(doctorMinStockWrite.response.status === 403, "Inventory viewer changed the minimum stock");
+  const missingMinStockWrite = await request(
+    "/api/inventory/items/foreign-item/min-stock",
+    json({ minStock: 6 }, "PATCH"),
+    ownerCookie,
+  );
+  check(missingMinStockWrite.response.status === 404, "Minimum stock update leaked a missing or foreign item");
+  const minStockUpdate = await request(
+    `/api/inventory/items/${item.body.id}/min-stock`,
+    json({ minStock: 6, clinicId: 999999 }, "PATCH"),
+    ownerCookie,
+  );
+  check(minStockUpdate.response.ok && minStockUpdate.body.minStock === 6, "Minimum stock update failed");
+
+  const expectedAt = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
+  const expiringAt = new Date(Date.now() + 10 * 86400000).toISOString().slice(0, 10);
+  const expiringOpening = await request("/api/inventory/opening-balances", json({
+    itemId: item.body.id,
+    warehouseId: warehouse.body.id,
+    quantity: 1,
+    unitCost: 105,
+    batchNumber: "EXPIRY-SOON",
+    expiresAt: expiringAt,
+  }), ownerCookie);
+  check(expiringOpening.response.status === 201, "Expiring batch opening failed");
+  const pendingPurchase = await request("/api/inventory/purchases", json({
+    supplierId: supplier.body.id,
+    warehouseId: warehouse.body.id,
+    documentNumber: "SMOKE-EXPECTED-1",
+    documentDate: new Date().toISOString().slice(0, 10),
+    expectedAt,
+    lines: [{
+      itemId: item.body.id,
+      quantity: 4,
+      unitPrice: 120,
+      taxRate: 10,
+      batchNumber: "EXPECTED-1",
+      expiresAt: "2028-12-31",
+    }],
+  }), ownerCookie);
+  check(pendingPurchase.response.status === 201, "Expected purchase draft failed");
+  const doctorAlerts = await request("/api/inventory/alerts?limit=100&expiryDays=30", {}, doctorCookie);
+  check(
+    doctorAlerts.response.ok && !Object.hasOwn(doctorAlerts.body, "clinicId"),
+    `Inventory viewer cannot read a tenant-safe alert DTO: ${JSON.stringify(doctorAlerts.body)}`,
+  );
+  const lowStockAlert = doctorAlerts.body.lowStock.find((entry) => entry.itemId === item.body.id);
+  check(
+    lowStockAlert?.onHandQuantity === 3 &&
+      lowStockAlert.minStock === 6 &&
+      lowStockAlert.expectedPurchaseQuantity === 4,
+    `Low-stock alert is incorrect: ${JSON.stringify(lowStockAlert)}`,
+  );
+  check(
+    doctorAlerts.body.expectedReceipts.some((entry) =>
+      entry.sourceId === pendingPurchase.body.id && entry.expectedAt === expectedAt && entry.quantity === 4),
+    "Draft purchase is missing from expected receipts",
+  );
+  check(
+    doctorAlerts.body.expiryAlerts.some((entry) =>
+      entry.itemId === item.body.id && entry.expiresAt === expiringAt && entry.quantity === 1),
+    "Positive expiring batch is missing from expiry alerts",
+  );
+  const pendingPurchaseDetail = await request(`/api/inventory/purchases/${pendingPurchase.body.id}`, {}, ownerCookie);
+  check(pendingPurchaseDetail.body.purchase.expectedAt === expectedAt, "Expected purchase date was not preserved");
 
   const purchase = await request("/api/inventory/purchases", json({
     supplierId: supplier.body.id,
@@ -358,23 +428,23 @@ try {
   }), ownerCookie);
   check(purchase.response.status === 201 && purchase.body.status === "draft", `Purchase draft failed: ${JSON.stringify(purchase.body)}`);
   const beforePost = await request("/api/inventory/items?limit=100", {}, ownerCookie);
-  check(beforePost.body.items.find((entry) => entry.id === item.body.id)?.quantity === 2, "Draft purchase changed the balance");
+  check(beforePost.body.items.find((entry) => entry.id === item.body.id)?.quantity === 3, "Draft purchase changed the balance");
   const posted = await request(`/api/inventory/purchases/${purchase.body.id}/post`, { method: "POST" }, ownerCookie);
   check(posted.response.ok && posted.body.movementIds.length === 1, `Purchase posting failed: ${JSON.stringify(posted.body)}`);
   const duplicatePost = await request(`/api/inventory/purchases/${purchase.body.id}/post`, { method: "POST" }, ownerCookie);
   check(duplicatePost.response.status === 409, "Posted purchase was posted twice");
   const afterPost = await request("/api/inventory/items?limit=100", {}, ownerCookie);
-  check(afterPost.body.items.find((entry) => entry.id === item.body.id)?.quantity === 5, "Posted purchase did not update the ledger balance");
+  check(afterPost.body.items.find((entry) => entry.id === item.body.id)?.quantity === 6, "Posted purchase did not update the ledger balance");
 
   const movementList = await request(`/api/inventory/movements?itemId=${item.body.id}`, {}, ownerCookie);
-  check(movementList.response.ok && movementList.body.items.length === 2, "Movement history is incomplete");
+  check(movementList.response.ok && movementList.body.items.length === 3, "Movement history is incomplete");
   const receipt = movementList.body.items.find((entry) => entry.movementType === "receipt");
   const reverse = await request(`/api/inventory/movements/${receipt.id}/reverse`, json({ reason: "Smoke correction" }), ownerCookie);
   check(reverse.response.status === 201, `Movement reversal failed: ${JSON.stringify(reverse.body)}`);
   const duplicateReverse = await request(`/api/inventory/movements/${receipt.id}/reverse`, json({ reason: "Again" }), ownerCookie);
   check(duplicateReverse.response.status === 409, "Movement was reversed twice");
   const afterReverse = await request("/api/inventory/items?limit=100", {}, ownerCookie);
-  check(afterReverse.body.items.find((entry) => entry.id === item.body.id)?.quantity === 2, "Reversal did not compensate the receipt");
+  check(afterReverse.body.items.find((entry) => entry.id === item.body.id)?.quantity === 3, "Reversal did not compensate the receipt");
   const directMutation = await request(`/api/inventory/movements/${opening.body.movementId}`, json({ quantityDelta: 999 }, "PATCH"), ownerCookie);
   check(directMutation.response.status === 404, "Ledger exposed a direct mutation route");
 
@@ -463,6 +533,15 @@ try {
       listedTransfer.lines[0].allocations.length === 2 &&
       !Object.hasOwn(listedTransfer, "clinicId"),
     `Transfer viewer DTO is incomplete or unsafe: ${JSON.stringify(transferList.body)}`,
+  );
+  const transitAlerts = await request("/api/inventory/alerts?limit=100&expiryDays=30", {}, doctorCookie);
+  check(
+    transitAlerts.body.expectedReceipts.some((entry) =>
+      entry.sourceType === "transfer" &&
+      entry.sourceId === transfer.body.id &&
+      entry.warehouseId === destinationWarehouse.body.id &&
+      entry.quantity === 5),
+    "Shipped transfer is missing from expected receipts",
   );
   const shipmentMovements = (
     await request(`/api/inventory/movements?itemId=${allocationItem.body.id}&warehouseId=${warehouse.body.id}`, {}, ownerCookie)
@@ -846,6 +925,7 @@ try {
   check(auditEvents.some((entry) => entry.entity_type === "inventory_count" && entry.action === "request_recount"), "Inventory recount request audit is missing");
   check(auditEvents.some((entry) => entry.entity_type === "inventory_count" && entry.action === "approve"), "Inventory count approval audit is missing");
   check(auditEvents.some((entry) => entry.entity_type === "inventory_count" && entry.action === "cancel"), "Inventory count cancellation audit is missing");
+  check(auditEvents.some((entry) => entry.entity_type === "inventory_item" && entry.action === "min_stock_update"), "Minimum stock audit is missing");
   check(directUpdateRejected && directDeleteRejected, "Database triggers did not protect the append-only ledger");
   check(reservationAllocationUpdateRejected && reservationDeleteRejected, "Database triggers did not protect reservation history");
   check(transferAllocationUpdateRejected && transferDeleteRejected, "Database triggers did not protect transfer history");

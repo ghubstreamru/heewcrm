@@ -45,6 +45,7 @@
     "test:billing": "node scripts/billing-smoke.mjs",
     "test:vaccinations": "node scripts/vaccinations-smoke.mjs",
     "test:inventory": "node scripts/inventory-smoke.mjs",
+    "test:service-recipes": "node scripts/service-recipes-smoke.mjs",
     "test:dashboard": "node scripts/dashboard-smoke.mjs && node scripts/dashboard-layouts-smoke.mjs",
     "test:tasks": "node scripts/tasks-smoke.mjs",
     "test:telephony": "node scripts/telephony-smoke.mjs",
