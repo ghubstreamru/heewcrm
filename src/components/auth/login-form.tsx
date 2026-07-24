@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import loginDog from '@/assets/login-dog.jpg';
 import { RegisterWizard } from './register-wizard';
 import { toast } from 'sonner';
 import {
@@ -103,71 +104,45 @@ export const LoginForm: React.FC<LoginFormProps> = ({ portalType }) => {
   }
 
   return (
-    <div className="min-h-screen bg-background text-foreground">
-      <main className="mx-auto flex min-h-screen w-full max-w-6xl items-center justify-center px-4 py-6 sm:px-6 lg:px-8">
-        <div className="grid w-full gap-6 lg:grid-cols-[minmax(0,1fr)_440px] lg:items-stretch">
-          <section className="hidden rounded-md border border-border bg-card p-8 lg:flex lg:flex-col lg:justify-between">
-            <div className="space-y-8">
-              <div className="flex items-center gap-3">
-                <div className="flex size-10 items-center justify-center rounded-md border border-border bg-background text-2xl">
-                  {emoji}
-                </div>
-                <div>
-                  <p className="text-lg font-semibold leading-none">{platformName}</p>
-                  <p className="mt-1 text-xs text-muted-foreground">{copy.subtitle}</p>
-                </div>
-              </div>
+    <main className="min-h-screen bg-background text-foreground lg:grid lg:grid-cols-2">
+      <section className="relative hidden min-h-screen overflow-hidden bg-muted lg:block" aria-hidden="true">
+        <img
+          src={loginDog}
+          alt=""
+          className="absolute inset-0 size-full object-cover object-[58%_center]"
+        />
+      </section>
 
-              <div className="max-w-lg space-y-3">
-                <div className="inline-flex items-center rounded-md border border-border bg-muted px-2 py-1 text-xs font-medium text-muted-foreground">
-                  {copy.badge}
-                </div>
-                <h1 className="text-3xl font-semibold leading-tight tracking-normal">{copy.title}</h1>
-                <p className="text-sm leading-6 text-muted-foreground">{copy.description}</p>
-              </div>
+      <section className="flex min-h-screen items-center justify-center px-4 py-8 sm:px-8 lg:px-12">
+        <div className="w-full max-w-[440px]">
+          <div className="mb-10 flex items-center gap-3">
+            <div className="flex size-11 items-center justify-center rounded-xl border border-border bg-muted text-2xl">
+              {emoji}
             </div>
-
-            <div className="grid grid-cols-3 gap-3 border-t border-border pt-6 text-xs">
-              <div>
-                <p className="font-semibold">Один вход</p>
-                <p className="mt-1 text-muted-foreground">Email или телефон</p>
-              </div>
-              <div>
-                <p className="font-semibold">Кабинеты</p>
-                <p className="mt-1 text-muted-foreground">Выбор при необходимости</p>
-              </div>
-              <div>
-                <p className="font-semibold">Роли</p>
-                <p className="mt-1 text-muted-foreground">Внутри аккаунта</p>
-              </div>
+            <div>
+              <p className="text-lg font-semibold leading-none">{platformName}</p>
+              <p className="mt-1.5 text-xs text-muted-foreground">{copy.subtitle}</p>
             </div>
-          </section>
+          </div>
 
-          <section className="flex items-center justify-center">
-            <Card className="w-full rounded-md border-border shadow-none">
-              <CardHeader className="space-y-4 border-b border-border px-5 py-5">
+          <Card className="w-full rounded-xl border-border shadow-none">
+            <CardHeader className="space-y-4 border-b border-border px-5 py-6 sm:px-7">
                 <div className="flex items-start justify-between gap-4">
-                  <div className="flex items-center gap-3">
-                    <div className="flex size-10 items-center justify-center rounded-md border border-border bg-muted text-2xl lg:hidden">
-                      {emoji}
-                    </div>
-                    <div>
-                      <CardTitle className="text-xl font-semibold tracking-normal">
+                  <div>
+                      <CardTitle className="text-2xl font-semibold tracking-tight">
                         {workspaces ? 'Выберите кабинет' : copy.title}
                       </CardTitle>
-                      <CardDescription className="mt-1 text-sm">{platformName}</CardDescription>
-                    </div>
+                      <CardDescription className="mt-2 text-sm leading-6">
+                        {workspaces ? 'У этого аккаунта несколько кабинетов.' : copy.description}
+                      </CardDescription>
                   </div>
                   <div className="rounded-md border border-border bg-muted px-2 py-1 text-xs font-medium text-muted-foreground">
                     {copy.badge}
                   </div>
                 </div>
-                <p className="text-sm leading-6 text-muted-foreground lg:hidden">
-                  {workspaces ? 'У этого аккаунта несколько кабинетов.' : copy.description}
-                </p>
-              </CardHeader>
+            </CardHeader>
 
-              <CardContent className="px-5 py-5">
+            <CardContent className="px-5 py-6 sm:px-7">
                 {workspaces ? (
                   <div className="space-y-4">
                     <div className="grid gap-2">
@@ -270,11 +245,10 @@ export const LoginForm: React.FC<LoginFormProps> = ({ portalType }) => {
 
                   </>
                 )}
-              </CardContent>
-            </Card>
-          </section>
+            </CardContent>
+          </Card>
         </div>
-      </main>
-    </div>
+      </section>
+    </main>
   );
 };
