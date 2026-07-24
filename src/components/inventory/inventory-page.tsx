@@ -13,6 +13,7 @@ import {
   ListOrdered,
   PackagePlus,
   PackageCheck,
+  PackageMinus,
   Bell,
   ClipboardList,
   Plus,
@@ -153,6 +154,132 @@ type ServiceRecipe = {
     isRequired: boolean;
     allowSubstitution: boolean;
     note: string;
+  }>;
+};
+type ConsumptionSourceType = "invoice" | "medical_record" | "vaccination";
+type ConsumptionSource = {
+  id: number;
+  label: string;
+  status: string;
+  branchId: number | null;
+};
+type ServiceConsumption = {
+  id: string;
+  sourceType: ConsumptionSourceType;
+  sourceId: string;
+  sourceLabel: string;
+  warehouseId: string;
+  warehouseName: string;
+  status: "posted" | "reversed";
+  totalRevenue: number;
+  totalCost: number;
+  totalMargin: number;
+  reversalReason: string;
+  createdBy: string;
+  reversedBy: string;
+  createdAt: string;
+  reversedAt: string | null;
+  occurrences: Array<{
+    id: string;
+    occurrenceType: string;
+    occurrenceId: string;
+    serviceId: number;
+    serviceName: string;
+    recipeVersion: number;
+    quantity: number;
+    revenue: number;
+    cost: number;
+    margin: number;
+    lines: Array<{
+      id: string;
+      recipeLineId: string;
+      originalItemId: string;
+      originalItemName: string;
+      itemId: string;
+      itemName: string;
+      itemCode: string;
+      requestedQuantity: number;
+      consumedQuantity: number;
+      required: boolean;
+      substituted: boolean;
+      unit: string;
+      cost: number;
+      allocations: Array<{
+        id: string;
+        batchId: string;
+        batchNumber: string;
+        serialNumber: string;
+        expiresAt: string | null;
+        quantity: number;
+        unitCost: number;
+        cost: number;
+        movementId: string;
+      }>;
+    }>;
+  }>;
+};
+type ServiceConsumptionPreview = {
+  source: {
+    id: string;
+    type: ConsumptionSourceType;
+    label: string;
+    status: string;
+    branchId: number | null;
+    branchName: string;
+  };
+  warehouse?: { id: string; name: string; branchId: number | null };
+  reservation?: { id: string; sourceType: string; sourceId: string } | null;
+  existing?: {
+    id: string;
+    status: "posted" | "reversed";
+    totalRevenue: number;
+    totalCost: number;
+    totalMargin: number;
+  } | null;
+  consumable: boolean;
+  sufficient: boolean;
+  warnings: string[];
+  totals: { revenue: number; cost: number; margin: number };
+  occurrences: Array<{
+    occurrenceType: string;
+    occurrenceId: string;
+    serviceId: number;
+    serviceName: string;
+    recipeId: string;
+    recipeVersion: number;
+    quantity: number;
+    revenue: number;
+    cost: number;
+    margin: number;
+    lines: Array<{
+      recipeLineId: string;
+      originalItemId: string;
+      originalItemName: string;
+      item: {
+        id: string;
+        name: string;
+        code: string;
+        unit: string;
+        substituted: boolean;
+      };
+      required: boolean;
+      allowSubstitution: boolean;
+      requestedQuantity: number;
+      consumedQuantity: number;
+      shortageQuantity: number;
+      strategy: "fefo" | "fifo";
+      sufficient: boolean;
+      cost: number;
+      allocations: Array<{
+        batchId: string;
+        batchNumber: string;
+        serialNumber: string;
+        expiresAt: string | null;
+        quantity: number;
+        unitCost: number;
+        cost: number;
+      }>;
+    }>;
   }>;
 };
 type Movement = {
@@ -391,7 +518,17 @@ export function InventoryPage() {
   const canManageRecipes = canManage && Boolean(user?.permissions.includes("billing.services.manage"));
   const canUseAppointmentSource = Boolean(user?.permissions.includes("appointments.view"));
   const canUseOrderSource = Boolean(user?.permissions.includes("billing.invoices.view"));
-  const [tab, setTab] = useState<"alerts" | "recipes" | "items" | "reservations" | "transfers" | "counts" | "purchases" | "movements" | "directories">("alerts");
+  const consumptionSourceTypes = [
+    user?.permissions.includes("billing.invoices.view") && { value: "invoice" as const, label: "Счёт" },
+    user?.permissions.includes("medical_records.view") && { value: "medical_record" as const, label: "Медкарта" },
+    user?.permissions.includes("vaccinations.view") && { value: "vaccination" as const, label: "Вакцинация" },
+  ].filter(Boolean) as Array<{ value: ConsumptionSourceType; label: string }>;
+  const canViewConsumptions = consumptionSourceTypes.length > 0;
+  const canManageConsumptions = canManage && Boolean(
+    user?.permissions.some((permission) =>
+      ["billing.invoices.issue", "medical_records.write", "vaccinations.manage"].includes(permission)),
+  );
+  const [tab, setTab] = useState<"alerts" | "recipes" | "consumptions" | "items" | "reservations" | "transfers" | "counts" | "purchases" | "movements" | "directories">("alerts");
   const [options, setOptions] = useState<InventoryOptions>(emptyOptions);
   const [items, setItems] = useState<Item[]>([]);
   const [recipeItems, setRecipeItems] = useState<Item[]>([]);
@@ -403,6 +540,7 @@ export function InventoryPage() {
   const [alerts, setAlerts] = useState<InventoryAlerts | null>(null);
   const [services, setServices] = useState<ServiceOption[]>([]);
   const [serviceRecipes, setServiceRecipes] = useState<ServiceRecipe[]>([]);
+  const [serviceConsumptions, setServiceConsumptions] = useState<ServiceConsumption[]>([]);
   const [query, setQuery] = useState("");
   const [showArchived, setShowArchived] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -441,6 +579,14 @@ export function InventoryPage() {
   const [editingRecipe, setEditingRecipe] = useState<ServiceRecipe | null>(null);
   const [recipeAction, setRecipeAction] = useState<{ recipe: ServiceRecipe; type: "publish" | "deactivate" } | null>(null);
   const [recipeActionReason, setRecipeActionReason] = useState("");
+  const [consumptionOpen, setConsumptionOpen] = useState(false);
+  const [consumptionSources, setConsumptionSources] = useState<ConsumptionSource[]>([]);
+  const [consumptionSourcesLoading, setConsumptionSourcesLoading] = useState(false);
+  const [consumptionPreview, setConsumptionPreview] = useState<ServiceConsumptionPreview | null>(null);
+  const [consumptionPreviewLoading, setConsumptionPreviewLoading] = useState(false);
+  const [consumptionPreviewError, setConsumptionPreviewError] = useState("");
+  const [consumptionToReverse, setConsumptionToReverse] = useState<ServiceConsumption | null>(null);
+  const [consumptionReverseReason, setConsumptionReverseReason] = useState("");
   const [previewWarehouseId, setPreviewWarehouseId] = useState("");
   const [previewQuantity, setPreviewQuantity] = useState(1);
   const [preview, setPreview] = useState<DepletionPreview | null>(null);
@@ -519,6 +665,12 @@ export function InventoryPage() {
     note: "",
     lines: [{ itemId: "", quantity: 1, isRequired: true, allowSubstitution: false, note: "" }],
   });
+  const [consumptionForm, setConsumptionForm] = useState({
+    sourceType: (consumptionSourceTypes[0]?.value || "invoice") as ConsumptionSourceType,
+    sourceId: "",
+    warehouseId: "",
+    substitutions: {} as Record<string, string>,
+  });
 
   const load = useCallback(async (quiet = false) => {
     if (quiet) setRefreshing(true);
@@ -526,7 +678,7 @@ export function InventoryPage() {
     setError("");
     try {
       const status = showArchived ? "deactivated" : "active";
-      const [nextOptions, nextItems, nextAlerts, nextReservations, nextTransfers, nextCounts, nextPurchases, nextMovements, nextServices, nextRecipes, nextRecipeItems] = await Promise.all([
+      const [nextOptions, nextItems, nextAlerts, nextReservations, nextTransfers, nextCounts, nextPurchases, nextMovements, nextServices, nextRecipes, nextRecipeItems, nextConsumptions] = await Promise.all([
         api<InventoryOptions>("/api/inventory/options"),
         api<{ items: Item[] }>(`/api/inventory/items?limit=100&status=${status}&query=${encodeURIComponent(query)}`),
         api<InventoryAlerts>("/api/inventory/alerts?limit=100&expiryDays=30"),
@@ -542,6 +694,9 @@ export function InventoryPage() {
         canViewRecipes
           ? api<{ items: Item[] }>("/api/inventory/items?limit=100&status=active")
           : Promise.resolve({ items: [] }),
+        canViewConsumptions
+          ? api<{ items: ServiceConsumption[] }>("/api/inventory/service-consumptions?limit=100")
+          : Promise.resolve({ items: [] }),
       ]);
       setOptions(nextOptions);
       setItems(nextItems.items);
@@ -554,13 +709,14 @@ export function InventoryPage() {
       setServices(nextServices.items);
       setServiceRecipes(nextRecipes.items);
       setRecipeItems(nextRecipeItems.items);
+      setServiceConsumptions(nextConsumptions.items);
     } catch (nextError) {
       setError(nextError instanceof Error ? nextError.message : "Не удалось загрузить склад");
     } finally {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [canManageRecipes, canViewRecipes, query, showArchived]);
+  }, [canManageRecipes, canViewConsumptions, canViewRecipes, query, showArchived]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => void load(), 250);
@@ -725,6 +881,78 @@ export function InventoryPage() {
     setRecipeOpen(true);
   };
 
+  const loadConsumptionSources = async (nextType: ConsumptionSourceType) => {
+    setConsumptionSourcesLoading(true);
+    setConsumptionPreview(null);
+    setConsumptionPreviewError("");
+    try {
+      const result = await api<{ items: ConsumptionSource[] }>(
+        `/api/inventory/service-consumption-sources?sourceType=${nextType}`,
+      );
+      setConsumptionSources(result.items);
+      const first = result.items[0];
+      const matchingWarehouse = options.warehouses.find((warehouse) =>
+        warehouse.status === "active"
+        && (!first?.branchId || !warehouse.branchId || warehouse.branchId === first.branchId));
+      setConsumptionForm((current) => ({
+        ...current,
+        sourceType: nextType,
+        sourceId: first ? String(first.id) : "",
+        warehouseId: matchingWarehouse?.id
+          || options.warehouses.find((warehouse) => warehouse.status === "active")?.id
+          || "",
+        substitutions: {},
+      }));
+    } catch (nextError) {
+      setConsumptionSources([]);
+      setConsumptionPreviewError(
+        nextError instanceof Error ? nextError.message : "Не удалось загрузить источники",
+      );
+    } finally {
+      setConsumptionSourcesLoading(false);
+    }
+  };
+
+  const openConsumption = () => {
+    const nextType = consumptionSourceTypes[0]?.value || "invoice";
+    setConsumptionForm({
+      sourceType: nextType,
+      sourceId: "",
+      warehouseId: options.warehouses.find((warehouse) => warehouse.status === "active")?.id || "",
+      substitutions: {},
+    });
+    setConsumptionSources([]);
+    setConsumptionPreview(null);
+    setConsumptionPreviewError("");
+    setConsumptionOpen(true);
+    void loadConsumptionSources(nextType);
+  };
+
+  const loadConsumptionPreview = async () => {
+    if (!consumptionForm.sourceId || !consumptionForm.warehouseId) return;
+    setConsumptionPreviewLoading(true);
+    setConsumptionPreviewError("");
+    try {
+      setConsumptionPreview(await api<ServiceConsumptionPreview>(
+        "/api/inventory/service-consumptions/preview",
+        json(consumptionForm),
+      ));
+    } catch (nextError) {
+      setConsumptionPreview(null);
+      setConsumptionPreviewError(
+        nextError instanceof Error ? nextError.message : "Не удалось рассчитать списание",
+      );
+    } finally {
+      setConsumptionPreviewLoading(false);
+    }
+  };
+
+  const postConsumption = () => run(async () => {
+    await api("/api/inventory/service-consumptions", json(consumptionForm));
+    setConsumptionOpen(false);
+    setConsumptionPreview(null);
+  }, "Материалы списаны по фактическим партиям");
+
   const openCountSubmit = (count: InventoryCount) => {
     setCountToSubmit(count);
     setCountEntries(count.lines.map((line) => ({ lineId: line.id, countedQuantity: "" })));
@@ -742,9 +970,17 @@ export function InventoryPage() {
       ),
     [purchaseForm.lines],
   );
+  const canReverseConsumption = (consumption: ServiceConsumption) => canManage && Boolean(
+    consumption.sourceType === "invoice"
+      ? user?.permissions.includes("billing.invoices.cancel")
+      : consumption.sourceType === "medical_record"
+        ? user?.permissions.includes("medical_records.write")
+        : user?.permissions.includes("vaccinations.manage"),
+  );
   const inventoryTabs: Array<{ value: typeof tab; label: string; icon: typeof Boxes }> = [
     { value: "alerts", label: `Контроль${alerts && (alerts.totals.lowStock + alerts.totals.expiry) > 0 ? ` · ${alerts.totals.lowStock + alerts.totals.expiry}` : ""}`, icon: Bell },
     ...(canViewRecipes ? [{ value: "recipes" as const, label: "Нормы услуг", icon: ClipboardList }] : []),
+    ...(canViewConsumptions ? [{ value: "consumptions" as const, label: "Списания услуг", icon: PackageMinus }] : []),
     { value: "items", label: "Остатки", icon: Boxes },
     { value: "reservations", label: "Резервы", icon: Bookmark },
     { value: "transfers", label: "Перемещения", icon: ArrowRightLeft },
@@ -950,7 +1186,7 @@ export function InventoryPage() {
             <div>
               <CardTitle className="text-base">Нормы расхода по услугам</CardTitle>
               <p className="mt-1 max-w-3xl text-xs text-muted-foreground">
-                Версия задаёт ожидаемое количество в единицах хранения. На этом этапе норма не резервирует товар, не выбирает партии и не создаёт складские движения.
+                Опубликованная версия задаёт количество в единицах хранения. При проведении услуги система повторно проверяет доступность, выбирает фактические партии по FEFO/FIFO и фиксирует себестоимость.
               </p>
             </div>
             {canManageRecipes && (
@@ -1045,6 +1281,141 @@ export function InventoryPage() {
                     {canManageRecipes
                       ? "Создайте черновик для активной услуги, проверьте состав и опубликуйте версию."
                       : "Опубликованные нормы появятся здесь после настройки владельцем склада."}
+                  </p>
+                </div>
+              )}
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {tab === "consumptions" && canViewConsumptions && (
+        <Card>
+          <CardHeader className="gap-3 border-b sm:flex-row sm:items-start sm:justify-between">
+            <div>
+              <CardTitle className="text-base">Фактические списания по услугам</CardTitle>
+              <p className="mt-1 max-w-3xl text-xs text-muted-foreground">
+                Документ хранит использованную версию нормы, партии, закупочную стоимость и маржу. Отмена создаёт компенсирующие движения и не удаляет историю.
+              </p>
+            </div>
+            {canManageConsumptions && (
+              <Button size="sm" onClick={openConsumption}>
+                <PackageMinus />
+                Провести списание
+              </Button>
+            )}
+          </CardHeader>
+          <CardContent className="p-0">
+            <div className="divide-y">
+              {serviceConsumptions.map((consumption) => (
+                <div key={consumption.id} className="space-y-3 p-4">
+                  <div className="flex flex-col justify-between gap-3 lg:flex-row lg:items-start">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <b>{consumption.sourceLabel}</b>
+                        <span className={cn(
+                          "rounded-full px-2 py-1 text-xs",
+                          consumption.status === "posted"
+                            ? "bg-emerald-100 text-emerald-800"
+                            : "bg-muted text-muted-foreground",
+                        )}>
+                          {consumption.status === "posted" ? "Проведено" : "Сторнировано"}
+                        </span>
+                        <span className="rounded-full bg-muted px-2 py-1 text-xs">
+                          {consumption.sourceType === "invoice"
+                            ? "Счёт"
+                            : consumption.sourceType === "medical_record"
+                              ? "Медкарта"
+                              : "Вакцинация"}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        {consumption.warehouseName} · {new Date(consumption.createdAt).toLocaleString("ru-RU")}
+                        {consumption.createdBy ? ` · ${consumption.createdBy}` : ""}
+                      </p>
+                      {consumption.reversalReason && (
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          Сторно: {consumption.reversalReason}
+                          {consumption.reversedAt ? ` · ${new Date(consumption.reversedAt).toLocaleString("ru-RU")}` : ""}
+                        </p>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <div className="grid grid-cols-3 gap-2 text-right text-xs">
+                        <div><span className="block text-muted-foreground">Выручка</span><b>{money(consumption.totalRevenue)}</b></div>
+                        <div><span className="block text-muted-foreground">Себестоимость</span><b>{money(consumption.totalCost)}</b></div>
+                        <div><span className="block text-muted-foreground">Маржа</span><b>{money(consumption.totalMargin)}</b></div>
+                      </div>
+                      {consumption.status === "posted" && canReverseConsumption(consumption) && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => {
+                            setConsumptionToReverse(consumption);
+                            setConsumptionReverseReason("");
+                          }}
+                        >
+                          <RotateCcw />
+                          Сторнировать
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                  <div className="space-y-2">
+                    {consumption.occurrences.map((occurrence) => (
+                      <div key={occurrence.id} className="rounded-lg border p-3">
+                        <div className="flex flex-col justify-between gap-2 sm:flex-row sm:items-start">
+                          <div>
+                            <b className="text-sm">{occurrence.serviceName}</b>
+                            <p className="text-xs text-muted-foreground">
+                              Версия нормы {occurrence.recipeVersion} · {occurrence.quantity.toLocaleString("ru-RU")} усл.
+                            </p>
+                          </div>
+                          <p className="text-xs tabular-nums text-muted-foreground">
+                            {money(occurrence.revenue)} − {money(occurrence.cost)} = <b className="text-foreground">{money(occurrence.margin)}</b>
+                          </p>
+                        </div>
+                        <div className="mt-3 grid gap-2 md:grid-cols-2 xl:grid-cols-3">
+                          {occurrence.lines.map((line) => (
+                            <div key={line.id} className="rounded-md bg-muted/40 p-2.5">
+                              <div className="flex items-start justify-between gap-2">
+                                <div>
+                                  <b className="text-xs">{line.itemName}</b>
+                                  <p className="text-[11px] text-muted-foreground">
+                                    {line.substituted ? `Замена вместо ${line.originalItemName}` : line.itemCode}
+                                  </p>
+                                </div>
+                                <span className="text-xs font-semibold tabular-nums">
+                                  {line.consumedQuantity.toLocaleString("ru-RU")} {line.unit}
+                                </span>
+                              </div>
+                              <p className="mt-1 text-[11px] text-muted-foreground">
+                                {line.required ? "Обязательная" : "Необязательная"} · {money(line.cost)}
+                              </p>
+                              {line.allocations.map((allocation) => (
+                                <p key={allocation.id} className="mt-1 text-[11px] text-muted-foreground">
+                                  {allocation.serialNumber
+                                    ? `серия ${allocation.serialNumber}`
+                                    : allocation.batchNumber
+                                      ? `партия ${allocation.batchNumber}`
+                                      : "без номера"}
+                                  {" · "}{allocation.quantity.toLocaleString("ru-RU")} × {money(allocation.unitCost)}
+                                </p>
+                              ))}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+              {!serviceConsumptions.length && (
+                <div className="flex min-h-52 flex-col items-center justify-center gap-2 p-8 text-center">
+                  <PackageMinus className="size-8 text-muted-foreground/60" />
+                  <p className="font-medium">Проведённых списаний пока нет</p>
+                  <p className="max-w-xl text-sm text-muted-foreground">
+                    Выставление счёта и вакцинация проводят опубликованные нормы автоматически. Здесь можно заранее проверить партии или провести источник вручную.
                   </p>
                 </div>
               )}
@@ -2363,6 +2734,259 @@ export function InventoryPage() {
             <Button disabled={previewLoading || !previewWarehouseId || previewQuantity <= 0} onClick={() => void loadPreview()}>
               {previewLoading && <Loader2 className="animate-spin" />}
               Рассчитать
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={consumptionOpen} onOpenChange={setConsumptionOpen}>
+        <DialogContent className="max-h-[94vh] overflow-y-auto sm:max-w-4xl">
+          <DialogHeader>
+            <DialogTitle>Проведение нормы расхода</DialogTitle>
+            <DialogDescription>
+              Preview не блокирует остаток. При проведении партии и доступность повторно проверяются атомарно, после чего фиксируются себестоимость и маржа.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-4 md:grid-cols-3">
+            <Field label="Источник">
+              <NativeSelect
+                value={consumptionForm.sourceType}
+                onChange={(value) => void loadConsumptionSources(value as ConsumptionSourceType)}
+              >
+                {consumptionSourceTypes.map((entry) => (
+                  <option key={entry.value} value={entry.value}>{entry.label}</option>
+                ))}
+              </NativeSelect>
+            </Field>
+            <Field label="Документ или запись">
+              <NativeSelect
+                value={consumptionForm.sourceId}
+                disabled={consumptionSourcesLoading}
+                onChange={(value) => {
+                  const source = consumptionSources.find((entry) => String(entry.id) === value);
+                  const matchingWarehouse = options.warehouses.find((warehouse) =>
+                    warehouse.status === "active"
+                    && (!source?.branchId || !warehouse.branchId || warehouse.branchId === source.branchId));
+                  setConsumptionForm({
+                    ...consumptionForm,
+                    sourceId: value,
+                    warehouseId: matchingWarehouse?.id || consumptionForm.warehouseId,
+                    substitutions: {},
+                  });
+                  setConsumptionPreview(null);
+                  setConsumptionPreviewError("");
+                }}
+              >
+                <option value="">{consumptionSourcesLoading ? "Загружаем…" : "Выберите источник"}</option>
+                {consumptionSources.map((source) => (
+                  <option key={source.id} value={source.id}>{source.label}</option>
+                ))}
+              </NativeSelect>
+            </Field>
+            <Field label="Склад">
+              <NativeSelect
+                value={consumptionForm.warehouseId}
+                onChange={(value) => {
+                  setConsumptionForm({ ...consumptionForm, warehouseId: value });
+                  setConsumptionPreview(null);
+                  setConsumptionPreviewError("");
+                }}
+              >
+                <option value="">Выберите склад</option>
+                {options.warehouses.filter((entry) => entry.status === "active").map((entry) => (
+                  <option key={entry.id} value={entry.id}>
+                    {entry.name}{entry.branchId ? ` · ${options.branches.find((branch) => branch.id === entry.branchId)?.name || "филиал"}` : ""}
+                  </option>
+                ))}
+              </NativeSelect>
+            </Field>
+          </div>
+          {!consumptionSourcesLoading && !consumptionSources.length && (
+            <div role="status" className="rounded-lg border bg-muted/30 p-4 text-sm text-muted-foreground">
+              Доступных источников этого типа нет.
+            </div>
+          )}
+          {consumptionPreviewError && (
+            <div role="alert" className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">
+              {consumptionPreviewError}
+            </div>
+          )}
+          {consumptionPreview && (
+            <div className="space-y-3">
+              <div className={cn(
+                "rounded-lg border p-3",
+                consumptionPreview.sufficient
+                  ? "border-emerald-200 bg-emerald-50"
+                  : "border-amber-200 bg-amber-50",
+              )}>
+                <div className="flex flex-col justify-between gap-2 sm:flex-row sm:items-start">
+                  <div>
+                    <b className="text-sm">
+                      {consumptionPreview.existing
+                        ? "Источник уже проведён"
+                        : consumptionPreview.consumable
+                          ? consumptionPreview.sufficient
+                            ? "Материалы доступны"
+                            : "Есть обязательный дефицит"
+                          : "Новых норм для проведения нет"}
+                    </b>
+                    {consumptionPreview.reservation && (
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        Активный резерв источника будет использован и освобождён после проведения.
+                      </p>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-3 gap-3 text-right text-xs">
+                    <div><span className="block text-muted-foreground">Выручка</span><b>{money(consumptionPreview.totals.revenue)}</b></div>
+                    <div><span className="block text-muted-foreground">Себестоимость</span><b>{money(consumptionPreview.totals.cost)}</b></div>
+                    <div><span className="block text-muted-foreground">Маржа</span><b>{money(consumptionPreview.totals.margin)}</b></div>
+                  </div>
+                </div>
+                {consumptionPreview.warnings.length > 0 && (
+                  <ul className="mt-2 space-y-1 text-xs text-muted-foreground">
+                    {consumptionPreview.warnings.map((warning) => <li key={warning}>• {warning}</li>)}
+                  </ul>
+                )}
+              </div>
+              {consumptionPreview.occurrences.map((occurrence) => (
+                <div key={`${occurrence.occurrenceType}:${occurrence.occurrenceId}`} className="rounded-lg border p-3">
+                  <div className="flex flex-col justify-between gap-2 sm:flex-row sm:items-start">
+                    <div>
+                      <b className="text-sm">{occurrence.serviceName}</b>
+                      <p className="text-xs text-muted-foreground">
+                        Норма v{occurrence.recipeVersion} · {occurrence.quantity.toLocaleString("ru-RU")} усл.
+                      </p>
+                    </div>
+                    <p className="text-xs tabular-nums text-muted-foreground">
+                      {money(occurrence.revenue)} − {money(occurrence.cost)} = <b className="text-foreground">{money(occurrence.margin)}</b>
+                    </p>
+                  </div>
+                  <div className="mt-3 space-y-2">
+                    {occurrence.lines.map((line) => (
+                      <div key={line.recipeLineId} className="rounded-md bg-muted/40 p-3">
+                        <div className="grid gap-3 md:grid-cols-[1fr_220px_auto] md:items-start">
+                          <div>
+                            <b className="text-xs">{line.item.name}</b>
+                            <p className="text-[11px] text-muted-foreground">
+                              {line.required ? "Обязательная" : "Необязательная"} · {line.strategy.toUpperCase()}
+                              {" · "}нужно {line.requestedQuantity.toLocaleString("ru-RU")} {line.item.unit}
+                              {!line.sufficient && ` · дефицит ${line.shortageQuantity.toLocaleString("ru-RU")} ${line.item.unit}`}
+                            </p>
+                          </div>
+                          {line.allowSubstitution ? (
+                            <Field label="Явная замена">
+                              <NativeSelect
+                                value={consumptionForm.substitutions[line.recipeLineId] || line.originalItemId}
+                                onChange={(value) => {
+                                  const substitutions = { ...consumptionForm.substitutions };
+                                  if (value === line.originalItemId) delete substitutions[line.recipeLineId];
+                                  else substitutions[line.recipeLineId] = value;
+                                  setConsumptionForm({ ...consumptionForm, substitutions });
+                                  setConsumptionPreview(null);
+                                }}
+                              >
+                                <option value={line.originalItemId}>{line.originalItemName} (по норме)</option>
+                                {recipeItems
+                                  .filter((item) =>
+                                    item.id !== line.originalItemId
+                                    && item.status === "active"
+                                    && item.storageUnitSymbol === line.item.unit)
+                                  .map((item) => (
+                                    <option key={item.id} value={item.id}>{item.name}</option>
+                                  ))}
+                              </NativeSelect>
+                            </Field>
+                          ) : <div />}
+                          <b className="text-xs tabular-nums">{money(line.cost)}</b>
+                        </div>
+                        <div className="mt-2 space-y-1">
+                          {line.allocations.map((allocation) => (
+                            <p key={allocation.batchId} className="text-[11px] text-muted-foreground">
+                              {allocation.serialNumber
+                                ? `Серия ${allocation.serialNumber}`
+                                : allocation.batchNumber
+                                  ? `Партия ${allocation.batchNumber}`
+                                  : "Без номера"}
+                              {" · "}{allocation.quantity.toLocaleString("ru-RU")} {line.item.unit}
+                              {" × "}{money(allocation.unitCost)} = {money(allocation.cost)}
+                            </p>
+                          ))}
+                          {!line.allocations.length && (
+                            <p className="text-[11px] text-muted-foreground">Пригодных партий с доступным остатком нет.</p>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setConsumptionOpen(false)}>Закрыть</Button>
+            <Button
+              variant="outline"
+              disabled={
+                consumptionPreviewLoading
+                || !consumptionForm.sourceId
+                || !consumptionForm.warehouseId
+              }
+              onClick={() => void loadConsumptionPreview()}
+            >
+              {consumptionPreviewLoading && <Loader2 className="animate-spin" />}
+              {consumptionPreview ? "Пересчитать" : "Проверить партии"}
+            </Button>
+            {canManageConsumptions && (
+              <Button
+                disabled={
+                  busy
+                  || !consumptionPreview
+                  || !consumptionPreview.consumable
+                  || !consumptionPreview.sufficient
+                  || Boolean(consumptionPreview.existing)
+                }
+                onClick={() => void postConsumption()}
+              >
+                {busy && <Loader2 className="animate-spin" />}
+                Провести списание
+              </Button>
+            )}
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={Boolean(consumptionToReverse)} onOpenChange={(open) => !open && setConsumptionToReverse(null)}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Сторнировать списание?</DialogTitle>
+            <DialogDescription>
+              Для каждой исходной партии будет создано положительное компенсирующее движение. Исходный документ и себестоимость сохранятся в истории.
+            </DialogDescription>
+          </DialogHeader>
+          <Field label="Причина сторно">
+            <Textarea
+              value={consumptionReverseReason}
+              onChange={(event) => setConsumptionReverseReason(event.target.value)}
+              placeholder="Например, услуга отменена, материалы возвращены"
+            />
+          </Field>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setConsumptionToReverse(null)}>Назад</Button>
+            <Button
+              variant="destructive"
+              disabled={busy || !consumptionReverseReason.trim()}
+              onClick={() => void run(async () => {
+                if (!consumptionToReverse) return;
+                await api(
+                  `/api/inventory/service-consumptions/${consumptionToReverse.id}/reverse`,
+                  json({ reason: consumptionReverseReason }),
+                );
+                setConsumptionToReverse(null);
+                setConsumptionReverseReason("");
+              }, "Списание сторнировано компенсирующими движениями")}
+            >
+              {busy && <Loader2 className="animate-spin" />}
+              Сторнировать
             </Button>
           </DialogFooter>
         </DialogContent>

@@ -41,10 +41,14 @@ export function VaccinationsPage({navigate}:{navigate?:(path:string)=>void}) {
       vaccines: [],
       pets: [],
       doctors: [],
+      warehouses: [],
+      services: [],
     }),
     [reminders, setReminders] = useState<any[]>([]),
     [open, setOpen] = useState(false),
-    [catalogOpen, setCatalogOpen] = useState(false);
+    [catalogOpen, setCatalogOpen] = useState(false),
+    [cancelling, setCancelling] = useState<any | null>(null);
+  const [cancellationReason, setCancellationReason] = useState("");
   const [form, setForm] = useState({
     vaccineId: 0,
     petId: 0,
@@ -59,6 +63,7 @@ export function VaccinationsPage({navigate}:{navigate?:(path:string)=>void}) {
     contraindications: "",
     reactions: "",
     notes: "",
+    warehouseId: "",
   });
   const [vaccine, setVaccine] = useState({
     name: "",
@@ -67,6 +72,7 @@ export function VaccinationsPage({navigate}:{navigate?:(path:string)=>void}) {
     disease: "",
     defaultScheme: "",
     defaultIntervalDays: 365,
+    serviceId: 0,
   });
   const load = useCallback(async () => {
     const [a, b, c] = await Promise.all([
@@ -107,6 +113,21 @@ export function VaccinationsPage({navigate}:{navigate?:(path:string)=>void}) {
       toast.error(e instanceof Error ? e.message : "Ошибка");
     }
   };
+  const cancelVaccination = async () => {
+    if (!cancelling || !cancellationReason.trim()) return;
+    try {
+      await api(
+        `/api/vaccinations/${cancelling.id}/cancel`,
+        post({ reason: cancellationReason }),
+      );
+      setCancelling(null);
+      setCancellationReason("");
+      await load();
+      toast.success("Вакцинация отменена, складское списание сторнировано");
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Ошибка отмены");
+    }
+  };
   return (
     <div className="space-y-5">
       <div className="flex justify-between gap-3">
@@ -121,7 +142,13 @@ export function VaccinationsPage({navigate}:{navigate?:(path:string)=>void}) {
             <Button variant="outline" onClick={() => setCatalogOpen(true)}>
               Справочник вакцин
             </Button>
-            <Button onClick={() => setOpen(true)}>
+            <Button onClick={() => {
+              setForm((current) => ({
+                ...current,
+                warehouseId: current.warehouseId || options.warehouses[0]?.id || "",
+              }));
+              setOpen(true);
+            }}>
               <Plus />
               Добавить вакцинацию
             </Button>
@@ -136,34 +163,46 @@ export function VaccinationsPage({navigate}:{navigate?:(path:string)=>void}) {
           <CardContent className="p-0">
             <div className="divide-y">
               {items.map((item) => (
-                <button
-                  key={item.id}
-                  onClick={()=>navigate?.(`/pets/${item.petId}`)}
-                  className="grid w-full gap-2 p-4 text-left hover:bg-muted/40 md:grid-cols-[150px_1fr_1fr_180px]"
-                >
-                  <span>{formatClinicDateTime(item.administeredAt)}</span>
-                  <span>
-                    <b>{item.petName}</b>
-                    <small className="block text-muted-foreground">
-                      {item.clientName}
-                    </small>
-                  </span>
-                  <span>
-                    <b>{item.vaccineName}</b>
-                    <small className="block text-muted-foreground">
-                      {item.manufacturer}
-                      {item.batchNumber ? ` · серия ${item.batchNumber}` : ""}
-                    </small>
-                  </span>
-                  <span>
-                    {item.doctorName || "Врач не указан"}
-                    {item.nextDueAt && (
+                <div key={item.id} className="flex items-start gap-2 p-2 hover:bg-muted/40">
+                  <button
+                    onClick={()=>navigate?.(`/pets/${item.petId}`)}
+                    className="grid min-w-0 flex-1 gap-2 p-2 text-left md:grid-cols-[150px_1fr_1fr_180px]"
+                  >
+                    <span>
+                      {formatClinicDateTime(item.administeredAt)}
+                      {item.status === "cancelled" && <small className="block text-destructive">Отменена</small>}
+                    </span>
+                    <span>
+                      <b>{item.petName}</b>
+                      <small className="block text-muted-foreground">{item.clientName}</small>
+                    </span>
+                    <span>
+                      <b>{item.vaccineName}</b>
                       <small className="block text-muted-foreground">
-                        Следующая: {formatClinicDateTime(item.nextDueAt)}
+                        {item.manufacturer}{item.batchNumber ? ` · серия ${item.batchNumber}` : ""}
                       </small>
-                    )}
-                  </span>
-                </button>
+                    </span>
+                    <span>
+                      {item.doctorName || "Врач не указан"}
+                      {item.nextDueAt && item.status !== "cancelled" && (
+                        <small className="block text-muted-foreground">Следующая: {formatClinicDateTime(item.nextDueAt)}</small>
+                      )}
+                    </span>
+                  </button>
+                  {canManage && item.status !== "cancelled" && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="mt-1 text-destructive"
+                      onClick={() => {
+                        setCancelling(item);
+                        setCancellationReason("");
+                      }}
+                    >
+                      Отменить
+                    </Button>
+                  )}
+                </div>
               ))}
               {!items.length && (
                 <div className="p-10 text-center text-sm text-muted-foreground">
@@ -256,6 +295,14 @@ export function VaccinationsPage({navigate}:{navigate?:(path:string)=>void}) {
                 }
               />
             </F>
+            {options.services.length > 0 && (
+              <Pick
+                label="Услуга для нормы расхода"
+                value={vaccine.serviceId}
+                items={options.services}
+                set={(value) => setVaccine({ ...vaccine, serviceId: value })}
+              />
+            )}
           </div>
           <DialogFooter>
             <Button onClick={saveVaccine} disabled={!vaccine.name}>
@@ -291,6 +338,23 @@ export function VaccinationsPage({navigate}:{navigate?:(path:string)=>void}) {
               items={options.doctors}
               set={(v) => setForm({ ...form, doctorId: v })}
             />
+            {options.warehouses.length > 0 && (
+              <F l="Склад списания">
+                <Select
+                  value={form.warehouseId}
+                  onValueChange={(value) => setForm({ ...form, warehouseId: value || "" })}
+                >
+                  <SelectTrigger aria-label="Склад списания">
+                    <SelectValue placeholder="Выберите склад" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {options.warehouses.map((warehouse: any) => (
+                      <SelectItem key={warehouse.id} value={warehouse.id}>{warehouse.name}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </F>
+            )}
             <F l="Дата и время">
               <Input
                 type="datetime-local"
@@ -370,6 +434,33 @@ export function VaccinationsPage({navigate}:{navigate?:(path:string)=>void}) {
             >
               <Syringe />
               Сохранить вакцинацию
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      <Dialog open={Boolean(cancelling)} onOpenChange={(value) => !value && setCancelling(null)}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Отменить вакцинацию?</DialogTitle>
+          </DialogHeader>
+          <p className="text-sm text-muted-foreground">
+            Запись останется в истории. Если материалы были списаны по норме, система создаст компенсирующие складские движения.
+          </p>
+          <F l="Причина отмены">
+            <Textarea
+              value={cancellationReason}
+              onChange={(event) => setCancellationReason(event.target.value)}
+              placeholder="Почему запись и расход материалов отменяются"
+            />
+          </F>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setCancelling(null)}>Назад</Button>
+            <Button
+              variant="destructive"
+              disabled={!cancellationReason.trim()}
+              onClick={() => void cancelVaccination()}
+            >
+              Отменить и сторнировать
             </Button>
           </DialogFooter>
         </DialogContent>

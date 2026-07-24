@@ -2391,6 +2391,9 @@ export function registerInventoryRoutes({ app, db, requirePermission }) {
       if (movement.source_type === "transfer_shipment" || movement.source_type === "transfer_receipt") {
         throw problem(409, "transfer_movement_reversal_forbidden", "Движение перемещения исправляется через складской документ, а не отдельным сторно");
       }
+      if (movement.source_type === "service_consumption" || movement.source_type === "service_consumption_reversal") {
+        throw problem(409, "service_consumption_reversal_forbidden", "Списание услуги сторнируется целиком через документ потребления");
+      }
       const already = await tx.get("SELECT id FROM inventory_stock_movements WHERE clinic_id=? AND reverses_movement_id=?", [current.clinicId, movement.id]);
       if (already) throw problem(409, "movement_already_reversed", "Движение уже сторнировано");
       const id = await appendMovement(tx, current, {

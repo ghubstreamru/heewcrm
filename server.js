@@ -152,6 +152,12 @@ import {
   initializeServiceRecipes,
   registerServiceRecipeRoutes,
 } from "./src-server/inventory/service-recipes.js";
+import {
+  initializeServiceConsumptions,
+  postServiceConsumptionInTransaction,
+  registerServiceConsumptionRoutes,
+  reverseSourceConsumptionsInTransaction,
+} from "./src-server/inventory/service-consumptions.js";
 import { registerProfileRoutes } from "./src-server/profile/profile.js";
 
 const app = express();
@@ -2385,6 +2391,7 @@ async function initDb() {
   await initializeLaboratory(db);
   await initializeInventory(db);
   await initializeServiceRecipes(db);
+  await initializeServiceConsumptions(db);
   await initUnisenderSchema(db);
   await initializeImportJobs(db, IMPORT_STAGING_DIR);
   await initializePublicApi(db);
@@ -2439,6 +2446,7 @@ async function initDb() {
   registerLaboratoryRoutes({ app, db, requirePermission });
   registerInventoryRoutes({ app, db, requirePermission });
   registerServiceRecipeRoutes({ app, db, requirePermission });
+  registerServiceConsumptionRoutes({ app, db, requirePermission });
   registerProfileRoutes({
     app,
     db,
@@ -9054,7 +9062,7 @@ app.get("/api/billing/options", requireClinicUser, async (req, res) => {
     return res
       .status(403)
       .json({ error: "Недостаточно прав для финансового модуля" });
-  const [branches, clients, doctors, reasons, resources] = await Promise.all([
+  const [branches, clients, doctors, reasons, resources, warehouses] = await Promise.all([
     db.all(
       "SELECT id,name FROM clinic_branches WHERE subdomain=? AND status='active' ORDER BY name",
       [req.currentUser.subdomain],
@@ -9075,6 +9083,12 @@ app.get("/api/billing/options", requireClinicUser, async (req, res) => {
       "SELECT id,name FROM clinic_resources WHERE clinic_id=? AND status='active' ORDER BY name",
       [req.currentUser.clinic_id],
     ),
+    req.currentUser.permissions.includes("inventory.view")
+      ? db.all(
+          "SELECT id,name,branch_id AS branchId FROM inventory_warehouses WHERE clinic_id=? AND status='active' ORDER BY name",
+          [req.currentUser.clinic_id],
+        )
+      : Promise.resolve([]),
   ]);
   res.json({
     branches,
@@ -9086,6 +9100,7 @@ app.get("/api/billing/options", requireClinicUser, async (req, res) => {
     doctors,
     reasons,
     resources,
+    warehouses,
   });
 });
 
@@ -9310,7 +9325,9 @@ app.get(
   async (req, res) => {
     const invoice = await getInvoice(req, req.params.id);
     if (!invoice) return res.status(404).json({ error: "Счёт не найден" });
-    const [items, operations] = await Promise.all([
+    const canViewInventoryConsumption =
+      req.currentUser.permissions.includes("inventory.view");
+    const [items, operations, consumptionRows] = await Promise.all([
       db.all(
         "SELECT id,item_type AS itemType,reference_id AS referenceId,name,quantity,unit_price AS unitPrice,total FROM clinic_invoice_items WHERE invoice_id=? ORDER BY id",
         [invoice.id],
@@ -9319,8 +9336,50 @@ app.get(
         "SELECT id,operation_type AS operationType,amount,method,note,created_at AS createdAt FROM clinic_finance_operations WHERE invoice_id=? ORDER BY id",
         [invoice.id],
       ),
+      canViewInventoryConsumption
+        ? db.all(
+            `SELECT DISTINCT c.id,c.status,c.total_revenue AS totalRevenue,c.total_cost AS totalCost,
+              c.total_margin AS totalMargin,c.created_at AS createdAt,c.reversed_at AS reversedAt,
+              w.name AS warehouseName
+             FROM inventory_service_consumptions c
+             JOIN inventory_warehouses w ON w.id=c.warehouse_id AND w.clinic_id=c.clinic_id
+             LEFT JOIN inventory_service_consumption_occurrences o
+               ON o.consumption_id=c.id AND o.clinic_id=c.clinic_id
+             LEFT JOIN clinic_invoice_items ii ON ii.id=o.invoice_item_id
+             WHERE c.clinic_id=? AND (
+               (c.source_type='invoice' AND c.source_id=CAST(? AS TEXT))
+               OR ii.invoice_id=?
+             )
+             ORDER BY datetime(c.created_at),c.id`,
+            [req.currentUser.clinic_id, invoice.id, invoice.id],
+          )
+        : Promise.resolve([]),
     ]);
-    res.json({ invoice, items, operations });
+    const inventoryConsumption = canViewInventoryConsumption
+      ? {
+          items: consumptionRows.map((row) => ({
+            ...row,
+            totalRevenue: Number(row.totalRevenue),
+            totalCost: Number(row.totalCost),
+            totalMargin: Number(row.totalMargin),
+          })),
+          totalRevenue: consumptionRows
+            .filter((row) => row.status === "posted")
+            .reduce((sum, row) => sum + Number(row.totalRevenue), 0),
+          totalCost: consumptionRows
+            .filter((row) => row.status === "posted")
+            .reduce((sum, row) => sum + Number(row.totalCost), 0),
+          totalMargin: consumptionRows
+            .filter((row) => row.status === "posted")
+            .reduce((sum, row) => sum + Number(row.totalMargin), 0),
+        }
+      : null;
+    res.json({
+      invoice: { ...invoice, branchId: invoice.clinic_id },
+      items,
+      operations,
+      inventoryConsumption,
+    });
   },
 );
 app.post(
@@ -9490,14 +9549,28 @@ app.post(
     if (!invoice) return res.status(404).json({ error: "Счёт не найден" });
     if (invoice.status !== "draft")
       return res.status(409).json({ error: "Выставить можно только черновик" });
-    await db.run(
-      "UPDATE clinic_invoices SET status='open',updated_at=CURRENT_TIMESTAMP WHERE id=?",
-      [invoice.id],
-    );
+    const consumption = await withTransaction(db, async (tx) => {
+      const posted = await postServiceConsumptionInTransaction(tx, req, {
+        sourceType: "invoice",
+        sourceId: invoice.id,
+        warehouseId: req.body.warehouseId,
+        substitutions: req.body.substitutions,
+        idempotencyKey: req.get("Idempotency-Key")
+          ? `${req.get("Idempotency-Key")}:inventory`
+          : `invoice:${invoice.id}:issue`,
+      });
+      await tx.run(
+        "UPDATE clinic_invoices SET status='open',updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='draft'",
+        [invoice.id],
+      );
+      return posted;
+    });
     await writeAudit(req, "issue", "invoice", invoice.id, {
       amount: invoice.amount,
+      consumptionId: consumption.id,
+      inventorySkipped: consumption.status === "skipped",
     });
-    res.json({ success: true });
+    res.json({ success: true, consumption });
   },
 );
 app.post(
@@ -9623,7 +9696,14 @@ app.post(
       return res
         .status(409)
         .json({ error: "Сначала оформите возврат всех оплат" });
-    await withTransaction(db, async (tx) => {
+    const reversal = await withTransaction(db, async (tx) => {
+      const reversed = await reverseSourceConsumptionsInTransaction(
+        tx,
+        req,
+        "invoice",
+        invoice.id,
+        String(req.body.note || "Отмена счёта").slice(0, 500),
+      );
       await tx.run(
         "UPDATE clinic_invoices SET status='cancelled',cancelled_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE id=?",
         [invoice.id],
@@ -9638,9 +9718,13 @@ app.post(
           req.currentUser.account_id,
         ],
       );
+      return reversed;
     });
-    await writeAudit(req, "cancel", "invoice", invoice.id, {});
-    res.json({ success: true });
+    await writeAudit(req, "cancel", "invoice", invoice.id, {
+      consumptionIds: reversal.ids,
+      reversalMovementIds: reversal.movementIds,
+    });
+    res.json({ success: true, consumptionReversal: reversal });
   },
 );
 app.get(
@@ -9833,6 +9917,15 @@ app.post(
       .slice(0, 200);
     if (!name)
       return res.status(400).json({ error: "Укажите название вакцины" });
+    const serviceId = Number(req.body.serviceId) || null;
+    if (
+      serviceId &&
+      !(await db.get(
+        "SELECT id FROM clinic_services WHERE id=? AND clinic_id=? AND status='active'",
+        [serviceId, req.currentUser.clinic_id],
+      ))
+    )
+      return res.status(400).json({ error: "Выберите активную услугу текущей клиники" });
     const result = await db.run(
       "INSERT INTO vaccine_catalog (clinic_id,name,manufacturer,species,disease,default_scheme,default_interval_days,service_id,created_by_account_id) VALUES (?,?,?,?,?,?,?,?,?)",
       [
@@ -9843,7 +9936,7 @@ app.post(
         String(req.body.disease || "").trim(),
         String(req.body.defaultScheme || "").trim(),
         Number(req.body.defaultIntervalDays) || null,
-        Number(req.body.serviceId) || null,
+        serviceId,
         req.currentUser.account_id,
       ],
     );
@@ -10166,7 +10259,7 @@ app.get(
       params.push(Number(req.query.petId));
     }
     const items = await db.all(
-      `SELECT v.id,v.pet_id AS petId,p.alias AS petName,c.full_name AS clientName,vc.name AS vaccineName,vc.manufacturer,v.administered_at AS administeredAt,v.batch_number AS batchNumber,v.expires_at AS expiresAt,v.dose,v.administration_route AS administrationRoute,v.scheme,v.next_due_at AS nextDueAt,v.contraindications,v.reactions,v.notes,a.name AS doctorName FROM vaccination_records v JOIN vaccine_catalog vc ON vc.id=v.vaccine_id JOIN pets p ON p.id=v.pet_id JOIN clients c ON c.id=v.client_id LEFT JOIN memberships m ON m.id=v.doctor_membership_id LEFT JOIN accounts a ON a.id=m.account_id WHERE ${where.join(" AND ")} ORDER BY datetime(v.administered_at) DESC`,
+      `SELECT v.id,v.pet_id AS petId,p.alias AS petName,c.full_name AS clientName,vc.name AS vaccineName,vc.manufacturer,v.administered_at AS administeredAt,v.batch_number AS batchNumber,v.expires_at AS expiresAt,v.dose,v.administration_route AS administrationRoute,v.scheme,v.next_due_at AS nextDueAt,v.contraindications,v.reactions,v.notes,COALESCE(v.status,'active') AS status,v.cancellation_reason AS cancellationReason,v.cancelled_at AS cancelledAt,a.name AS doctorName FROM vaccination_records v JOIN vaccine_catalog vc ON vc.id=v.vaccine_id JOIN pets p ON p.id=v.pet_id JOIN clients c ON c.id=v.client_id LEFT JOIN memberships m ON m.id=v.doctor_membership_id LEFT JOIN accounts a ON a.id=m.account_id WHERE ${where.join(" AND ")} ORDER BY datetime(v.administered_at) DESC`,
       params,
     );
     res.json({ items });
@@ -10199,7 +10292,7 @@ app.post(
         .status(400)
         .json({ error: "Выберите вакцину, питомца, врача и дату" });
     const nextDueAt = String(req.body.nextDueAt || "") || null;
-    const id = await withTransaction(db, async (tx) => {
+    const created = await withTransaction(db, async (tx) => {
       const result = await tx.run(
         "INSERT INTO vaccination_records (clinic_id,vaccine_id,pet_id,client_id,appointment_id,medical_record_id,doctor_membership_id,administered_at,batch_number,expires_at,dose,administration_route,scheme,next_due_at,contraindications,reactions,stock_batch_id,notes,created_by_account_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         [
@@ -10229,14 +10322,65 @@ app.post(
           "INSERT INTO vaccination_reminders (clinic_id,vaccination_id,pet_id,remind_at) VALUES (?,?,?,?)",
           [req.currentUser.clinic_id, result.lastID, petId, nextDueAt],
         );
-      return result.lastID;
+      const consumption = await postServiceConsumptionInTransaction(tx, req, {
+        sourceType: "vaccination",
+        sourceId: result.lastID,
+        warehouseId: req.body.warehouseId,
+        substitutions: req.body.substitutions,
+        idempotencyKey: req.get("Idempotency-Key")
+          ? `${req.get("Idempotency-Key")}:inventory`
+          : `vaccination:${result.lastID}:create`,
+      });
+      return { id: result.lastID, consumption };
     });
-    await writeAudit(req, "create", "vaccination", id, {
+    await writeAudit(req, "create", "vaccination", created.id, {
       vaccineId,
       petId,
       nextDueAt,
+      consumptionId: created.consumption.id,
     });
-    res.status(201).json({ id });
+    res.status(201).json(created);
+  },
+);
+app.post(
+  "/api/vaccinations/:id/cancel",
+  requirePermission("vaccinations.manage"),
+  async (req, res) => {
+    const vaccination = await db.get(
+      "SELECT id,status FROM vaccination_records WHERE id=? AND clinic_id=?",
+      [Number(req.params.id), req.currentUser.clinic_id],
+    );
+    if (!vaccination) return res.status(404).json({ error: "Вакцинация не найдена" });
+    if (vaccination.status === "cancelled")
+      return res.json({ id: vaccination.id, status: "cancelled", replayed: true });
+    const reason = String(req.body.reason || "").trim().slice(0, 500);
+    if (!reason) return res.status(400).json({ error: "Укажите причину отмены вакцинации" });
+    const reversal = await withTransaction(db, async (tx) => {
+      const reversed = await reverseSourceConsumptionsInTransaction(
+        tx,
+        req,
+        "vaccination",
+        vaccination.id,
+        reason,
+      );
+      await tx.run(
+        `UPDATE vaccination_records
+         SET status='cancelled',cancellation_reason=?,cancelled_at=CURRENT_TIMESTAMP
+         WHERE id=? AND clinic_id=? AND status='active'`,
+        [reason, vaccination.id, req.currentUser.clinic_id],
+      );
+      await tx.run(
+        "UPDATE vaccination_reminders SET status='cancelled' WHERE clinic_id=? AND vaccination_id=? AND status='planned'",
+        [req.currentUser.clinic_id, vaccination.id],
+      );
+      return reversed;
+    });
+    await writeAudit(req, "cancel", "vaccination", vaccination.id, {
+      reason,
+      consumptionIds: reversal.ids,
+      reversalMovementIds: reversal.movementIds,
+    });
+    res.json({ id: vaccination.id, status: "cancelled", reversal });
   },
 );
 app.get(
@@ -10255,7 +10399,7 @@ app.get(
   "/api/vaccinations/options",
   requirePermission("vaccinations.view"),
   async (req, res) => {
-    const [vaccines, pets, doctors] = await Promise.all([
+    const [vaccines, pets, doctors, warehouses, services] = await Promise.all([
       db.all(
         "SELECT id,name,manufacturer,default_interval_days AS defaultIntervalDays FROM vaccine_catalog WHERE clinic_id=? AND status='active' ORDER BY name",
         [req.currentUser.clinic_id],
@@ -10268,8 +10412,20 @@ app.get(
         "SELECT m.id,a.name FROM memberships m JOIN accounts a ON a.id=m.account_id WHERE m.clinic_id=? AND m.role='doctor' AND m.is_banned=0",
         [req.currentUser.clinic_id],
       ),
+      req.currentUser.permissions.includes("inventory.view")
+        ? db.all(
+            "SELECT id,name,branch_id AS branchId FROM inventory_warehouses WHERE clinic_id=? AND status='active' ORDER BY name",
+            [req.currentUser.clinic_id],
+          )
+        : Promise.resolve([]),
+      req.currentUser.permissions.includes("billing.services.view")
+        ? db.all(
+            "SELECT id,name FROM clinic_services WHERE clinic_id=? AND status='active' ORDER BY name",
+            [req.currentUser.clinic_id],
+          )
+        : Promise.resolve([]),
     ]);
-    res.json({ vaccines, pets, doctors });
+    res.json({ vaccines, pets, doctors, warehouses, services });
   },
 );
 

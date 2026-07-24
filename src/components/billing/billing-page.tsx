@@ -51,6 +51,7 @@ interface Options {
   doctors: Array<{ id: number; name: string }>;
   reasons: Array<{ id: number; name: string }>;
   resources: Array<{ id: number; name: string }>;
+  warehouses: Array<{ id: string; name: string; branchId: number | null }>;
 }
 interface Service {
   id: number;
@@ -94,6 +95,7 @@ interface Shift {
 interface InvoiceDetail {
   invoice: {
     id: number;
+    branchId: number;
     status: string;
     amount: number;
     paid_amount: number;
@@ -115,6 +117,21 @@ interface InvoiceDetail {
     note: string;
     createdAt: string;
   }>;
+  inventoryConsumption: {
+    items: Array<{
+      id: string;
+      status: "posted" | "reversed";
+      totalRevenue: number;
+      totalCost: number;
+      totalMargin: number;
+      warehouseName: string;
+      createdAt: string;
+      reversedAt: string | null;
+    }>;
+    totalRevenue: number;
+    totalCost: number;
+    totalMargin: number;
+  } | null;
 }
 interface PaymentRow {
   id: number;
@@ -207,6 +224,7 @@ export function BillingPage() {
     doctors: [],
     reasons: [],
     resources: [],
+    warehouses: [],
   });
   const [services, setServices] = useState<Service[]>([]);
   const [invoices, setInvoices] = useState<Invoice[]>([]);
@@ -241,6 +259,7 @@ export function BillingPage() {
   const [invoiceDetail, setInvoiceDetail] = useState<InvoiceDetail | null>(
     null,
   );
+  const [issueWarehouseId, setIssueWarehouseId] = useState("");
   const [refund, setRefund] = useState({ amount: 0, method: "card", note: "" });
   const [selectedShift, setSelectedShift] = useState<Shift | null>(null);
   const [closingShift, setClosingShift] = useState<Shift | null>(null);
@@ -383,7 +402,14 @@ export function BillingPage() {
   };
   const openInvoice = async (id: number) => {
     try {
-      setInvoiceDetail(await api<InvoiceDetail>(`/api/billing/invoices/${id}`));
+      const detail = await api<InvoiceDetail>(`/api/billing/invoices/${id}`);
+      setInvoiceDetail(detail);
+      setIssueWarehouseId(
+        options.warehouses.find((warehouse) =>
+          !warehouse.branchId || warehouse.branchId === detail.invoice.branchId)?.id
+          || options.warehouses[0]?.id
+          || "",
+      );
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Ошибка");
     }
@@ -421,7 +447,7 @@ export function BillingPage() {
     try {
       await api(
         `/api/billing/invoices/${invoiceDetail.invoice.id}/issue`,
-        request("POST", {}),
+        request("POST", { warehouseId: issueWarehouseId || undefined }),
       );
       await openInvoice(invoiceDetail.invoice.id);
       await load();
@@ -1233,6 +1259,33 @@ export function BillingPage() {
                   Оплачено: <b>{money(invoiceDetail.invoice.paid_amount)}</b>
                 </div>
               </div>
+              {invoiceDetail.inventoryConsumption && (
+                <div className="rounded-lg border p-3">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <h3 className="font-medium">Фактическая себестоимость</h3>
+                      <p className="text-xs text-muted-foreground">
+                        По проведённым партиям опубликованных норм расхода.
+                      </p>
+                    </div>
+                    <div className="grid grid-cols-3 gap-4 text-right text-xs">
+                      <div><span className="block text-muted-foreground">Выручка</span><b>{money(invoiceDetail.inventoryConsumption.totalRevenue)}</b></div>
+                      <div><span className="block text-muted-foreground">Себестоимость</span><b>{money(invoiceDetail.inventoryConsumption.totalCost)}</b></div>
+                      <div><span className="block text-muted-foreground">Маржа</span><b>{money(invoiceDetail.inventoryConsumption.totalMargin)}</b></div>
+                    </div>
+                  </div>
+                  {invoiceDetail.inventoryConsumption.items.map((item) => (
+                    <p key={item.id} className="mt-2 text-xs text-muted-foreground">
+                      {item.warehouseName} · {item.status === "posted" ? "проведено" : "сторнировано"} · {money(item.totalCost)}
+                    </p>
+                  ))}
+                  {!invoiceDetail.inventoryConsumption.items.length && (
+                    <p className="mt-2 text-xs text-muted-foreground">
+                      Списания ещё не проводились или у услуг нет опубликованных норм.
+                    </p>
+                  )}
+                </div>
+              )}
               <div>
                 <h3 className="mb-2 font-medium">История операций</h3>
                 <div className="space-y-2">
@@ -1291,7 +1344,24 @@ export function BillingPage() {
               <DialogFooter>
                 {canIssueInvoice &&
                   invoiceDetail.invoice.status === "draft" && (
-                    <Button onClick={issueInvoice}>Выставить счёт</Button>
+                    <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row">
+                      {options.warehouses.length > 0 && (
+                        <Select value={issueWarehouseId} onValueChange={(value) => setIssueWarehouseId(value || "")}>
+                          <SelectTrigger className="sm:w-56" aria-label="Склад списания">
+                            <SelectValue placeholder="Склад списания" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {options.warehouses
+                              .filter((warehouse) =>
+                                !warehouse.branchId || warehouse.branchId === invoiceDetail.invoice.branchId)
+                              .map((warehouse) => (
+                                <SelectItem key={warehouse.id} value={warehouse.id}>{warehouse.name}</SelectItem>
+                              ))}
+                          </SelectContent>
+                        </Select>
+                      )}
+                      <Button onClick={issueInvoice}>Выставить счёт</Button>
+                    </div>
                   )}
                 {canCancelInvoice &&
                   invoiceDetail.invoice.paid_amount === 0 &&
