@@ -141,6 +141,7 @@ export const PERMISSION_GROUPS = [
       ["telephony.manage", "Настройка интеграции телефонии"],
       ["inventory.view", "Просмотр склада"],
       ["inventory.manage", "Управление складом"],
+      ["inventory.approve", "Подтверждение инвентаризаций"],
       ["documents.manage", "Управление документами"],
       ["imports.manage", "Загрузка и просмотр файлов импорта"],
       ["api.manage", "Service accounts, API tokens и webhooks"],

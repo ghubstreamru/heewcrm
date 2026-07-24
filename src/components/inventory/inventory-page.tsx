@@ -6,6 +6,7 @@ import {
   ArrowRightLeft,
   Bookmark,
   Boxes,
+  ClipboardCheck,
   History,
   Loader2,
   ListOrdered,
@@ -194,6 +195,49 @@ type ReservationSource = {
   status: string;
   occurredAt: string;
 };
+type InventoryCount = {
+  id: string;
+  documentNumber: string;
+  documentDate: string;
+  status: "draft" | "counted" | "recount_requested" | "approved" | "cancelled";
+  latestRoundNumber: number;
+  note: string;
+  recountReason: string;
+  approvalReason: string;
+  cancelReason: string;
+  warehouseId: string;
+  warehouseName: string;
+  createdAt: string;
+  countedAt: string | null;
+  approvedAt: string | null;
+  createdBy: string;
+  countedBy: string | null;
+  approvedBy: string | null;
+  hasVariance: boolean;
+  lines: Array<{
+    id: string;
+    itemId: string;
+    itemName: string;
+    unit: string;
+    trackSerials: boolean;
+    batchId: string;
+    batchNumber: string;
+    serialNumber: string;
+    expiresAt: string | null;
+    unitCost: number;
+    rounds: Array<{
+      id: string;
+      roundNumber: number;
+      note: string;
+      submittedAt: string;
+      submittedBy: string;
+      expectedQuantity: number;
+      countedQuantity: number;
+      varianceQuantity: number;
+      reservedQuantity: number;
+    }>;
+  }>;
+};
 
 const emptyOptions: InventoryOptions = {
   categories: [],
@@ -269,15 +313,17 @@ function NativeSelect({
 export function InventoryPage() {
   const { user } = useAuth();
   const canManage = Boolean(user?.permissions.includes("inventory.manage"));
+  const canApprove = Boolean(user?.permissions.includes("inventory.approve"));
   const canUseAppointmentSource = Boolean(user?.permissions.includes("appointments.view"));
   const canUseOrderSource = Boolean(user?.permissions.includes("billing.invoices.view"));
-  const [tab, setTab] = useState<"items" | "reservations" | "transfers" | "purchases" | "movements" | "directories">("items");
+  const [tab, setTab] = useState<"items" | "reservations" | "transfers" | "counts" | "purchases" | "movements" | "directories">("items");
   const [options, setOptions] = useState<InventoryOptions>(emptyOptions);
   const [items, setItems] = useState<Item[]>([]);
   const [purchases, setPurchases] = useState<Purchase[]>([]);
   const [movements, setMovements] = useState<Movement[]>([]);
   const [reservations, setReservations] = useState<Reservation[]>([]);
   const [transfers, setTransfers] = useState<Transfer[]>([]);
+  const [counts, setCounts] = useState<InventoryCount[]>([]);
   const [query, setQuery] = useState("");
   const [showArchived, setShowArchived] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -295,6 +341,12 @@ export function InventoryPage() {
   const [transferReceipt, setTransferReceipt] = useState<Array<{ allocationId: string; receivedQuantity: number }>>([]);
   const [transferDiscrepancyReason, setTransferDiscrepancyReason] = useState("");
   const [transferCancelReason, setTransferCancelReason] = useState("");
+  const [countOpen, setCountOpen] = useState(false);
+  const [countToSubmit, setCountToSubmit] = useState<InventoryCount | null>(null);
+  const [countEntries, setCountEntries] = useState<Array<{ lineId: string; countedQuantity: string }>>([]);
+  const [countRoundNote, setCountRoundNote] = useState("");
+  const [countAction, setCountAction] = useState<{ count: InventoryCount; type: "approve" | "recount" | "cancel" } | null>(null);
+  const [countActionReason, setCountActionReason] = useState("");
   const [reservationSources, setReservationSources] = useState<ReservationSource[]>([]);
   const [reservationSourcesLoading, setReservationSourcesLoading] = useState(false);
   const [reservationToRelease, setReservationToRelease] = useState<Reservation | null>(null);
@@ -369,6 +421,13 @@ export function InventoryPage() {
     note: "",
     lines: [{ itemId: "", quantity: 1 }],
   });
+  const [countForm, setCountForm] = useState({
+    documentNumber: "",
+    documentDate: new Date().toISOString().slice(0, 10),
+    warehouseId: "",
+    note: "",
+    itemIds: [] as string[],
+  });
 
   const load = useCallback(async (quiet = false) => {
     if (quiet) setRefreshing(true);
@@ -376,11 +435,12 @@ export function InventoryPage() {
     setError("");
     try {
       const status = showArchived ? "deactivated" : "active";
-      const [nextOptions, nextItems, nextReservations, nextTransfers, nextPurchases, nextMovements] = await Promise.all([
+      const [nextOptions, nextItems, nextReservations, nextTransfers, nextCounts, nextPurchases, nextMovements] = await Promise.all([
         api<InventoryOptions>("/api/inventory/options"),
         api<{ items: Item[] }>(`/api/inventory/items?limit=100&status=${status}&query=${encodeURIComponent(query)}`),
         api<{ items: Reservation[] }>("/api/inventory/reservations?limit=100"),
         api<{ items: Transfer[] }>("/api/inventory/transfers?limit=100"),
+        api<{ items: InventoryCount[] }>("/api/inventory/counts?limit=100"),
         api<{ items: Purchase[] }>("/api/inventory/purchases?limit=100"),
         api<{ items: Movement[] }>("/api/inventory/movements?limit=100"),
       ]);
@@ -388,6 +448,7 @@ export function InventoryPage() {
       setItems(nextItems.items);
       setReservations(nextReservations.items);
       setTransfers(nextTransfers.items);
+      setCounts(nextCounts.items);
       setPurchases(nextPurchases.items);
       setMovements(nextMovements.items);
     } catch (nextError) {
@@ -531,6 +592,27 @@ export function InventoryPage() {
     setTransferDiscrepancyReason("");
   };
 
+  const openCount = () => {
+    const now = new Date().toISOString();
+    setCountForm({
+      documentNumber: `INV-${now.slice(0, 10).replaceAll("-", "")}-${now.slice(11, 19).replaceAll(":", "")}`,
+      documentDate: now.slice(0, 10),
+      warehouseId: options.warehouses.find((entry) => entry.status === "active")?.id || "",
+      note: "",
+      itemIds: items.filter((entry) => entry.status === "active" && entry.quantity > 0).map((entry) => entry.id),
+    });
+    setCountOpen(true);
+  };
+
+  const openCountSubmit = (count: InventoryCount) => {
+    setCountToSubmit(count);
+    setCountEntries(count.lines.map((line) => ({ lineId: line.id, countedQuantity: "" })));
+    setCountRoundNote("");
+  };
+
+  const latestCountRound = (line: InventoryCount["lines"][number], count: InventoryCount) =>
+    line.rounds.find((round) => round.roundNumber === count.latestRoundNumber);
+
   const purchaseTotal = useMemo(
     () =>
       purchaseForm.lines.reduce(
@@ -543,6 +625,7 @@ export function InventoryPage() {
     { value: "items", label: "Остатки", icon: Boxes },
     { value: "reservations", label: "Резервы", icon: Bookmark },
     { value: "transfers", label: "Перемещения", icon: ArrowRightLeft },
+    { value: "counts", label: "Инвентаризации", icon: ClipboardCheck },
     { value: "purchases", label: "Поступления", icon: ArrowDownToLine },
     { value: "movements", label: "Движения", icon: History },
     { value: "directories", label: "Справочники", icon: Settings2 },
@@ -600,6 +683,10 @@ export function InventoryPage() {
               <Button variant="outline" size="sm" onClick={openTransfer} disabled={options.warehouses.filter((entry) => entry.status === "active").length < 2}>
                 <ArrowRightLeft />
                 Перемещение
+              </Button>
+              <Button variant="outline" size="sm" onClick={openCount} disabled={!items.some((entry) => entry.status === "active" && entry.quantity > 0)}>
+                <ClipboardCheck />
+                Инвентаризация
               </Button>
               <Button
                 variant="outline"
@@ -972,6 +1059,140 @@ export function InventoryPage() {
         </Card>
       )}
 
+      {tab === "counts" && (
+        <Card>
+          <CardHeader className="gap-2 border-b sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <CardTitle className="text-base">Инвентаризации</CardTitle>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Каждый подсчёт сохраняется отдельным раундом. Расхождение меняет ledger только после подтверждения.
+              </p>
+            </div>
+            {canManage && (
+              <Button size="sm" onClick={openCount} disabled={!items.some((entry) => entry.status === "active" && entry.quantity > 0)}>
+                <ClipboardCheck />
+                Новая инвентаризация
+              </Button>
+            )}
+          </CardHeader>
+          <CardContent className="p-0">
+            <div className="divide-y">
+              {counts.map((count) => (
+                <div key={count.id} className="space-y-3 p-4">
+                  <div className="flex flex-col justify-between gap-3 lg:flex-row lg:items-start">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <b>{count.documentNumber}</b>
+                        <span className={cn(
+                          "rounded-full px-2 py-1 text-xs",
+                          count.status === "approved" && "bg-emerald-100 text-emerald-800",
+                          count.status === "counted" && "bg-blue-100 text-blue-800",
+                          count.status === "recount_requested" && "bg-amber-100 text-amber-900",
+                          count.status === "draft" && "bg-muted text-foreground",
+                          count.status === "cancelled" && "bg-muted text-muted-foreground",
+                        )}>
+                          {count.status === "draft"
+                            ? "Черновик"
+                            : count.status === "counted"
+                              ? count.hasVariance ? "Ожидает approval · есть variance" : "Ожидает approval"
+                              : count.status === "recount_requested"
+                                ? "Нужен повторный пересчёт"
+                                : count.status === "approved"
+                                  ? count.hasVariance ? "Подтверждена с корректировкой" : "Подтверждена"
+                                  : "Отменена"}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-sm">{count.warehouseName} · {date(count.documentDate)}</p>
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        Создано {new Date(count.createdAt).toLocaleString("ru-RU")}
+                        {count.createdBy ? ` · ${count.createdBy}` : ""}
+                        {count.latestRoundNumber ? ` · раунд ${count.latestRoundNumber}` : ""}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {canManage && ["draft", "recount_requested"].includes(count.status) && (
+                        <Button size="sm" onClick={() => openCountSubmit(count)}>
+                          {count.status === "draft" ? "Внести подсчёт" : "Внести пересчёт"}
+                        </Button>
+                      )}
+                      {canManage && count.status === "draft" && (
+                        <Button variant="outline" size="sm" onClick={() => {
+                          setCountAction({ count, type: "cancel" });
+                          setCountActionReason("");
+                        }}>
+                          Отменить
+                        </Button>
+                      )}
+                      {canApprove && count.status === "counted" && (
+                        <>
+                          <Button size="sm" onClick={() => {
+                            setCountAction({ count, type: "approve" });
+                            setCountActionReason("");
+                          }}>
+                            Подтвердить
+                          </Button>
+                          <Button variant="outline" size="sm" onClick={() => {
+                            setCountAction({ count, type: "recount" });
+                            setCountActionReason("");
+                          }}>
+                            Запросить пересчёт
+                          </Button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                  <div className="grid gap-2 lg:grid-cols-2">
+                    {count.lines.map((line) => {
+                      const latest = latestCountRound(line, count);
+                      return (
+                        <div key={line.id} className="rounded-lg border p-3 text-sm">
+                          <div className="flex items-start justify-between gap-3">
+                            <div>
+                              <b>{line.itemName}</b>
+                              <p className="mt-1 text-xs text-muted-foreground">
+                                {line.serialNumber ? `Серия ${line.serialNumber}` : line.batchNumber ? `Партия ${line.batchNumber}` : "Без номера партии"}
+                                {line.expiresAt ? ` · до ${date(line.expiresAt)}` : ""}
+                              </p>
+                            </div>
+                            {latest && (
+                              <div className="text-right tabular-nums">
+                                <b>{latest.countedQuantity.toLocaleString("ru-RU")} {line.unit}</b>
+                                <p className={cn("text-xs", Math.abs(latest.varianceQuantity) > 0.0000001 ? "text-amber-700" : "text-muted-foreground")}>
+                                  ожидалось {latest.expectedQuantity.toLocaleString("ru-RU")}
+                                  {" · "}
+                                  variance {latest.varianceQuantity > 0 ? "+" : ""}{latest.varianceQuantity.toLocaleString("ru-RU")}
+                                </p>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  {count.note && <p className="text-sm text-muted-foreground">{count.note}</p>}
+                  {count.recountReason && count.status === "recount_requested" && (
+                    <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+                      Причина пересчёта: {count.recountReason}
+                    </p>
+                  )}
+                  {count.approvalReason && <p className="text-xs text-muted-foreground">Основание approval: {count.approvalReason}</p>}
+                  {count.cancelReason && <p className="text-xs text-muted-foreground">Причина отмены: {count.cancelReason}</p>}
+                </div>
+              ))}
+              {!counts.length && (
+                <div className="flex min-h-52 flex-col items-center justify-center gap-2 p-8 text-center">
+                  <ClipboardCheck className="size-8 text-muted-foreground/60" />
+                  <p className="font-medium">Инвентаризаций пока нет</p>
+                  <p className="max-w-md text-sm text-muted-foreground">
+                    {canManage ? "Создайте документ по складу и выберите позиции для фактического подсчёта." : "Завершённые и ожидающие решения документы появятся здесь."}
+                  </p>
+                </div>
+              )}
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
       {tab === "purchases" && (
         <Card>
           <CardHeader>
@@ -1072,7 +1293,9 @@ export function InventoryPage() {
                         {movement.quantityDelta > 0 ? "+" : ""}{movement.quantityDelta.toLocaleString("ru-RU")} {movement.unit}
                       </td>
                       <td className="px-4 py-3 text-xs">
-                        {movement.sourceType === "transfer_shipment"
+                        {movement.sourceType === "inventory_count_approval"
+                          ? "Инвентаризация · variance"
+                          : movement.sourceType === "transfer_shipment"
                           ? "Перемещение · отправка"
                           : movement.sourceType === "transfer_receipt"
                             ? "Перемещение · приёмка"
@@ -1173,6 +1396,185 @@ export function InventoryPage() {
           />
         </div>
       )}
+
+      <Dialog open={countOpen} onOpenChange={setCountOpen}>
+        <DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-3xl">
+          <DialogHeader>
+            <DialogTitle>Новая инвентаризация</DialogTitle>
+            <DialogDescription>
+              Выберите склад и позиции. В документ попадут все партии с фактическим положительным остатком на выбранном складе.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Номер документа">
+              <Input value={countForm.documentNumber} onChange={(event) => setCountForm({ ...countForm, documentNumber: event.target.value })} />
+            </Field>
+            <Field label="Дата">
+              <Input type="date" value={countForm.documentDate} onChange={(event) => setCountForm({ ...countForm, documentDate: event.target.value })} />
+            </Field>
+            <Field label="Склад">
+              <NativeSelect value={countForm.warehouseId} onChange={(value) => setCountForm({ ...countForm, warehouseId: value })}>
+                <option value="">Выберите склад</option>
+                {options.warehouses.filter((entry) => entry.status === "active").map((entry) => (
+                  <option key={entry.id} value={entry.id}>{entry.name}</option>
+                ))}
+              </NativeSelect>
+            </Field>
+            <Field label="Комментарий">
+              <Input value={countForm.note} onChange={(event) => setCountForm({ ...countForm, note: event.target.value })} />
+            </Field>
+          </div>
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-3">
+              <Label>Позиции</Label>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => setCountForm({
+                  ...countForm,
+                  itemIds: countForm.itemIds.length ? [] : items.filter((entry) => entry.status === "active" && entry.quantity > 0).map((entry) => entry.id),
+                })}
+              >
+                {countForm.itemIds.length ? "Снять выбор" : "Выбрать все"}
+              </Button>
+            </div>
+            <div className="grid max-h-64 gap-2 overflow-y-auto rounded-lg border p-3 sm:grid-cols-2">
+              {items.filter((entry) => entry.status === "active" && entry.quantity > 0).map((item) => (
+                <label key={item.id} className="flex cursor-pointer items-start gap-2 rounded-md p-2 hover:bg-muted">
+                  <input
+                    type="checkbox"
+                    className="mt-0.5 size-4"
+                    checked={countForm.itemIds.includes(item.id)}
+                    onChange={(event) => setCountForm({
+                      ...countForm,
+                      itemIds: event.target.checked
+                        ? [...countForm.itemIds, item.id]
+                        : countForm.itemIds.filter((id) => id !== item.id),
+                    })}
+                  />
+                  <span className="text-sm">
+                    <b className="block">{item.name}</b>
+                    <span className="text-xs text-muted-foreground">{item.quantity.toLocaleString("ru-RU")} {item.storageUnitSymbol} во всех складах</span>
+                  </span>
+                </label>
+              ))}
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setCountOpen(false)}>Отмена</Button>
+            <Button
+              disabled={busy || !countForm.documentNumber.trim() || !countForm.documentDate || !countForm.warehouseId || !countForm.itemIds.length}
+              onClick={() => void run(async () => {
+                await api("/api/inventory/counts", json(countForm));
+                setCountOpen(false);
+                setTab("counts");
+              }, "Черновик инвентаризации создан")}
+            >
+              {busy && <Loader2 className="animate-spin" />}
+              Создать документ
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={Boolean(countToSubmit)} onOpenChange={(open) => !open && setCountToSubmit(null)}>
+        <DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-3xl">
+          <DialogHeader>
+            <DialogTitle>
+              {countToSubmit?.status === "recount_requested" ? "Повторный пересчёт" : "Фактический подсчёт"} · {countToSubmit?.documentNumber}
+            </DialogTitle>
+            <DialogDescription>
+              Внесите количество по каждой партии. Ожидаемый остаток будет снят из ledger атомарно при отправке.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            {countToSubmit?.lines.map((line) => {
+              const entry = countEntries.find((candidate) => candidate.lineId === line.id);
+              return (
+                <div key={line.id} className="grid gap-3 rounded-lg border p-3 sm:grid-cols-[1fr_190px] sm:items-end">
+                  <div>
+                    <b className="text-sm">{line.itemName}</b>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      {line.serialNumber ? `Серия ${line.serialNumber}` : line.batchNumber ? `Партия ${line.batchNumber}` : "Без номера партии"}
+                      {line.expiresAt ? ` · до ${date(line.expiresAt)}` : ""}
+                    </p>
+                  </div>
+                  <Field label={`Фактически, ${line.unit}`} hint={line.trackSerials ? "Для серийной позиции: 0 или 1." : undefined}>
+                    <Input
+                      type="number"
+                      min="0"
+                      max={line.trackSerials ? 1 : undefined}
+                      step={line.trackSerials ? 1 : 0.001}
+                      value={entry?.countedQuantity ?? ""}
+                      onChange={(event) => setCountEntries((current) => current.map((candidate) => (
+                        candidate.lineId === line.id ? { ...candidate, countedQuantity: event.target.value } : candidate
+                      )))}
+                    />
+                  </Field>
+                </div>
+              );
+            })}
+          </div>
+          <Field label="Комментарий к раунду">
+            <Textarea value={countRoundNote} onChange={(event) => setCountRoundNote(event.target.value)} />
+          </Field>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setCountToSubmit(null)}>Отмена</Button>
+            <Button
+              disabled={busy || countEntries.some((entry) => entry.countedQuantity === "" || Number(entry.countedQuantity) < 0)}
+              onClick={() => void run(async () => {
+                await api(`/api/inventory/counts/${countToSubmit?.id}/submit`, json({
+                  entries: countEntries.map((entry) => ({ lineId: entry.lineId, countedQuantity: Number(entry.countedQuantity) })),
+                  note: countRoundNote,
+                }));
+                setCountToSubmit(null);
+              }, countToSubmit?.status === "recount_requested" ? "Повторный пересчёт сохранён" : "Подсчёт сохранён")}
+            >
+              {busy && <Loader2 className="animate-spin" />}
+              Отправить подсчёт
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={Boolean(countAction)} onOpenChange={(open) => !open && setCountAction(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>
+              {countAction?.type === "approve" ? "Подтвердить инвентаризацию?" : countAction?.type === "recount" ? "Запросить повторный пересчёт?" : "Отменить черновик?"}
+            </DialogTitle>
+            <DialogDescription>
+              {countAction?.type === "approve"
+                ? "Сервер повторно сверит ledger и активные резервы. Ненулевая variance создаст компенсирующие движения; действие необратимо."
+                : countAction?.type === "recount"
+                  ? "Текущий раунд останется в истории, следующий подсчёт будет сохранён новым раундом."
+                  : "Документ останется в истории без изменения складского остатка."}
+            </DialogDescription>
+          </DialogHeader>
+          <Field
+            label={countAction?.type === "approve" ? "Основание подтверждения" : "Причина"}
+            hint={countAction?.type === "approve" && !countAction.count.hasVariance ? "Для нулевого расхождения комментарий необязателен." : undefined}
+          >
+            <Textarea value={countActionReason} onChange={(event) => setCountActionReason(event.target.value)} />
+          </Field>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setCountAction(null)}>Назад</Button>
+            <Button
+              variant={countAction?.type === "cancel" ? "destructive" : "default"}
+              disabled={busy || Boolean(countAction && (countAction.type !== "approve" || countAction.count.hasVariance) && !countActionReason.trim())}
+              onClick={() => void run(async () => {
+                if (!countAction) return;
+                const endpoint = countAction.type === "recount" ? "request-recount" : countAction.type;
+                await api(`/api/inventory/counts/${countAction.count.id}/${endpoint}`, json({ reason: countActionReason }));
+                setCountAction(null);
+              }, countAction?.type === "approve" ? "Инвентаризация подтверждена" : countAction?.type === "recount" ? "Повторный пересчёт запрошен" : "Черновик отменён")}
+            >
+              {busy && <Loader2 className="animate-spin" />}
+              {countAction?.type === "approve" ? "Подтвердить" : countAction?.type === "recount" ? "Запросить пересчёт" : "Отменить"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={transferOpen} onOpenChange={setTransferOpen}>
         <DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-3xl">

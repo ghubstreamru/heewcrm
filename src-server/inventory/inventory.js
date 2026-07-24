@@ -6,6 +6,7 @@ const PURCHASE_STATUSES = new Set(["draft", "posted", "cancelled"]);
 const RESERVATION_STATUSES = new Set(["active", "released"]);
 const RESERVATION_SOURCE_TYPES = new Set(["appointment", "order"]);
 const TRANSFER_STATUSES = new Set(["draft", "shipped", "received", "cancelled"]);
+const COUNT_STATUSES = new Set(["draft", "counted", "recount_requested", "approved", "cancelled"]);
 
 function problem(status, code, message) {
   return Object.assign(new Error(message), { status, code });
@@ -713,6 +714,126 @@ export async function initializeInventory(db) {
       BEGIN
         SELECT RAISE(ABORT, 'inventory transfer receipts are append-only');
       END;
+
+    CREATE TABLE IF NOT EXISTS inventory_count_documents (
+      id TEXT PRIMARY KEY,
+      clinic_id INTEGER NOT NULL REFERENCES clinics(id) ON DELETE RESTRICT,
+      warehouse_id TEXT NOT NULL REFERENCES inventory_warehouses(id) ON DELETE RESTRICT,
+      document_number TEXT NOT NULL,
+      document_date DATE NOT NULL,
+      status TEXT NOT NULL DEFAULT 'draft'
+        CHECK(status IN ('draft','counted','recount_requested','approved','cancelled')),
+      latest_round_number INTEGER NOT NULL DEFAULT 0 CHECK(latest_round_number>=0),
+      note TEXT NOT NULL DEFAULT '',
+      recount_reason TEXT NOT NULL DEFAULT '',
+      approval_reason TEXT NOT NULL DEFAULT '',
+      cancel_reason TEXT NOT NULL DEFAULT '',
+      created_by_account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+      counted_by_account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+      recount_requested_by_account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+      approved_by_account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+      cancelled_by_account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      counted_at DATETIME,
+      recount_requested_at DATETIME,
+      approved_at DATETIME,
+      cancelled_at DATETIME,
+      UNIQUE(clinic_id,document_number)
+    );
+    CREATE INDEX IF NOT EXISTS idx_inventory_counts_clinic
+      ON inventory_count_documents(clinic_id,status,document_date DESC,created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS inventory_count_lines (
+      id TEXT PRIMARY KEY,
+      clinic_id INTEGER NOT NULL REFERENCES clinics(id) ON DELETE RESTRICT,
+      count_id TEXT NOT NULL REFERENCES inventory_count_documents(id) ON DELETE RESTRICT,
+      item_id TEXT NOT NULL REFERENCES inventory_items(id) ON DELETE RESTRICT,
+      batch_id TEXT NOT NULL REFERENCES inventory_batches(id) ON DELETE RESTRICT,
+      UNIQUE(count_id,batch_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_inventory_count_lines_document
+      ON inventory_count_lines(clinic_id,count_id,item_id);
+
+    CREATE TABLE IF NOT EXISTS inventory_count_rounds (
+      id TEXT PRIMARY KEY,
+      clinic_id INTEGER NOT NULL REFERENCES clinics(id) ON DELETE RESTRICT,
+      count_id TEXT NOT NULL REFERENCES inventory_count_documents(id) ON DELETE RESTRICT,
+      round_number INTEGER NOT NULL CHECK(round_number>0),
+      note TEXT NOT NULL DEFAULT '',
+      submitted_by_account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+      submitted_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE(count_id,round_number)
+    );
+    CREATE INDEX IF NOT EXISTS idx_inventory_count_rounds_document
+      ON inventory_count_rounds(clinic_id,count_id,round_number);
+
+    CREATE TABLE IF NOT EXISTS inventory_count_entries (
+      id TEXT PRIMARY KEY,
+      clinic_id INTEGER NOT NULL REFERENCES clinics(id) ON DELETE RESTRICT,
+      count_id TEXT NOT NULL REFERENCES inventory_count_documents(id) ON DELETE RESTRICT,
+      round_id TEXT NOT NULL REFERENCES inventory_count_rounds(id) ON DELETE RESTRICT,
+      line_id TEXT NOT NULL REFERENCES inventory_count_lines(id) ON DELETE RESTRICT,
+      expected_quantity REAL NOT NULL,
+      counted_quantity REAL NOT NULL CHECK(counted_quantity>=0),
+      variance_quantity REAL NOT NULL,
+      reserved_quantity REAL NOT NULL DEFAULT 0 CHECK(reserved_quantity>=0),
+      UNIQUE(round_id,line_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_inventory_count_entries_round
+      ON inventory_count_entries(clinic_id,count_id,round_id,line_id);
+
+    CREATE TRIGGER IF NOT EXISTS trg_inventory_counts_no_delete
+      BEFORE DELETE ON inventory_count_documents FOR EACH ROW
+      BEGIN
+        SELECT RAISE(ABORT, 'inventory count history is immutable');
+      END;
+    CREATE TRIGGER IF NOT EXISTS trg_inventory_counts_lifecycle_only
+      BEFORE UPDATE ON inventory_count_documents FOR EACH ROW
+      WHEN NOT (
+        ((OLD.status='draft' AND NEW.status IN ('counted','cancelled'))
+          OR (OLD.status='counted' AND NEW.status IN ('recount_requested','approved'))
+          OR (OLD.status='recount_requested' AND NEW.status='counted'))
+        AND OLD.clinic_id IS NEW.clinic_id
+        AND OLD.warehouse_id IS NEW.warehouse_id
+        AND OLD.document_number IS NEW.document_number
+        AND OLD.document_date IS NEW.document_date
+        AND OLD.note IS NEW.note
+        AND OLD.created_by_account_id IS NEW.created_by_account_id
+        AND OLD.created_at IS NEW.created_at
+      )
+      BEGIN
+        SELECT RAISE(ABORT, 'inventory count can only advance through its lifecycle');
+      END;
+    CREATE TRIGGER IF NOT EXISTS trg_inventory_count_lines_append_only_update
+      BEFORE UPDATE ON inventory_count_lines FOR EACH ROW
+      BEGIN
+        SELECT RAISE(ABORT, 'inventory count lines are append-only');
+      END;
+    CREATE TRIGGER IF NOT EXISTS trg_inventory_count_lines_append_only_delete
+      BEFORE DELETE ON inventory_count_lines FOR EACH ROW
+      BEGIN
+        SELECT RAISE(ABORT, 'inventory count lines are append-only');
+      END;
+    CREATE TRIGGER IF NOT EXISTS trg_inventory_count_rounds_append_only_update
+      BEFORE UPDATE ON inventory_count_rounds FOR EACH ROW
+      BEGIN
+        SELECT RAISE(ABORT, 'inventory count rounds are append-only');
+      END;
+    CREATE TRIGGER IF NOT EXISTS trg_inventory_count_rounds_append_only_delete
+      BEFORE DELETE ON inventory_count_rounds FOR EACH ROW
+      BEGIN
+        SELECT RAISE(ABORT, 'inventory count rounds are append-only');
+      END;
+    CREATE TRIGGER IF NOT EXISTS trg_inventory_count_entries_append_only_update
+      BEFORE UPDATE ON inventory_count_entries FOR EACH ROW
+      BEGIN
+        SELECT RAISE(ABORT, 'inventory count entries are append-only');
+      END;
+    CREATE TRIGGER IF NOT EXISTS trg_inventory_count_entries_append_only_delete
+      BEFORE DELETE ON inventory_count_entries FOR EACH ROW
+      BEGIN
+        SELECT RAISE(ABORT, 'inventory count entries are append-only');
+      END;
   `);
 
   const clinics = await db.all("SELECT id,subdomain FROM clinics ORDER BY id");
@@ -1032,6 +1153,108 @@ export function registerInventoryRoutes({ app, db, requirePermission }) {
         ...transfer,
         hasDiscrepancy: Boolean(transfer.discrepancyReason),
         lines: [...(linesByTransfer.get(transfer.id)?.values() || [])],
+      })),
+      page,
+      limit,
+      total: Number(total.count),
+    });
+  }));
+
+  app.get("/api/inventory/counts", ...requirePermission("inventory.view"), route(async (req, res) => {
+    const current = actor(req);
+    const { page, limit, offset } = pagination(req.query);
+    const requestedStatus = String(req.query.status || "");
+    const where = ["c.clinic_id=?"];
+    const params = [current.clinicId];
+    if (COUNT_STATUSES.has(requestedStatus)) {
+      where.push("c.status=?");
+      params.push(requestedStatus);
+    }
+    const total = await db.get(`SELECT COUNT(*) count FROM inventory_count_documents c WHERE ${where.join(" AND ")}`, params);
+    const counts = await db.all(
+      `SELECT c.id,c.document_number AS documentNumber,c.document_date AS documentDate,c.status,
+        c.latest_round_number AS latestRoundNumber,c.note,c.recount_reason AS recountReason,
+        c.approval_reason AS approvalReason,c.cancel_reason AS cancelReason,
+        c.created_at AS createdAt,c.counted_at AS countedAt,c.recount_requested_at AS recountRequestedAt,
+        c.approved_at AS approvedAt,c.cancelled_at AS cancelledAt,
+        w.id warehouseId,w.name warehouseName,
+        creator.name createdBy,counter.name countedBy,recountRequester.name recountRequestedBy,
+        approver.name approvedBy,canceller.name cancelledBy
+       FROM inventory_count_documents c
+       JOIN inventory_warehouses w ON w.id=c.warehouse_id AND w.clinic_id=c.clinic_id
+       LEFT JOIN accounts creator ON creator.id=c.created_by_account_id
+       LEFT JOIN accounts counter ON counter.id=c.counted_by_account_id
+       LEFT JOIN accounts recountRequester ON recountRequester.id=c.recount_requested_by_account_id
+       LEFT JOIN accounts approver ON approver.id=c.approved_by_account_id
+       LEFT JOIN accounts canceller ON canceller.id=c.cancelled_by_account_id
+       WHERE ${where.join(" AND ")}
+       ORDER BY CASE c.status WHEN 'recount_requested' THEN 0 WHEN 'counted' THEN 1 WHEN 'draft' THEN 2 ELSE 3 END,
+         date(c.document_date) DESC,datetime(c.created_at) DESC,c.id
+       LIMIT ? OFFSET ?`,
+      [...params, limit, offset],
+    );
+    if (!counts.length) return res.json({ items: [], page, limit, total: Number(total.count) });
+    const placeholders = counts.map(() => "?").join(",");
+    const entries = await db.all(
+      `SELECT l.id lineId,l.count_id AS countId,i.id itemId,i.name itemName,u.symbol unit,
+        i.track_serials AS trackSerials,b.id batchId,b.batch_number AS batchNumber,
+        b.serial_number AS serialNumber,b.expires_at AS expiresAt,b.purchase_price AS unitCost,
+        r.id roundId,r.round_number AS roundNumber,r.note AS roundNote,r.submitted_at AS submittedAt,
+        submitter.name submittedBy,e.expected_quantity AS expectedQuantity,
+        e.counted_quantity AS countedQuantity,e.variance_quantity AS varianceQuantity,
+        e.reserved_quantity AS reservedQuantity
+       FROM inventory_count_lines l
+       JOIN inventory_items i ON i.id=l.item_id AND i.clinic_id=l.clinic_id
+       JOIN inventory_units u ON u.id=i.storage_unit_id AND u.clinic_id=i.clinic_id
+       JOIN inventory_batches b ON b.id=l.batch_id AND b.clinic_id=l.clinic_id
+       LEFT JOIN inventory_count_rounds r ON r.count_id=l.count_id AND r.clinic_id=l.clinic_id
+       LEFT JOIN accounts submitter ON submitter.id=r.submitted_by_account_id
+       LEFT JOIN inventory_count_entries e ON e.round_id=r.id AND e.line_id=l.id
+         AND e.count_id=l.count_id AND e.clinic_id=l.clinic_id
+       WHERE l.clinic_id=? AND l.count_id IN (${placeholders})
+       ORDER BY l.count_id,i.name,b.created_at,b.id,r.round_number`,
+      [current.clinicId, ...counts.map((entry) => entry.id)],
+    );
+    const linesByCount = new Map();
+    for (const row of entries) {
+      if (!linesByCount.has(row.countId)) linesByCount.set(row.countId, new Map());
+      const lines = linesByCount.get(row.countId);
+      if (!lines.has(row.lineId)) {
+        lines.set(row.lineId, {
+          id: row.lineId,
+          itemId: row.itemId,
+          itemName: row.itemName,
+          unit: row.unit,
+          trackSerials: Boolean(row.trackSerials),
+          batchId: row.batchId,
+          batchNumber: row.batchNumber,
+          serialNumber: row.serialNumber,
+          expiresAt: row.expiresAt,
+          unitCost: Number(row.unitCost),
+          rounds: [],
+        });
+      }
+      if (row.roundId) {
+        lines.get(row.lineId).rounds.push({
+          id: row.roundId,
+          roundNumber: Number(row.roundNumber),
+          note: row.roundNote,
+          submittedAt: row.submittedAt,
+          submittedBy: row.submittedBy || "",
+          expectedQuantity: Number(row.expectedQuantity),
+          countedQuantity: Number(row.countedQuantity),
+          varianceQuantity: Number(row.varianceQuantity),
+          reservedQuantity: Number(row.reservedQuantity),
+        });
+      }
+    }
+    res.json({
+      items: counts.map((count) => ({
+        ...count,
+        hasVariance: [...(linesByCount.get(count.id)?.values() || [])].some((line) => (
+          line.rounds.some((round) => round.roundNumber === count.latestRoundNumber && Math.abs(round.varianceQuantity) > 0.0000001)
+        )),
+        lines: [...(linesByCount.get(count.id)?.values() || [])],
       })),
       page,
       limit,
@@ -1474,6 +1697,251 @@ export function registerInventoryRoutes({ app, db, requirePermission }) {
         [reason, current.accountId, current.clinicId, transfer.id],
       );
       await audit(tx, req, "cancel", "inventory_transfer", transfer.id, { reason });
+    });
+    res.json({ id: req.params.id, status: "cancelled" });
+  }));
+
+  app.post("/api/inventory/counts", ...requirePermission("inventory.manage"), route(async (req, res) => {
+    const current = actor(req);
+    const id = crypto.randomUUID();
+    const itemIds = [...new Set((Array.isArray(req.body.itemIds) ? req.body.itemIds : []).map(String).filter(Boolean))];
+    if (!itemIds.length || itemIds.length > 200) {
+      throw problem(400, "invalid_count_items", "Выберите от 1 до 200 позиций для инвентаризации");
+    }
+    const lineCount = await withTransaction(db, async (tx) => {
+      const warehouse = await activeRow(tx, "inventory_warehouses", current.clinicId, req.body.warehouseId, "Склад");
+      const placeholders = itemIds.map(() => "?").join(",");
+      const existingItems = await tx.all(
+        `SELECT id FROM inventory_items WHERE clinic_id=? AND status='active' AND id IN (${placeholders})`,
+        [current.clinicId, ...itemIds],
+      );
+      if (existingItems.length !== itemIds.length) {
+        throw problem(404, "inventory_reference_not_found", "Одна из позиций не найдена или деактивирована");
+      }
+      const batches = await tx.all(
+        `SELECT m.item_id AS itemId,m.batch_id AS batchId,SUM(m.quantity_delta) AS quantity
+         FROM inventory_stock_movements m
+         WHERE m.clinic_id=? AND m.warehouse_id=? AND m.item_id IN (${placeholders})
+         GROUP BY m.item_id,m.batch_id
+         HAVING SUM(m.quantity_delta)>0.0000001
+         ORDER BY m.item_id,m.batch_id`,
+        [current.clinicId, warehouse.id, ...itemIds],
+      );
+      if (!batches.length) {
+        throw problem(409, "inventory_count_empty", "У выбранных позиций нет фактического остатка на этом складе");
+      }
+      await tx.run(
+        `INSERT INTO inventory_count_documents
+         (id,clinic_id,warehouse_id,document_number,document_date,note,created_by_account_id)
+         VALUES (?,?,?,?,?,?,?)`,
+        [
+          id,
+          current.clinicId,
+          warehouse.id,
+          requiredText(req.body.documentNumber, "Номер документа", 120),
+          isoDate(req.body.documentDate, "Дата документа", true),
+          optionalText(req.body.note),
+          current.accountId,
+        ],
+      );
+      for (const batch of batches) {
+        await tx.run(
+          "INSERT INTO inventory_count_lines (id,clinic_id,count_id,item_id,batch_id) VALUES (?,?,?,?,?)",
+          [crypto.randomUUID(), current.clinicId, id, batch.itemId, batch.batchId],
+        );
+      }
+      await audit(tx, req, "create", "inventory_count", id, {
+        warehouseId: warehouse.id,
+        itemIds,
+        lineCount: batches.length,
+      });
+      return batches.length;
+    });
+    res.status(201).json({ id, status: "draft", lineCount });
+  }));
+
+  app.post("/api/inventory/counts/:id/submit", ...requirePermission("inventory.manage"), route(async (req, res) => {
+    const current = actor(req);
+    const rawEntries = Array.isArray(req.body.entries) ? req.body.entries : [];
+    const result = await withTransaction(db, async (tx) => {
+      const count = await tenantRow(tx, "inventory_count_documents", current.clinicId, req.params.id, "Инвентаризация");
+      if (!["draft", "recount_requested"].includes(count.status)) {
+        throw problem(409, "inventory_count_not_open", "Подсчёт доступен только для черновика или запрошенного пересчёта");
+      }
+      const lines = await tx.all(
+        `SELECT l.id,l.item_id AS itemId,l.batch_id AS batchId,i.track_serials AS trackSerials,
+          COALESCE((SELECT SUM(m.quantity_delta) FROM inventory_stock_movements m
+            WHERE m.clinic_id=l.clinic_id AND m.warehouse_id=? AND m.item_id=l.item_id AND m.batch_id=l.batch_id),0) expectedQuantity,
+          COALESCE((SELECT SUM(a.quantity) FROM inventory_reservation_allocations a
+            JOIN inventory_reservations r ON r.id=a.reservation_id AND r.clinic_id=a.clinic_id
+            WHERE a.clinic_id=l.clinic_id AND a.batch_id=l.batch_id AND r.warehouse_id=? AND r.status='active'),0) reservedQuantity
+         FROM inventory_count_lines l
+         JOIN inventory_items i ON i.id=l.item_id AND i.clinic_id=l.clinic_id
+         WHERE l.clinic_id=? AND l.count_id=? ORDER BY l.rowid`,
+        [count.warehouse_id, count.warehouse_id, current.clinicId, count.id],
+      );
+      const byLine = new Map();
+      for (const entry of rawEntries) {
+        const lineId = String(entry?.lineId || "");
+        if (!lineId || byLine.has(lineId)) throw problem(400, "invalid_count_entries", "Каждая партия должна быть указана один раз");
+        byLine.set(lineId, entry);
+      }
+      if (byLine.size !== lines.length || lines.some((line) => !byLine.has(line.id))) {
+        throw problem(400, "invalid_count_entries", "Укажите фактическое количество для каждой партии");
+      }
+      const roundNumber = Number(count.latest_round_number) + 1;
+      const roundId = crypto.randomUUID();
+      await tx.run(
+        `INSERT INTO inventory_count_rounds
+         (id,clinic_id,count_id,round_number,note,submitted_by_account_id)
+         VALUES (?,?,?,?,?,?)`,
+        [roundId, current.clinicId, count.id, roundNumber, optionalText(req.body.note), current.accountId],
+      );
+      let varianceCount = 0;
+      let varianceTotal = 0;
+      for (const line of lines) {
+        const countedQuantity = positiveNumber(byLine.get(line.id).countedQuantity, "Фактическое количество", { allowZero: true });
+        if (line.trackSerials && ![0, 1].includes(countedQuantity)) {
+          throw problem(400, "serial_count_invalid", "Серийная партия допускает фактическое количество только 0 или 1");
+        }
+        const expectedQuantity = Math.round(Number(line.expectedQuantity) * 1e6) / 1e6;
+        const varianceQuantity = Math.round((countedQuantity - expectedQuantity) * 1e6) / 1e6;
+        if (Math.abs(varianceQuantity) > 0.0000001) varianceCount += 1;
+        varianceTotal = Math.round((varianceTotal + varianceQuantity) * 1e6) / 1e6;
+        await tx.run(
+          `INSERT INTO inventory_count_entries
+           (id,clinic_id,count_id,round_id,line_id,expected_quantity,counted_quantity,variance_quantity,reserved_quantity)
+           VALUES (?,?,?,?,?,?,?,?,?)`,
+          [
+            crypto.randomUUID(),
+            current.clinicId,
+            count.id,
+            roundId,
+            line.id,
+            expectedQuantity,
+            countedQuantity,
+            varianceQuantity,
+            Number(line.reservedQuantity),
+          ],
+        );
+      }
+      await tx.run(
+        `UPDATE inventory_count_documents
+         SET status='counted',latest_round_number=?,counted_by_account_id=?,counted_at=CURRENT_TIMESTAMP
+         WHERE clinic_id=? AND id=? AND status=?`,
+        [roundNumber, current.accountId, current.clinicId, count.id, count.status],
+      );
+      await audit(tx, req, roundNumber === 1 ? "count" : "recount", "inventory_count", count.id, {
+        roundNumber,
+        varianceCount,
+        varianceTotal,
+      });
+      return { roundId, roundNumber, varianceCount, varianceTotal };
+    });
+    res.json({ id: req.params.id, status: "counted", ...result });
+  }));
+
+  app.post("/api/inventory/counts/:id/request-recount", ...requirePermission("inventory.approve"), route(async (req, res) => {
+    const current = actor(req);
+    const reason = requiredText(req.body.reason, "Причина повторного пересчёта", 500);
+    await withTransaction(db, async (tx) => {
+      const count = await tenantRow(tx, "inventory_count_documents", current.clinicId, req.params.id, "Инвентаризация");
+      if (count.status !== "counted") throw problem(409, "inventory_count_not_counted", "Повторный пересчёт можно запросить только после подсчёта");
+      await tx.run(
+        `UPDATE inventory_count_documents
+         SET status='recount_requested',recount_reason=?,recount_requested_by_account_id=?,recount_requested_at=CURRENT_TIMESTAMP
+         WHERE clinic_id=? AND id=? AND status='counted'`,
+        [reason, current.accountId, current.clinicId, count.id],
+      );
+      await audit(tx, req, "request_recount", "inventory_count", count.id, {
+        reason,
+        previousRoundNumber: Number(count.latest_round_number),
+      });
+    });
+    res.json({ id: req.params.id, status: "recount_requested" });
+  }));
+
+  app.post("/api/inventory/counts/:id/approve", ...requirePermission("inventory.approve"), route(async (req, res) => {
+    const current = actor(req);
+    const movementIds = await withTransaction(db, async (tx) => {
+      const count = await tenantRow(tx, "inventory_count_documents", current.clinicId, req.params.id, "Инвентаризация");
+      if (count.status !== "counted") throw problem(409, "inventory_count_not_counted", "Подтвердить можно только завершённый подсчёт");
+      const entries = await tx.all(
+        `SELECT e.line_id AS lineId,e.expected_quantity AS expectedQuantity,e.counted_quantity AS countedQuantity,
+          l.item_id AS itemId,l.batch_id AS batchId,b.purchase_price AS unitCost,
+          COALESCE((SELECT SUM(m.quantity_delta) FROM inventory_stock_movements m
+            WHERE m.clinic_id=l.clinic_id AND m.warehouse_id=? AND m.item_id=l.item_id AND m.batch_id=l.batch_id),0) currentQuantity,
+          COALESCE((SELECT SUM(a.quantity) FROM inventory_reservation_allocations a
+            JOIN inventory_reservations r ON r.id=a.reservation_id AND r.clinic_id=a.clinic_id
+            WHERE a.clinic_id=l.clinic_id AND a.batch_id=l.batch_id AND r.warehouse_id=? AND r.status='active'),0) reservedQuantity
+         FROM inventory_count_entries e
+         JOIN inventory_count_rounds r ON r.id=e.round_id AND r.count_id=e.count_id AND r.clinic_id=e.clinic_id
+         JOIN inventory_count_lines l ON l.id=e.line_id AND l.count_id=e.count_id AND l.clinic_id=e.clinic_id
+         JOIN inventory_batches b ON b.id=l.batch_id AND b.clinic_id=l.clinic_id
+         WHERE e.clinic_id=? AND e.count_id=? AND r.round_number=?
+         ORDER BY l.rowid`,
+        [count.warehouse_id, count.warehouse_id, current.clinicId, count.id, count.latest_round_number],
+      );
+      if (!entries.length) throw problem(409, "inventory_count_empty", "У подсчёта нет строк для подтверждения");
+      const stale = entries.some((entry) => Math.abs(Number(entry.currentQuantity) - Number(entry.expectedQuantity)) > 0.0000001);
+      if (stale) {
+        throw problem(409, "inventory_count_stale", "После подсчёта были движения. Запросите повторный пересчёт перед подтверждением");
+      }
+      const belowReserved = entries.find((entry) => Number(entry.countedQuantity) + 0.0000001 < Number(entry.reservedQuantity));
+      if (belowReserved) {
+        throw problem(409, "inventory_count_below_reserved", "Фактический остаток ниже активного резерва. Сначала освободите или скорректируйте резерв");
+      }
+      const hasVariance = entries.some((entry) => Math.abs(Number(entry.countedQuantity) - Number(entry.currentQuantity)) > 0.0000001);
+      const reason = hasVariance
+        ? requiredText(req.body.reason, "Причина подтверждения расхождения", 500)
+        : optionalText(req.body.reason, 500);
+      const createdMovementIds = [];
+      for (const entry of entries) {
+        const quantityDelta = Math.round((Number(entry.countedQuantity) - Number(entry.currentQuantity)) * 1e6) / 1e6;
+        if (Math.abs(quantityDelta) <= 0.0000001) continue;
+        createdMovementIds.push(await appendMovement(tx, current, {
+          itemId: entry.itemId,
+          warehouseId: count.warehouse_id,
+          batchId: entry.batchId,
+          movementType: "reversal",
+          quantityDelta,
+          unitCost: Number(entry.unitCost),
+          sourceType: "inventory_count_approval",
+          sourceId: count.id,
+          sourceLineId: entry.lineId,
+          note: reason,
+        }));
+      }
+      await tx.run(
+        `UPDATE inventory_count_documents
+         SET status='approved',approval_reason=?,approved_by_account_id=?,approved_at=CURRENT_TIMESTAMP
+         WHERE clinic_id=? AND id=? AND status='counted'`,
+        [reason, current.accountId, current.clinicId, count.id],
+      );
+      await audit(tx, req, "approve", "inventory_count", count.id, {
+        roundNumber: Number(count.latest_round_number),
+        hasVariance,
+        reason,
+        movementIds: createdMovementIds,
+      });
+      return createdMovementIds;
+    });
+    res.json({ id: req.params.id, status: "approved", movementIds });
+  }));
+
+  app.post("/api/inventory/counts/:id/cancel", ...requirePermission("inventory.manage"), route(async (req, res) => {
+    const current = actor(req);
+    const reason = requiredText(req.body.reason, "Причина отмены", 500);
+    await withTransaction(db, async (tx) => {
+      const count = await tenantRow(tx, "inventory_count_documents", current.clinicId, req.params.id, "Инвентаризация");
+      if (count.status !== "draft") throw problem(409, "inventory_count_not_draft", "Отменить можно только черновик инвентаризации");
+      await tx.run(
+        `UPDATE inventory_count_documents
+         SET status='cancelled',cancel_reason=?,cancelled_by_account_id=?,cancelled_at=CURRENT_TIMESTAMP
+         WHERE clinic_id=? AND id=? AND status='draft'`,
+        [reason, current.accountId, current.clinicId, count.id],
+      );
+      await audit(tx, req, "cancel", "inventory_count", count.id, { reason });
     });
     res.json({ id: req.params.id, status: "cancelled" });
   }));

@@ -593,6 +593,183 @@ try {
     "Serial traceability was lost during transfer",
   );
 
+  const countItem = await request("/api/inventory/items", json({
+    code: "count_smoke",
+    name: "Count smoke",
+    categoryId: category.body.id,
+    storageUnitId: unit.body.id,
+    saleUnitId: unit.body.id,
+    saleToStorageFactor: 1,
+    taxRate: 10,
+    trackBatches: true,
+    minStock: 0,
+  }), ownerCookie);
+  const countOpening = {
+    itemId: countItem.body.id,
+    warehouseId: warehouse.body.id,
+    quantity: 5,
+    unitCost: 25,
+    batchNumber: "COUNT-BATCH",
+    expiresAt: "2099-12-31",
+  };
+  check((await request("/api/inventory/opening-balances", json(countOpening), ownerCookie)).response.status === 201, "Count opening failed");
+  const doctorCountCreate = await request("/api/inventory/counts", json({
+    documentNumber: "FORBIDDEN-COUNT",
+    documentDate: "2026-07-24",
+    warehouseId: warehouse.body.id,
+    itemIds: [countItem.body.id],
+  }), doctorCookie);
+  check(doctorCountCreate.response.status === 403, "Inventory viewer created a count");
+  const count = await request("/api/inventory/counts", json({
+    documentNumber: "SMOKE-COUNT-1",
+    documentDate: "2026-07-24",
+    warehouseId: warehouse.body.id,
+    itemIds: [countItem.body.id],
+    clinicId: 999999,
+  }), ownerCookie);
+  check(count.response.status === 201 && count.body.lineCount === 1, `Count draft failed: ${JSON.stringify(count.body)}`);
+  const countList = await request("/api/inventory/counts?limit=100", {}, doctorCookie);
+  const listedCount = countList.body.items.find((entry) => entry.id === count.body.id);
+  check(
+    countList.response.ok &&
+      listedCount.status === "draft" &&
+      listedCount.lines.length === 1 &&
+      !Object.hasOwn(listedCount, "clinicId"),
+    "Inventory count viewer DTO is incomplete or unsafe",
+  );
+  const firstCount = await request(
+    `/api/inventory/counts/${count.body.id}/submit`,
+    json({ entries: [{ lineId: listedCount.lines[0].id, countedQuantity: 4 }], note: "First count" }),
+    ownerCookie,
+  );
+  check(
+    firstCount.response.ok &&
+      firstCount.body.roundNumber === 1 &&
+      firstCount.body.varianceCount === 1 &&
+      firstCount.body.varianceTotal === -1,
+    `Initial inventory count failed: ${JSON.stringify(firstCount.body)}`,
+  );
+  const doctorApproval = await request(
+    `/api/inventory/counts/${count.body.id}/approve`,
+    json({ reason: "Forbidden approval" }),
+    doctorCookie,
+  );
+  check(doctorApproval.response.status === 403, "Inventory viewer approved a count");
+  const recountWithoutReason = await request(
+    `/api/inventory/counts/${count.body.id}/request-recount`,
+    json({}),
+    ownerCookie,
+  );
+  check(recountWithoutReason.response.status === 400, "Recount was requested without a reason");
+  const recountRequested = await request(
+    `/api/inventory/counts/${count.body.id}/request-recount`,
+    json({ reason: "Control recount" }),
+    ownerCookie,
+  );
+  check(recountRequested.response.ok && recountRequested.body.status === "recount_requested", "Recount request failed");
+  const secondCount = await request(
+    `/api/inventory/counts/${count.body.id}/submit`,
+    json({ entries: [{ lineId: listedCount.lines[0].id, countedQuantity: 4 }], note: "Second count" }),
+    ownerCookie,
+  );
+  check(secondCount.response.ok && secondCount.body.roundNumber === 2, "Recount did not create a second round");
+  check((await request("/api/inventory/opening-balances", json({ ...countOpening, quantity: 1 }), ownerCookie)).response.status === 201, "Intervening count movement failed");
+  const staleApproval = await request(
+    `/api/inventory/counts/${count.body.id}/approve`,
+    json({ reason: "Stale approval" }),
+    ownerCookie,
+  );
+  check(staleApproval.response.status === 409 && /движения/.test(staleApproval.body.error || ""), "Stale count was approved");
+  check((await request(
+    `/api/inventory/counts/${count.body.id}/request-recount`,
+    json({ reason: "Ledger changed" }),
+    ownerCookie,
+  )).response.ok, "Recount after stale ledger failed");
+  const thirdCount = await request(
+    `/api/inventory/counts/${count.body.id}/submit`,
+    json({ entries: [{ lineId: listedCount.lines[0].id, countedQuantity: 4 }], note: "Final count" }),
+    ownerCookie,
+  );
+  check(thirdCount.response.ok && thirdCount.body.roundNumber === 3 && thirdCount.body.varianceTotal === -2, "Final recount variance is incorrect");
+  const approvalWithoutReason = await request(`/api/inventory/counts/${count.body.id}/approve`, json({}), ownerCookie);
+  check(approvalWithoutReason.response.status === 400, "Count variance was approved without a reason");
+  const approvedCount = await request(
+    `/api/inventory/counts/${count.body.id}/approve`,
+    json({ reason: "Confirmed shortage" }),
+    ownerCookie,
+  );
+  check(
+    approvedCount.response.ok &&
+      approvedCount.body.status === "approved" &&
+      approvedCount.body.movementIds.length === 1,
+    `Count approval failed: ${JSON.stringify(approvedCount.body)}`,
+  );
+  const approvedBalance = await request(
+    `/api/inventory/depletion-preview?itemId=${countItem.body.id}&warehouseId=${warehouse.body.id}&quantity=4`,
+    {},
+    ownerCookie,
+  );
+  check(approvedBalance.response.ok && approvedBalance.body.sufficient && approvedBalance.body.allocatedQuantity === 4, "Approved variance did not update ledger");
+  const countAdjustment = (
+    await request(`/api/inventory/movements?itemId=${countItem.body.id}&warehouseId=${warehouse.body.id}`, {}, ownerCookie)
+  ).body.items.find((entry) => entry.sourceType === "inventory_count_approval");
+  check(countAdjustment?.quantityDelta === -2, "Count adjustment movement is missing or incorrect");
+  const reverseCountAdjustment = await request(
+    `/api/inventory/movements/${countAdjustment.id}/reverse`,
+    json({ reason: "Forbidden count reversal" }),
+    ownerCookie,
+  );
+  check(reverseCountAdjustment.response.status === 409, "Count adjustment exposed generic movement reversal");
+  const countReservation = await request("/api/inventory/reservations", json({
+    sourceType: "order",
+    sourceId: orderSources.body.items[0].id,
+    warehouseId: warehouse.body.id,
+    lines: [{ itemId: countItem.body.id, quantity: 3 }],
+  }), ownerCookie);
+  check(countReservation.response.status === 201, "Count reserved-floor setup failed");
+  const reservedCount = await request("/api/inventory/counts", json({
+    documentNumber: "SMOKE-COUNT-RESERVED",
+    documentDate: "2026-07-24",
+    warehouseId: warehouse.body.id,
+    itemIds: [countItem.body.id],
+  }), ownerCookie);
+  const reservedCountList = await request("/api/inventory/counts?limit=100", {}, ownerCookie);
+  const listedReservedCount = reservedCountList.body.items.find((entry) => entry.id === reservedCount.body.id);
+  check((await request(
+    `/api/inventory/counts/${reservedCount.body.id}/submit`,
+    json({ entries: [{ lineId: listedReservedCount.lines[0].id, countedQuantity: 2 }] }),
+    ownerCookie,
+  )).response.ok, "Reserved-floor count submit failed");
+  const belowReservedApproval = await request(
+    `/api/inventory/counts/${reservedCount.body.id}/approve`,
+    json({ reason: "Below active reservation" }),
+    ownerCookie,
+  );
+  check(belowReservedApproval.response.status === 409 && /резерв/.test(belowReservedApproval.body.error || ""), "Count below active reservation was approved");
+  check((await request(
+    `/api/inventory/reservations/${countReservation.body.id}/release`,
+    json({ reason: "Allow count approval" }),
+    ownerCookie,
+  )).response.ok, "Count reservation release failed");
+  check((await request(
+    `/api/inventory/counts/${reservedCount.body.id}/approve`,
+    json({ reason: "Confirmed after reservation release" }),
+    ownerCookie,
+  )).response.ok, "Count approval after reservation release failed");
+
+  const cancelledCount = await request("/api/inventory/counts", json({
+    documentNumber: "SMOKE-COUNT-CANCEL",
+    documentDate: "2026-07-24",
+    warehouseId: warehouse.body.id,
+    itemIds: [countItem.body.id],
+  }), ownerCookie);
+  const cancelledCountResult = await request(
+    `/api/inventory/counts/${cancelledCount.body.id}/cancel`,
+    json({ reason: "Smoke cancellation" }),
+    ownerCookie,
+  );
+  check(cancelledCountResult.response.ok && cancelledCountResult.body.status === "cancelled", "Count draft cancellation failed");
+
   const db = await open({ filename: databasePath, driver: sqlite3.Database });
   const createdItem = await db.get("SELECT clinic_id FROM inventory_items WHERE id=?", [item.body.id]);
   const owner = await db.get("SELECT clinic_id FROM memberships WHERE username='owner' AND role='clinic_owner'");
@@ -603,6 +780,8 @@ try {
   let reservationDeleteRejected = false;
   let transferAllocationUpdateRejected = false;
   let transferDeleteRejected = false;
+  let countEntryUpdateRejected = false;
+  let countDeleteRejected = false;
   try {
     await db.run("UPDATE inventory_stock_movements SET quantity_delta=999 WHERE id=?", [opening.body.movementId]);
   } catch (error) {
@@ -639,6 +818,19 @@ try {
   } catch (error) {
     transferDeleteRejected = /immutable/.test(String(error.message));
   }
+  try {
+    await db.run(
+      "UPDATE inventory_count_entries SET counted_quantity=999 WHERE count_id=?",
+      [count.body.id],
+    );
+  } catch (error) {
+    countEntryUpdateRejected = /append-only/.test(String(error.message));
+  }
+  try {
+    await db.run("DELETE FROM inventory_count_documents WHERE id=?", [count.body.id]);
+  } catch (error) {
+    countDeleteRejected = /immutable/.test(String(error.message));
+  }
   await db.close();
   check(createdItem.clinic_id === owner.clinic_id, "Body clinicId overrode the session tenant");
   check(auditEvents.some((entry) => entry.entity_type === "inventory_purchase" && entry.action === "post"), "Purchase posting audit is missing");
@@ -649,9 +841,15 @@ try {
   check(auditEvents.some((entry) => entry.entity_type === "inventory_transfer" && entry.action === "ship"), "Transfer shipment audit is missing");
   check(auditEvents.some((entry) => entry.entity_type === "inventory_transfer" && entry.action === "receive"), "Transfer receipt audit is missing");
   check(auditEvents.some((entry) => entry.entity_type === "inventory_transfer" && entry.action === "cancel"), "Transfer cancellation audit is missing");
+  check(auditEvents.some((entry) => entry.entity_type === "inventory_count" && entry.action === "count"), "Inventory count audit is missing");
+  check(auditEvents.some((entry) => entry.entity_type === "inventory_count" && entry.action === "recount"), "Inventory recount audit is missing");
+  check(auditEvents.some((entry) => entry.entity_type === "inventory_count" && entry.action === "request_recount"), "Inventory recount request audit is missing");
+  check(auditEvents.some((entry) => entry.entity_type === "inventory_count" && entry.action === "approve"), "Inventory count approval audit is missing");
+  check(auditEvents.some((entry) => entry.entity_type === "inventory_count" && entry.action === "cancel"), "Inventory count cancellation audit is missing");
   check(directUpdateRejected && directDeleteRejected, "Database triggers did not protect the append-only ledger");
   check(reservationAllocationUpdateRejected && reservationDeleteRejected, "Database triggers did not protect reservation history");
   check(transferAllocationUpdateRejected && transferDeleteRejected, "Database triggers did not protect transfer history");
+  check(countEntryUpdateRejected && countDeleteRejected, "Database triggers did not protect count history");
 
   console.log(JSON.stringify({ ok: true, checks }));
 } finally {
