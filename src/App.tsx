@@ -173,7 +173,7 @@ const AppContent: React.FC = () => {
       <div className="min-h-screen bg-background flex flex-col">
         <header className="border-b border-border/40 bg-card px-6 py-4 flex justify-between items-center shadow-sm">
           <div className="flex items-center gap-3">
-            <span className="text-3xl">{settings?.favicon_emoji || '🐾'}</span>
+            <img src="/favicon.svg" alt="" className="h-10 w-auto shrink-0" />
             <div>
               <h1 className="text-lg font-bold text-foreground leading-tight">
                 {settings?.platform_name || 'Heew'}

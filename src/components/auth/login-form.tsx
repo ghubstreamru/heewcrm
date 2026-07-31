@@ -68,7 +68,6 @@ export const LoginForm: React.FC<LoginFormProps> = ({ portalType }) => {
 
   const copy = portalCopy[portalType];
   const platformName = settings?.platform_name || 'Heew';
-  const emoji = settings?.favicon_emoji || '🐾';
   const allowRegistration = settings?.allow_owner_registration === 'true' && portalType === 'clinic';
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -116,9 +115,7 @@ export const LoginForm: React.FC<LoginFormProps> = ({ portalType }) => {
       <section className="flex min-h-screen items-center justify-center px-4 py-8 sm:px-8 lg:px-12">
         <div className="w-full max-w-[440px]">
           <div className="mb-10 flex items-center gap-3">
-            <div className="flex size-11 items-center justify-center rounded-xl border border-border bg-muted text-2xl">
-              {emoji}
-            </div>
+            <img src="/favicon.svg" alt="" className="h-11 w-auto shrink-0" />
             <div>
               <p className="text-lg font-semibold leading-none">{platformName}</p>
               <p className="mt-1.5 text-xs text-muted-foreground">{copy.subtitle}</p>

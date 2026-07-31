@@ -263,7 +263,7 @@ export const SuperAdminDashboard: React.FC = () => {
       {/* Шапка портала */}
       <header className="border-b border-border/50 bg-card/80 backdrop-blur-md px-6 py-4 flex justify-between items-center shadow-sm sticky top-0 z-50">
         <div className="flex items-center gap-3">
-          <span className="text-3xl animate-pulse">{settingsForm.favicon_emoji}</span>
+          <img src="/favicon.svg" alt="" className="h-10 w-auto shrink-0" />
           <div>
             <h1 className="text-lg font-black text-foreground leading-tight tracking-tight">
               {settingsForm.platform_name || 'Heew'}
@@ -458,14 +458,11 @@ export const SuperAdminDashboard: React.FC = () => {
                       />
                     </div>
                     <div className="space-y-2">
-                      <Label htmlFor="favicon_emoji" className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Иконка сайта (Favicon Emoji)</Label>
-                      <Input
-                        id="favicon_emoji"
-                        value={settingsForm.favicon_emoji}
-                        onChange={(e) => setSettingsForm({ ...settingsForm, favicon_emoji: e.target.value })}
-                        placeholder="🐾"
-                        className="bg-background/50 h-11 rounded-lg"
-                      />
+                      <Label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Фирменный знак</Label>
+                      <div className="flex h-11 items-center gap-3 rounded-lg border bg-background/50 px-3">
+                        <img src="/favicon.svg" alt="" className="h-7 w-auto" />
+                        <span className="text-sm text-muted-foreground">Единый логотип Heew</span>
+                      </div>
                     </div>
                   </div>
                   <div className="space-y-2">

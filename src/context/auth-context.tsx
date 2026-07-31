@@ -82,7 +82,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     refreshSettings();
   }, []);
 
-  // Динамическое обновление SEO и Favicon при изменении настроек
+  // Динамическое обновление SEO при изменении настроек
   useEffect(() => {
     if (!settings) return;
 
@@ -107,15 +107,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
     metaKeywords.setAttribute('content', settings.seo_keywords);
 
-    // Обновление фавикона (конвертация эмодзи в SVG Data URL)
-    const emoji = settings.favicon_emoji || '🐾';
+    // Фирменный знак Heew един для favicon и логотипов приложения.
     let link = document.querySelector("link[rel~='icon']") as HTMLLinkElement;
     if (!link) {
       link = document.createElement('link');
       link.rel = 'icon';
       document.head.appendChild(link);
     }
-    link.href = `data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%220.9em%22 font-size=%2290%22>${emoji}</text></svg>`;
+    link.type = 'image/svg+xml';
+    link.href = '/favicon.svg';
   }, [settings]);
 
   // Загрузка глобальных настроек с бэкенда
