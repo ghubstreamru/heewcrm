@@ -41,6 +41,7 @@
     "test:treatment-plans": "node scripts/clinical-episodes-smoke.mjs",
     "test:diagnoses": "node scripts/diagnoses-smoke.mjs",
     "test:laboratory": "node scripts/laboratory-smoke.mjs",
+    "test:surgery": "node scripts/surgery-smoke.mjs",
     "test:permissions": "node scripts/permissions-smoke.mjs",
     "test:billing": "node scripts/billing-smoke.mjs",
     "test:vaccinations": "node scripts/vaccinations-smoke.mjs",
