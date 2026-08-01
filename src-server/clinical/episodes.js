@@ -259,6 +259,7 @@ async function episodePayload(db, req, episode) {
       canManageSurgery: req.currentUser.permissions.includes("surgery.manage"),
       canManageSurgeryMaterials: req.currentUser.permissions.includes("surgery.materials") && req.currentUser.permissions.includes("inventory.manage"),
       canCompleteSurgery: req.currentUser.permissions.includes("surgery.complete"),
+      canViewClinicalProtocols: req.currentUser.permissions.includes("clinical_protocols.view"),
     },
   };
 }

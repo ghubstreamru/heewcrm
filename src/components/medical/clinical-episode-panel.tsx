@@ -38,6 +38,7 @@ import {
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { SurgeryProtocolPanel } from "@/components/medical/surgery-protocol-panel";
+import { ClinicalProtocolsPanel } from "@/components/medical/clinical-protocols-panel";
 
 interface EpisodeData {
   episode: { id: string; status: string; appointmentStatus: string };
@@ -115,6 +116,7 @@ interface EpisodeData {
     canManageSurgery: boolean;
     canManageSurgeryMaterials: boolean;
     canCompleteSurgery: boolean;
+    canViewClinicalProtocols: boolean;
   };
 }
 
@@ -1857,6 +1859,9 @@ export function ClinicalEpisodePanel({
             canManageMaterials={data.capabilities.canManageSurgeryMaterials}
             canComplete={data.capabilities.canCompleteSurgery}
           />
+        )}
+        {data.capabilities.canViewClinicalProtocols && (
+          <ClinicalProtocolsPanel episodeId={data.episode.id} />
         )}
       </CardContent>
       <AlertDialog

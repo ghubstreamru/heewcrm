@@ -149,6 +149,16 @@ import {
   registerSurgeryRoutes,
 } from "./src-server/clinical/surgery.js";
 import {
+  initializeClinicalProtocols,
+  registerClinicalProtocolRoutes,
+} from "./src-server/clinical/protocols.js";
+import {
+  backfillDocumentSignatures,
+  createDocumentSignatureService,
+  initializeDocumentSignatures,
+  registerDocumentSignatureRoutes,
+} from "./src-server/documents/signatures.js";
+import {
   initializeInventory,
   registerInventoryRoutes,
 } from "./src-server/inventory/inventory.js";
@@ -590,6 +600,26 @@ async function ensureClinicAccessRoles(clinicId) {
       }
     }
     await db.run("INSERT INTO settings (key,value) VALUES (?,'completed')", [surgeryPermissionsMigrationKey]);
+  }
+  const documentSignaturePermissionsMigrationKey = `migration:document-signature-permissions:v1:${clinicId}`;
+  if (!await db.get("SELECT value FROM settings WHERE key=?", [documentSignaturePermissionsMigrationKey])) {
+    for (const definition of SYSTEM_ROLE_DEFINITIONS) {
+      const role = await db.get("SELECT id FROM clinic_roles WHERE clinic_id=? AND code=? AND is_system=1", [clinicId, definition.code]);
+      if (role) for (const permission of definition.permissions.filter((value) => value.startsWith("document_signatures."))) {
+        await db.run("INSERT OR IGNORE INTO role_permissions (role_id,permission) VALUES (?,?)", [role.id, permission]);
+      }
+    }
+    await db.run("INSERT INTO settings (key,value) VALUES (?,'completed')", [documentSignaturePermissionsMigrationKey]);
+  }
+  const clinicalProtocolPermissionsMigrationKey = `migration:clinical-protocol-permissions:v1:${clinicId}`;
+  if (!await db.get("SELECT value FROM settings WHERE key=?", [clinicalProtocolPermissionsMigrationKey])) {
+    for (const definition of SYSTEM_ROLE_DEFINITIONS) {
+      const role = await db.get("SELECT id FROM clinic_roles WHERE clinic_id=? AND code=? AND is_system=1", [clinicId, definition.code]);
+      if (role) for (const permission of definition.permissions.filter((value) => value.startsWith("clinical_protocols."))) {
+        await db.run("INSERT OR IGNORE INTO role_permissions (role_id,permission) VALUES (?,?)", [role.id, permission]);
+      }
+    }
+    await db.run("INSERT INTO settings (key,value) VALUES (?,'completed')", [clinicalProtocolPermissionsMigrationKey]);
   }
   const petPermissionsMigrationKey = `migration:pet-entity-permissions:v1:${clinicId}`;
   const petPermissionsMigration = await db.get(
@@ -2026,6 +2056,7 @@ let customObjectService;
 let importJobService;
 let publicApiService;
 let workflowDefinitionService;
+let documentSignatureService;
 // Deprecated tenant registry handlers remain behind HTTP 410 during expand/contract.
 let aiModelRegistry = null;
 let aiPlatform;
@@ -2405,6 +2436,10 @@ async function initDb() {
   await initializeLaboratory(db);
   await initializeInventory(db);
   await initializeSurgery(db);
+  await initializeClinicalProtocols(db);
+  await initializeDocumentSignatures(db);
+  documentSignatureService = createDocumentSignatureService(db);
+  await backfillDocumentSignatures(db, documentSignatureService);
   await initializeServiceRecipes(db);
   await initializeServiceConsumptions(db);
   await initUnisenderSchema(db);
@@ -2460,6 +2495,8 @@ async function initDb() {
   registerTreatmentPlanRoutes({ app, db, requirePermission });
   registerLaboratoryRoutes({ app, db, requirePermission });
   registerSurgeryRoutes({ app, db, requirePermission });
+  registerClinicalProtocolRoutes({ app, db, requirePermission });
+  registerDocumentSignatureRoutes({ app, db, service: documentSignatureService, requirePermission, verifyPassword });
   registerInventoryRoutes({ app, db, requirePermission });
   registerServiceRecipeRoutes({ app, db, requirePermission });
   registerServiceConsumptionRoutes({ app, db, requirePermission });
@@ -7723,6 +7760,12 @@ app.post(
           "UPDATE medical_records SET status = 'completed', completed_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
           [record.id],
         );
+        await documentSignatureService.createVersion({
+          clinicId: req.currentUser.clinic_id,
+          sourceType: "medical_record",
+          sourceId: record.id,
+          accountId: req.currentUser.account_id,
+        });
         await writeAudit(req, "complete", "medical_record", record.id, {
           appointmentId: appointment.id,
         });
@@ -8800,8 +8843,17 @@ app.post(
         req.currentUser.account_id,
       ],
     );
+    const legalVersion = await documentSignatureService.createVersion({
+      clinicId: req.currentUser.clinic_id,
+      sourceType: "medical_record",
+      sourceId: record.id,
+      accountId: req.currentUser.account_id,
+      correctionReason: `Дополнение #${result.lastID}`,
+    });
     await writeAudit(req, "addendum", "medical_record", record.id, {
       addendumId: result.lastID,
+      legalVersionId: legalVersion.id,
+      snapshotHash: legalVersion.snapshotHash,
     });
     res.status(201).json({ id: result.lastID });
   },
@@ -8902,6 +8954,10 @@ app.post(
     const dataUrl = String(req.body.dataUrl || "");
     if (!record)
       return res.status(404).json({ error: "Медицинская запись не найдена" });
+    if (record.status === "completed")
+      return res.status(409).json({
+        error: "Файлы завершённой медкарты неизменяемы. Добавьте клиническое дополнение.",
+      });
     if (!fileName || !dataUrl.startsWith("data:") || dataUrl.length > 7_000_000)
       return res
         .status(400)
@@ -11988,10 +12044,18 @@ app.post(
           req.currentUser.account_id,
         ],
       );
+      const legalVersion = await documentSignatureService.createVersion({
+        clinicId: req.currentUser.clinic_id,
+        sourceType: "issued_document",
+        sourceId: result.lastID,
+        accountId: req.currentUser.account_id,
+      });
       await writeAudit(req, "issue", "issued_document", result.lastID, {
         templateId: document.template.id,
         templateVersion: document.template.version,
         contentHash,
+        legalVersionId: legalVersion.id,
+        snapshotHash: legalVersion.snapshotHash,
       });
       res.status(201).json({
         document: {
@@ -12046,13 +12110,39 @@ app.get(
     );
     if (!document)
       return res.status(404).json({ error: "Выданный документ не найден" });
+    await documentSignatureService.ensureVersion({
+      clinicId: req.currentUser.clinic_id,
+      sourceType: "issued_document",
+      sourceId: document.id,
+      accountId: req.currentUser.account_id,
+    });
+    const envelope = await documentSignatureService.envelope(
+      req.currentUser.clinic_id,
+      "issued_document",
+      document.id,
+    );
+    const immutableDocument = envelope.versions[0]?.snapshot?.document;
+    if (!immutableDocument || envelope.versions[0].integrity !== "valid")
+      return res.status(409).json({
+        error: "Целостность неизменяемой версии документа нарушена",
+        verification: { status: "invalid", algorithm: "SHA-256" },
+      });
     res.json({
       document: {
         ...document,
+        html: immutableDocument.renderedHtml || "",
+        fileBase64: immutableDocument.renderedDocxBase64 || "",
         fileName: safeDocumentFilename(
           document.title,
           document.format === "docx" ? "docx" : "html",
         ),
+      },
+      verification: {
+        status: envelope.integrity,
+        algorithm: "SHA-256",
+        versionNumber: envelope.versions[0].versionNumber,
+        snapshotHash: envelope.versions[0].snapshotHash,
+        signatures: envelope.versions[0].signatures,
       },
     });
   },
