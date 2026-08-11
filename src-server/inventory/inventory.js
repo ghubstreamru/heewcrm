@@ -132,7 +132,7 @@ function itemDto(row) {
 async function validateBranch(tx, current, branchId) {
   if (!branchId) return null;
   const branch = await tx.get(
-    "SELECT b.id FROM clinic_branches b JOIN clinics c ON c.subdomain=b.subdomain WHERE c.id=? AND b.id=?",
+    "SELECT b.id FROM clinic_branches b JOIN clinics c ON c.subdomain=b.subdomain WHERE c.id=? AND b.id=? AND b.status='active'",
     [current.clinicId, Number(branchId)],
   );
   if (!branch) throw problem(404, "inventory_branch_not_found", "Филиал не найден в текущей клинике");

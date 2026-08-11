@@ -2396,6 +2396,7 @@ async function initDb() {
   }
 
   await initializeLegacyOperationalSchema();
+  await initializeBranchSchema();
   await initializeAuthSchema();
   await initializeDashboardLayouts(db);
   await initializeRoleObjectDefaults(db);
@@ -2560,10 +2561,15 @@ async function initializeLegacyOperationalSchema() {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       subdomain TEXT NOT NULL,
       name TEXT NOT NULL,
+      name_normalized TEXT DEFAULT '',
       city TEXT,
       address TEXT,
+      phone TEXT DEFAULT '',
+      email TEXT DEFAULT '',
       status TEXT DEFAULT 'active',
-      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      deactivated_at DATETIME
     );
 
     CREATE TABLE IF NOT EXISTS clinic_clients (
@@ -2633,6 +2639,36 @@ async function initializeLegacyOperationalSchema() {
   `);
 }
 
+async function initializeBranchSchema() {
+  await ensureColumn("clinic_branches", "name_normalized", "TEXT DEFAULT ''");
+  await ensureColumn("clinic_branches", "phone", "TEXT DEFAULT ''");
+  await ensureColumn("clinic_branches", "email", "TEXT DEFAULT ''");
+  await ensureColumn(
+    "clinic_branches",
+    "updated_at",
+    "DATETIME",
+  );
+  await ensureColumn("clinic_branches", "deactivated_at", "DATETIME");
+  await db.run(
+    "UPDATE clinic_branches SET updated_at = COALESCE(updated_at, created_at, CURRENT_TIMESTAMP)",
+  );
+  const branchesWithoutNormalizedName = await db.all(
+    "SELECT id, name FROM clinic_branches WHERE name_normalized = '' OR name_normalized IS NULL",
+  );
+  for (const branch of branchesWithoutNormalizedName) {
+    await db.run("UPDATE clinic_branches SET name_normalized = ? WHERE id = ?", [
+      String(branch.name || "").trim().toLocaleLowerCase("ru"),
+      branch.id,
+    ]);
+  }
+  await db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_clinic_branches_tenant_status
+      ON clinic_branches(subdomain, status, name);
+    CREATE INDEX IF NOT EXISTS idx_clinic_branches_tenant_name
+      ON clinic_branches(subdomain, name_normalized);
+  `);
+}
+
 async function seedOwnerDashboardData() {
   await initializeLegacyOperationalSchema();
 
@@ -2651,8 +2687,8 @@ async function seedOwnerDashboardData() {
   const branchIds = [];
   for (const branch of branches) {
     const result = await db.run(
-      "INSERT INTO clinic_branches (subdomain, name, city, address) VALUES (?, ?, ?, ?)",
-      branch,
+      "INSERT INTO clinic_branches (subdomain, name, name_normalized, city, address, updated_at) VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)",
+      [branch[0], branch[1], branch[1].toLocaleLowerCase("ru"), branch[2], branch[3]],
     );
     branchIds.push(result.lastID);
   }
@@ -5593,7 +5629,7 @@ function parsePagination(query) {
 async function validateBranchAccess(req, branchId) {
   if (!branchId) return null;
   return db.get(
-    "SELECT id, name FROM clinic_branches WHERE id = ? AND subdomain = ?",
+    "SELECT id, name FROM clinic_branches WHERE id = ? AND subdomain = ? AND status = 'active'",
     [Number(branchId), req.currentUser.subdomain],
   );
 }
@@ -5890,14 +5926,208 @@ async function updateExtendedPetFields(clinicId, petId, body) {
   );
 }
 
+function normalizeBranchPayload(body) {
+  const name = String(body?.name || "").trim().slice(0, 160);
+  const city = String(body?.city || "").trim().slice(0, 120);
+  const address = String(body?.address || "").trim().slice(0, 300);
+  const phone = String(body?.phone || "").trim().slice(0, 80);
+  const email = String(body?.email || "").trim().toLowerCase().slice(0, 160);
+  if (!name) return { error: "Укажите название филиала" };
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
+    return { error: "Укажите корректный email филиала" };
+  return {
+    value: {
+      name,
+      nameNormalized: name.toLocaleLowerCase("ru"),
+      city,
+      address,
+      phone,
+      email,
+    },
+  };
+}
+
+function branchDto(row) {
+  return {
+    id: Number(row.id),
+    name: row.name,
+    city: row.city || "",
+    address: row.address || "",
+    phone: row.phone || "",
+    email: row.email || "",
+    status: row.status === "active" ? "active" : "deactivated",
+    createdAt: row.created_at,
+    updatedAt: row.updated_at || row.created_at,
+  };
+}
+
 app.get("/api/branches", requireClinicUser, async (req, res) => {
+  const includeDeactivated =
+    req.query.includeDeactivated === "true" &&
+    req.currentUser.permissions?.includes("clinic_settings.manage");
   const branches = await db.all(
-    `SELECT id, name, city, address, status
-     FROM clinic_branches WHERE subdomain = ? ORDER BY name`,
-    [req.currentUser.subdomain],
+    `SELECT id, name, city, address, phone, email, status, created_at, updated_at
+     FROM clinic_branches WHERE subdomain = ?
+       AND (? = 1 OR status = 'active')
+     ORDER BY CASE WHEN status = 'active' THEN 0 ELSE 1 END, name`,
+    [req.currentUser.subdomain, includeDeactivated ? 1 : 0],
   );
-  res.json({ items: branches });
+  res.json({ items: branches.map(branchDto) });
 });
+
+app.post(
+  "/api/branches",
+  requirePermission("clinic_settings.manage"),
+  async (req, res) => {
+    const parsed = normalizeBranchPayload(req.body);
+    if (parsed.error) return res.status(400).json({ error: parsed.error });
+    const duplicate = await db.get(
+      "SELECT id FROM clinic_branches WHERE subdomain = ? AND name_normalized = ?",
+      [req.currentUser.subdomain, parsed.value.nameNormalized],
+    );
+    if (duplicate)
+      return res
+        .status(409)
+        .json({ error: "Филиал с таким названием уже существует" });
+    const result = await db.run(
+      `INSERT INTO clinic_branches
+       (subdomain, name, name_normalized, city, address, phone, email, status, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'active', CURRENT_TIMESTAMP)`,
+      [
+        req.currentUser.subdomain,
+        parsed.value.name,
+        parsed.value.nameNormalized,
+        parsed.value.city,
+        parsed.value.address,
+        parsed.value.phone,
+        parsed.value.email,
+      ],
+    );
+    await writeAudit(req, "branch_create", "clinic_branch", result.lastID, {
+      fields: ["name", "city", "address", "phone", "email"],
+    });
+    const branch = await db.get(
+      `SELECT id, name, city, address, phone, email, status, created_at, updated_at
+       FROM clinic_branches WHERE id = ? AND subdomain = ?`,
+      [result.lastID, req.currentUser.subdomain],
+    );
+    res.status(201).json(branchDto(branch));
+  },
+);
+
+app.patch(
+  "/api/branches/:id",
+  requirePermission("clinic_settings.manage"),
+  async (req, res) => {
+    const branchId = Number(req.params.id);
+    if (!Number.isInteger(branchId) || branchId < 1)
+      return res.status(400).json({ error: "Некорректный филиал" });
+    const existing = await db.get(
+      "SELECT * FROM clinic_branches WHERE id = ? AND subdomain = ?",
+      [branchId, req.currentUser.subdomain],
+    );
+    if (!existing) return res.status(404).json({ error: "Филиал не найден" });
+    const parsed = normalizeBranchPayload(req.body);
+    if (parsed.error) return res.status(400).json({ error: parsed.error });
+    const duplicate = await db.get(
+      "SELECT id FROM clinic_branches WHERE subdomain = ? AND name_normalized = ? AND id <> ?",
+      [req.currentUser.subdomain, parsed.value.nameNormalized, branchId],
+    );
+    if (duplicate)
+      return res
+        .status(409)
+        .json({ error: "Филиал с таким названием уже существует" });
+    await db.run(
+      `UPDATE clinic_branches
+       SET name = ?, name_normalized = ?, city = ?, address = ?, phone = ?, email = ?, updated_at = CURRENT_TIMESTAMP
+       WHERE id = ? AND subdomain = ?`,
+      [
+        parsed.value.name,
+        parsed.value.nameNormalized,
+        parsed.value.city,
+        parsed.value.address,
+        parsed.value.phone,
+        parsed.value.email,
+        branchId,
+        req.currentUser.subdomain,
+      ],
+    );
+    await writeAudit(req, "branch_update", "clinic_branch", branchId, {
+      fields: ["name", "city", "address", "phone", "email"],
+    });
+    const updated = await db.get(
+      `SELECT id, name, city, address, phone, email, status, created_at, updated_at
+       FROM clinic_branches WHERE id = ? AND subdomain = ?`,
+      [branchId, req.currentUser.subdomain],
+    );
+    res.json(branchDto(updated));
+  },
+);
+
+app.patch(
+  "/api/branches/:id/status",
+  requirePermission("clinic_settings.manage"),
+  async (req, res) => {
+    const branchId = Number(req.params.id);
+    const status = String(req.body?.status || "");
+    const reason = String(req.body?.reason || "").trim().slice(0, 500);
+    if (!Number.isInteger(branchId) || branchId < 1)
+      return res.status(400).json({ error: "Некорректный филиал" });
+    if (!new Set(["active", "deactivated"]).has(status))
+      return res.status(400).json({ error: "Выберите допустимый статус филиала" });
+    if (status === "deactivated" && !reason)
+      return res.status(400).json({ error: "Укажите причину деактивации" });
+    const existing = await db.get(
+      "SELECT id, status FROM clinic_branches WHERE id = ? AND subdomain = ?",
+      [branchId, req.currentUser.subdomain],
+    );
+    if (!existing) return res.status(404).json({ error: "Филиал не найден" });
+    if (existing.status === status)
+      return res.json({ id: branchId, status });
+    if (status === "deactivated") {
+      const activeCount = await db.get(
+        "SELECT COUNT(*) count FROM clinic_branches WHERE subdomain = ? AND status = 'active'",
+        [req.currentUser.subdomain],
+      );
+      if (Number(activeCount.count) <= 1)
+        return res
+          .status(409)
+          .json({ error: "В клинике должен остаться хотя бы один активный филиал" });
+      const activeUsage = await db.get(
+        `SELECT
+           (SELECT COUNT(*) FROM inpatient_admissions
+             WHERE clinic_id = ? AND branch_id = ? AND status IN ('admitted', 'discharge_ready')) AS inpatients,
+           (SELECT COUNT(*) FROM clinic_appointments
+             WHERE subdomain = ? AND clinic_id = ?
+               AND status IN ('planned', 'confirmed', 'arrived', 'in_progress')) AS appointments`,
+        [
+          req.currentUser.clinic_id,
+          branchId,
+          req.currentUser.subdomain,
+          branchId,
+        ],
+      );
+      if (Number(activeUsage.inpatients) > 0 || Number(activeUsage.appointments) > 0)
+        return res.status(409).json({
+          error:
+            "Сначала завершите активные госпитализации и записи этого филиала",
+        });
+    }
+    await db.run(
+      `UPDATE clinic_branches
+       SET status = ?, deactivated_at = CASE WHEN ? = 'deactivated' THEN CURRENT_TIMESTAMP ELSE NULL END,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = ? AND subdomain = ?`,
+      [status, status, branchId, req.currentUser.subdomain],
+    );
+    await writeAudit(req, "branch_status", "clinic_branch", branchId, {
+      fromStatus: existing.status,
+      toStatus: status,
+      reason: status === "deactivated" ? reason : "",
+    });
+    res.json({ id: branchId, status });
+  },
+);
 
 const APPOINTMENT_STATUSES = new Set([
   "planned",

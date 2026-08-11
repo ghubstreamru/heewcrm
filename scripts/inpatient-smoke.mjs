@@ -28,9 +28,10 @@ try{
   const owner=(await login("owner@ibolit.ru","owner123")).cookie,doctorUser=await login("anna@ibolit.ru","doctor123"),client=(await login("maria@mail.ru","client123")).cookie;
   for(const permission of ["hospital.census.view","hospital.view","hospital.orders.manage","hospital.execute","hospital.observe","hospital.handover","hospital.discharge"])check(doctorUser.user.permissions.includes(permission),`Doctor missing ${permission}`);
   check((await request("/api/inpatient/board",{},client)).response.status===403,"Client accessed inpatient census");
-  const ward=ok(await request("/api/inpatient/wards",json({branchId:branch.id,code:"icu_smoke",name:"ОРИТ smoke",wardType:"intensive"}),owner),"create ward");
-  const placeOne=ok(await request("/api/inpatient/places",json({wardId:ward.id,code:"icu_smoke_1",name:"Бокс 1",placeType:"oxygen_box",hasOxygen:true}),owner),"create place one");
-  const placeTwo=ok(await request("/api/inpatient/places",json({wardId:ward.id,code:"icu_smoke_2",name:"Бокс 2",placeType:"box"}),owner),"create place two");
+  const ward=ok(await request("/api/inpatient/wards",json({branchId:branch.id,name:"ОРИТ smoke",wardType:"intensive"}),owner),"create ward");
+  const placeOne=ok(await request("/api/inpatient/places",json({wardId:ward.id,name:"Бокс 1",placeType:"oxygen_box",hasOxygen:true}),owner),"create place one");
+  const placeTwo=ok(await request("/api/inpatient/places",json({wardId:ward.id,name:"Бокс 2",placeType:"box"}),owner),"create place two");
+  check(/^ward_[a-z0-9_]+_[0-9a-f]{8}$/.test(ward.code)&&/^place_[a-z0-9_]+_[0-9a-f]{8}$/.test(placeOne.code),"Internal inpatient codes were not generated");
   const board=ok(await request("/api/inpatient/board",{},owner),"board");
   check(board.wards[0].capacity===2&&board.wards[0].occupied===0,"Ward capacity is not derived from places");
   const startsAt=new Date(Date.now()-2*3600000).toISOString(),endsAt=new Date(Date.now()+86400000).toISOString();
