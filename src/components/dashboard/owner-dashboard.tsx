@@ -11,6 +11,7 @@ import { toast } from "sonner";
 import {
   AlertTriangle,
   BarChart3,
+  Bed,
   Box,
   Building2,
   Boxes,
@@ -106,6 +107,7 @@ import { IncomingCallPanel } from "@/components/telephony/incoming-call-panel";
 import { CopilotSidebar } from "@/components/ai/copilot-sidebar";
 import { ProfilePage } from "@/components/profile/profile-page";
 import { InventoryPage } from "@/components/inventory/inventory-page";
+import { InpatientPage } from "@/components/inpatient/inpatient-page";
 const PrintTemplatesPage = lazy(() =>
   import("@/components/documents/print-templates-page").then((module) => ({
     default: module.PrintTemplatesPage,
@@ -1619,6 +1621,7 @@ export const OwnerDashboard: React.FC = () => {
   const isTelephonyRoute = currentPath === "/telephony";
   const isBillingRoute = currentPath === "/billing";
   const isInventoryRoute = currentPath === "/inventory";
+  const isInpatientRoute = currentPath === "/hospital" || currentPath.startsWith("/hospital/");
   const isProfileRoute = currentPath === "/profile";
   const availableSettingsPath = settingsEntryPath(user?.permissions);
   const customObjectCode = currentPath.match(/^\/objects\/([a-z][a-z0-9_]*)$/)?.[1] || "";
@@ -1642,6 +1645,7 @@ export const OwnerDashboard: React.FC = () => {
   const selectedAppointmentId = isAppointmentsRoute ? Number(currentPath.match(/^\/appointments\/(\d+)/)?.[1]) || null : null;
   const selectedMedicalRecordId = isMedicalRoute ? Number(currentPath.match(/^\/medical-records\/(\d+)/)?.[1]) || null : null;
   const selectedTaskId = isTasksRoute ? Number(currentPath.match(/^\/tasks\/(\d+)/)?.[1]) || null : null;
+  const selectedAdmissionId = isInpatientRoute ? currentPath.match(/^\/hospital\/([0-9a-f-]+)$/i)?.[1] || null : null;
   const [mobileNavOpen,setMobileNavOpen]=useState(false);
 
   useEffect(() => {
@@ -1721,6 +1725,7 @@ export const OwnerDashboard: React.FC = () => {
       (isVaccinationsRoute && permissions.includes("vaccinations.view")) ||
       (isBillingRoute && permissions.some((permission) => permission.startsWith("billing."))) ||
       (isInventoryRoute && permissions.includes("inventory.view")) ||
+      (isInpatientRoute && permissions.includes("hospital.census.view")) ||
       (isCustomObjectRoute && (permissions.includes("objects.manage") || !customObjectsLoaded || customObjects.some((object) => object.code === customObjectCode))) ||
       (isSettingsRoute && canOpenSettings);
 
@@ -1771,6 +1776,7 @@ export const OwnerDashboard: React.FC = () => {
     isUnisenderReportsRoute,
     isBillingRoute,
     isInventoryRoute,
+    isInpatientRoute,
     isClientsRoute,
     isDashboardRoute,
     isDoctorWorkdayRoute,
@@ -2261,6 +2267,7 @@ export const OwnerDashboard: React.FC = () => {
       label: "Медицина",
       items: [
         { id: "medical-records", label: "Медкарты", path: "/medical-records", icon: FileHeart, active: isMedicalRoute, visible: Boolean(user?.permissions.includes("medical_records.view")) },
+        { id: "hospital", label: "Стационар", path: "/hospital", icon: Bed, active: isInpatientRoute, visible: Boolean(user?.permissions.includes("hospital.census.view")) },
         { id: "laboratory", label: "Лаборатория", path: "/laboratory", icon: FlaskConical, active: isLaboratoryRoute, visible: Boolean(user?.permissions.includes("laboratory.view")) },
         { id: "vaccinations", label: "Вакцинации", path: "/vaccinations", icon: Syringe, active: isVaccinationsRoute, visible: Boolean(user?.permissions.includes("vaccinations.view")) },
       ],
@@ -2588,6 +2595,11 @@ export const OwnerDashboard: React.FC = () => {
                   <Package className="size-4 text-muted-foreground" />
                   Склад
                 </div>
+              ) : isInpatientRoute ? (
+                <div className="flex h-full items-center gap-2 px-4 text-sm font-medium">
+                  <Bed className="size-4 text-muted-foreground" />
+                  Стационар
+                </div>
               ) : isCustomObjectRoute ? (
                 <div className="flex h-full items-center gap-2 px-4 text-sm font-medium">
                   <Boxes className="size-4 text-muted-foreground" />
@@ -2811,6 +2823,8 @@ export const OwnerDashboard: React.FC = () => {
             <MedicalRecordsPage recordId={selectedMedicalRecordId} navigate={navigate} />
           ) : isLaboratoryRoute ? (
             <LaboratoryPage navigate={navigate} />
+          ) : isInpatientRoute ? (
+            <InpatientPage admissionId={selectedAdmissionId} navigate={navigate} />
           ) : isTasksRoute ? (
             <TasksPage navigate={navigate} taskId={selectedTaskId} />
           ) : isTelephonyRoute ? (

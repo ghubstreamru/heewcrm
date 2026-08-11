@@ -149,6 +149,10 @@ import {
   registerSurgeryRoutes,
 } from "./src-server/clinical/surgery.js";
 import {
+  initializeInpatient,
+  registerInpatientRoutes,
+} from "./src-server/clinical/inpatient.js";
+import {
   initializeClinicalProtocols,
   registerClinicalProtocolRoutes,
 } from "./src-server/clinical/protocols.js";
@@ -634,6 +638,16 @@ async function ensureClinicAccessRoles(clinicId) {
       }
     }
     await db.run("INSERT INTO settings (key,value) VALUES (?,'completed')", [clinicalSafetyPermissionsMigrationKey]);
+  }
+  const inpatientPermissionsMigrationKey = `migration:inpatient-permissions:v1:${clinicId}`;
+  if (!await db.get("SELECT value FROM settings WHERE key=?", [inpatientPermissionsMigrationKey])) {
+    for (const definition of SYSTEM_ROLE_DEFINITIONS) {
+      const role = await db.get("SELECT id FROM clinic_roles WHERE clinic_id=? AND code=? AND is_system=1", [clinicId, definition.code]);
+      if (role) for (const permission of definition.permissions.filter((value) => value.startsWith("hospital."))) {
+        await db.run("INSERT OR IGNORE INTO role_permissions (role_id,permission) VALUES (?,?)", [role.id, permission]);
+      }
+    }
+    await db.run("INSERT INTO settings (key,value) VALUES (?,'completed')", [inpatientPermissionsMigrationKey]);
   }
   const petPermissionsMigrationKey = `migration:pet-entity-permissions:v1:${clinicId}`;
   const petPermissionsMigration = await db.get(
@@ -2450,6 +2464,7 @@ async function initDb() {
   await initializeLaboratory(db);
   await initializeInventory(db);
   await initializeSurgery(db);
+  await initializeInpatient(db);
   await initializeClinicalProtocols(db);
   await initializeClinicalSafety(db);
   await initializeDocumentSignatures(db);
@@ -2510,6 +2525,7 @@ async function initDb() {
   registerTreatmentPlanRoutes({ app, db, requirePermission });
   registerLaboratoryRoutes({ app, db, requirePermission });
   registerSurgeryRoutes({ app, db, requirePermission });
+  registerInpatientRoutes({ app, db, requirePermission, postServiceConsumptionInTransaction });
   registerClinicalProtocolRoutes({ app, db, requirePermission });
   registerClinicalSafetyRoutes({ app, db, requirePermission });
   registerDocumentSignatureRoutes({ app, db, service: documentSignatureService, requirePermission, verifyPassword });

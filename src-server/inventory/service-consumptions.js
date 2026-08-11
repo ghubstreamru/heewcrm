@@ -77,7 +77,7 @@ function permissionsFor(type, action) {
   if (type === "vaccination") {
     return action === "read" ? ["vaccinations.view"] : ["vaccinations.manage"];
   }
-  return action === "read" ? ["hospital.view"] : ["hospital.manage"];
+  return action === "read" ? ["hospital.view"] : ["hospital.execute"];
 }
 
 function assertPermissions(req, type, action, { onlyWhenConsumable = false, consumable = true } = {}) {
@@ -244,11 +244,46 @@ async function resolveVaccinationOccurrences(db, current, rawId) {
   };
 }
 
+async function resolveInpatientOccurrences(db, current, rawId) {
+  const id = sourceId(rawId);
+  const row = await db.get(
+    `SELECT x.id,x.status,x.invoice_item_id,r.service_id,r.service_quantity,
+      r.title,COALESCE(ii.total,bp.price*r.service_quantity,s.base_price*r.service_quantity,0) revenue,
+      a.id admission_id,a.branch_id,b.name branch_name,p.alias pet_name
+     FROM inpatient_order_occurrences x
+     JOIN inpatient_order_revisions r ON r.id=x.revision_id AND r.clinic_id=x.clinic_id
+     JOIN inpatient_admissions a ON a.id=x.admission_id AND a.clinic_id=x.clinic_id
+     JOIN clinic_branches b ON b.id=a.branch_id
+     JOIN pets p ON p.id=a.pet_id AND p.clinic_id=a.clinic_id
+     LEFT JOIN clinic_services s ON s.id=r.service_id AND s.clinic_id=r.clinic_id
+     LEFT JOIN clinic_service_branch_prices bp ON bp.service_id=r.service_id AND bp.branch_id=a.branch_id
+     LEFT JOIN clinic_invoice_items ii ON ii.id=x.invoice_item_id
+     WHERE x.id=? AND x.clinic_id=?`,
+    [id, current.clinicId],
+  );
+  if (!row) throw problem(404, "consumption_source_not_found", "Выполнение стационара не найдено");
+  if (row.status !== "completed") throw problem(409, "consumption_source_closed", "Списание доступно только для выполненного назначения");
+  return {
+    source: {
+      id: String(row.id), type: "inpatient", label: `Стационар · ${row.pet_name} · ${row.title}`,
+      status: row.status, branchId: Number(row.branch_id), branchName: row.branch_name,
+      warehouseHintBranchId: Number(row.branch_id), admissionId: row.admission_id,
+    },
+    occurrences: row.service_id ? [{
+      occurrenceType: "inpatient_execution", occurrenceId: String(row.id),
+      invoiceItemId: row.invoice_item_id ? Number(row.invoice_item_id) : null,
+      medicalRecordId: null, serviceId: Number(row.service_id),
+      quantity: Number(row.service_quantity), revenue: Number(row.revenue),
+    }] : [],
+  };
+}
+
 async function resolveSource(db, current, type, id) {
   if (type === "invoice") return resolveInvoiceOccurrences(db, current, id);
   if (type === "medical_record") return resolveMedicalRecordOccurrences(db, current, id);
   if (type === "vaccination") return resolveVaccinationOccurrences(db, current, id);
-  throw problem(409, "inpatient_not_available", "Стационарные выполнения станут источником после D3.4");
+  if (type === "inpatient") return resolveInpatientOccurrences(db, current, id);
+  throw problem(400, "invalid_consumption_source", "Неизвестный источник списания");
 }
 
 async function recipeForOccurrence(db, current, occurrence) {

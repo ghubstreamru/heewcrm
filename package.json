@@ -42,6 +42,7 @@
     "test:diagnoses": "node scripts/diagnoses-smoke.mjs",
     "test:laboratory": "node scripts/laboratory-smoke.mjs",
     "test:surgery": "node scripts/surgery-smoke.mjs",
+    "test:inpatient": "node scripts/inpatient-smoke.mjs",
     "test:document-signatures": "node scripts/document-signatures-smoke.mjs",
     "test:clinical-protocols": "node scripts/clinical-protocols-smoke.mjs",
     "test:clinical-safety": "node scripts/clinical-safety-smoke.mjs",
