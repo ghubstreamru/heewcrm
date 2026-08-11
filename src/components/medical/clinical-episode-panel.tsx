@@ -12,6 +12,7 @@ import {
   Pencil,
   Plus,
   ReceiptText,
+  ShieldAlert,
   Star,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -117,7 +118,39 @@ interface EpisodeData {
     canManageSurgeryMaterials: boolean;
     canCompleteSurgery: boolean;
     canViewClinicalProtocols: boolean;
+    canViewClinicalSafety: boolean;
   };
+}
+
+interface ClinicalSafetyWarning {
+  fingerprint: string;
+  code: string;
+  ruleVersion: number;
+  severity: "critical" | "warning";
+  title: string;
+  explanation: string;
+  sources: Array<{ object: string; id: string | number; field: string }>;
+  facts: Record<string, unknown>;
+  decision: null | { decision: "acknowledged" | "overridden"; reason: string; createdAt: string; actorName: string };
+}
+
+interface ClinicalSafetyData {
+  warnings: ClinicalSafetyWarning[];
+  counts: { total: number; critical: number; unresolved: number };
+  capabilities: { canDecide: boolean; locked: boolean };
+}
+
+const clinicalSafetySourceLabels: Record<string, string> = {
+  pet_medical_condition: "клинические особенности пациента",
+  medical_record_item: "активные назначения",
+  medical_record: "измерения веса",
+  laboratory_report: "лабораторные результаты",
+  laboratory_result: "лабораторные показатели",
+};
+
+function clinicalSafetySourcesLabel(sources: ClinicalSafetyWarning["sources"]) {
+  const labels = [...new Set(sources.map((source) => clinicalSafetySourceLabels[source.object]).filter(Boolean))];
+  return labels.length ? labels.join(" и ") : "структурированные данные клинического эпизода";
 }
 
 interface LaboratoryCatalog {
@@ -281,6 +314,9 @@ export function ClinicalEpisodePanel({
   >("routine");
   const [laboratoryQuestion, setLaboratoryQuestion] = useState("");
   const [laboratoryBill, setLaboratoryBill] = useState(true);
+  const [clinicalSafety, setClinicalSafety] = useState<ClinicalSafetyData | null>(null);
+  const [safetyDecision, setSafetyDecision] = useState<{ warning: ClinicalSafetyWarning; decision: "acknowledged" | "overridden" } | null>(null);
+  const [safetyReason, setSafetyReason] = useState("");
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -290,6 +326,9 @@ export function ClinicalEpisodePanel({
         `/api/clinical-episodes/appointments/${appointmentId}`,
       );
       setData(next);
+      if (next.capabilities.canViewClinicalSafety) {
+        setClinicalSafety(await request<ClinicalSafetyData>(`/api/clinical-episodes/${next.episode.id}/safety`));
+      } else setClinicalSafety(null);
       setDiagnosisId((current) =>
         current && next.diagnosisCatalog.some((item) => item.id === current)
           ? current
@@ -347,6 +386,25 @@ export function ClinicalEpisodePanel({
   const selectedDiagnosis = data?.diagnosisCatalog.find(
     (item) => item.id === diagnosisId,
   );
+
+  const decideSafetyWarning = async () => {
+    if (!data || !safetyDecision) return;
+    if (safetyDecision.decision === "overridden" && !safetyReason.trim()) return toast.error("Укажите клиническую причину решения врача");
+    setSaving(true);
+    try {
+      await request(`/api/clinical-episodes/${data.episode.id}/safety-decisions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ warningFingerprint: safetyDecision.warning.fingerprint, decision: safetyDecision.decision, reason: safetyReason }),
+      });
+      toast.success(safetyDecision.decision === "overridden" ? "Решение врача зафиксировано" : "Ознакомление зафиксировано");
+      setSafetyDecision(null);
+      setSafetyReason("");
+      setClinicalSafety(await request<ClinicalSafetyData>(`/api/clinical-episodes/${data.episode.id}/safety`));
+    } catch (saveError) {
+      toast.error(saveError instanceof Error ? saveError.message : "Не удалось зафиксировать решение");
+    } finally { setSaving(false); }
+  };
 
   const createLaboratoryOrder = async () => {
     if (!data || !laboratoryTestIds.length)
@@ -812,8 +870,7 @@ export function ClinicalEpisodePanel({
           <div>
             <CardTitle className="text-sm">Клинический эпизод</CardTitle>
             <p className="mt-1 text-xs text-muted-foreground">
-              Код эпизода: {data.episode.id} · единая связь приёма, медкарты,
-              счёта и контроля
+              Единая связь приёма, медкарты, счёта и контроля
             </p>
           </div>
           <span className="rounded-full bg-muted px-3 py-1 text-xs font-medium">
@@ -822,6 +879,29 @@ export function ClinicalEpisodePanel({
         </div>
       </CardHeader>
       <CardContent className="space-y-4">
+        {clinicalSafety && (
+          <section aria-label="Клиническая безопасность" className="rounded-xl border border-amber-200 bg-amber-50/40 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 font-medium"><ShieldAlert className="size-4 text-amber-700" />Клиническая безопасность</div>
+              <span className="rounded-full bg-background px-2.5 py-1 text-xs font-medium">Требуют решения: {clinicalSafety.counts.unresolved}</span>
+            </div>
+            <p className="mt-1 text-xs text-muted-foreground">Предупреждения помогают проверить данные, но не заменяют клиническое решение врача.</p>
+            <div className="mt-3 space-y-2">
+              {clinicalSafety.warnings.length === 0 && <p className="rounded-lg border bg-background p-3 text-sm text-muted-foreground">По доступным структурированным данным предупреждений нет.</p>}
+              {clinicalSafety.warnings.map((item) => (
+                <div key={item.fingerprint} className={`rounded-lg border bg-background p-3 text-sm ${item.severity === "critical" ? "border-red-300" : "border-amber-200"}`}>
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div><b className={item.severity === "critical" ? "text-red-700" : "text-amber-800"}>{item.title}</b><p className="mt-1 text-muted-foreground">{item.explanation}</p></div>
+                    <span className="rounded-full bg-muted px-2 py-1 text-[10px] font-medium">{item.severity === "critical" ? "Критично" : "Проверить"}</span>
+                  </div>
+                  <details className="mt-2 text-xs text-muted-foreground"><summary className="cursor-pointer font-medium">Почему показано</summary><div className="mt-1">Проверка основана на данных: {clinicalSafetySourcesLabel(item.sources)}.</div></details>
+                  {item.decision ? <p className="mt-2 text-xs font-medium text-emerald-700">{item.decision.decision === "overridden" ? "Решение врача" : "Ознакомление"}: {item.decision.actorName || "Сотрудник"} · {item.decision.reason || "без комментария"}</p> : clinicalSafety.capabilities.canDecide && !clinicalSafety.capabilities.locked ? <div className="mt-2 flex flex-wrap gap-2"><Button size="sm" variant="outline" onClick={() => { setSafetyDecision({ warning: item, decision: "acknowledged" }); setSafetyReason(""); }}>Ознакомлен</Button><Button size="sm" variant="outline" onClick={() => { setSafetyDecision({ warning: item, decision: "overridden" }); setSafetyReason(""); }}>Продолжить по решению врача</Button></div> : <p className="mt-2 text-xs text-muted-foreground">Решение доступно врачу с соответствующим полномочием в активном эпизоде.</p>}
+                  {safetyDecision?.warning.fingerprint === item.fingerprint && <div className="mt-3 space-y-2 rounded-lg bg-muted/40 p-3"><Label htmlFor={`safety-reason-${item.fingerprint}`}>{safetyDecision.decision === "overridden" ? "Клиническая причина решения" : "Комментарий (необязательно)"}</Label><Textarea id={`safety-reason-${item.fingerprint}`} value={safetyReason} onChange={(event) => setSafetyReason(event.target.value)} placeholder="Зафиксируйте принятое решение" /><div className="flex gap-2"><Button size="sm" disabled={saving || (safetyDecision.decision === "overridden" && !safetyReason.trim())} onClick={() => void decideSafetyWarning()}>Зафиксировать</Button><Button size="sm" variant="ghost" onClick={() => { setSafetyDecision(null); setSafetyReason(""); }}>Отмена</Button></div></div>}
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
         <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
           {data.readiness.steps.map((step) => (
             <div

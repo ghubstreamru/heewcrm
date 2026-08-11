@@ -3,6 +3,7 @@ import { AlertCircle, CalendarDays, CheckCircle2, Clock3, FileHeart, ListTodo, P
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { clinicTimezone, formatClinicDateTime } from "@/lib/clinic-time";
+import { safeLabel } from "@/lib/domain-labels";
 
 function clinicalPreview(value:string) { return String(value||"").replace(/<[^>]*>/g," ").replace(/&nbsp;/g," ").replace(/\s+/g," ").trim(); }
 
@@ -201,7 +202,7 @@ export function DoctorWorkdayPage({
             ) : data.appointments.map((item) => (
               <button key={item.id} onClick={() => navigate(`/appointments/${item.id}`)} className="flex w-full items-center justify-between gap-3 rounded-lg border p-3 text-left hover:bg-muted/50">
                 <div><p className="font-medium">{item.petName} · {item.clientName}</p><p className="text-xs text-muted-foreground">{item.reason} · {item.branchName}{item.resourceName ? ` · ${item.resourceName}` : ""}</p></div>
-                <div className="shrink-0 text-right"><p className="text-sm font-medium">{formatClinicDateTime(item.appointmentAt)}</p><p className="text-xs text-muted-foreground">{statusLabels[item.status] || item.status}</p></div>
+                <div className="shrink-0 text-right"><p className="text-sm font-medium">{formatClinicDateTime(item.appointmentAt)}</p><p className="text-xs text-muted-foreground">{safeLabel(statusLabels, item.status, "Статус не определён")}</p></div>
               </button>
             ))}
           </CardContent>

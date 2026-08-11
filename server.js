@@ -153,6 +153,10 @@ import {
   registerClinicalProtocolRoutes,
 } from "./src-server/clinical/protocols.js";
 import {
+  initializeClinicalSafety,
+  registerClinicalSafetyRoutes,
+} from "./src-server/clinical/safety.js";
+import {
   backfillDocumentSignatures,
   createDocumentSignatureService,
   initializeDocumentSignatures,
@@ -620,6 +624,16 @@ async function ensureClinicAccessRoles(clinicId) {
       }
     }
     await db.run("INSERT INTO settings (key,value) VALUES (?,'completed')", [clinicalProtocolPermissionsMigrationKey]);
+  }
+  const clinicalSafetyPermissionsMigrationKey = `migration:clinical-safety-permissions:v1:${clinicId}`;
+  if (!await db.get("SELECT value FROM settings WHERE key=?", [clinicalSafetyPermissionsMigrationKey])) {
+    for (const definition of SYSTEM_ROLE_DEFINITIONS) {
+      const role = await db.get("SELECT id FROM clinic_roles WHERE clinic_id=? AND code=? AND is_system=1", [clinicId, definition.code]);
+      if (role) for (const permission of definition.permissions.filter((value) => value.startsWith("clinical_safety."))) {
+        await db.run("INSERT OR IGNORE INTO role_permissions (role_id,permission) VALUES (?,?)", [role.id, permission]);
+      }
+    }
+    await db.run("INSERT INTO settings (key,value) VALUES (?,'completed')", [clinicalSafetyPermissionsMigrationKey]);
   }
   const petPermissionsMigrationKey = `migration:pet-entity-permissions:v1:${clinicId}`;
   const petPermissionsMigration = await db.get(
@@ -2437,6 +2451,7 @@ async function initDb() {
   await initializeInventory(db);
   await initializeSurgery(db);
   await initializeClinicalProtocols(db);
+  await initializeClinicalSafety(db);
   await initializeDocumentSignatures(db);
   documentSignatureService = createDocumentSignatureService(db);
   await backfillDocumentSignatures(db, documentSignatureService);
@@ -2496,6 +2511,7 @@ async function initDb() {
   registerLaboratoryRoutes({ app, db, requirePermission });
   registerSurgeryRoutes({ app, db, requirePermission });
   registerClinicalProtocolRoutes({ app, db, requirePermission });
+  registerClinicalSafetyRoutes({ app, db, requirePermission });
   registerDocumentSignatureRoutes({ app, db, service: documentSignatureService, requirePermission, verifyPassword });
   registerInventoryRoutes({ app, db, requirePermission });
   registerServiceRecipeRoutes({ app, db, requirePermission });

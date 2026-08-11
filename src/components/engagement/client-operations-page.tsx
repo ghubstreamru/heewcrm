@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import { useAuth } from "@/context/auth-context";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { safeLabel } from "@/lib/domain-labels";
 
 type Delivery = { id: string; clientName: string; channel: string; status: string; attempts: number; error?: string; providerPrice?: number; providerCurrency?: string; queuedAt: string };
 type Waitlist = { id: number; clientName: string; petName: string; reason: string; windowFrom: string; windowTo: string; priority: number; status: string };
@@ -65,13 +66,13 @@ export function ClientOperationsPage({ navigate }: { navigate?: (path: string) =
           {data?.confirmationIssues.map((item) => <Row key={item.id} title={`${item.clientName} · ${item.petName}`} subtitle={dateTime(item.appointmentAt)} status={item.status === "failed" ? "Ошибка доставки" : "Не отправлено"} danger={item.status === "failed"} />)}
         </OperationCard>
         <OperationCard title="Последние сообщения" empty="Сообщений пока нет">
-          {data?.deliveries.map((item) => <Row key={item.id} title={item.clientName} subtitle={`${item.channel.toUpperCase()} · ${dateTime(item.queuedAt)} · попыток: ${item.attempts}${item.providerPrice ? ` · ${item.providerPrice} ${item.providerCurrency}` : ""}`} status={statusLabel[item.status] || item.status} danger={item.status === "failed"} detail={item.error} action={item.status !== "delivered" ? <Button size="sm" variant="outline" onClick={() => void updateDelivery(item)}>{item.status === "failed" ? "Повторить" : "Проверить"}</Button> : undefined} />)}
+          {data?.deliveries.map((item) => <Row key={item.id} title={item.clientName} subtitle={`${item.channel.toUpperCase()} · ${dateTime(item.queuedAt)} · попыток: ${item.attempts}${item.providerPrice ? ` · ${item.providerPrice} ${item.providerCurrency}` : ""}`} status={safeLabel(statusLabel, item.status, "Статус доставки не определён")} danger={item.status === "failed"} detail={item.error} action={item.status !== "delivered" ? <Button size="sm" variant="outline" onClick={() => void updateDelivery(item)}>{item.status === "failed" ? "Повторить" : "Проверить"}</Button> : undefined} />)}
         </OperationCard>
         <OperationCard title="Лист ожидания" empty="Активных запросов нет">
-          {data?.waitlist.map((item) => <Row key={item.id} title={`${item.clientName} · ${item.petName}`} subtitle={`${item.reason} · ${dateTime(item.windowFrom)}—${dateTime(item.windowTo)}`} status={`${statusLabel[item.status] || item.status} · P${item.priority}`} />)}
+          {data?.waitlist.map((item) => <Row key={item.id} title={`${item.clientName} · ${item.petName}`} subtitle={`${item.reason} · ${dateTime(item.windowFrom)}—${dateTime(item.windowTo)}`} status={`${safeLabel(statusLabel, item.status, "Статус ожидания не определён")} · приоритет ${item.priority}`} />)}
         </OperationCard>
         <OperationCard title="Планы повторного визита" empty="Планов пока нет">
-          {data?.followUps.map((item) => <div key={item.id} className="flex items-center gap-3 border-b py-3 last:border-0"><div className="min-w-0 flex-1"><p className="truncate text-sm font-medium">{item.clientName} · {item.petName}</p><p className="truncate text-xs text-muted-foreground">{item.reason} · до {dateTime(item.dueTo)}</p></div><span className="text-xs text-muted-foreground">{statusLabel[item.status] || item.status}</span>{item.status === "pending" && <Button size="sm" variant="outline" onClick={() => void setFollowUpStatus(item.id, "contacted")}>Связались</Button>}{["pending", "contacted"].includes(item.status) && <Button size="sm" variant="ghost" onClick={() => void setFollowUpStatus(item.id, "cancelled")}>Отменить</Button>}</div>)}
+          {data?.followUps.map((item) => <div key={item.id} className="flex items-center gap-3 border-b py-3 last:border-0"><div className="min-w-0 flex-1"><p className="truncate text-sm font-medium">{item.clientName} · {item.petName}</p><p className="truncate text-xs text-muted-foreground">{item.reason} · до {dateTime(item.dueTo)}</p></div><span className="text-xs text-muted-foreground">{safeLabel(statusLabel, item.status, "Статус плана не определён")}</span>{item.status === "pending" && <Button size="sm" variant="outline" onClick={() => void setFollowUpStatus(item.id, "contacted")}>Связались</Button>}{["pending", "contacted"].includes(item.status) && <Button size="sm" variant="ghost" onClick={() => void setFollowUpStatus(item.id, "cancelled")}>Отменить</Button>}</div>)}
         </OperationCard>
         <OperationCard title="Контроль дублей" empty="Возможных дублей не найдено">
           {data?.duplicateGroups.map((item) => <Row key={item.key} title={item.key} subtitle={`Карточки: ${item.ids.join(", ")}`} status={`${item.count} шт.`} danger />)}

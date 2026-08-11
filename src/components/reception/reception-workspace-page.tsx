@@ -45,9 +45,33 @@ type Metrics = {
 type ClientCandidate = { id: number; fullName: string; phone: string };
 type PetCandidate = { id: number; alias: string; type: string; clientId: number };
 
-const sourceLabels: Record<string, string> = { phone_manual: "Обычный телефон", walk_in: "У стойки", mango: "Mango", online: "Онлайн", internal: "Внутреннее" };
-const statusLabels: Record<string, string> = { new: "Новое", in_progress: "В работе", needs_clarification: "Нужно уточнить", unassigned: "Без врача", waiting_room: "Ожидает в клинике", callback: "Перезвонить", scheduled: "Записан", closed: "Закрыто", cancelled: "Отменено" };
+const sourceLabels: Record<string, string> = new Proxy(
+  { phone_manual: "Обычный телефон", walk_in: "У стойки", mango: "Mango", online: "Онлайн", internal: "Внутреннее" },
+  { get: (labels, key: string) => labels[key as keyof typeof labels] || "Источник не определён" },
+);
+const statusLabels: Record<string, string> = new Proxy(
+  { new: "Новое", in_progress: "В работе", needs_clarification: "Нужно уточнить", unassigned: "Без врача", waiting_room: "Ожидает в клинике", callback: "Перезвонить", scheduled: "Записан", closed: "Закрыто", cancelled: "Отменено" },
+  { get: (labels, key: string) => labels[key as keyof typeof labels] || "Статус не определён" },
+);
 const weekdayLabels: Record<string, string> = { Mon: "Пн", Tue: "Вт", Wed: "Ср", Thu: "Чт", Fri: "Пт", Sat: "Сб", Sun: "Вс" };
+
+function presentReceptionOutcome(value: string) {
+  if (value === "open") return "Открытые";
+  if (value === "handled") return "Обработаны";
+  return /^[a-z][a-z0-9_]*$/.test(value) ? "Другой результат" : value;
+}
+
+function presentReceptionMetrics(metrics: Metrics | null) {
+  if (!metrics) return null;
+  return {
+    ...metrics,
+    outcomes: metrics.outcomes.map((item) => ({ ...item, outcome: presentReceptionOutcome(item.outcome) })),
+    segments: {
+      ...metrics.segments,
+      outcomes: metrics.segments.outcomes.map((item) => ({ ...item, label: presentReceptionOutcome(item.label) })),
+    },
+  };
+}
 
 function formatAge(minutes: number) {
   if (minutes < 60) return `${minutes} мин`;
@@ -99,7 +123,7 @@ export function ReceptionWorkspacePage({ navigate }: { navigate: (path: string) 
         api<Options>("/api/reception/options"),
         canMetrics ? api<Metrics>(`/api/reception/metrics?days=${period}`) : Promise.resolve(null),
       ]);
-      setItems(casesBody.items); setOptions(optionsBody); setMetrics(metricsBody);
+      setItems(casesBody.items); setOptions(optionsBody); setMetrics(presentReceptionMetrics(metricsBody));
     } catch (caught) { setError(caught instanceof Error ? caught.message : "Ошибка загрузки"); }
     finally { setLoading(false); }
   }, [canMetrics, period, query, status]);

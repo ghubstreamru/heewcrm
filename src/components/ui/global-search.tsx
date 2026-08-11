@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CalendarDays, CreditCard, FileHeart, Home, ListTodo, PawPrint, PhoneCall, Search, Settings, Stethoscope, Syringe, User, Users, X } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { safeLabel } from "@/lib/domain-labels";
 
 interface SearchResult {
   id: number;
@@ -116,7 +117,7 @@ function ResultItem({ item, query, isSelected, onSelect, onHover, idx }: {
         <div className="truncate text-xs text-muted-foreground">{subtitleText(item)}</div>
       </div>
       {item.status && (
-        <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">{statusLabels[item.status] || item.status}</span>
+        <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">{safeLabel(statusLabels, item.status, "Статус не определён")}</span>
       )}
     </button>
   );

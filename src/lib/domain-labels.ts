@@ -19,10 +19,15 @@ const maps = {
 
 export type DomainLabelKind = keyof typeof maps;
 
+export function safeLabel(labels: Record<string, string>, value: unknown, fallback = "Неизвестное значение") {
+  const key = String(value ?? "").trim();
+  return key ? labels[key] || fallback : fallback;
+}
+
 export function domainLabel(kind: DomainLabelKind, value: unknown, fallback = "Не указано") {
   const key = String(value ?? "").trim();
   if (!key) return fallback;
-  return (maps[kind] as Record<string, string>)[key] || `Неизвестное значение`;
+  return safeLabel(maps[kind] as Record<string, string>, key);
 }
 
 export function fileTypeLabel(value: unknown) {
