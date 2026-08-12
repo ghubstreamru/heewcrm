@@ -43,6 +43,8 @@
     "test:laboratory": "node scripts/laboratory-smoke.mjs",
     "test:surgery": "node scripts/surgery-smoke.mjs",
     "test:inpatient": "node scripts/inpatient-smoke.mjs",
+    "test:payroll": "node scripts/payroll-smoke.mjs",
+    "test:encounter-orders": "node scripts/encounter-orders-smoke.mjs",
     "test:clinic-settings": "node scripts/clinic-settings-smoke.mjs",
     "test:document-signatures": "node scripts/document-signatures-smoke.mjs",
     "test:clinical-protocols": "node scripts/clinical-protocols-smoke.mjs",

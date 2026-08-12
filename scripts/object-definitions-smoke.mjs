@@ -110,7 +110,7 @@ try {
   );
   assert.ok(clinicOneObjects.every((item) => item.type === "system"));
   assert.ok(clinicOneObjects.every((item) => item.isProtected === true));
-  assert.equal(SYSTEM_OBJECT_MANIFEST_VERSION, 2);
+  assert.equal(SYSTEM_OBJECT_MANIFEST_VERSION, 3);
   assert.deepEqual(
     Object.keys(SYSTEM_CRITICAL_FIELD_MANIFEST).sort(),
     SYSTEM_OBJECT_MANIFEST.map((item) => item.code).sort(),

@@ -11,7 +11,6 @@ import {
   Loader2,
   Pencil,
   Plus,
-  ReceiptText,
   ShieldAlert,
   Star,
 } from "lucide-react";
@@ -40,6 +39,7 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { SurgeryProtocolPanel } from "@/components/medical/surgery-protocol-panel";
 import { ClinicalProtocolsPanel } from "@/components/medical/clinical-protocols-panel";
+import { EncounterOrderPanel } from "@/components/medical/encounter-order-panel";
 
 interface EpisodeData {
   episode: { id: string; status: string; appointmentStatus: string };
@@ -104,6 +104,7 @@ interface EpisodeData {
   }>;
   capabilities: {
     canBillServices: boolean;
+    canViewEncounterOrders: boolean;
     canCreateControl: boolean;
     canWriteMedical: boolean;
     canViewDiagnoses: boolean;
@@ -228,14 +229,6 @@ const diagnosisStatusLabels = {
   preliminary: "Предварительный",
   confirmed: "Подтверждённый",
 } as const;
-const invoiceStatusLabels: Record<string, string> = {
-  draft: "Черновик, оплата не проведена",
-  open: "Выставлен",
-  partial: "Оплачен частично",
-  paid: "Оплачен",
-  overdue: "Просрочен",
-  cancelled: "Отменён",
-};
 const laboratoryStatusLabels: Record<string, string> = {
   ordered: "Назначено",
   collected: "Проба взята",
@@ -257,8 +250,6 @@ export function ClinicalEpisodePanel({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
-  const [serviceId, setServiceId] = useState("");
-  const [quantity, setQuantity] = useState("1");
   const [itemType, setItemType] = useState("prescription");
   const [itemName, setItemName] = useState("");
   const [itemDetails, setItemDetails] = useState("");
@@ -334,7 +325,6 @@ export function ClinicalEpisodePanel({
           ? current
           : String(next.diagnosisCatalog[0]?.id || ""),
       );
-      setServiceId((current) => current || String(next.services[0]?.id || ""));
       setAssigneeId(
         (current) => current || String(next.assignees[0]?.id || ""),
       );
@@ -437,37 +427,6 @@ export function ClinicalEpisodePanel({
         saveError instanceof Error
           ? saveError.message
           : "Не удалось создать заявку",
-      );
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const addService = async () => {
-    if (!data || !serviceId || Number(quantity) <= 0)
-      return toast.error("Выберите услугу и количество");
-    setSaving(true);
-    try {
-      await request(`/api/clinical-episodes/${data.episode.id}/services`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Idempotency-Key": crypto.randomUUID(),
-        },
-        body: JSON.stringify({
-          serviceId: Number(serviceId),
-          quantity: Number(quantity),
-        }),
-      });
-      toast.success(
-        "Услуга добавлена в черновик счёта. Оплата не проводилась.",
-      );
-      await load();
-    } catch (saveError) {
-      toast.error(
-        saveError instanceof Error
-          ? saveError.message
-          : "Не удалось добавить услугу",
       );
     } finally {
       setSaving(false);
@@ -1753,86 +1712,8 @@ export function ClinicalEpisodePanel({
           </div>
         )}
 
-        {data.capabilities.canBillServices && (
-          <div className="rounded-xl border p-3">
-            <div className="flex items-center gap-2 font-medium">
-              <ReceiptText className="size-4" />
-              Оказанные услуги
-            </div>
-            <p className="mt-1 text-xs text-muted-foreground">
-              Цена берётся из справочника филиала. Создаётся только черновик
-              счёта — выставление и оплата выполняются отдельно.
-            </p>
-            <div className="mt-3 grid gap-2 sm:grid-cols-[minmax(0,1fr)_100px_auto]">
-              <Select
-                value={serviceId}
-                onValueChange={(value) => value && setServiceId(value)}
-              >
-                <SelectTrigger className="w-full">
-                  <SelectValue placeholder="Выберите услугу">
-                    {
-                      data.services.find(
-                        (item) => String(item.id) === serviceId,
-                      )?.name
-                    }
-                  </SelectValue>
-                </SelectTrigger>
-                <SelectContent>
-                  {data.services.map((item) => (
-                    <SelectItem key={item.id} value={String(item.id)}>
-                      {item.name} · {money(item.price)}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              <Input
-                aria-label="Количество услуг"
-                type="number"
-                min="0.01"
-                max="100"
-                step="0.01"
-                value={quantity}
-                onChange={(event) => setQuantity(event.target.value)}
-              />
-              <Button
-                onClick={addService}
-                disabled={
-                  saving || data.episode.appointmentStatus !== "in_progress"
-                }
-              >
-                {saving && <Loader2 className="animate-spin" />}Добавить
-              </Button>
-            </div>
-            {!data.services.length && (
-              <p className="mt-3 text-sm text-muted-foreground">
-                В справочнике нет активных услуг.
-              </p>
-            )}
-            <div className="mt-3 space-y-1">
-              {data.performedServices.map((item) => (
-                <div
-                  key={item.id}
-                  className="flex justify-between gap-3 rounded-md bg-muted/50 px-3 py-2 text-sm"
-                >
-                  <span>
-                    {item.name} × {item.quantity}
-                  </span>
-                  <span>
-                    {money(item.total)} · счёт №{item.invoiceId}
-                  </span>
-                </div>
-              ))}
-            </div>
-            {data.invoices.map((invoice) => (
-              <p
-                key={invoice.id}
-                className="mt-2 text-xs text-muted-foreground"
-              >
-                Счёт №{invoice.id}: {money(invoice.amount)} ·{" "}
-                {invoiceStatusLabels[invoice.status] || "Статус не определён"}
-              </p>
-            ))}
-          </div>
+        {data.capabilities.canViewEncounterOrders && (
+          <EncounterOrderPanel episodeId={data.episode.id} onChanged={load} />
         )}
 
         {data.capabilities.canCreateControl && (

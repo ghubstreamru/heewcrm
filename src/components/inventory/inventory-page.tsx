@@ -68,6 +68,7 @@ type Item = {
   storageUnitSymbol: string;
   saleUnitSymbol: string;
   saleToStorageFactor: number;
+  salePrice: number;
   taxRate: number;
   trackBatches: boolean;
   trackSerials: boolean;
@@ -601,6 +602,7 @@ export function InventoryPage() {
     storageUnitId: "",
     saleUnitId: "",
     saleToStorageFactor: 1,
+    salePrice: 0,
     taxRate: 20,
     trackBatches: true,
     trackSerials: false,
@@ -734,6 +736,7 @@ export function InventoryPage() {
       storageUnitId: unit?.id || "",
       saleUnitId: unit?.id || "",
       saleToStorageFactor: 1,
+      salePrice: 0,
       taxRate: 20,
       trackBatches: true,
       trackSerials: false,
@@ -3185,6 +3188,7 @@ export function InventoryPage() {
               </NativeSelect>
             </Field>
             <Field label="Единиц хранения в единице продажи"><Input type="number" min="0.000001" step="0.001" value={itemForm.saleToStorageFactor} onChange={(event) => setItemForm({ ...itemForm, saleToStorageFactor: Number(event.target.value) })} /></Field>
+            <Field label="Цена продажи"><Input type="number" min="0" step="0.01" value={itemForm.salePrice} onChange={(event) => setItemForm({ ...itemForm, salePrice: Number(event.target.value) })} /></Field>
             <Field label="Налог, %"><Input type="number" min="0" max="100" step="0.01" value={itemForm.taxRate} onChange={(event) => setItemForm({ ...itemForm, taxRate: Number(event.target.value) })} /></Field>
             <Field label="Минимальный остаток"><Input type="number" min="0" step="0.001" value={itemForm.minStock} onChange={(event) => setItemForm({ ...itemForm, minStock: Number(event.target.value) })} /></Field>
             <div className="space-y-3 rounded-lg border p-3">

@@ -18,7 +18,7 @@ export const OBJECT_DEFINITION_STATUSES = Object.freeze([
   "destroyed",
 ]);
 
-export const SYSTEM_OBJECT_MANIFEST_VERSION = 2;
+export const SYSTEM_OBJECT_MANIFEST_VERSION = 3;
 export const SYSTEM_OBJECT_MANIFEST = Object.freeze([
   Object.freeze({
     code: "client",
@@ -110,6 +110,16 @@ export const SYSTEM_OBJECT_MANIFEST = Object.freeze([
     description: "Рабочая задача или звонок с ответственным и сроком.",
     criticalFieldCodes: Object.freeze([
       "id", "clinic_id", "title", "status", "created_at", "updated_at",
+    ]),
+  }),
+  Object.freeze({
+    code: "encounter_order_line",
+    singularLabel: "Позиция приёма",
+    pluralLabel: "Состав приёма",
+    icon: "list-plus",
+    description: "Запланированная, выполненная или отменённая услуга либо товар активного приёма.",
+    criticalFieldCodes: Object.freeze([
+      "id", "clinic_id", "appointment_id", "name", "item_type", "quantity", "total", "status", "created_at", "updated_at",
     ]),
   }),
 ]);

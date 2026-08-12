@@ -133,6 +133,10 @@ import {
   syncClinicalEpisodeStatus,
 } from "./src-server/clinical/episodes.js";
 import {
+  initializeEncounterOrders,
+  registerEncounterOrderRoutes,
+} from "./src-server/clinical/encounter-orders.js";
+import {
   initializeDiagnoses,
   registerDiagnosisRoutes,
 } from "./src-server/clinical/diagnoses.js";
@@ -152,6 +156,10 @@ import {
   initializeInpatient,
   registerInpatientRoutes,
 } from "./src-server/clinical/inpatient.js";
+import {
+  initializePayroll,
+  registerPayrollRoutes,
+} from "./src-server/payroll/payroll.js";
 import {
   initializeClinicalProtocols,
   registerClinicalProtocolRoutes,
@@ -648,6 +656,26 @@ async function ensureClinicAccessRoles(clinicId) {
       }
     }
     await db.run("INSERT INTO settings (key,value) VALUES (?,'completed')", [inpatientPermissionsMigrationKey]);
+  }
+  const payrollPermissionsMigrationKey = `migration:payroll-permissions:v1:${clinicId}`;
+  if (!await db.get("SELECT value FROM settings WHERE key=?", [payrollPermissionsMigrationKey])) {
+    for (const definition of SYSTEM_ROLE_DEFINITIONS) {
+      const role = await db.get("SELECT id FROM clinic_roles WHERE clinic_id=? AND code=? AND is_system=1", [clinicId, definition.code]);
+      if (role) for (const permission of definition.permissions.filter((value) => value.startsWith("payroll."))) {
+        await db.run("INSERT OR IGNORE INTO role_permissions (role_id,permission) VALUES (?,?)", [role.id, permission]);
+      }
+    }
+    await db.run("INSERT INTO settings (key,value) VALUES (?,'completed')", [payrollPermissionsMigrationKey]);
+  }
+  const encounterOrderPermissionsMigrationKey = `migration:encounter-order-permissions:v1:${clinicId}`;
+  if (!await db.get("SELECT value FROM settings WHERE key=?", [encounterOrderPermissionsMigrationKey])) {
+    for (const definition of SYSTEM_ROLE_DEFINITIONS) {
+      const role = await db.get("SELECT id FROM clinic_roles WHERE clinic_id=? AND code=? AND is_system=1", [clinicId, definition.code]);
+      if (role) for (const permission of definition.permissions.filter((value) => value.startsWith("encounter_orders."))) {
+        await db.run("INSERT OR IGNORE INTO role_permissions (role_id,permission) VALUES (?,?)", [role.id, permission]);
+      }
+    }
+    await db.run("INSERT INTO settings (key,value) VALUES (?,'completed')", [encounterOrderPermissionsMigrationKey]);
   }
   const petPermissionsMigrationKey = `migration:pet-entity-permissions:v1:${clinicId}`;
   const petPermissionsMigration = await db.get(
@@ -2464,8 +2492,10 @@ async function initDb() {
   await initializeTreatmentPlans(db);
   await initializeLaboratory(db);
   await initializeInventory(db);
+  await initializeEncounterOrders(db);
   await initializeSurgery(db);
   await initializeInpatient(db);
+  await initializePayroll(db);
   await initializeClinicalProtocols(db);
   await initializeClinicalSafety(db);
   await initializeDocumentSignatures(db);
@@ -2522,11 +2552,13 @@ async function initDb() {
   registerClientOperationsRoutes({ app, db, requirePermission });
   registerReceptionRoutes({ app, db, requirePermission });
   registerClinicalEpisodeRoutes({ app, db, requirePermission });
+  registerEncounterOrderRoutes({ app, db, requirePermission, publishRecordEvent: publishWorkflowRecordEvent });
   registerDiagnosisRoutes({ app, db, requirePermission });
   registerTreatmentPlanRoutes({ app, db, requirePermission });
   registerLaboratoryRoutes({ app, db, requirePermission });
   registerSurgeryRoutes({ app, db, requirePermission });
   registerInpatientRoutes({ app, db, requirePermission, postServiceConsumptionInTransaction });
+  registerPayrollRoutes({ app, db, requirePermission });
   registerClinicalProtocolRoutes({ app, db, requirePermission });
   registerClinicalSafetyRoutes({ app, db, requirePermission });
   registerDocumentSignatureRoutes({ app, db, service: documentSignatureService, requirePermission, verifyPassword });
@@ -9803,6 +9835,15 @@ app.put(
       return res
         .status(409)
         .json({ error: "Редактировать можно только неоплаченный черновик" });
+    const encounterOrderLine = await db.get(
+      "SELECT id FROM encounter_order_lines WHERE invoice_id=? AND status IN ('performed','reversed') LIMIT 1",
+      [invoice.id],
+    );
+    if (encounterOrderLine)
+      return res.status(409).json({
+        error:
+          "Позиции состава приёма изменяются только через приём и не могут быть скрыто заменены в счёте",
+      });
     const episodeService = await db.get(
       "SELECT id FROM clinical_episode_services WHERE invoice_id=? AND status='performed' LIMIT 1",
       [invoice.id],

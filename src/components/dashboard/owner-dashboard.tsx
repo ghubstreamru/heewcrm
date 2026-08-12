@@ -60,6 +60,7 @@ import {
   TrendingUp,
   UserRound,
   Users,
+  WalletCards,
   X,
 } from "lucide-react";
 import { useAuth } from "@/context/auth-context";
@@ -108,6 +109,7 @@ import { CopilotSidebar } from "@/components/ai/copilot-sidebar";
 import { ProfilePage } from "@/components/profile/profile-page";
 import { InventoryPage } from "@/components/inventory/inventory-page";
 import { InpatientPage } from "@/components/inpatient/inpatient-page";
+import { PayrollPage } from "@/components/payroll/payroll-page";
 const PrintTemplatesPage = lazy(() =>
   import("@/components/documents/print-templates-page").then((module) => ({
     default: module.PrintTemplatesPage,
@@ -1622,6 +1624,7 @@ export const OwnerDashboard: React.FC = () => {
   const isBillingRoute = currentPath === "/billing";
   const isInventoryRoute = currentPath === "/inventory";
   const isInpatientRoute = currentPath === "/hospital" || currentPath.startsWith("/hospital/");
+  const isPayrollRoute = currentPath === "/payroll";
   const isProfileRoute = currentPath === "/profile";
   const availableSettingsPath = settingsEntryPath(user?.permissions);
   const customObjectCode = currentPath.match(/^\/objects\/([a-z][a-z0-9_]*)$/)?.[1] || "";
@@ -1726,6 +1729,7 @@ export const OwnerDashboard: React.FC = () => {
       (isBillingRoute && permissions.some((permission) => permission.startsWith("billing."))) ||
       (isInventoryRoute && permissions.includes("inventory.view")) ||
       (isInpatientRoute && permissions.includes("hospital.census.view")) ||
+      (isPayrollRoute && (permissions.includes("payroll.view") || permissions.includes("payroll.self.view"))) ||
       (isCustomObjectRoute && (permissions.includes("objects.manage") || !customObjectsLoaded || customObjects.some((object) => object.code === customObjectCode))) ||
       (isSettingsRoute && canOpenSettings);
 
@@ -1777,6 +1781,7 @@ export const OwnerDashboard: React.FC = () => {
     isBillingRoute,
     isInventoryRoute,
     isInpatientRoute,
+    isPayrollRoute,
     isClientsRoute,
     isDashboardRoute,
     isDoctorWorkdayRoute,
@@ -2278,6 +2283,7 @@ export const OwnerDashboard: React.FC = () => {
       items: [
         { id: "billing", label: "Финансы", path: "/billing", icon: CreditCard, active: isBillingRoute, visible: Boolean(user?.permissions.some((permission) => permission.startsWith("billing."))) },
         { id: "inventory", label: "Склад", path: "/inventory", icon: Package, active: isInventoryRoute, visible: Boolean(user?.permissions.includes("inventory.view")) },
+        { id: "payroll", label: user?.permissions.includes("payroll.view") ? "Зарплата" : "Моя зарплата", path: "/payroll", icon: WalletCards, active: isPayrollRoute, visible: Boolean(user?.permissions.includes("payroll.view") || user?.permissions.includes("payroll.self.view")) },
       ],
     },
     {
@@ -2600,6 +2606,11 @@ export const OwnerDashboard: React.FC = () => {
                   <Bed className="size-4 text-muted-foreground" />
                   Стационар
                 </div>
+              ) : isPayrollRoute ? (
+                <div className="flex h-full items-center gap-2 px-4 text-sm font-medium">
+                  <WalletCards className="size-4 text-muted-foreground" />
+                  {user?.permissions.includes("payroll.view") ? "Зарплата" : "Моя зарплата"}
+                </div>
               ) : isCustomObjectRoute ? (
                 <div className="flex h-full items-center gap-2 px-4 text-sm font-medium">
                   <Boxes className="size-4 text-muted-foreground" />
@@ -2825,6 +2836,8 @@ export const OwnerDashboard: React.FC = () => {
             <LaboratoryPage navigate={navigate} />
           ) : isInpatientRoute ? (
             <InpatientPage admissionId={selectedAdmissionId} navigate={navigate} />
+          ) : isPayrollRoute ? (
+            <PayrollPage />
           ) : isTasksRoute ? (
             <TasksPage navigate={navigate} taskId={selectedTaskId} />
           ) : isTelephonyRoute ? (

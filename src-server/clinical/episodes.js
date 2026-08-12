@@ -246,6 +246,7 @@ async function episodePayload(db, req, episode) {
     performedServices, invoices, controls, services, assignees, treatmentPlans, laboratoryOrders,
     capabilities: {
       canBillServices: req.currentUser.permissions.includes("clinical_episodes.bill_services"),
+      canViewEncounterOrders: req.currentUser.permissions.includes("encounter_orders.view"),
       canCreateControl: req.currentUser.permissions.includes("clinical_episodes.control"),
       canWriteMedical: req.currentUser.permissions.includes("medical_records.write"),
       canViewDiagnoses,

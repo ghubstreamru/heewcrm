@@ -57,7 +57,7 @@ export const FIELD_DESTROY_IMPACT_CATEGORIES = Object.freeze([
   "workflows",
 ]);
 
-export const SYSTEM_FIELD_MANIFEST_VERSION = 3;
+export const SYSTEM_FIELD_MANIFEST_VERSION = 4;
 
 const SYSTEM_VIEW_FIELD_CODES = Object.freeze({
   client: Object.freeze([
@@ -88,6 +88,8 @@ const FIELD_PRESENTATION = Object.freeze({
   role: ["Роль", "Роль сотрудника в клинике."],
   name: ["Название", "Название записи."],
   title: ["Заголовок", "Заголовок задачи."],
+  item_type: ["Тип позиции", "Услуга или товар."],
+  quantity: ["Количество", "Количество в единицах продажи."],
   phone: ["Телефон", "Основной телефон клиента."],
   email: ["Email", "Основной email клиента."],
   pet_names: ["Питомцы", "Отображаемый список питомцев клиента."],
@@ -132,9 +134,10 @@ function getSystemFieldDataType(code) {
   if (["ends_at", "last_visit_at", "next_visit_at", "next_vaccine_at"].includes(code)) return "datetime";
   if (code === "birthday") return "date";
   if (["total", "amount", "debt"].includes(code)) return "money";
+  if (code === "quantity") return "number";
   if (code === "discount") return "percent";
   if (code === "alerts_count" || code === "id" || code === "clinic_id") return "number";
-  if (["status", "role", "client_type", "source", "type", "sex"].includes(code)) return "select";
+  if (["status", "role", "client_type", "source", "type", "sex", "item_type"].includes(code)) return "select";
   if (code === "email") return "email";
   if (code === "phone") return "phone";
   return "text";

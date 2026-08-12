@@ -117,6 +117,7 @@ function itemDto(row) {
     saleUnitName: row.sale_unit_name || "",
     saleUnitSymbol: row.sale_unit_symbol || "",
     saleToStorageFactor: Number(row.sale_to_storage_factor),
+    salePrice: Number(row.sale_price || 0),
     taxRate: Number(row.tax_rate),
     trackBatches: Boolean(row.track_batches),
     trackSerials: Boolean(row.track_serials),
@@ -374,6 +375,7 @@ export async function initializeInventory(db) {
       storage_unit_id TEXT NOT NULL REFERENCES inventory_units(id) ON DELETE RESTRICT,
       sale_unit_id TEXT NOT NULL REFERENCES inventory_units(id) ON DELETE RESTRICT,
       sale_to_storage_factor REAL NOT NULL DEFAULT 1 CHECK(sale_to_storage_factor>0),
+      sale_price REAL NOT NULL DEFAULT 0 CHECK(sale_price>=0),
       tax_rate REAL NOT NULL DEFAULT 0 CHECK(tax_rate>=0 AND tax_rate<=100),
       track_batches INTEGER NOT NULL DEFAULT 1 CHECK(track_batches IN (0,1)),
       track_serials INTEGER NOT NULL DEFAULT 0 CHECK(track_serials IN (0,1)),
@@ -843,6 +845,7 @@ export async function initializeInventory(db) {
         SELECT RAISE(ABORT, 'inventory count entries are append-only');
       END;
   `);
+  await ensureColumn(db, "inventory_items", "sale_price", "REAL NOT NULL DEFAULT 0 CHECK(sale_price>=0)");
   await ensureColumn(db, "inventory_purchase_documents", "expected_at", "DATE");
   await db.exec(
     "CREATE INDEX IF NOT EXISTS idx_inventory_purchases_expected ON inventory_purchase_documents(clinic_id,status,expected_at)",
@@ -2202,12 +2205,13 @@ export function registerInventoryRoutes({ app, db, requirePermission }) {
       const trackBatches = trackSerials || req.body.trackBatches !== false;
       await tx.run(
         `INSERT INTO inventory_items
-         (id,clinic_id,code,name,category_id,barcode,storage_unit_id,sale_unit_id,sale_to_storage_factor,tax_rate,track_batches,track_serials,min_stock,created_by_account_id,updated_by_account_id)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+         (id,clinic_id,code,name,category_id,barcode,storage_unit_id,sale_unit_id,sale_to_storage_factor,sale_price,tax_rate,track_batches,track_serials,min_stock,created_by_account_id,updated_by_account_id)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         [
           id, current.clinicId, itemCode, requiredText(req.body.name, "Название позиции"), category.id,
           optionalText(req.body.barcode, 80), storageUnit.id, saleUnit.id,
           positiveNumber(req.body.saleToStorageFactor ?? 1, "Коэффициент продажи"),
+          positiveNumber(req.body.salePrice ?? 0, "Цена продажи", { allowZero: true }),
           Math.min(100, positiveNumber(req.body.taxRate ?? 0, "Ставка налога", { allowZero: true })),
           trackBatches ? 1 : 0, trackSerials ? 1 : 0,
           positiveNumber(req.body.minStock ?? 0, "Минимальный остаток", { allowZero: true }),
