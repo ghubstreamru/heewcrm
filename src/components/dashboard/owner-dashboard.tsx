@@ -203,8 +203,22 @@ interface DashboardStorageEnvelope {
 }
 
 interface DashboardMetricExplanation {
-  sources: Array<{ object: string; fields: string[] }>;
+  sources: Array<{
+    object: string;
+    label: string;
+    fields: string[];
+    canOpen: boolean;
+  }>;
   metrics: Array<{ label: string; formula: string }>;
+}
+
+interface DashboardSourceRecord {
+  id: string;
+  title: string;
+  subtitle: string;
+  occurredAt: string | null;
+  href: string | null;
+  values: Array<{ label: string; value: string }>;
 }
 
 interface DashboardData {
@@ -1435,7 +1449,47 @@ function DashboardWidget({ id, data,navigate }: { id: WidgetId; data: DashboardD
   return <PeriodTextWidget data={data} />;
 }
 
-function WidgetExplanationContent({ explanation }: { explanation: DashboardMetricExplanation }) {
+function WidgetExplanationContent({ explanation, widgetId, period, onNavigate }: {
+  explanation: DashboardMetricExplanation;
+  widgetId: WidgetId;
+  period: DashboardData["period"]["preset"];
+  onNavigate: (path: string) => void;
+}) {
+  const [activeSource, setActiveSource] = useState<string | null>(null);
+  const [records, setRecords] = useState<DashboardSourceRecord[]>([]);
+  const [recordsError, setRecordsError] = useState("");
+  const [recordsLoading, setRecordsLoading] = useState(false);
+
+  useEffect(() => {
+    setActiveSource(null);
+    setRecords([]);
+    setRecordsError("");
+  }, [widgetId, period]);
+
+  const openSource = async (objectCode: string) => {
+    if (activeSource === objectCode) {
+      setActiveSource(null);
+      setRecords([]);
+      setRecordsError("");
+      return;
+    }
+    setActiveSource(objectCode);
+    setRecords([]);
+    setRecordsError("");
+    setRecordsLoading(true);
+    try {
+      const params = new URLSearchParams({ widgetId, object: objectCode, period, limit: "25" });
+      const response = await fetch(`/api/owner/dashboard/source-records?${params}`, { credentials: "same-origin" });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error || "Не удалось загрузить исходные записи");
+      setRecords(Array.isArray(payload.items) ? payload.items : []);
+    } catch (error) {
+      setRecordsError(error instanceof Error ? error.message : "Не удалось загрузить исходные записи");
+    } finally {
+      setRecordsLoading(false);
+    }
+  };
+
   return (
     <div className="space-y-5 text-sm text-muted-foreground">
       <div className="space-y-3">
@@ -1450,12 +1504,52 @@ function WidgetExplanationContent({ explanation }: { explanation: DashboardMetri
         <p className="text-xs font-semibold uppercase tracking-wide text-foreground">Источники данных</p>
         {explanation.sources.map((source) => (
           <div key={source.object} className="rounded-lg border border-border p-3">
-            <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-foreground">{source.object}</code>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="text-sm font-semibold text-foreground">{source.label}</p>
+                <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-foreground">{source.object}</code>
+              </div>
+              {source.canOpen ? (
+                <Button type="button" variant="outline" size="sm" onClick={() => void openSource(source.object)}>
+                  {activeSource === source.object ? "Скрыть записи" : "Показать записи"}
+                </Button>
+              ) : (
+                <span className="text-xs">Нет доступа к записям</span>
+              )}
+            </div>
             <div className="mt-2 flex flex-wrap gap-1.5">
               {source.fields.map((field) => (
                 <code key={field} className="rounded bg-muted/70 px-1.5 py-0.5 font-mono text-[11px]">{field}</code>
               ))}
             </div>
+            {activeSource === source.object && (
+              <div className="mt-3 space-y-2 border-t border-border pt-3" aria-live="polite">
+                {recordsLoading ? (
+                  <p className="py-3 text-center text-xs">Загружаем разрешённые записи…</p>
+                ) : recordsError ? (
+                  <p className="rounded-md bg-destructive/10 p-3 text-xs text-destructive">{recordsError}</p>
+                ) : records.length === 0 ? (
+                  <p className="py-3 text-center text-xs">Подходящих записей нет.</p>
+                ) : records.map((record) => {
+                  const content = (
+                    <>
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate font-medium text-foreground">{record.title}</p>
+                        {record.subtitle && <p className="mt-0.5 truncate text-xs">{record.subtitle}</p>}
+                      </div>
+                      <div className="flex flex-wrap justify-start gap-x-3 gap-y-1 text-[11px] sm:justify-end">
+                        {record.values.map((value) => <span key={`${record.id}:${value.label}`}><b className="font-medium text-foreground">{value.label}:</b> {value.value}</span>)}
+                      </div>
+                    </>
+                  );
+                  return record.href ? (
+                    <button key={record.id} type="button" onClick={() => onNavigate(record.href!)} className="flex w-full flex-col items-stretch gap-3 rounded-md border border-border bg-background p-3 text-left hover:bg-muted/50 sm:flex-row sm:items-center">{content}</button>
+                  ) : (
+                    <div key={record.id} className="flex flex-col items-stretch gap-3 rounded-md border border-border bg-background p-3 sm:flex-row sm:items-center">{content}</div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         ))}
       </div>
@@ -1706,8 +1800,9 @@ export const OwnerDashboard: React.FC = () => {
     currentPath === "/documents";
   const canViewDashboard =
     user?.permissions.includes("dashboard.manage") ?? false;
-  const isDoctorWorkdayRoute = currentPath === "/" && user?.role === "doctor";
-  const isDashboardRoute = currentPath === "/" && !isDoctorWorkdayRoute;
+  const isDoctorWorkdayRoute = user?.role === "doctor" &&
+    (currentPath === "/workday" || (currentPath === "/" && !canViewDashboard));
+  const isDashboardRoute = currentPath === "/" && canViewDashboard;
   const selectedClientId = isClientsRoute
     ? Number(currentPath.match(/^\/clients\/(\d+)/)?.[1]) || null
     : null;
@@ -2322,7 +2417,7 @@ export const OwnerDashboard: React.FC = () => {
       items: [
         { id: "dashboard", label: "Обзор", path: "/", icon: LayoutDashboard, active: isDashboardRoute, visible: canViewDashboard },
         { id: "reports", label: "Отчёты", path: "/reports", icon: BarChart3, active: isReportsRoute, visible: Boolean(user?.permissions.includes("reports.view")) },
-        { id: "doctor-day", label: "Мой день", path: "/", icon: Stethoscope, active: isDoctorWorkdayRoute, visible: user?.role === "doctor" && Boolean(user.permissions.includes("appointments.view")) },
+        { id: "doctor-day", label: "Мой день", path: "/workday", icon: Stethoscope, active: isDoctorWorkdayRoute, visible: user?.role === "doctor" && Boolean(user.permissions.includes("appointments.view")) },
       ],
     },
     {
@@ -2431,7 +2526,7 @@ export const OwnerDashboard: React.FC = () => {
           )}
           {user?.role === "doctor" && user.permissions.includes("appointments.view") && (
             <button
-              onClick={() => navigate("/")}
+              onClick={() => navigate("/workday")}
               className={cn(
                 "flex h-9 w-full items-center gap-2 rounded-lg px-3 text-sm font-medium",
                 isDoctorWorkdayRoute
@@ -3295,7 +3390,15 @@ export const OwnerDashboard: React.FC = () => {
             </DialogDescription>
           </DialogHeader>
           {explanationWidgetId && data?.metricExplanations[explanationWidgetId] ? (
-            <WidgetExplanationContent explanation={data.metricExplanations[explanationWidgetId]!} />
+            <WidgetExplanationContent
+              explanation={data.metricExplanations[explanationWidgetId]!}
+              widgetId={explanationWidgetId}
+              period={dashboardPeriod}
+              onNavigate={(path) => {
+                setExplanationWidgetId(null);
+                navigate(path);
+              }}
+            />
           ) : (
             <p className="py-8 text-center text-sm text-muted-foreground">Описание расчёта недоступно.</p>
           )}

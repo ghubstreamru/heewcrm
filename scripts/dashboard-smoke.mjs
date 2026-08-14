@@ -127,6 +127,7 @@ try {
   const clinic = await db.get(
     "SELECT id FROM clinics WHERE subdomain = 'empty-dashboard'",
   );
+  const ownerAccount = await db.get("SELECT password_hash passwordHash FROM accounts WHERE email=?", [registration.body.email]);
   await db.run("UPDATE clinics SET timezone = 'Asia/Kamchatka' WHERE id = ?", [clinic.id]);
   const branch = await db.run(
     "INSERT INTO clinic_branches (subdomain,name,city,address) VALUES ('empty-dashboard','Тестовый филиал','Москва','Тестовый адрес')",
@@ -155,12 +156,26 @@ try {
       endsAt.toISOString(),
     ],
   );
-  await db.run(
+  const appointment = await db.run(
     `INSERT INTO clinic_appointments
      (subdomain,clinic_id,doctor_membership_id,doctor_name,client_name,pet_name,appointment_at,duration_minutes,status)
      VALUES ('empty-dashboard',?,?,'Тестовый врач','Клиент','Питомец',?,30,'planned')`,
     [branch.lastID, doctor.lastID, appointmentAt.toISOString()],
   );
+  const dashboardOnlyRole = await db.run(
+    "INSERT INTO clinic_roles (clinic_id,name,code,status) VALUES (?,'Только dashboard','dashboard_only','active')",
+    [clinic.id],
+  );
+  await db.run("INSERT INTO role_permissions (role_id,permission) VALUES (?,'dashboard.manage')", [dashboardOnlyRole.lastID]);
+  const dashboardOnlyAccount = await db.run(
+    "INSERT INTO accounts (username,email,password_hash,name) VALUES ('dashboard-only','dashboard-only@example.test',?,'Ограниченный руководитель')",
+    [ownerAccount.passwordHash],
+  );
+  const dashboardOnlyMembership = await db.run(
+    "INSERT INTO memberships (account_id,clinic_id,username,role) VALUES (?,?,'dashboard-only','doctor')",
+    [dashboardOnlyAccount.lastID, clinic.id],
+  );
+  await db.run("INSERT INTO membership_role_assignments (membership_id,role_id) VALUES (?,?)", [dashboardOnlyMembership.lastID, dashboardOnlyRole.lastID]);
   await db.close();
 
   const capacityDashboard = await request("/api/owner/dashboard", {}, cookie);
@@ -202,8 +217,54 @@ try {
     throw new Error(`Dashboard period is not aligned to clinic midnight: ${JSON.stringify(capacityDashboard.body.period)}`);
   }
 
+  const sourceRecords = await request("/api/owner/dashboard/source-records?widgetId=overview&object=clinic_appointments&period=week", {}, cookie);
+  if (
+    !sourceRecords.response.ok ||
+    sourceRecords.body.source?.object !== "clinic_appointments" ||
+    !sourceRecords.body.items?.some((item) => item.id === String(appointment.lastID)) ||
+    JSON.stringify(sourceRecords.body).includes("notes")
+  ) {
+    throw new Error(`Permission-filtered dashboard source records failed: ${JSON.stringify(sourceRecords.body)}`);
+  }
+  const invalidSource = await request("/api/owner/dashboard/source-records?widgetId=stock&object=clinic_appointments", {}, cookie);
+  if (invalidSource.response.status !== 400 || invalidSource.body.code !== "invalid_dashboard_source")
+    throw new Error(`Dashboard source allowlist failed: ${JSON.stringify(invalidSource.body)}`);
+
+  const dashboardOnlyLogin = await request("/api/auth/login", json({
+    identifier: "dashboard-only@example.test",
+    password: registration.body.password,
+  }));
+  const dashboardOnlyCookie = (dashboardOnlyLogin.response.headers.get("set-cookie") || "").split(";")[0];
+  const dashboardOnlyView = await request("/api/owner/dashboard", {}, dashboardOnlyCookie);
+  const deniedSource = await request("/api/owner/dashboard/source-records?widgetId=overview&object=clinic_appointments", {}, dashboardOnlyCookie);
+  if (
+    !dashboardOnlyLogin.response.ok ||
+    !dashboardOnlyView.response.ok ||
+    dashboardOnlyView.body.metricExplanations?.overview?.sources?.find((source) => source.object === "clinic_appointments")?.canOpen !== false ||
+    deniedSource.response.status !== 403 ||
+    deniedSource.body.permission !== "appointments.view"
+  ) {
+    throw new Error(`Dashboard source permission denial failed: ${JSON.stringify({ dashboardOnlyView: dashboardOnlyView.body, deniedSource: deniedSource.body })}`);
+  }
+
+  const otherRegistration = await request("/api/auth/register-owner", json({
+    name: "Владелец другой клиники",
+    phone: "+7 900 000-00-01",
+    email: "other-dashboard@example.test",
+    clinicName: "Другая клиника",
+    city: "Москва",
+    address: "Другой адрес",
+    staffSize: "1-5",
+    subdomain: "other-dashboard",
+  }));
+  const otherLogin = await request("/api/auth/login", json({ identifier: otherRegistration.body.email, password: otherRegistration.body.password }));
+  const otherCookie = (otherLogin.response.headers.get("set-cookie") || "").split(";")[0];
+  const otherSource = await request("/api/owner/dashboard/source-records?widgetId=overview&object=clinic_appointments&period=week", {}, otherCookie);
+  if (!otherRegistration.response.ok || !otherLogin.response.ok || !otherSource.response.ok || otherSource.body.items?.length !== 0)
+    throw new Error(`Dashboard source tenant isolation failed: ${JSON.stringify(otherSource.body)}`);
+
   console.log(
-    "Dashboard smoke passed: metric explanations, explicit clinic timezone, local period, empty state and doctor capacity are correct.",
+    "Dashboard smoke passed: metric explanations, permission-filtered source records, explicit clinic timezone, local period, empty state and doctor capacity are correct.",
   );
 } finally {
   server.kill();

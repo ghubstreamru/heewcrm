@@ -6097,6 +6097,137 @@ const DASHBOARD_METRIC_EXPLANATIONS = Object.freeze({
   },
 });
 
+const DASHBOARD_SOURCE_RECORDS = Object.freeze({
+  clinic_invoices: { label: "Счета", permission: "billing.invoices.view" },
+  clinic_appointments: { label: "Приёмы", permission: "appointments.view" },
+  clinic_branches: { label: "Филиалы", permission: "dashboard.manage" },
+  doctor_schedule_intervals: { label: "Рабочие интервалы", permission: "schedules.view" },
+  clinic_tasks: { label: "Задачи", permission: "tasks.view" },
+  clinic_stock_items: { label: "Складские позиции", permission: "inventory.view" },
+});
+
+function dashboardMetricExplanationsFor(req) {
+  const permissions = new Set(req.currentUser.permissions || []);
+  return Object.fromEntries(Object.entries(DASHBOARD_METRIC_EXPLANATIONS).map(([widgetId, explanation]) => [
+    widgetId,
+    {
+      ...explanation,
+      sources: explanation.sources.map((source) => {
+        const config = DASHBOARD_SOURCE_RECORDS[source.object];
+        return {
+          ...source,
+          label: config?.label || source.object,
+          canOpen: Boolean(config && permissions.has(config.permission)),
+        };
+      }),
+    },
+  ]));
+}
+
+function dashboardRecord(id, title, subtitle, occurredAt, href, values = []) {
+  return {
+    id: String(id),
+    title: String(title || "Запись"),
+    subtitle: String(subtitle || ""),
+    occurredAt: occurredAt || null,
+    href: href || null,
+    values: values.map(([label, value]) => ({ label, value: String(value ?? "") })),
+  };
+}
+
+async function dashboardSourceRecordList(req, widgetId, objectCode, period, limit) {
+  const subdomain = req.currentUser.subdomain;
+  const tenantId = req.currentUser.clinic_id;
+  const range = [period.start.toISOString(), period.end.toISOString()];
+  const now = new Date().toISOString();
+  if (objectCode === "clinic_invoices") {
+    const filters = ["i.subdomain=?"];
+    const params = [subdomain];
+    if (widgetId === "problems") {
+      filters.push("i.amount>i.paid_amount", "i.due_date IS NOT NULL", "datetime(i.due_date)<datetime(?)");
+      params.push(now);
+    } else {
+      filters.push("datetime(i.invoice_date)>=datetime(?)", "datetime(i.invoice_date)<datetime(?)");
+      params.push(...range);
+    }
+    const rows = await db.all(`SELECT i.id,i.invoice_date invoiceDate,i.due_date dueDate,i.status,i.amount,i.paid_amount paidAmount,
+      b.name branchName,COALESCE(c.full_name,'Клиент не указан') clientName,COALESCE(p.alias,'') petName
+      FROM clinic_invoices i JOIN clinic_branches b ON b.id=i.clinic_id
+      LEFT JOIN clients c ON c.id=i.canonical_client_id LEFT JOIN pets p ON p.id=i.pet_id
+      WHERE ${filters.join(" AND ")} ORDER BY datetime(COALESCE(i.due_date,i.invoice_date)) DESC,i.id DESC LIMIT ?`, [...params, limit]);
+    return rows.map((row) => dashboardRecord(row.id, `Счёт №${row.id}`, [row.clientName, row.petName, row.branchName].filter(Boolean).join(" · "), row.invoiceDate, "/billing", [
+      ["Выставлено", Number(row.amount || 0).toLocaleString("ru-RU")],
+      ["Оплачено", Number(row.paidAmount || 0).toLocaleString("ru-RU")],
+      ["Статус", row.status],
+    ]));
+  }
+  if (objectCode === "clinic_appointments") {
+    const filters = ["a.subdomain=?"];
+    const params = [subdomain];
+    if (widgetId === "schedule") {
+      filters.push("a.status IN ('planned','confirmed','arrived')", "datetime(a.appointment_at)>=datetime(?)");
+      params.push(now);
+    } else if (widgetId === "problems") {
+      filters.push("a.status IN ('planned','confirmed')", "COALESCE(a.confirmation_status,'not_sent') IN ('not_sent','unconfirmed','failed')");
+      filters.push("datetime(a.appointment_at)>=datetime(?)", "datetime(a.appointment_at)<datetime(?)");
+      params.push(...range);
+    } else {
+      filters.push("datetime(a.appointment_at)>=datetime(?)", "datetime(a.appointment_at)<datetime(?)");
+      params.push(...range);
+    }
+    const rows = await db.all(`SELECT a.id,a.appointment_at appointmentAt,a.status,a.confirmation_status confirmationStatus,
+      a.doctor_name doctorName,COALESCE(c.full_name,a.client_name,'Клиент не указан') clientName,
+      COALESCE(p.alias,a.pet_name,'') petName,b.name branchName
+      FROM clinic_appointments a JOIN clinic_branches b ON b.id=a.clinic_id
+      LEFT JOIN clients c ON c.id=a.canonical_client_id LEFT JOIN pets p ON p.id=a.pet_id
+      WHERE ${filters.join(" AND ")} ORDER BY datetime(a.appointment_at) DESC,a.id DESC LIMIT ?`, [...params, limit]);
+    return rows.map((row) => dashboardRecord(row.id, [row.clientName, row.petName].filter(Boolean).join(" · "), [row.branchName, row.doctorName].filter(Boolean).join(" · "), row.appointmentAt, `/appointments/${row.id}`, [
+      ["Статус", row.status], ["Подтверждение", row.confirmationStatus || "not_sent"],
+    ]));
+  }
+  if (objectCode === "clinic_tasks") {
+    const filters = ["t.clinic_id=?"];
+    const params = [tenantId];
+    if (widgetId === "problems" || widgetId === "period_text") {
+      filters.push("t.status NOT IN ('completed','cancelled')", "t.due_at IS NOT NULL", "datetime(t.due_at)<datetime(?)");
+      params.push(now);
+    } else {
+      filters.push("t.due_at IS NOT NULL", "datetime(t.due_at)>=datetime(?)", "datetime(t.due_at)<datetime(?)");
+      params.push(...range);
+    }
+    const rows = await db.all(`SELECT t.id,t.title,t.priority,t.status,t.due_at dueAt,COALESCE(a.name,'Не назначена') assigneeName
+      FROM clinic_tasks t LEFT JOIN memberships m ON m.id=t.assignee_membership_id LEFT JOIN accounts a ON a.id=m.account_id
+      WHERE ${filters.join(" AND ")} ORDER BY datetime(t.due_at) DESC,t.id DESC LIMIT ?`, [...params, limit]);
+    return rows.map((row) => dashboardRecord(row.id, row.title, row.assigneeName, row.dueAt, `/tasks/${row.id}`, [
+      ["Приоритет", row.priority], ["Статус", row.status],
+    ]));
+  }
+  if (objectCode === "clinic_stock_items") {
+    const rows = await db.all(`SELECT s.id,s.title,s.quantity,s.min_quantity minQuantity,s.unit,b.name branchName
+      FROM clinic_stock_items s JOIN clinic_branches b ON b.id=s.clinic_id
+      WHERE s.subdomain=? AND s.quantity<=s.min_quantity
+      ORDER BY CASE WHEN s.min_quantity>0 THEN s.quantity*1.0/s.min_quantity ELSE 0 END,s.id LIMIT ?`, [subdomain, limit]);
+    return rows.map((row) => dashboardRecord(row.id, row.title, row.branchName, null, "/inventory", [
+      ["Остаток", `${row.quantity} ${row.unit || ""}`.trim()], ["Минимум", `${row.minQuantity} ${row.unit || ""}`.trim()],
+    ]));
+  }
+  if (objectCode === "clinic_branches") {
+    const rows = await db.all("SELECT id,name,city,address FROM clinic_branches WHERE subdomain=? ORDER BY name,id LIMIT ?", [subdomain, limit]);
+    return rows.map((row) => dashboardRecord(row.id, row.name, [row.city, row.address].filter(Boolean).join(" · "), null, null));
+  }
+  if (objectCode === "doctor_schedule_intervals") {
+    const rows = await db.all(`SELECT s.id,s.starts_at startsAt,s.ends_at endsAt,s.interval_type intervalType,b.name branchName,COALESCE(a.name,m.username,'Сотрудник') doctorName
+      FROM doctor_schedule_intervals s JOIN clinic_branches b ON b.id=s.branch_id
+      JOIN memberships m ON m.id=s.doctor_membership_id LEFT JOIN accounts a ON a.id=m.account_id
+      WHERE s.clinic_id=? AND datetime(s.starts_at)<datetime(?) AND datetime(s.ends_at)>datetime(?)
+      ORDER BY datetime(s.starts_at) DESC,s.id DESC LIMIT ?`, [tenantId, range[1], range[0], limit]);
+    return rows.map((row) => dashboardRecord(row.id, row.doctorName, row.branchName, row.startsAt, "/appointments", [
+      ["Тип", row.intervalType], ["Окончание", row.endsAt],
+    ]));
+  }
+  return [];
+}
+
 function branchDto(row) {
   return {
     id: Number(row.id),
@@ -13273,7 +13404,7 @@ app.get(
       const value = (row, key) => Number(row?.[key] || 0);
       res.json({
         generatedAt: new Date().toISOString(),
-        metricExplanations: DASHBOARD_METRIC_EXPLANATIONS,
+        metricExplanations: dashboardMetricExplanationsFor(req),
         period: {
           preset: period.preset,
           timeZone,
@@ -13291,6 +13422,37 @@ app.get(
         debtors, upcomingAppointments:unconfirmedAppointments, overdueTasks, lowStock,
       });
     } catch (err) { res.status(500).json({ error: err.message }); }
+  },
+);
+
+app.get(
+  "/api/owner/dashboard/source-records",
+  ...requirePermission("dashboard.manage"),
+  async (req, res) => {
+    try {
+      const widgetId = String(req.query.widgetId || "");
+      const objectCode = String(req.query.object || "");
+      const explanation = DASHBOARD_METRIC_EXPLANATIONS[widgetId];
+      const source = explanation?.sources.find((item) => item.object === objectCode);
+      const config = DASHBOARD_SOURCE_RECORDS[objectCode];
+      if (!source || !config) return res.status(400).json({ error: "Источник виджета не поддерживается", code: "invalid_dashboard_source" });
+      if (!req.currentUser.permissions.includes(config.permission)) {
+        return res.status(403).json({ error: "Недостаточно прав для просмотра исходных записей", permission: config.permission });
+      }
+      const clinic = await db.get("SELECT timezone FROM clinics WHERE id=?", [req.currentUser.clinic_id]);
+      const period = clinicDashboardPeriod(clinic?.timezone || "Europe/Moscow", String(req.query.period || "week"));
+      const limit = Math.min(50, Math.max(1, Number.parseInt(String(req.query.limit || "25"), 10) || 25));
+      const items = await dashboardSourceRecordList(req, widgetId, objectCode, period, limit);
+      res.json({
+        source: { object: objectCode, label: config.label, fields: source.fields },
+        period: { preset: period.preset, timeZone: clinic?.timezone || "Europe/Moscow" },
+        items,
+        limit,
+      });
+    } catch (err) {
+      console.error("Dashboard source records failed", err);
+      res.status(500).json({ error: "Не удалось загрузить исходные записи", code: "dashboard_source_failed" });
+    }
   },
 );
 
