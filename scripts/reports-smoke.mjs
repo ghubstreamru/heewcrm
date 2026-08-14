@@ -8,8 +8,8 @@ import { renderReportExport } from "../src-server/reports/report-export-formats.
 const db = await open({ filename: ":memory:", driver: sqlite3.Database });
 try {
   await db.exec(`PRAGMA foreign_keys=ON;
-    CREATE TABLE clinics(id INTEGER PRIMARY KEY,subdomain TEXT);
-    CREATE TABLE accounts(id INTEGER PRIMARY KEY,is_banned INTEGER DEFAULT 0);
+    CREATE TABLE clinics(id INTEGER PRIMARY KEY,subdomain TEXT,timezone TEXT DEFAULT 'Europe/Moscow');
+    CREATE TABLE accounts(id INTEGER PRIMARY KEY,is_banned INTEGER DEFAULT 0,name TEXT,email TEXT);
     CREATE TABLE memberships(id INTEGER PRIMARY KEY,clinic_id INTEGER,account_id INTEGER,role TEXT,is_banned INTEGER DEFAULT 0,created_at TEXT,updated_at TEXT);
     CREATE TABLE clinic_roles(id INTEGER PRIMARY KEY,clinic_id INTEGER,code TEXT,status TEXT DEFAULT 'active',is_system INTEGER DEFAULT 0);
     CREATE TABLE membership_role_assignments(membership_id INTEGER,role_id INTEGER);
@@ -25,7 +25,7 @@ try {
     CREATE TABLE custom_object_record_values(clinic_id INTEGER,record_id TEXT,field_definition_id TEXT,value_text TEXT,value_number TEXT,value_boolean INTEGER,value_date TEXT,value_datetime TEXT,value_json TEXT);
     CREATE TABLE relation_definitions(id TEXT PRIMARY KEY,clinic_id INTEGER,code TEXT,source_object_definition_id TEXT,target_object_definition_id TEXT,source_label TEXT,target_label TEXT,cardinality TEXT,status TEXT);
     CREATE TABLE relation_values(id TEXT PRIMARY KEY,clinic_id INTEGER,relation_definition_id TEXT,source_record_id TEXT,target_record_id TEXT,status TEXT);
-    INSERT INTO clinics VALUES(1,'one'),(2,'two'); INSERT INTO accounts VALUES(10,0),(11,0),(20,0);
+    INSERT INTO clinics VALUES(1,'one','Europe/Moscow'),(2,'two','Asia/Kamchatka'); INSERT INTO accounts VALUES(10,0,'Владелец','owner@example.test'),(11,0,'Врач','doctor@example.test'),(20,0,'Другой','other@example.test');
     INSERT INTO memberships VALUES(100,1,10,'clinic_owner',0,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP),(101,1,11,'doctor',0,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP),(200,2,20,'clinic_owner',0,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP);
     INSERT INTO clinic_roles VALUES(1,1,'owner','active',1),(2,1,'limited','active',0); INSERT INTO membership_role_assignments VALUES(100,1),(101,2); INSERT INTO role_permissions VALUES(2,'reports.view');
     INSERT INTO metadata_schema_versions VALUES(1,7),(2,4);
@@ -62,10 +62,27 @@ try {
   const formulaSafe = await renderReportExport({ format: "csv", reportName: "Безопасность", columns: [{ key: "value", label: "Значение" }], result: { generatedAt: new Date().toISOString(), sourceRows: 1, rows: [{ value: "=HYPERLINK(\"https://invalid\")" }] } }); assert.match(formulaSafe.body.toString("utf8"), /'=HYPERLINK/);
   const cancelledExport = await service.export(dsl, owner, { format: "csv", reportName: "Отмена" }); await service.cancel(cancelledExport.job.id, owner); await service.work(); assert.equal((await service.job(cancelledExport.job.id, owner)).status, "cancelled"); await assert.rejects(() => service.download(cancelledExport.job.id, owner), (error) => error.status === 409 && error.code === "export_not_ready");
   const limitedDsl = { version: 1, rootObject: "visit", dimensions: [{ field: "status", alias: "status" }], measures: [{ aggregate: "count", alias: "count" }] };
+  const safeSaved = await service.save({ name: "Статусы визитов", visibility: "shared", dsl: limitedDsl }, owner);
+  assert.deepEqual((await service.scheduleRecipients(saved.id, owner)).map((item) => item.id), [100]);
+  assert.deepEqual(new Set((await service.scheduleRecipients(safeSaved.id, owner)).map((item) => item.id)), new Set([100, 101]));
+  const schedule = await service.saveSchedule({ savedReportId: safeSaved.id, name: "Ежедневные статусы", format: "xlsx", cadence: "daily", localTime: "09:30", recipientMembershipIds: [100, 101] }, owner);
+  assert.equal(schedule.timeZone, "Europe/Moscow"); assert.equal(schedule.recipients.length, 2); assert.equal(new Intl.DateTimeFormat("en-GB", { timeZone: schedule.timeZone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(schedule.nextRunAt)), "09:30");
+  await db.run("UPDATE report_schedules SET next_run_at='2026-08-14T06:30:00.000Z' WHERE id=?", [schedule.id]); await service.work();
+  assert.equal((await db.get("SELECT COUNT(*) count FROM report_jobs WHERE schedule_id=?", [schedule.id])).count, 2); assert.equal((await db.get("SELECT COUNT(*) count FROM report_schedule_deliveries WHERE schedule_id=? AND status='queued'", [schedule.id])).count, 2);
+  await service.work(); await service.work();
+  const delivered = await db.get("SELECT COUNT(*) count FROM report_schedule_deliveries WHERE schedule_id=? AND status='delivered'", [schedule.id]); assert.equal(delivered.count, 2);
+  const limitedScheduledJob = await db.get("SELECT id FROM report_jobs WHERE schedule_id=? AND owner_membership_id=101", [schedule.id]); assert.equal((await service.job(limitedScheduledJob.id, limited)).downloadReady, true);
+  await db.run("UPDATE clinics SET timezone='Asia/Kamchatka' WHERE id=1"); await db.run("UPDATE report_schedules SET next_run_at='2026-08-14T06:45:00.000Z' WHERE id=?", [schedule.id]); await service.work();
+  const movedTimeZone = (await service.schedules(owner)).items.find((item) => item.id === schedule.id); assert.equal(movedTimeZone.timeZone, "Asia/Kamchatka"); assert.equal(new Intl.DateTimeFormat("en-GB", { timeZone: movedTimeZone.timeZone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(movedTimeZone.nextRunAt)), "09:30"); assert.equal((await db.get("SELECT COUNT(*) count FROM report_jobs WHERE schedule_id=?", [schedule.id])).count, 2);
+  await db.run("UPDATE clinics SET timezone='Europe/Moscow' WHERE id=1"); await db.run("UPDATE report_schedules SET next_run_at='2026-08-14T06:50:00.000Z' WHERE id=?", [schedule.id]); await service.work();
+  await assert.rejects(() => service.saveSchedule({ savedReportId: safeSaved.id, name: "Чужой", format: "csv", cadence: "weekly", localTime: "08:00", weekday: 1, recipientMembershipIds: [200] }, owner), (error) => error.status === 403 && error.code === "recipient_forbidden");
+  await assert.rejects(() => db.run("INSERT INTO report_schedule_recipients(schedule_id,clinic_id,membership_id) VALUES (?,1,200)", [schedule.id]), /tenant mismatch/);
   const revoked = await service.export(limitedDsl, limited, { format: "csv", reportName: "Отозванный доступ" }); await db.run("DELETE FROM role_permissions WHERE role_id=2 AND permission='reports.view'"); await service.work(); assert.equal((await service.job(revoked.job.id, limited)).status, "failed"); assert.equal((await service.job(revoked.job.id, limited)).errorCode, "reports_forbidden");
+  await db.run("UPDATE report_schedules SET next_run_at='2026-08-14T07:00:00.000Z' WHERE id=?", [schedule.id]); await service.work(); assert.equal((await db.get("SELECT COUNT(*) count FROM report_schedule_deliveries WHERE schedule_id=? AND status='denied'", [schedule.id])).count, 1);
+  await service.deactivateSchedule(schedule.id, owner); assert.equal((await service.schedules(owner)).items.find((item) => item.id === schedule.id).status, "deactivated");
   const foreign = await db.run("INSERT INTO report_jobs (id,clinic_id,owner_membership_id,dsl_json,schema_version,cost_json) VALUES ('foreign-job',2,200,'{}',1,'{}')"); assert.ok(foreign.changes); await assert.rejects(() => service.job("foreign-job", owner), (error) => error.status === 404);
   await assert.rejects(() => service.download(exportList[0].id, { ...owner, clinicId: 2, membershipId: 200 }), (error) => error.status === 404);
   await service.deactivate(saved.id, owner); assert.equal((await service.list(owner)).some((item) => item.id === saved.id), false);
   const audits = await db.get("SELECT COUNT(*) count FROM audit_log WHERE clinic_id=1 AND entity_type='report'"); assert.ok(audits.count >= 4);
-  console.log("Report builder smoke passed: metadata DSL, permission-aware CSV/XLSX/PDF jobs, progress, cancellation, downloads, tenant isolation and lifecycle.");
+  console.log("Report builder smoke passed: metadata DSL, permission-aware exports, clinic-timezone schedules, internal recipients, revocation, tenant isolation and lifecycle.");
 } finally { await db.close(); }
