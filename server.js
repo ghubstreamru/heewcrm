@@ -5693,6 +5693,11 @@ async function validateBranchAccess(req, branchId) {
   );
 }
 
+function localIsoDate(date, timeZone) {
+  const parts = timeZoneParts(date, timeZone);
+  return `${String(parts.year).padStart(4, "0")}-${String(parts.month).padStart(2, "0")}-${String(parts.day).padStart(2, "0")}`;
+}
+
 async function getClientRecord(clinicId, clientId) {
   const client = await db.get(
     `SELECT
@@ -6005,6 +6010,92 @@ function normalizeBranchPayload(body) {
     },
   };
 }
+
+const DASHBOARD_METRIC_EXPLANATIONS = Object.freeze({
+  overview: {
+    sources: [
+      { object: "clinic_invoices", fields: ["amount", "paid_amount", "invoice_date"] },
+      { object: "clinic_appointments", fields: ["appointment_at", "status"] },
+    ],
+    metrics: [
+      { label: "Выставлено", formula: "Сумма amount счетов за выбранный период" },
+      { label: "Оплачено", formula: "Сумма paid_amount счетов за выбранный период" },
+      { label: "Долг", formula: "Сумма amount − paid_amount по счетам периода" },
+      { label: "Средний чек", formula: "Среднее amount по счетам периода" },
+      { label: "Приёмы", formula: "Количество записей с appointment_at в периоде" },
+      { label: "Неявки", formula: "Количество записей периода со status = no_show" },
+    ],
+  },
+  clinics: {
+    sources: [
+      { object: "clinic_branches", fields: ["id", "name"] },
+      { object: "clinic_invoices", fields: ["clinic_id", "amount", "paid_amount", "invoice_date"] },
+      { object: "clinic_appointments", fields: ["clinic_id", "appointment_at", "status", "doctor_membership_id"] },
+      { object: "doctor_schedule_intervals", fields: ["branch_id", "doctor_membership_id", "starts_at", "ends_at", "interval_type"] },
+    ],
+    metrics: [
+      { label: "Финансы филиала", formula: "Суммы счетов и оплат, сгруппированные по clinic_id" },
+      { label: "Загрузка", formula: "Занятые слоты ÷ доступные рабочие слоты × 100%" },
+    ],
+  },
+  finance: {
+    sources: [{ object: "clinic_invoices", fields: ["amount", "paid_amount", "invoice_date"] }],
+    metrics: [{ label: "Динамика денег", formula: "Суммы amount и paid_amount по календарным дням выбранного периода" }],
+  },
+  problems: {
+    sources: [
+      { object: "clinic_invoices", fields: ["amount", "paid_amount", "due_date"] },
+      { object: "clinic_appointments", fields: ["appointment_at", "status", "confirmation_status"] },
+      { object: "clinic_tasks", fields: ["due_at", "status"] },
+      { object: "clinic_stock_items", fields: ["quantity", "min_quantity"] },
+      { object: "doctor_schedule_intervals", fields: ["starts_at", "ends_at", "interval_type"] },
+    ],
+    metrics: [
+      { label: "Очередь руководителя", formula: "Количество просроченных долгов и задач, неподтверждённых записей и остатков не выше минимума" },
+      { label: "Свободные слоты", formula: "Доступные рабочие слоты сегодня − занятые слоты" },
+    ],
+  },
+  schedule: {
+    sources: [{ object: "clinic_appointments", fields: ["appointment_at", "status", "confirmation_status", "clinic_id", "doctor_membership_id"] }],
+    metrics: [{ label: "Ближайшие приёмы", formula: "Первые 8 незавершённых записей от текущего момента по appointment_at" }],
+  },
+  stock: {
+    sources: [{ object: "clinic_stock_items", fields: ["quantity", "min_quantity", "unit", "clinic_id"] }],
+    metrics: [{ label: "Критичные остатки", formula: "Позиции, где quantity ≤ min_quantity; максимум 8" }],
+  },
+  paid_number: {
+    sources: [{ object: "clinic_invoices", fields: ["paid_amount", "invoice_date"] }],
+    metrics: [{ label: "Оплачено за период", formula: "Сумма paid_amount текущего периода; сравнение с предыдущим периодом той же длины" }],
+  },
+  status_table: {
+    sources: [{ object: "clinic_appointments", fields: ["appointment_at", "status"] }],
+    metrics: [{ label: "Статусы приёмов", formula: "Количество записей по status; доля = количество статуса ÷ все записи периода × 100%" }],
+  },
+  revenue_line: {
+    sources: [{ object: "clinic_invoices", fields: ["amount", "invoice_date"] }],
+    metrics: [{ label: "Тренд выставленных счетов", formula: "Сумма amount по календарным дням выбранного периода" }],
+  },
+  branch_bar: {
+    sources: [
+      { object: "clinic_branches", fields: ["id", "name"] },
+      { object: "clinic_invoices", fields: ["clinic_id", "paid_amount", "invoice_date"] },
+    ],
+    metrics: [{ label: "Оплата по филиалам", formula: "Сумма paid_amount счетов периода, сгруппированная по clinic_id" }],
+  },
+  status_pie: {
+    sources: [{ object: "clinic_appointments", fields: ["appointment_at", "status"] }],
+    metrics: [{ label: "Структура приёмов", formula: "Доля статуса = количество записей статуса ÷ все записи периода × 100%" }],
+  },
+  period_text: {
+    sources: [
+      { object: "clinic_invoices", fields: ["amount", "paid_amount", "invoice_date", "due_date"] },
+      { object: "clinic_appointments", fields: ["appointment_at", "status", "confirmation_status"] },
+      { object: "clinic_tasks", fields: ["due_at", "status"] },
+      { object: "clinic_stock_items", fields: ["quantity", "min_quantity"] },
+    ],
+    metrics: [{ label: "Комментарий по периоду", formula: "Детерминированное текстовое резюме текущих показателей, их сравнения и очереди внимания" }],
+  },
+});
 
 function branchDto(row) {
   return {
@@ -13142,7 +13233,8 @@ app.get(
     const subdomain = req.currentUser.subdomain;
     try {
       const clinic = await db.get("SELECT timezone FROM clinics WHERE id = ?", [req.currentUser.clinic_id]);
-      const period = clinicDashboardPeriod(clinic?.timezone || "Europe/Moscow", String(req.query.period || "week"));
+      const timeZone = clinic?.timezone || "Europe/Moscow";
+      const period = clinicDashboardPeriod(timeZone, String(req.query.period || "week"));
       const range = [period.start.toISOString(), period.end.toISOString()];
       const previousRange = [period.previousStart.toISOString(), period.previousEnd.toISOString()];
       const metricQuery = `SELECT COALESCE(SUM(amount),0) revenueTotal, COALESCE(SUM(paid_amount),0) paidTotal,
@@ -13181,7 +13273,15 @@ app.get(
       const value = (row, key) => Number(row?.[key] || 0);
       res.json({
         generatedAt: new Date().toISOString(),
-        period: { preset: period.preset, start: period.start.toISOString(), end: period.end.toISOString() },
+        metricExplanations: DASHBOARD_METRIC_EXPLANATIONS,
+        period: {
+          preset: period.preset,
+          timeZone,
+          start: period.start.toISOString(),
+          end: period.end.toISOString(),
+          localStart: localIsoDate(period.start, timeZone),
+          localEndInclusive: localIsoDate(new Date(period.end.getTime() - 1), timeZone),
+        },
         summary: { revenueTotal:value(summary,'revenueTotal'), paidTotal:value(summary,'paidTotal'), debtTotal:value(summary,'debtTotal'), avgCheck:value(summary,'avgCheck'), appointments:value(activity,'appointments'), noShows:value(activity,'noShows') },
         comparison: { revenueTotal:value(previousSummary,'revenueTotal'), paidTotal:value(previousSummary,'paidTotal'), debtTotal:value(previousSummary,'debtTotal'), avgCheck:value(previousSummary,'avgCheck'), appointments:value(previousActivity,'appointments'), noShows:value(previousActivity,'noShows') },
         clinics: clinics.map((item) => ({ ...item, revenue:value(item,'revenue'), paid:value(item,'paid'), debt:value(item,'debt'), appointments:value(item,'appointments'), noShows:value(item,'noShows'), activeDoctors:value(item,'activeDoctors') })),

@@ -83,6 +83,28 @@ try {
   if (!dashboard.response.ok)
     throw new Error(`Dashboard failed: ${JSON.stringify(dashboard.body)}`);
 
+  const widgetIds = [
+    "overview", "clinics", "finance", "problems", "schedule", "stock",
+    "paid_number", "status_table", "revenue_line", "branch_bar", "status_pie", "period_text",
+  ];
+  for (const widgetId of widgetIds) {
+    const explanation = dashboard.body.metricExplanations?.[widgetId];
+    if (!explanation?.metrics?.length || !explanation?.sources?.length)
+      throw new Error(`Metric explanation is missing for ${widgetId}`);
+    if (explanation.sources.some((source) => !source.object || !source.fields?.length))
+      throw new Error(`Metric source is incomplete for ${widgetId}`);
+  }
+  const serializedExplanations = JSON.stringify(dashboard.body.metricExplanations);
+  if (/\bSELECT\b|\bFROM\b|\bJOIN\b/i.test(serializedExplanations))
+    throw new Error("Dashboard explanations expose SQL instead of safe formulas");
+  if (
+    !dashboard.body.metricExplanations.overview.sources.some(
+      (source) => source.object === "clinic_invoices" && source.fields.includes("amount"),
+    )
+  ) {
+    throw new Error("Overview explanation does not name its invoice amount source");
+  }
+
   const numericValues = [
     ...Object.values(dashboard.body.summary),
     dashboard.body.problems.overdueInvoices,
@@ -105,6 +127,7 @@ try {
   const clinic = await db.get(
     "SELECT id FROM clinics WHERE subdomain = 'empty-dashboard'",
   );
+  await db.run("UPDATE clinics SET timezone = 'Asia/Kamchatka' WHERE id = ?", [clinic.id]);
   const branch = await db.run(
     "INSERT INTO clinic_branches (subdomain,name,city,address) VALUES ('empty-dashboard','Тестовый филиал','Москва','Тестовый адрес')",
   );
@@ -147,6 +170,9 @@ try {
   if (
     !capacityDashboard.response.ok ||
     capacityDashboard.body.period.preset !== "week" ||
+    capacityDashboard.body.period.timeZone !== "Asia/Kamchatka" ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(capacityDashboard.body.period.localStart) ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(capacityDashboard.body.period.localEndInclusive) ||
     capacityDashboard.body.problems.emptySlotsToday !== 2 ||
     capacityDashboard.body.problems.slotDurationMinutes !== 30 ||
     capacityBranch?.occupancyPercent !== 33
@@ -155,9 +181,29 @@ try {
       `Doctor capacity calculation failed: ${JSON.stringify(capacityDashboard.body)}`,
     );
   }
+  const periodStartParts = Object.fromEntries(
+    new Intl.DateTimeFormat("en-CA", {
+      timeZone: capacityDashboard.body.period.timeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    }).formatToParts(new Date(capacityDashboard.body.period.start))
+      .filter((part) => part.type !== "literal")
+      .map((part) => [part.type, part.value]),
+  );
+  if (
+    `${periodStartParts.year}-${periodStartParts.month}-${periodStartParts.day}` !== capacityDashboard.body.period.localStart ||
+    periodStartParts.hour !== "00" ||
+    periodStartParts.minute !== "00"
+  ) {
+    throw new Error(`Dashboard period is not aligned to clinic midnight: ${JSON.stringify(capacityDashboard.body.period)}`);
+  }
 
   console.log(
-    "Dashboard smoke passed: empty state and doctor schedule capacity are correct.",
+    "Dashboard smoke passed: metric explanations, explicit clinic timezone, local period, empty state and doctor capacity are correct.",
   );
 } finally {
   server.kill();

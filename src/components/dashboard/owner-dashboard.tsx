@@ -19,8 +19,10 @@ import {
   ChartLine,
   ChartPie,
   Check,
+  Clock3,
   ChevronDown,
   ChevronUp,
+  CircleHelp,
   CircleUserRound,
   Columns3,
   Copy,
@@ -200,9 +202,22 @@ interface DashboardStorageEnvelope {
   tabs: DashboardTab[];
 }
 
+interface DashboardMetricExplanation {
+  sources: Array<{ object: string; fields: string[] }>;
+  metrics: Array<{ label: string; formula: string }>;
+}
+
 interface DashboardData {
   generatedAt: string;
-  period: { preset: "today" | "week" | "month"; start: string; end: string };
+  metricExplanations: Partial<Record<WidgetId, DashboardMetricExplanation>>;
+  period: {
+    preset: "today" | "week" | "month";
+    timeZone: string;
+    start: string;
+    end: string;
+    localStart: string;
+    localEndInclusive: string;
+  };
   summary: {
     revenueTotal: number;
     paidTotal: number;
@@ -517,13 +532,36 @@ const formatMoney = (value: number) =>
     maximumFractionDigits: 0,
   }).format(value);
 
-const formatDateTime = (value: string) =>
+const formatDateTime = (value: string, timeZone?: string) =>
   new Intl.DateTimeFormat("ru-RU", {
+    timeZone,
     day: "2-digit",
     month: "short",
     hour: "2-digit",
     minute: "2-digit",
   }).format(new Date(value));
+
+const formatDashboardPeriod = (period: DashboardData["period"]) => {
+  const formatter = new Intl.DateTimeFormat("ru-RU", {
+    timeZone: "UTC",
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
+  const start = new Date(`${period.localStart}T12:00:00Z`);
+  const end = new Date(`${period.localEndInclusive}T12:00:00Z`);
+  return start.getTime() === end.getTime()
+    ? formatter.format(start)
+    : `${formatter.format(start)} — ${formatter.format(end)}`;
+};
+
+const formatTimeZone = (timeZone: string, instant: string) => {
+  const offset = new Intl.DateTimeFormat("ru-RU", {
+    timeZone,
+    timeZoneName: "shortOffset",
+  }).formatToParts(new Date(instant)).find((part) => part.type === "timeZoneName")?.value;
+  return offset ? `${timeZone} (${offset.replace("GMT", "UTC")})` : timeZone;
+};
 
 const formatShortDate = (value: string) =>
   new Intl.DateTimeFormat("ru-RU", {
@@ -1397,6 +1435,41 @@ function DashboardWidget({ id, data,navigate }: { id: WidgetId; data: DashboardD
   return <PeriodTextWidget data={data} />;
 }
 
+function WidgetExplanation({ explanation }: { explanation?: DashboardMetricExplanation }) {
+  if (!explanation) return null;
+  return (
+    <details className="group/explanation shrink-0 rounded-lg border border-border bg-card text-xs">
+      <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2 font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
+        <CircleHelp className="size-4" aria-hidden="true" />
+        Как рассчитано
+        <ChevronDown className="ml-auto size-3.5 transition-transform group-open/explanation:rotate-180" aria-hidden="true" />
+      </summary>
+      <div className="space-y-3 border-t border-border px-3 py-3 text-muted-foreground">
+        <div className="space-y-1.5">
+          {explanation.metrics.map((metric) => (
+            <p key={`${metric.label}:${metric.formula}`} className="leading-5">
+              <span className="font-semibold text-foreground">{metric.label}:</span>{" "}
+              {metric.formula}
+            </p>
+          ))}
+        </div>
+        <div className="space-y-1.5" aria-label="Источники данных">
+          {explanation.sources.map((source) => (
+            <p key={source.object} className="flex flex-wrap items-baseline gap-x-1.5 gap-y-1 leading-5">
+              <span>Источник</span>
+              <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-foreground">{source.object}</code>
+              <span>·</span>
+              {source.fields.map((field) => (
+                <code key={field} className="font-mono text-[11px]">{field}</code>
+              ))}
+            </p>
+          ))}
+        </div>
+      </div>
+    </details>
+  );
+}
+
 function WidgetPreview({ id }: { id: WidgetId }) {
   if (id === "overview") {
     return (
@@ -2001,6 +2074,7 @@ export const OwnerDashboard: React.FC = () => {
       };
       setData({
         ...payload,
+        metricExplanations: payload.metricExplanations || {},
         summary,
         comparison: payload.comparison || summary,
         clinics: (payload.clinics || []).map((clinic: DashboardData["clinics"][number]) => ({
@@ -3057,11 +3131,18 @@ export const OwnerDashboard: React.FC = () => {
                   ))}
                 </div>
                 {data && (
-                  <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                  <div className="flex flex-wrap items-center justify-end gap-2 text-xs text-muted-foreground">
+                    <span className="inline-flex items-center gap-1 rounded-full border border-border bg-card px-2 py-1 font-medium text-foreground" title="Все границы периода и показатели рассчитаны в часовом поясе клиники">
+                      <Clock3 className="size-3.5" aria-hidden="true" />
+                      {formatTimeZone(data.period.timeZone, data.generatedAt)}
+                    </span>
+                    <span className="rounded-full bg-muted px-2 py-1 font-medium">
+                      {formatDashboardPeriod(data.period)}
+                    </span>
                     <span className="rounded-full bg-muted px-2 py-1 font-medium">
                       Версия {activeTab.version}
                     </span>
-                    <span>Обновлено {formatDateTime(data.generatedAt)}</span>
+                    <span>Обновлено {formatDateTime(data.generatedAt, data.period.timeZone)}</span>
                   </div>
                 )}
               </div>
@@ -3166,7 +3247,12 @@ export const OwnerDashboard: React.FC = () => {
                           <Trash2 className="size-4" />
                         </button>
                       </div>
-                      <DashboardWidget id={widget.widgetId} data={data} navigate={navigate} />
+                      <div className="flex h-full min-h-0 flex-col gap-2">
+                        <div className="min-h-0 flex-1">
+                          <DashboardWidget id={widget.widgetId} data={data} navigate={navigate} />
+                        </div>
+                        <WidgetExplanation explanation={data.metricExplanations[widget.widgetId]} />
+                      </div>
                     </div>
                   ))}
                 </div>
