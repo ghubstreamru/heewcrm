@@ -111,11 +111,13 @@ interface InvoiceDetail {
   }>;
   operations: Array<{
     id: number;
+    paymentId: number | null;
     operationType: string;
     amount: number;
     method: string;
     note: string;
     createdAt: string;
+    refundableAmount: number;
   }>;
   inventoryConsumption: {
     items: Array<{
@@ -155,6 +157,8 @@ interface ReportData {
   };
   methods: Array<{ method: string; amount: number }>;
 }
+interface ReceiptRow { id:string; invoiceId:number|null; receiptType:string; status:string; fiscalNumber:string; amount:number; paymentMethod:string; createdAt:string; branchName:string }
+interface AdvanceRow { clientId:number; clientName:string; balance:number; updatedAt:string }
 const money = (v: number) =>
   new Intl.NumberFormat("ru-RU", {
     style: "currency",
@@ -213,6 +217,8 @@ export function BillingPage() {
     canOpenCash = has("billing.cash.open"),
     canCloseCash = has("billing.cash.close");
   const canResolveDifference = has("billing.cash.resolve_difference");
+  const canViewAdvances = has("billing.advances.view"), canManageAdvances = has("billing.advances.manage");
+  const canDeposit = has("billing.cash.deposit"), canWithdraw = has("billing.cash.withdraw");
   const canViewPayments = has("billing.payments.view"),
     canViewReports = has("billing.reports.view");
   const [tab, setTab] = useState<
@@ -231,6 +237,7 @@ export function BillingPage() {
   const [shifts, setShifts] = useState<Shift[]>([]);
   const [payments, setPayments] = useState<PaymentRow[]>([]);
   const [report, setReport] = useState<ReportData | null>(null);
+  const [receipts,setReceipts]=useState<ReceiptRow[]>([]),[advances,setAdvances]=useState<AdvanceRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [serviceOpen, setServiceOpen] = useState(false);
   const [editingService, setEditingService] = useState<Service | null>(null);
@@ -260,7 +267,9 @@ export function BillingPage() {
     null,
   );
   const [issueWarehouseId, setIssueWarehouseId] = useState("");
-  const [refund, setRefund] = useState({ amount: 0, method: "card", note: "" });
+  const [refund, setRefund] = useState({ paymentId: 0, amount: 0, note: "" });
+  const [advanceOpen,setAdvanceOpen]=useState(false),[advance,setAdvance]=useState({clientId:0,branchId:0,amount:0,method:"card",cashShiftId:0,note:""});
+  const [cashAdjustment,setCashAdjustment]=useState({type:"deposit",amount:0,note:""});
   const [selectedShift, setSelectedShift] = useState<Shift | null>(null);
   const [closingShift, setClosingShift] = useState<Shift | null>(null);
   const [closingBalance, setClosingBalance] = useState(0);
@@ -283,7 +292,7 @@ export function BillingPage() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [opts, svc, inv, shift, paymentRows, reportData] =
+      const [opts, svc, inv, shift, paymentRows, reportData,receiptRows,advanceRows] =
         await Promise.all([
           api<Options>("/api/billing/options"),
           canViewServices
@@ -301,6 +310,8 @@ export function BillingPage() {
           canViewReports
             ? api<ReportData>("/api/billing/reports/summary")
             : Promise.resolve(null),
+          canViewPayments ? api<{items:ReceiptRow[]}>("/api/billing/fiscal/receipts") : Promise.resolve({items:[]}),
+          canViewAdvances ? api<{items:AdvanceRow[]}>("/api/billing/advances") : Promise.resolve({items:[]}),
         ]);
       setOptions(opts);
       setServices(svc.items);
@@ -308,6 +319,7 @@ export function BillingPage() {
       setShifts(shift.items);
       setPayments(paymentRows.items);
       setReport(reportData);
+      setReceipts(receiptRows.items); setAdvances(advanceRows.items);
     } catch (error) {
       toast.error(
         error instanceof Error ? error.message : "Не удалось загрузить финансы",
@@ -321,6 +333,7 @@ export function BillingPage() {
     canViewServices,
     canViewPayments,
     canViewReports,
+    canViewAdvances,
   ]);
   useEffect(() => {
     load();
@@ -415,11 +428,11 @@ export function BillingPage() {
     }
   };
   const refundInvoice = async () => {
-    if (!invoiceDetail) return;
+    if (!invoiceDetail || !refund.paymentId) return;
     try {
       await api(
-        `/api/billing/invoices/${invoiceDetail.invoice.id}/refunds`,
-        request("POST", refund),
+        `/api/billing/payments/${refund.paymentId}/refunds`,
+        {...request("POST", {amount:refund.amount,reason:refund.note,cashShiftId:openShiftForBranch(invoiceDetail.invoice.branchId)?.id}),headers:{"Content-Type":"application/json","Idempotency-Key":crypto.randomUUID()}},
       );
       await openInvoice(invoiceDetail.invoice.id);
       await load();
@@ -428,6 +441,7 @@ export function BillingPage() {
       toast.error(error instanceof Error ? error.message : "Ошибка возврата");
     }
   };
+  const openShiftForBranch=(branchId:number)=>shifts.find(item=>item.branchId===branchId&&item.status==="open");
   const cancelInvoice = async () => {
     if (!invoiceDetail) return;
     try {
@@ -490,9 +504,15 @@ export function BillingPage() {
   const pay = async () => {
     if (!paying) return;
     try {
+      if(payment.method==="advance"){
+        await api("/api/billing/advances/apply",{...request("POST",{invoiceId:paying.id,amount:payment.amount}),headers:{"Content-Type":"application/json","Idempotency-Key":crypto.randomUUID()}});
+        setPaying(null);await load();toast.success("Аванс применён к счёту");return;
+      }
+      const shift=openShiftForBranch(paying.branchId);
+      if(payment.method==="cash"&&!shift) throw new Error("Для наличной оплаты откройте кассовую смену филиала");
       await api(
         `/api/billing/invoices/${paying.id}/payments`,
-        request("POST", payment),
+        {...request("POST", {...payment,cashShiftId:shift?.id}),headers:{"Content-Type":"application/json","Idempotency-Key":crypto.randomUUID()}},
       );
       setPaying(null);
       await load();
@@ -501,6 +521,8 @@ export function BillingPage() {
       toast.error(error instanceof Error ? error.message : "Ошибка оплаты");
     }
   };
+  const receiveAdvance=async()=>{try{const shift=openShiftForBranch(advance.branchId);if(advance.method==="cash"&&!shift)throw new Error("Для наличного аванса откройте кассовую смену филиала");await api("/api/billing/advances",{...request("POST",{...advance,cashShiftId:shift?.id}),headers:{"Content-Type":"application/json","Idempotency-Key":crypto.randomUUID()}});setAdvanceOpen(false);await load();toast.success("Аванс принят и чек сформирован");}catch(error){toast.error(error instanceof Error?error.message:"Ошибка аванса")}};
+  const adjustCash=async()=>{if(!selectedShift)return;try{await api(`/api/billing/cash-shifts/${selectedShift.id}/adjustments`,request("POST",cashAdjustment));setCashAdjustment({...cashAdjustment,amount:0,note:""});await showShift(selectedShift);await load();toast.success(cashAdjustment.type==="deposit"?"Внесение проведено":"Изъятие проведено");}catch(error){toast.error(error instanceof Error?error.message:"Ошибка кассы")}};
   const openShift = async (branchId: number) => {
     try {
       await api(
@@ -548,6 +570,7 @@ export function BillingPage() {
             Новый счёт
           </Button>
         )}
+        {tab === "payments" && canManageAdvances && <Button onClick={()=>{setAdvance({clientId:options.clients[0]?.id||0,branchId:options.branches[0]?.id||0,amount:0,method:"card",cashShiftId:0,note:""});setAdvanceOpen(true)}}><Plus/>Принять аванс</Button>}
         {tab === "services" && canManageServices && (
           <Button
             onClick={() => {
@@ -725,6 +748,8 @@ export function BillingPage() {
               </CardContent>
             </Card>
           ) : tab === "payments" ? (
+            <div className="space-y-4">
+            {canViewAdvances&&<Card><CardHeader><CardTitle className="text-sm">Авансы клиентов</CardTitle></CardHeader><CardContent className="p-0"><div className="divide-y">{advances.map(item=><div key={item.clientId} className="flex items-center justify-between gap-3 p-4"><div><b>{item.clientName}</b><p className="text-xs text-muted-foreground">Доступный остаток</p></div><b>{money(item.balance)}</b></div>)}{!advances.length&&<div className="p-6 text-center text-sm text-muted-foreground">Неиспользованных авансов нет</div>}</div></CardContent></Card>}
             <Card>
               <CardContent className="p-0">
                 <div className="divide-y">
@@ -757,6 +782,8 @@ export function BillingPage() {
                 </div>
               </CardContent>
             </Card>
+            <Card><CardHeader><CardTitle className="text-sm">Фискальные чеки</CardTitle></CardHeader><CardContent className="p-0"><div className="divide-y">{receipts.map(item=><div key={item.id} className="grid gap-2 p-4 text-sm md:grid-cols-[160px_1fr_140px_140px]"><span>{formatClinicDateTime(item.createdAt)}</span><span>{item.receiptType==="refund"?"Чек возврата":item.receiptType==="advance"?"Чек аванса":"Чек продажи"}<small className="block text-muted-foreground">{item.fiscalNumber} · {item.branchName}</small></span><b>{money(item.amount)}</b><span>{item.status==="succeeded"?"Сформирован":"Ошибка"}</span></div>)}{!receipts.length&&<div className="p-6 text-center text-sm text-muted-foreground">Чеков пока нет</div>}</div></CardContent></Card>
+            </div>
           ) : tab === "services" ? (
             <Card>
               <CardContent className="p-0">
@@ -1166,6 +1193,7 @@ export function BillingPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      <Dialog open={advanceOpen} onOpenChange={setAdvanceOpen}><DialogContent><DialogHeader><DialogTitle>Принять аванс</DialogTitle></DialogHeader><div className="space-y-3"><Field label="Клиент"><Picker value={advance.clientId} set={clientId=>setAdvance({...advance,clientId})} placeholder="Выберите клиента" items={options.clients.map(item=>({id:item.id,name:item.fullName}))}/></Field><Field label="Филиал"><Picker value={advance.branchId} set={branchId=>setAdvance({...advance,branchId})} placeholder="Выберите филиал" items={options.branches}/></Field><Field label="Сумма"><Input type="number" min={0.01} value={advance.amount} onChange={e=>setAdvance({...advance,amount:Number(e.target.value)})}/></Field><Field label="Способ оплаты"><Select value={advance.method} onValueChange={method=>method&&setAdvance({...advance,method})}><SelectTrigger><SelectValue>{methodLabels[advance.method]}</SelectValue></SelectTrigger><SelectContent>{["cash","card","sbp","bank","other"].map(method=><SelectItem key={method} value={method}>{methodLabels[method]}</SelectItem>)}</SelectContent></Select></Field><Field label="Комментарий"><Textarea value={advance.note} onChange={e=>setAdvance({...advance,note:e.target.value})}/></Field></div><DialogFooter><Button variant="outline" onClick={()=>setAdvanceOpen(false)}>Отмена</Button><Button onClick={receiveAdvance} disabled={!advance.clientId||!advance.branchId||advance.amount<=0}>Принять и сформировать чек</Button></DialogFooter></DialogContent></Dialog>
       <Dialog
         open={Boolean(paying)}
         onOpenChange={(v) => !v && setPaying(null)}
@@ -1305,7 +1333,8 @@ export function BillingPage() {
                 </div>
               </div>
               {canRefund && invoiceDetail.invoice.paid_amount > 0 && (
-                <div className="grid gap-2 sm:grid-cols-3">
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <Select value={String(refund.paymentId||"")} onValueChange={(value)=>{const op=invoiceDetail.operations.find(item=>item.paymentId===Number(value));setRefund({paymentId:Number(value),amount:Number(op?.refundableAmount||0),note:""})}}><SelectTrigger className="sm:col-span-2"><SelectValue placeholder="Выберите исходную оплату" /></SelectTrigger><SelectContent>{invoiceDetail.operations.filter(op=>op.paymentId&&op.refundableAmount>0).map(op=><SelectItem key={op.paymentId} value={String(op.paymentId)}>{formatClinicDateTime(op.createdAt)} · {methodLabels[op.method]||op.method} · доступно {money(op.refundableAmount)}</SelectItem>)}</SelectContent></Select>
                   <Input
                     type="number"
                     min={0.01}
@@ -1315,27 +1344,11 @@ export function BillingPage() {
                       setRefund({ ...refund, amount: Number(e.target.value) })
                     }
                   />
-                  <Select
-                    value={refund.method}
-                    onValueChange={(v) =>
-                      v && setRefund({ ...refund, method: v })
-                    }
-                  >
-                    <SelectTrigger>
-                      <SelectValue>{methodLabels[refund.method]||"Неизвестный способ"}</SelectValue>
-                    </SelectTrigger>
-                    <SelectContent>
-                      {["cash", "card", "sbp", "bank", "other"].map((v) => (
-                        <SelectItem key={v} value={v}>
-                          {methodLabels[v]||"Неизвестный способ"}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                  <Input value={refund.note} onChange={e=>setRefund({...refund,note:e.target.value})} placeholder="Причина возврата" />
                   <Button
                     variant="outline"
                     onClick={refundInvoice}
-                    disabled={refund.amount <= 0}
+                    disabled={!refund.paymentId||refund.amount <= 0||!refund.note.trim()}
                   >
                     Оформить возврат
                   </Button>
@@ -1431,6 +1444,7 @@ export function BillingPage() {
                   ? ` · Закрыл: ${selectedShift.closedBy}`
                   : ""}
               </div>
+              {selectedShift.status==="open"&&(canDeposit||canWithdraw)&&<div className="grid gap-2 border-t pt-4 sm:grid-cols-3"><Select value={cashAdjustment.type} onValueChange={value=>value&&setCashAdjustment({...cashAdjustment,type:value})}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{canDeposit&&<SelectItem value="deposit">Внесение</SelectItem>}{canWithdraw&&<SelectItem value="withdraw">Изъятие</SelectItem>}</SelectContent></Select><Input type="number" min={0.01} value={cashAdjustment.amount} onChange={e=>setCashAdjustment({...cashAdjustment,amount:Number(e.target.value)})} placeholder="Сумма"/><Input value={cashAdjustment.note} onChange={e=>setCashAdjustment({...cashAdjustment,note:e.target.value})} placeholder="Основание"/><Button className="sm:col-span-3" variant="outline" onClick={adjustCash} disabled={cashAdjustment.amount<=0||!cashAdjustment.note.trim()}>Провести кассовую операцию</Button></div>}
             </div>
           )}
         </DialogContent>

@@ -161,6 +161,11 @@ import {
   registerPayrollRoutes,
 } from "./src-server/payroll/payroll.js";
 import {
+  initializeFiscalization,
+  processInvoicePayment,
+  registerFiscalizationRoutes,
+} from "./src-server/billing/fiscalization.js";
+import {
   initializeClinicalProtocols,
   registerClinicalProtocolRoutes,
 } from "./src-server/clinical/protocols.js";
@@ -2496,6 +2501,7 @@ async function initDb() {
   await initializeSurgery(db);
   await initializeInpatient(db);
   await initializePayroll(db);
+  await initializeFiscalization(db);
   await initializeClinicalProtocols(db);
   await initializeClinicalSafety(db);
   await initializeDocumentSignatures(db);
@@ -2559,6 +2565,7 @@ async function initDb() {
   registerSurgeryRoutes({ app, db, requirePermission });
   registerInpatientRoutes({ app, db, requirePermission, postServiceConsumptionInTransaction });
   registerPayrollRoutes({ app, db, requirePermission });
+  registerFiscalizationRoutes({ app, db, requirePermission });
   registerClinicalProtocolRoutes({ app, db, requirePermission });
   registerClinicalSafetyRoutes({ app, db, requirePermission });
   registerDocumentSignatureRoutes({ app, db, service: documentSignatureService, requirePermission, verifyPassword });
@@ -9330,14 +9337,6 @@ app.get(
   },
 );
 
-const BILLING_METHODS = new Set([
-  "cash",
-  "card",
-  "sbp",
-  "bank",
-  "advance",
-  "other",
-]);
 const INVOICE_ITEM_TYPES = new Set([
   "service",
   "product",
@@ -9608,6 +9607,9 @@ function normalizeInvoiceItems(items) {
         quantity,
         unitPrice,
         total: Math.round(sign * Math.abs(quantity * unitPrice) * 100) / 100,
+        taxCode: new Set(["none", "vat0", "vat10", "vat20"]).has(String(item.taxCode))
+          ? String(item.taxCode)
+          : "none",
       };
     })
     .filter(
@@ -9699,8 +9701,10 @@ app.get(
         [invoice.id],
       ),
       db.all(
-        "SELECT id,operation_type AS operationType,amount,method,note,created_at AS createdAt FROM clinic_finance_operations WHERE invoice_id=? ORDER BY id",
-        [invoice.id],
+        `SELECT o.id,o.payment_id AS paymentId,o.operation_type AS operationType,o.amount,o.method,o.note,o.created_at AS createdAt,
+          CASE WHEN o.operation_type='payment' AND o.payment_id IS NOT NULL THEN MAX(0,ROUND(o.amount-COALESCE((SELECT SUM(r.amount_minor)/100.0 FROM billing_refunds r WHERE r.clinic_id=? AND r.original_payment_id=o.payment_id),0),2)) ELSE 0 END AS refundableAmount
+         FROM clinic_finance_operations o WHERE o.invoice_id=? ORDER BY o.id`,
+        [req.currentUser.clinic_id, invoice.id],
       ),
       canViewInventoryConsumption
         ? db.all(
@@ -9803,7 +9807,7 @@ app.post(
       );
       for (const item of items)
         await tx.run(
-          "INSERT INTO clinic_invoice_items (invoice_id,item_type,reference_id,name,quantity,unit_price,total) VALUES (?,?,?,?,?,?,?)",
+          "INSERT INTO clinic_invoice_items (invoice_id,item_type,reference_id,name,quantity,unit_price,total,tax_code) VALUES (?,?,?,?,?,?,?,?)",
           [
             result.lastID,
             item.itemType,
@@ -9812,6 +9816,7 @@ app.post(
             item.quantity,
             item.unitPrice,
             item.total,
+            item.taxCode,
           ],
         );
       return result.lastID;
@@ -9889,7 +9894,7 @@ app.put(
       ]);
       for (const item of items)
         await tx.run(
-          "INSERT INTO clinic_invoice_items (invoice_id,item_type,reference_id,name,quantity,unit_price,total) VALUES (?,?,?,?,?,?,?)",
+          "INSERT INTO clinic_invoice_items (invoice_id,item_type,reference_id,name,quantity,unit_price,total,tax_code) VALUES (?,?,?,?,?,?,?,?)",
           [
             invoice.id,
             item.itemType,
@@ -9898,6 +9903,7 @@ app.put(
             item.quantity,
             item.unitPrice,
             item.total,
+            item.taxCode,
           ],
         );
       await tx.run(
@@ -9953,112 +9959,19 @@ app.post(
   requirePermission("billing.payments.create"),
   async (req, res) => {
     const invoice = await getInvoice(req, req.params.id);
-    const amount = Number(req.body.amount),
-      method = String(req.body.method),
-      operationType =
-        req.body.operationType === "advance" ? "advance" : "payment";
-    if (!invoice || ["draft", "cancelled", "paid"].includes(invoice.status))
-      return res.status(409).json({ error: "Счёт недоступен для оплаты" });
-    if (!Number.isFinite(amount) || amount <= 0 || !BILLING_METHODS.has(method))
-      return res.status(400).json({ error: "Укажите сумму и способ оплаты" });
-    if (Number(invoice.paid_amount) + amount > Number(invoice.amount))
-      return res
-        .status(400)
-        .json({ error: "Сумма превышает остаток по счёту" });
-    const paymentId = await withTransaction(db, async (tx) => {
-      const result = await tx.run(
-        "INSERT INTO clinic_payments (subdomain,clinic_id,invoice_id,payment_date,amount,method,operation_type,note,account_id,cash_shift_id) VALUES (?,?,?,CURRENT_TIMESTAMP,?,?,?,?,?,?)",
-        [
-          req.currentUser.subdomain,
-          invoice.clinic_id,
-          invoice.id,
-          amount,
-          method,
-          operationType,
-          String(req.body.note || "").slice(0, 500),
-          req.currentUser.account_id,
-          Number(req.body.cashShiftId) || null,
-        ],
-      );
-      const paid = Number(invoice.paid_amount) + amount;
-      await tx.run(
-        "UPDATE clinic_invoices SET paid_amount=?,status=?,updated_at=CURRENT_TIMESTAMP WHERE id=?",
-        [paid, paid >= Number(invoice.amount) ? "paid" : "partial", invoice.id],
-      );
-      await tx.run(
-        "INSERT INTO clinic_finance_operations (clinic_id,branch_id,invoice_id,payment_id,cash_shift_id,operation_type,amount,method,note,account_id) VALUES (?,?,?,?,?,?,?,?,?,?)",
-        [
-          req.currentUser.clinic_id,
-          invoice.clinic_id,
-          invoice.id,
-          result.lastID,
-          Number(req.body.cashShiftId) || null,
-          operationType,
-          amount,
-          method,
-          String(req.body.note || "").slice(0, 500),
-          req.currentUser.account_id,
-        ],
-      );
-      return result.lastID;
-    });
-    await writeAudit(req, operationType, "invoice", invoice.id, {
-      paymentId,
-      amount,
-      method,
-    });
-    res.status(201).json({ paymentId });
+    if (!invoice) return res.status(404).json({ error: "Счёт не найден" });
+    try { res.status(201).json(await processInvoicePayment(db, req, invoice)); }
+    catch (error) {
+      if (error?.status && error?.code) return res.status(error.status).json({ error: error.message, code: error.code });
+      throw error;
+    }
   },
 );
 app.post(
   "/api/billing/invoices/:id/refunds",
   requirePermission("billing.payments.refund"),
   async (req, res) => {
-    const invoice = await getInvoice(req, req.params.id);
-    const amount = Number(req.body.amount),
-      method = String(req.body.method);
-    if (
-      !invoice ||
-      !Number.isFinite(amount) ||
-      amount <= 0 ||
-      amount > Number(invoice.paid_amount) ||
-      !BILLING_METHODS.has(method)
-    )
-      return res.status(400).json({ error: "Некорректный возврат" });
-    await withTransaction(db, async (tx) => {
-      await tx.run(
-        "INSERT INTO clinic_payments (subdomain,clinic_id,invoice_id,payment_date,amount,method,operation_type,note,account_id) VALUES (?,?,?,CURRENT_TIMESTAMP,?,?,?,?,?)",
-        [
-          req.currentUser.subdomain,
-          invoice.clinic_id,
-          invoice.id,
-          -amount,
-          method,
-          "refund",
-          String(req.body.note || "").slice(0, 500),
-          req.currentUser.account_id,
-        ],
-      );
-      const paid = Number(invoice.paid_amount) - amount;
-      await tx.run(
-        "UPDATE clinic_invoices SET paid_amount=?,status=?,updated_at=CURRENT_TIMESTAMP WHERE id=?",
-        [paid, paid > 0 ? "partial" : "open", invoice.id],
-      );
-      await tx.run(
-        "INSERT INTO clinic_finance_operations (clinic_id,branch_id,invoice_id,operation_type,amount,method,note,account_id) VALUES (?,?,?,'refund',?,?,?,?)",
-        [
-          req.currentUser.clinic_id,
-          invoice.clinic_id,
-          invoice.id,
-          -amount,
-          method,
-          String(req.body.note || "").slice(0, 500),
-          req.currentUser.account_id,
-        ],
-      );
-    });
-    await writeAudit(req, "refund", "invoice", invoice.id, { amount, method });
-    res.json({ success: true });
+    return res.status(410).json({ error: "Выберите конкретную исходную оплату для возврата", code: "original_payment_required" });
   },
 );
 app.post(
@@ -10161,8 +10074,8 @@ app.get(
       `SELECT s.id,s.branch_id AS branchId,b.name AS branchName,s.status,s.opening_balance AS openingBalance,
        s.closing_balance AS closingBalance,s.opened_at AS openedAt,s.closed_at AS closedAt,
        oa.name AS openedBy,ca.name AS closedBy,
-       COALESCE((SELECT SUM(o.amount) FROM clinic_finance_operations o WHERE o.cash_shift_id=s.id),0) AS operationsTotal,
-       s.opening_balance+COALESCE((SELECT SUM(o.amount) FROM clinic_finance_operations o WHERE o.cash_shift_id=s.id),0) AS expectedBalance
+       COALESCE((SELECT SUM(o.amount) FROM clinic_finance_operations o WHERE o.cash_shift_id=s.id AND o.method='cash'),0) AS operationsTotal,
+       s.opening_balance+COALESCE((SELECT SUM(o.amount) FROM clinic_finance_operations o WHERE o.cash_shift_id=s.id AND o.method='cash'),0) AS expectedBalance
        FROM clinic_cash_shifts s JOIN clinic_branches b ON b.id=s.branch_id
        LEFT JOIN accounts oa ON oa.id=s.opened_by_account_id LEFT JOIN accounts ca ON ca.id=s.closed_by_account_id
        WHERE s.clinic_id=? ${ownOnly ? "AND s.opened_by_account_id=?" : ""} ORDER BY s.id DESC LIMIT 100`,
@@ -10237,7 +10150,7 @@ app.post(
     if (!shift || !Number.isFinite(closingBalance))
       return res.status(400).json({ error: "Некорректная смена или остаток" });
     const operations = await db.get(
-      "SELECT COALESCE(SUM(amount),0) AS total FROM clinic_finance_operations WHERE cash_shift_id=?",
+      "SELECT COALESCE(SUM(amount),0) AS total FROM clinic_finance_operations WHERE cash_shift_id=? AND method='cash'",
       [shift.id],
     );
     const expectedBalance =
@@ -10258,10 +10171,20 @@ app.post(
       return res
         .status(400)
         .json({ error: "Укажите причину кассового расхождения" });
-    await db.run(
-      "UPDATE clinic_cash_shifts SET status='closed',closing_balance=?,closed_by_account_id=?,closed_at=CURRENT_TIMESTAMP WHERE id=?",
-      [closingBalance, req.currentUser.account_id, shift.id],
+    const methods = await db.all(
+      "SELECT method,ROUND(SUM(amount),2) amount FROM clinic_finance_operations WHERE cash_shift_id=? GROUP BY method ORDER BY method",
+      [shift.id],
     );
+    await withTransaction(db, async (tx) => {
+      await tx.run(
+        "UPDATE clinic_cash_shifts SET status='closed',closing_balance=?,difference_note=?,closed_by_account_id=?,closed_at=CURRENT_TIMESTAMP WHERE id=? AND status='open'",
+        [closingBalance, differenceNote, req.currentUser.account_id, shift.id],
+      );
+      await tx.run(
+        "INSERT INTO cash_shift_reconciliations (id,clinic_id,cash_shift_id,opening_minor,expected_cash_minor,counted_cash_minor,difference_minor,methods_json,note,created_by_account_id) VALUES (?,?,?,?,?,?,?,?,?,?)",
+        [crypto.randomUUID(), req.currentUser.clinic_id, shift.id, Math.round(Number(shift.opening_balance)*100), Math.round(expectedBalance*100), Math.round(closingBalance*100), Math.round(difference*100), JSON.stringify(methods), differenceNote, req.currentUser.account_id],
+      );
+    });
     await writeAudit(req, "close", "cash_shift", shift.id, {
       closingBalance,
       expectedBalance,

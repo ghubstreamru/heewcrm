@@ -132,14 +132,15 @@ try {
     owner,
   );
   if (shift.response.status !== 201) throw new Error("Cash shift open failed");
+  const shiftHeaders = { "Idempotency-Key": "smoke-pay-cash-1" };
   const pay1 = await req(
     `/api/billing/invoices/${invoiceId}/payments`,
-    json("POST", { amount: 1000, method: "cash", cashShiftId: shift.body.id }),
+    { ...json("POST", { amount: 1000, method: "cash", cashShiftId: shift.body.id }), headers: { ...json("POST", {}).headers, ...shiftHeaders } },
     owner,
   );
   const pay2 = await req(
     `/api/billing/invoices/${invoiceId}/payments`,
-    json("POST", { amount: 2000, method: "card" }),
+    { ...json("POST", { amount: 2000, method: "card", cashShiftId: shift.body.id }), headers: { "Content-Type": "application/json", "Idempotency-Key": "smoke-pay-card-1" } },
     owner,
   );
   if (pay1.response.status !== 201 || pay2.response.status !== 201)
@@ -148,12 +149,20 @@ try {
   if (
     !paid.response.ok ||
     paid.body.invoice.status !== "paid" ||
-    paid.body.operations.length !== 2
+    paid.body.operations.length !== 2 || !pay1.body.receipt?.fiscalNumber
   )
     throw new Error("Paid invoice/history failed");
+  const duplicatePay = await req(
+    `/api/billing/invoices/${invoiceId}/payments`,
+    { ...json("POST", { amount: 2000, method: "card", cashShiftId: shift.body.id }), headers: { "Content-Type": "application/json", "Idempotency-Key": "smoke-pay-card-1" } },
+    owner,
+  );
+  if (!duplicatePay.response.ok || duplicatePay.body.paymentId !== pay2.body.paymentId) throw new Error("Payment idempotency replay failed");
+  const conflictPay = await req(`/api/billing/invoices/${invoiceId}/payments`,{ ...json("POST", { amount: 1999, method: "card", cashShiftId: shift.body.id }), headers: { "Content-Type": "application/json", "Idempotency-Key": "smoke-pay-card-1" } },owner);
+  if (conflictPay.response.status !== 409) throw new Error("Payment idempotency conflict failed");
   const refund = await req(
-    `/api/billing/invoices/${invoiceId}/refunds`,
-    json("POST", { amount: 500, method: "card", note: "Smoke refund" }),
+    `/api/billing/payments/${pay2.body.paymentId}/refunds`,
+    { ...json("POST", { amount: 500, reason: "Smoke refund" }), headers: { "Content-Type": "application/json", "Idempotency-Key": "smoke-refund-1" } },
     owner,
   );
   if (!refund.response.ok) throw new Error("Refund failed");
@@ -167,6 +176,29 @@ try {
     !afterRefund.body.operations.some((o) => o.operationType === "refund")
   )
     throw new Error("Refund immutable operation failed");
+  const excessiveRefund = await req(`/api/billing/payments/${pay2.body.paymentId}/refunds`,{ ...json("POST", { amount: 1600, reason: "Too much" }), headers: { "Content-Type": "application/json", "Idempotency-Key": "smoke-refund-too-much" } },owner);
+  if (excessiveRefund.response.status !== 409) throw new Error("Refund original payment balance guard failed");
+  const fullRefund = await req(`/api/billing/payments/${pay2.body.paymentId}/refunds`,{ ...json("POST", { amount: 1500, reason: "Full remaining refund" }), headers: { "Content-Type": "application/json", "Idempotency-Key": "smoke-refund-full" } },owner);
+  if(fullRefund.response.status!==201||fullRefund.body.receipt?.status!=="succeeded")throw new Error("Full refund of original payment failed");
+  const forbiddenRefund = await req(`/api/billing/payments/${pay2.body.paymentId}/refunds`,{ ...json("POST", { amount: 10, reason: "Forbidden" }), headers: { "Content-Type": "application/json", "Idempotency-Key": "doctor-refund" } },doctor);
+  if (forbiddenRefund.response.status !== 403) throw new Error("Refund permission failed");
+
+  const advance = await req("/api/billing/advances",{ ...json("POST", { clientId: client.id, branchId: branch.id, amount: 700, method: "card" }), headers: { "Content-Type": "application/json", "Idempotency-Key": "smoke-advance-1" } },owner);
+  if (advance.response.status !== 201 || !advance.body.receipt?.fiscalNumber) throw new Error(`Advance receive failed ${JSON.stringify(advance.body)}`);
+  const advanceInvoice = await req("/api/billing/invoices",json("POST",{branchId:branch.id,clientId:client.id,petId:pet.id,items:[{itemType:"service",name:"Авансовая услуга",quantity:1,unitPrice:600,taxCode:"vat20"}]}),owner);
+  await req(`/api/billing/invoices/${advanceInvoice.body.id}/issue`,json("POST",{}),owner);
+  const applied = await req("/api/billing/advances/apply",{ ...json("POST", { invoiceId: advanceInvoice.body.id, amount: 600 }), headers: { "Content-Type": "application/json", "Idempotency-Key": "smoke-advance-apply-1" } },owner);
+  if (applied.response.status !== 201) throw new Error(`Advance apply failed ${JSON.stringify(applied.body)}`);
+  const advances = await req("/api/billing/advances",{},owner);
+  if (!advances.response.ok || Number(advances.body.items.find(item=>item.clientId===client.id)?.balance)!==100) throw new Error("Advance balance failed");
+  const advanceRefund = await req(`/api/billing/advances/${advance.body.advanceEntryId}/refund`,{...json("POST",{amount:100,reason:"Возврат остатка"}),headers:{"Content-Type":"application/json","Idempotency-Key":"smoke-advance-refund-1"}},owner);
+  if(advanceRefund.response.status!==201||advanceRefund.body.receipt?.status!=="succeeded")throw new Error(`Advance refund failed ${JSON.stringify(advanceRefund.body)}`);
+
+  const deposit = await req(`/api/billing/cash-shifts/${shift.body.id}/adjustments`,json("POST",{type:"deposit",amount:200,note:"Размен"}),owner);
+  const withdrawal = await req(`/api/billing/cash-shifts/${shift.body.id}/adjustments`,json("POST",{type:"withdraw",amount:50,note:"Инкассация"}),owner);
+  if (deposit.response.status!==201||withdrawal.response.status!==201) throw new Error("Cash deposit/withdrawal failed");
+  const reconciliation = await req(`/api/billing/cash-shifts/${shift.body.id}/reconciliation`,{},owner);
+  if (!reconciliation.response.ok || Number(reconciliation.body.expectedCash)!==2150 || !reconciliation.body.methods.some(item=>item.method==="card")) throw new Error(`Cash reconciliation methods failed ${JSON.stringify(reconciliation.body)}`);
   const draft = await req(
     "/api/billing/invoices",
     json("POST", {
@@ -187,7 +219,7 @@ try {
   if (!cancelled.response.ok) throw new Error("Invoice cancellation failed");
   const closed = await req(
     `/api/billing/cash-shifts/${shift.body.id}/close`,
-    json("POST", { closingBalance: 2000 }),
+    json("POST", { closingBalance: 2150 }),
     owner,
   );
   if (!closed.response.ok) throw new Error("Cash shift close failed");
@@ -195,12 +227,17 @@ try {
   if (
     !audit.response.ok ||
     !audit.body.items.some(
-      (i) => i.entityType === "invoice" && i.action === "refund",
+      (i) => i.entityType === "payment" && i.action === "refund",
     )
   )
     throw new Error("Billing audit failed");
-  console.log("Billing smoke passed: 15 checks.");
+  const closedReconciliation = await req(`/api/billing/cash-shifts/${shift.body.id}/reconciliation`,{},owner);
+  if (!closedReconciliation.body.snapshot || Number(closedReconciliation.body.snapshot.difference)!==0) throw new Error("Immutable reconciliation snapshot failed");
+  const receipts = await req("/api/billing/fiscal/receipts",{},owner);
+  if (!receipts.response.ok || receipts.body.items.length<6) throw new Error("Fiscal receipt register failed");
+  console.log("Billing smoke passed: 31 checks.");
 } finally {
+  if (stderr) console.error(stderr);
   server.kill();
   await new Promise((r) => server.once("exit", r));
   await rm(dir, { recursive: true, force: true });
