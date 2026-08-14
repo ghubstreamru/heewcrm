@@ -1435,38 +1435,31 @@ function DashboardWidget({ id, data,navigate }: { id: WidgetId; data: DashboardD
   return <PeriodTextWidget data={data} />;
 }
 
-function WidgetExplanation({ explanation }: { explanation?: DashboardMetricExplanation }) {
-  if (!explanation) return null;
+function WidgetExplanationContent({ explanation }: { explanation: DashboardMetricExplanation }) {
   return (
-    <details className="group/explanation shrink-0 rounded-lg border border-border bg-card text-xs">
-      <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2 font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
-        <CircleHelp className="size-4" aria-hidden="true" />
-        Как рассчитано
-        <ChevronDown className="ml-auto size-3.5 transition-transform group-open/explanation:rotate-180" aria-hidden="true" />
-      </summary>
-      <div className="space-y-3 border-t border-border px-3 py-3 text-muted-foreground">
-        <div className="space-y-1.5">
-          {explanation.metrics.map((metric) => (
-            <p key={`${metric.label}:${metric.formula}`} className="leading-5">
-              <span className="font-semibold text-foreground">{metric.label}:</span>{" "}
-              {metric.formula}
-            </p>
-          ))}
-        </div>
-        <div className="space-y-1.5" aria-label="Источники данных">
-          {explanation.sources.map((source) => (
-            <p key={source.object} className="flex flex-wrap items-baseline gap-x-1.5 gap-y-1 leading-5">
-              <span>Источник</span>
-              <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-foreground">{source.object}</code>
-              <span>·</span>
-              {source.fields.map((field) => (
-                <code key={field} className="font-mono text-[11px]">{field}</code>
-              ))}
-            </p>
-          ))}
-        </div>
+    <div className="space-y-5 text-sm text-muted-foreground">
+      <div className="space-y-3">
+        {explanation.metrics.map((metric) => (
+          <div key={`${metric.label}:${metric.formula}`} className="rounded-lg border border-border bg-muted/30 p-3 leading-6">
+            <p className="font-semibold text-foreground">{metric.label}</p>
+            <p>{metric.formula}</p>
+          </div>
+        ))}
       </div>
-    </details>
+      <div className="space-y-2" aria-label="Источники данных">
+        <p className="text-xs font-semibold uppercase tracking-wide text-foreground">Источники данных</p>
+        {explanation.sources.map((source) => (
+          <div key={source.object} className="rounded-lg border border-border p-3">
+            <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-foreground">{source.object}</code>
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {source.fields.map((field) => (
+                <code key={field} className="rounded bg-muted/70 px-1.5 py-0.5 font-mono text-[11px]">{field}</code>
+              ))}
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
   );
 }
 
@@ -1666,7 +1659,9 @@ export const OwnerDashboard: React.FC = () => {
   const [data, setData] = useState<DashboardData | null>(null);
   const [dashboardPeriod, setDashboardPeriod] = useState<"today" | "week" | "month">("week");
   const [isLoading, setIsLoading] = useState(true);
+  const [isDashboardEditing, setIsDashboardEditing] = useState(false);
   const [isWidgetDialogOpen, setIsWidgetDialogOpen] = useState(false);
+  const [explanationWidgetId, setExplanationWidgetId] = useState<WidgetId | null>(null);
   const [isRenameDialogOpen, setIsRenameDialogOpen] = useState(false);
   const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
   const [isProfileMenuOpen, setIsProfileMenuOpen] = useState(false);
@@ -2104,6 +2099,10 @@ export const OwnerDashboard: React.FC = () => {
   useEffect(() => {
     fetchDashboard();
   }, [fetchDashboard]);
+
+  useEffect(() => {
+    if (!isDashboardRoute) setIsDashboardEditing(false);
+  }, [isDashboardRoute]);
 
   useEffect(() => {
     const stopDragging = () => setDraggedWidgetId(null);
@@ -2752,54 +2751,58 @@ export const OwnerDashboard: React.FC = () => {
               {isDashboardRoute && (
                 <div className="flex h-full items-center gap-1 px-2">
                   <Button
-                    variant="ghost"
+                    variant={isDashboardEditing ? "secondary" : "ghost"}
                     size="sm"
-                    onClick={() => setIsWidgetDialogOpen(true)}
+                    onClick={() => setIsDashboardEditing((editing) => !editing)}
                   >
-                    <Plus className="size-4" />
-                    Виджеты
+                    {isDashboardEditing ? <Check className="size-4" /> : <Pencil className="size-4" />}
+                    {isDashboardEditing ? "Готово" : "Настроить макет"}
                   </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    onClick={openRenameDialog}
-                    title="Переименовать"
-                    aria-label="Переименовать"
-                  >
-                    <Pencil className="size-4" />
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    onClick={togglePin}
-                    title={activeTab.pinned ? "Убрать из избранного" : "Добавить в избранное"}
-                    aria-label={activeTab.pinned ? "Убрать из избранного" : "Добавить в избранное"}
-                  >
-                    {activeTab.pinned ? (
-                      <PinOff className="size-4" />
-                    ) : (
-                      <Pin className="size-4" />
-                    )}
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    onClick={toggleVisibility}
-                    title={activeTab.visibility === "shared" ? "Общий для руководителей" : "Только мой"}
-                    aria-label={activeTab.visibility === "shared" ? "Сделать персональным" : "Сделать общим"}
-                  >
-                    {activeTab.visibility === "shared" ? <Users className="size-4" /> : <UserRound className="size-4" />}
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    onClick={() => setIsDeleteDialogOpen(true)}
-                    disabled={tabs.length === 1}
-                    title="Удалить"
-                    aria-label="Удалить"
-                  >
-                    <Trash2 className="size-4" />
-                  </Button>
+                  {isDashboardEditing && (
+                    <>
+                      <Button variant="ghost" size="sm" onClick={() => setIsWidgetDialogOpen(true)}>
+                        <Plus className="size-4" />
+                        Виджет
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        onClick={openRenameDialog}
+                        title="Переименовать"
+                        aria-label="Переименовать"
+                      >
+                        <Pencil className="size-4" />
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        onClick={togglePin}
+                        title={activeTab.pinned ? "Убрать из избранного" : "Добавить в избранное"}
+                        aria-label={activeTab.pinned ? "Убрать из избранного" : "Добавить в избранное"}
+                      >
+                        {activeTab.pinned ? <PinOff className="size-4" /> : <Pin className="size-4" />}
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        onClick={toggleVisibility}
+                        title={activeTab.visibility === "shared" ? "Общий для руководителей" : "Только мой"}
+                        aria-label={activeTab.visibility === "shared" ? "Сделать персональным" : "Сделать общим"}
+                      >
+                        {activeTab.visibility === "shared" ? <Users className="size-4" /> : <UserRound className="size-4" />}
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        onClick={() => setIsDeleteDialogOpen(true)}
+                        disabled={tabs.length === 1}
+                        title="Удалить"
+                        aria-label="Удалить"
+                      >
+                        <Trash2 className="size-4" />
+                      </Button>
+                    </>
+                  )}
                   <Button
                     variant="ghost"
                     size="icon-sm"
@@ -3176,7 +3179,28 @@ export const OwnerDashboard: React.FC = () => {
                         draggedWidgetId === widget.instanceId && "opacity-50",
                       )}
                     >
-                      <div className="absolute -top-3 right-2 z-20 flex items-center rounded-lg border border-border bg-card p-0.5 shadow-sm opacity-100 transition lg:opacity-0 lg:group-focus-within:opacity-100 lg:group-hover:opacity-100">
+                      {!isDashboardEditing && (
+                        <button
+                          type="button"
+                          className="absolute right-3 top-2 z-10 flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
+                          aria-label="Как рассчитан виджет"
+                          title="Как рассчитано"
+                          onClick={() => setExplanationWidgetId(widget.widgetId)}
+                        >
+                          <CircleHelp className="size-4" />
+                        </button>
+                      )}
+                      {isDashboardEditing && (
+                      <div className="absolute -top-3 right-2 z-20 flex items-center rounded-lg border border-border bg-card p-0.5 shadow-sm">
+                        <button
+                          type="button"
+                          className="flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
+                          aria-label="Как рассчитан виджет"
+                          title="Как рассчитано"
+                          onClick={() => setExplanationWidgetId(widget.widgetId)}
+                        >
+                          <CircleHelp className="size-4" />
+                        </button>
                         <button
                           type="button"
                           className="flex size-7 cursor-grab items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground active:cursor-grabbing"
@@ -3247,12 +3271,8 @@ export const OwnerDashboard: React.FC = () => {
                           <Trash2 className="size-4" />
                         </button>
                       </div>
-                      <div className="flex h-full min-h-0 flex-col gap-2">
-                        <div className="min-h-0 flex-1">
-                          <DashboardWidget id={widget.widgetId} data={data} navigate={navigate} />
-                        </div>
-                        <WidgetExplanation explanation={data.metricExplanations[widget.widgetId]} />
-                      </div>
+                      )}
+                      <DashboardWidget id={widget.widgetId} data={data} navigate={navigate} />
                     </div>
                   ))}
                 </div>
@@ -3264,8 +3284,26 @@ export const OwnerDashboard: React.FC = () => {
 
       {user?.permissions.includes("ai.use") && <CopilotSidebar route={currentPath} navigate={navigate} />}
 
+      <Dialog open={explanationWidgetId !== null} onOpenChange={(open) => !open && setExplanationWidgetId(null)}>
+        <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>
+              Как рассчитано: {availableWidgets.find((widget) => widget.id === explanationWidgetId)?.title || "Виджет"}
+            </DialogTitle>
+            <DialogDescription>
+              Формулы и поля, из которых собран показатель за выбранный период.
+            </DialogDescription>
+          </DialogHeader>
+          {explanationWidgetId && data?.metricExplanations[explanationWidgetId] ? (
+            <WidgetExplanationContent explanation={data.metricExplanations[explanationWidgetId]!} />
+          ) : (
+            <p className="py-8 text-center text-sm text-muted-foreground">Описание расчёта недоступно.</p>
+          )}
+        </DialogContent>
+      </Dialog>
+
       <Dialog open={isWidgetDialogOpen} onOpenChange={setIsWidgetDialogOpen}>
-        <DialogContent className="gap-0 overflow-hidden p-0 sm:max-w-4xl">
+        <DialogContent className="max-h-[calc(100dvh-2rem)] grid-rows-[auto_minmax(0,1fr)_auto] gap-0 overflow-hidden p-0 sm:max-w-4xl">
           <DialogHeader className="border-b px-5 py-4 pr-12">
             <DialogTitle>Добавить виджет</DialogTitle>
             <DialogDescription>
@@ -3273,7 +3311,7 @@ export const OwnerDashboard: React.FC = () => {
             </DialogDescription>
           </DialogHeader>
 
-          <div className="grid min-h-0 md:grid-cols-[minmax(0,1.15fr)_minmax(280px,.85fr)]">
+          <div className="grid min-h-0 overflow-hidden md:grid-cols-[minmax(0,1.15fr)_minmax(280px,.85fr)]">
             <section className="flex min-h-0 flex-col border-r border-border">
               <div className="space-y-3 border-b p-4">
                 <div className="relative">
@@ -3308,7 +3346,7 @@ export const OwnerDashboard: React.FC = () => {
                 </div>
               </div>
 
-              <div className="max-h-[52vh] min-h-80 overflow-y-auto p-2 [scrollbar-gutter:stable]">
+              <div className="min-h-0 flex-1 overflow-y-auto p-2 [scrollbar-gutter:stable]">
                 {filteredWidgets.length === 0 ? (
                   <div className="flex h-56 flex-col items-center justify-center text-center">
                     <Search className="mb-3 size-7 text-muted-foreground" />
@@ -3388,7 +3426,7 @@ export const OwnerDashboard: React.FC = () => {
             </aside>
           </div>
 
-          <DialogFooter className="flex-row items-center justify-between border-t bg-background px-5 py-3 sm:justify-between">
+          <DialogFooter className="mx-0 mb-0 flex-row items-center justify-between rounded-none border-t bg-background px-5 py-3 sm:justify-between">
             <span className="text-xs text-muted-foreground">Двойной клик по строке — быстро добавить</span>
             <Button onClick={() => setIsWidgetDialogOpen(false)}>Готово</Button>
           </DialogFooter>
