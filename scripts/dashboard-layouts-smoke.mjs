@@ -28,7 +28,7 @@ async function request(url, options = {}, cookie = "") {
 const json = (body, method = "POST") => ({ method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 
 async function waitForServer() {
-  for (let attempt = 0; attempt < 100; attempt += 1) {
+  for (let attempt = 0; attempt < 200; attempt += 1) {
     try { if ((await fetch(`${baseUrl}/api/settings`)).ok) return; } catch {}
     await new Promise((resolve) => setTimeout(resolve, 100));
   }

@@ -1,7 +1,9 @@
 import React, {
+  createContext,
   Suspense,
   lazy,
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -221,12 +223,38 @@ interface DashboardSourceRecord {
   values: Array<{ label: string; value: string }>;
 }
 
+interface DashboardAppliedFilter {
+  scope: "selected_period" | "clinic_day" | "as_of_future" | "overdue_as_of" | "current_state" | "all_records";
+  label: string;
+  timeZone: string;
+  asOf: string;
+  start: string | null;
+  end: string | null;
+  localStart: string | null;
+  localEndInclusive: string | null;
+}
+
+interface DashboardDataQuality {
+  state: "ready" | "empty" | "incomplete";
+  records: number;
+  incompleteRecords: number;
+  issues: Array<{
+    code: string;
+    label: string;
+    object: string;
+    fields: string[];
+    count: number;
+  }>;
+}
+
 interface DashboardData {
   generatedAt: string;
   metricExplanations: Partial<Record<WidgetId, DashboardMetricExplanation>>;
+  dataQuality: Partial<Record<WidgetId, DashboardDataQuality>>;
   period: {
     preset: "today" | "week" | "month";
     timeZone: string;
+    asOf: string;
     start: string;
     end: string;
     localStart: string;
@@ -736,6 +764,8 @@ function MetricTile({
   );
 }
 
+const DashboardQualityContext = createContext<DashboardDataQuality | null>(null);
+
 function WidgetFrame({
   title,
   icon: Icon,
@@ -745,14 +775,67 @@ function WidgetFrame({
   icon: React.ElementType;
   children: React.ReactNode;
 }) {
+  const quality = useContext(DashboardQualityContext);
   return (
     <section className="flex h-full flex-col overflow-hidden rounded-lg border border-border bg-card">
       <div className="flex h-11 items-center gap-2 border-b border-border px-4">
         <Icon className="size-4 text-muted-foreground" />
         <h2 className="text-sm font-semibold">{title}</h2>
       </div>
-      <div className="min-h-0 flex-1 overflow-auto p-4">{children}</div>
+      <div className="min-h-0 flex-1 overflow-auto p-4">
+        {quality?.state === "incomplete" && (
+          <div className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-amber-950" role="status">
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-700" aria-hidden="true" />
+              <div className="min-w-0">
+                <p className="text-xs font-semibold">Показатель рассчитан по неполным данным</p>
+                <ul className="mt-1 space-y-1 text-xs leading-5 text-amber-900/85">
+                  {quality.issues.map((item) => (
+                    <li key={item.code}>{item.label}: {item.count.toLocaleString("ru-RU")}</li>
+                  ))}
+                </ul>
+                <p className="mt-1 text-[11px] text-amber-800">Исправьте записи или откройте «Как рассчитано», чтобы проверить источник.</p>
+              </div>
+            </div>
+          </div>
+        )}
+        {children}
+      </div>
     </section>
+  );
+}
+
+const dashboardEmptyCopy: Record<WidgetId, { title: string; description: string; action: string; path: string }> = {
+  overview: { title: "Пока нечего сравнивать", description: "Добавьте счета или приёмы — сводка и сравнение с прошлым периодом появятся автоматически.", action: "Перейти к приёмам", path: "/appointments" },
+  clinics: { title: "Филиалы ещё не добавлены", description: "После настройки филиалов здесь появятся выручка, приёмы, врачи и загрузка по каждому адресу.", action: "Открыть настройки", path: "/settings/general" },
+  finance: { title: "Движения денег не было", description: "В выбранном периоде нет счетов. График появится после первого выставленного счёта.", action: "Перейти к счетам", path: "/billing" },
+  problems: { title: "Очередь пока пуста", description: "Здесь появятся просроченные счета и задачи, неподтверждённые записи и критичные остатки.", action: "Перейти к задачам", path: "/tasks" },
+  schedule: { title: "Ближайших записей нет", description: "Новые будущие приёмы появятся здесь по времени клиники.", action: "Открыть расписание", path: "/appointments" },
+  stock: { title: "Склад пока не заполнен", description: "Добавьте позиции и минимальные остатки, чтобы видеть своевременные предупреждения.", action: "Перейти на склад", path: "/inventory" },
+  paid_number: { title: "Оплат за период нет", description: "Показатель и сравнение появятся после оплаты счёта в выбранном периоде.", action: "Перейти к счетам", path: "/billing" },
+  status_table: { title: "Приёмов за период нет", description: "Таблица заполнится, когда в выбранном периоде появятся записи со статусами.", action: "Открыть расписание", path: "/appointments" },
+  revenue_line: { title: "Счетов за период нет", description: "Линия тренда появится после первого выставленного счёта — нулевые точки не дорисовываются.", action: "Перейти к счетам", path: "/billing" },
+  branch_bar: { title: "Оплат по филиалам нет", description: "Диаграмма появится, когда в выбранном периоде будет зафиксирована хотя бы одна оплата.", action: "Перейти к счетам", path: "/billing" },
+  status_pie: { title: "Структуру пока не из чего собрать", description: "Диаграмма появится после первого приёма в выбранном периоде.", action: "Открыть расписание", path: "/appointments" },
+  period_text: { title: "Комментарий появится вместе с данными", description: "Автоматическое резюме формируется только из реальных счетов, приёмов и очередей внимания.", action: "Перейти к приёмам", path: "/appointments" },
+};
+
+function DashboardEmptyState({ id, data, navigate }: { id: WidgetId; data: DashboardData; navigate: (path: string) => void }) {
+  const copy = dashboardEmptyCopy[id];
+  const widget = availableWidgets.find((item) => item.id === id)!;
+  const Icon = widget.icon;
+  return (
+    <WidgetFrame title={widget.title} icon={Icon}>
+      <div className="flex min-h-64 flex-col items-center justify-center rounded-xl border border-dashed border-border bg-muted/15 px-5 py-8 text-center">
+        <div className="flex size-11 items-center justify-center rounded-xl border border-border bg-card text-muted-foreground shadow-sm">
+          <Icon className="size-5" aria-hidden="true" />
+        </div>
+        <h3 className="mt-4 text-sm font-semibold">{copy.title}</h3>
+        <p className="mt-2 max-w-md text-sm leading-6 text-muted-foreground">{copy.description}</p>
+        <p className="mt-3 text-xs text-muted-foreground">Период: {formatDashboardPeriod(data.period)} · {data.period.timeZone}</p>
+        <Button variant="outline" size="sm" className="mt-5" onClick={() => navigate(copy.path)}>{copy.action}</Button>
+      </div>
+    </WidgetFrame>
   );
 }
 
@@ -1435,54 +1518,63 @@ function PeriodTextWidget({ data }: { data: DashboardData }) {
 }
 
 function DashboardWidget({ id, data,navigate }: { id: WidgetId; data: DashboardData;navigate:(path:string)=>void }) {
-  if (id === "overview") return <OverviewWidget data={data} />;
-  if (id === "clinics") return <ClinicsWidget data={data} />;
-  if (id === "finance") return <FinanceWidget data={data} />;
-  if (id === "problems") return <ProblemsWidget data={data} navigate={navigate} />;
-  if (id === "schedule") return <ScheduleWidget data={data} navigate={navigate} />;
-  if (id === "stock") return <StockWidget data={data} />;
-  if (id === "paid_number") return <PaidNumberWidget data={data} />;
-  if (id === "status_table") return <StatusTableWidget data={data} />;
-  if (id === "revenue_line") return <RevenueLineWidget data={data} />;
-  if (id === "branch_bar") return <BranchBarWidget data={data} />;
-  if (id === "status_pie") return <StatusPieWidget data={data} />;
-  return <PeriodTextWidget data={data} />;
+  const quality = data.dataQuality?.[id] || null;
+  let content: React.ReactNode;
+  if (quality?.state === "empty") content = <DashboardEmptyState id={id} data={data} navigate={navigate} />;
+  else if (id === "overview") content = <OverviewWidget data={data} />;
+  else if (id === "clinics") content = <ClinicsWidget data={data} />;
+  else if (id === "finance") content = <FinanceWidget data={data} />;
+  else if (id === "problems") content = <ProblemsWidget data={data} navigate={navigate} />;
+  else if (id === "schedule") content = <ScheduleWidget data={data} navigate={navigate} />;
+  else if (id === "stock") content = <StockWidget data={data} />;
+  else if (id === "paid_number") content = <PaidNumberWidget data={data} />;
+  else if (id === "status_table") content = <StatusTableWidget data={data} />;
+  else if (id === "revenue_line") content = <RevenueLineWidget data={data} />;
+  else if (id === "branch_bar") content = <BranchBarWidget data={data} />;
+  else if (id === "status_pie") content = <StatusPieWidget data={data} />;
+  else content = <PeriodTextWidget data={data} />;
+  return <DashboardQualityContext.Provider value={quality}>{content}</DashboardQualityContext.Provider>;
 }
 
 function WidgetExplanationContent({ explanation, widgetId, period, onNavigate }: {
   explanation: DashboardMetricExplanation;
   widgetId: WidgetId;
-  period: DashboardData["period"]["preset"];
+  period: DashboardData["period"];
   onNavigate: (path: string) => void;
 }) {
   const [activeSource, setActiveSource] = useState<string | null>(null);
   const [records, setRecords] = useState<DashboardSourceRecord[]>([]);
   const [recordsError, setRecordsError] = useState("");
   const [recordsLoading, setRecordsLoading] = useState(false);
+  const [appliedFilter, setAppliedFilter] = useState<DashboardAppliedFilter | null>(null);
 
   useEffect(() => {
     setActiveSource(null);
     setRecords([]);
     setRecordsError("");
-  }, [widgetId, period]);
+    setAppliedFilter(null);
+  }, [widgetId, period.asOf]);
 
   const openSource = async (objectCode: string) => {
     if (activeSource === objectCode) {
       setActiveSource(null);
       setRecords([]);
       setRecordsError("");
+      setAppliedFilter(null);
       return;
     }
     setActiveSource(objectCode);
     setRecords([]);
     setRecordsError("");
+    setAppliedFilter(null);
     setRecordsLoading(true);
     try {
-      const params = new URLSearchParams({ widgetId, object: objectCode, period, limit: "25" });
+      const params = new URLSearchParams({ widgetId, object: objectCode, period: period.preset, asOf: period.asOf, limit: "25" });
       const response = await fetch(`/api/owner/dashboard/source-records?${params}`, { credentials: "same-origin" });
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.error || "Не удалось загрузить исходные записи");
       setRecords(Array.isArray(payload.items) ? payload.items : []);
+      setAppliedFilter(payload.appliedFilter || null);
     } catch (error) {
       setRecordsError(error instanceof Error ? error.message : "Не удалось загрузить исходные записи");
     } finally {
@@ -1524,6 +1616,12 @@ function WidgetExplanationContent({ explanation, widgetId, period, onNavigate }:
             </div>
             {activeSource === source.object && (
               <div className="mt-3 space-y-2 border-t border-border pt-3" aria-live="polite">
+                {appliedFilter && (
+                  <p className="rounded-md bg-muted/60 px-3 py-2 text-xs">
+                    <b className="font-medium text-foreground">Фильтр:</b> {appliedFilter.label} · {appliedFilter.timeZone}
+                    {appliedFilter.localStart && appliedFilter.localEndInclusive && ` · ${appliedFilter.localStart} — ${appliedFilter.localEndInclusive}`}
+                  </p>
+                )}
                 {recordsLoading ? (
                   <p className="py-3 text-center text-xs">Загружаем разрешённые записи…</p>
                 ) : recordsError ? (
@@ -2849,9 +2947,11 @@ export const OwnerDashboard: React.FC = () => {
                     variant={isDashboardEditing ? "secondary" : "ghost"}
                     size="sm"
                     onClick={() => setIsDashboardEditing((editing) => !editing)}
+                    aria-label={isDashboardEditing ? "Завершить настройку макета" : "Настроить макет"}
+                    title={isDashboardEditing ? "Готово" : "Настроить макет"}
                   >
                     {isDashboardEditing ? <Check className="size-4" /> : <Pencil className="size-4" />}
-                    {isDashboardEditing ? "Готово" : "Настроить макет"}
+                    <span className="hidden sm:inline">{isDashboardEditing ? "Готово" : "Настроить макет"}</span>
                   </Button>
                   {isDashboardEditing && (
                     <>
@@ -2919,18 +3019,18 @@ export const OwnerDashboard: React.FC = () => {
               >
                 <button
                   type="button"
-                  className="flex h-full max-w-56 items-center gap-2 px-3 text-sm hover:bg-muted"
+                  className="flex h-full max-w-14 items-center justify-center gap-2 px-3 text-sm hover:bg-muted sm:max-w-56 sm:justify-start"
                   onClick={() => setIsProfileMenuOpen((open) => !open)}
                   aria-haspopup="menu"
                   aria-expanded={isProfileMenuOpen}
                 >
                   {user?.avatarUrl ? <img src={user.avatarUrl} alt="" className="size-7 shrink-0 rounded-full border object-cover" /> : <CircleUserRound className="size-5 shrink-0 text-muted-foreground" />}
-                  <span className="truncate font-medium">
+                  <span className="hidden truncate font-medium sm:block">
                     {user?.name || user?.username || "Пользователь"}
                   </span>
                   <ChevronDown
                     className={cn(
-                      "size-3.5 shrink-0 text-muted-foreground transition-transform",
+                      "hidden size-3.5 shrink-0 text-muted-foreground transition-transform sm:block",
                       isProfileMenuOpen && "rotate-180",
                     )}
                   />
@@ -3393,7 +3493,7 @@ export const OwnerDashboard: React.FC = () => {
             <WidgetExplanationContent
               explanation={data.metricExplanations[explanationWidgetId]!}
               widgetId={explanationWidgetId}
-              period={dashboardPeriod}
+              period={data.period}
               onNavigate={(path) => {
                 setExplanationWidgetId(null);
                 navigate(path);

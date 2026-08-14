@@ -4513,16 +4513,22 @@ function zonedDateTimeToUtc(parts, timeZone) {
   return new Date(result);
 }
 
+function addLocalCalendarDays(parts, offset) {
+  const date = new Date(Date.UTC(parts.year, parts.month - 1, parts.day + offset));
+  return {
+    year: date.getUTCFullYear(),
+    month: date.getUTCMonth() + 1,
+    day: date.getUTCDate(),
+  };
+}
+
 function clinicDayRange(timeZone, now = new Date()) {
   const local = timeZoneParts(now, timeZone);
   const start = zonedDateTimeToUtc(
     { year: local.year, month: local.month, day: local.day },
     timeZone,
   );
-  const nextLocalNoon = new Date(
-    Date.UTC(local.year, local.month - 1, local.day + 1, 12),
-  );
-  const next = timeZoneParts(nextLocalNoon, timeZone);
+  const next = addLocalCalendarDays(local, 1);
   const end = zonedDateTimeToUtc(
     { year: next.year, month: next.month, day: next.day },
     timeZone,
@@ -4534,10 +4540,7 @@ function clinicDashboardPeriod(timeZone, preset, now = new Date()) {
   const days = { today: 1, week: 7, month: 30 }[preset] || 7;
   const local = timeZoneParts(now, timeZone);
   const localDate = (offset) => {
-    const candidate = new Date(
-      Date.UTC(local.year, local.month - 1, local.day + offset, 12),
-    );
-    const parts = timeZoneParts(candidate, timeZone);
+    const parts = addLocalCalendarDays(local, offset);
     return zonedDateTimeToUtc(
       { year: parts.year, month: parts.month, day: parts.day },
       timeZone,
@@ -6011,6 +6014,25 @@ function normalizeBranchPayload(body) {
   };
 }
 
+function dashboardAsOf(value, fallback = new Date()) {
+  if (value === undefined || value === null || value === "") return fallback;
+  const parsed = new Date(String(value));
+  if (!Number.isFinite(parsed.getTime())) return null;
+  return parsed;
+}
+
+function dashboardPeriodDto(period, timeZone, asOf) {
+  return {
+    preset: period.preset,
+    timeZone,
+    asOf: asOf.toISOString(),
+    start: period.start.toISOString(),
+    end: period.end.toISOString(),
+    localStart: localIsoDate(period.start, timeZone),
+    localEndInclusive: localIsoDate(new Date(period.end.getTime() - 1), timeZone),
+  };
+}
+
 const DASHBOARD_METRIC_EXPLANATIONS = Object.freeze({
   overview: {
     sources: [
@@ -6106,6 +6128,52 @@ const DASHBOARD_SOURCE_RECORDS = Object.freeze({
   clinic_stock_items: { label: "Складские позиции", permission: "inventory.view" },
 });
 
+function dashboardSourceFilter(widgetId, objectCode, period, timeZone, asOf) {
+  let scope = "selected_period";
+  if (objectCode === "clinic_branches") scope = "all_records";
+  else if (objectCode === "clinic_stock_items") scope = "current_state";
+  else if (objectCode === "doctor_schedule_intervals") scope = "clinic_day";
+  else if (objectCode === "clinic_appointments" && widgetId === "schedule") scope = "as_of_future";
+  else if (
+    (objectCode === "clinic_invoices" && widgetId === "problems") ||
+    (objectCode === "clinic_tasks" && ["problems", "period_text"].includes(widgetId))
+  ) scope = "overdue_as_of";
+
+  let start = period.start;
+  let end = period.end;
+  if (scope === "clinic_day") ({ start, end } = clinicDayRange(timeZone, asOf));
+  if (scope === "as_of_future") {
+    start = asOf;
+    end = null;
+  }
+  if (scope === "overdue_as_of") {
+    start = null;
+    end = asOf;
+  }
+  if (["current_state", "all_records"].includes(scope)) {
+    start = null;
+    end = null;
+  }
+  const labels = {
+    selected_period: "Выбранный период",
+    clinic_day: "Сегодня по времени клиники",
+    as_of_future: "С момента расчёта и далее",
+    overdue_as_of: "Просрочено на момент расчёта",
+    current_state: "Текущее состояние",
+    all_records: "Все записи клиники",
+  };
+  return {
+    scope,
+    label: labels[scope],
+    timeZone,
+    asOf: asOf.toISOString(),
+    start: start?.toISOString() || null,
+    end: end?.toISOString() || null,
+    localStart: start ? localIsoDate(start, timeZone) : null,
+    localEndInclusive: end ? localIsoDate(new Date(end.getTime() - 1), timeZone) : null,
+  };
+}
+
 function dashboardMetricExplanationsFor(req) {
   const permissions = new Set(req.currentUser.permissions || []);
   return Object.fromEntries(Object.entries(DASHBOARD_METRIC_EXPLANATIONS).map(([widgetId, explanation]) => [
@@ -6124,6 +6192,52 @@ function dashboardMetricExplanationsFor(req) {
   ]));
 }
 
+function dashboardDataQualitySnapshot(raw) {
+  const count = (key) => Number(raw?.[key] || 0);
+  const issue = (code, label, object, fields, value) => ({
+    code,
+    label,
+    object,
+    fields,
+    count: Number(value || 0),
+  });
+  const issues = {
+    invoiceDates: issue("invalid_invoice_date", "Счета с некорректной датой не вошли в период", "clinic_invoices", ["invoice_date"], count("invalidInvoiceDates")),
+    appointmentDates: issue("invalid_appointment_date", "Приёмы с некорректной датой не вошли в период", "clinic_appointments", ["appointment_at"], count("invalidAppointmentDates")),
+    invoiceAmounts: issue("invalid_invoice_amount", "Счета с несогласованной суммой требуют проверки", "clinic_invoices", ["amount", "paid_amount"], count("invalidInvoiceAmounts")),
+    invoiceDueDates: issue("missing_invoice_due_date", "По неоплаченным счетам без срока нельзя определить просрочку", "clinic_invoices", ["due_date"], count("missingInvoiceDueDates")),
+    taskDueDates: issue("missing_task_due_date", "По активным задачам без срока нельзя определить просрочку", "clinic_tasks", ["due_at"], count("missingTaskDueDates")),
+    stockThresholds: issue("missing_stock_threshold", "Позиции без положительного минимального остатка не дают надёжный сигнал", "clinic_stock_items", ["min_quantity"], count("missingStockThresholds")),
+  };
+  const present = (...items) => items.filter((item) => item.count > 0);
+  const make = (records, widgetIssues = [], empty = records === 0) => ({
+    state: widgetIssues.length ? "incomplete" : empty ? "empty" : "ready",
+    records,
+    incompleteRecords: widgetIssues.reduce((sum, item) => sum + item.count, 0),
+    issues: widgetIssues,
+  });
+  const invoiceIssues = present(issues.invoiceDates, issues.invoiceAmounts);
+  const appointmentIssues = present(issues.appointmentDates);
+  const overviewIssues = present(...invoiceIssues, ...appointmentIssues);
+  const problemIssues = present(issues.invoiceDueDates, issues.taskDueDates, issues.stockThresholds, issues.appointmentDates);
+  const periodRecords = count("periodInvoices") + count("periodAppointments");
+
+  return {
+    overview: make(periodRecords, overviewIssues),
+    clinics: make(count("branches"), present(...overviewIssues), count("branches") === 0),
+    finance: make(count("periodInvoices"), invoiceIssues),
+    problems: make(count("attentionSources"), problemIssues, false),
+    schedule: make(count("futureAppointments"), appointmentIssues),
+    stock: make(count("stockItems"), present(issues.stockThresholds)),
+    paid_number: make(count("periodInvoices"), invoiceIssues),
+    status_table: make(count("periodAppointments"), appointmentIssues),
+    revenue_line: make(count("periodInvoices"), invoiceIssues),
+    branch_bar: make(count("periodInvoices"), invoiceIssues, count("periodInvoices") === 0 || count("paidInvoices") === 0),
+    status_pie: make(count("periodAppointments"), appointmentIssues),
+    period_text: make(periodRecords + count("attentionSources"), present(...overviewIssues, ...problemIssues)),
+  };
+}
+
 function dashboardRecord(id, title, subtitle, occurredAt, href, values = []) {
   return {
     id: String(id),
@@ -6135,11 +6249,11 @@ function dashboardRecord(id, title, subtitle, occurredAt, href, values = []) {
   };
 }
 
-async function dashboardSourceRecordList(req, widgetId, objectCode, period, limit) {
+async function dashboardSourceRecordList(req, widgetId, objectCode, appliedFilter, limit) {
   const subdomain = req.currentUser.subdomain;
   const tenantId = req.currentUser.clinic_id;
-  const range = [period.start.toISOString(), period.end.toISOString()];
-  const now = new Date().toISOString();
+  const range = [appliedFilter.start, appliedFilter.end];
+  const now = appliedFilter.asOf;
   if (objectCode === "clinic_invoices") {
     const filters = ["i.subdomain=?"];
     const params = [subdomain];
@@ -13365,7 +13479,9 @@ app.get(
     try {
       const clinic = await db.get("SELECT timezone FROM clinics WHERE id = ?", [req.currentUser.clinic_id]);
       const timeZone = clinic?.timezone || "Europe/Moscow";
-      const period = clinicDashboardPeriod(timeZone, String(req.query.period || "week"));
+      const asOf = new Date();
+      const asOfIso = asOf.toISOString();
+      const period = clinicDashboardPeriod(timeZone, String(req.query.period || "week"), asOf);
       const range = [period.start.toISOString(), period.end.toISOString()];
       const previousRange = [period.previousStart.toISOString(), period.previousEnd.toISOString()];
       const metricQuery = `SELECT COALESCE(SUM(amount),0) revenueTotal, COALESCE(SUM(paid_amount),0) paidTotal,
@@ -13373,10 +13489,10 @@ app.get(
         FROM clinic_invoices WHERE subdomain=? AND datetime(invoice_date)>=datetime(?) AND datetime(invoice_date)<datetime(?)`;
       const activityQuery = `SELECT COUNT(*) appointments, COALESCE(SUM(CASE WHEN status='no_show' THEN 1 ELSE 0 END),0) noShows
         FROM clinic_appointments WHERE subdomain=? AND datetime(appointment_at)>=datetime(?) AND datetime(appointment_at)<datetime(?)`;
-      const [summary, previousSummary, activity, previousActivity, capacity, statuses, clinics, financeByDay, attentionCounts, debtors, unconfirmedAppointments, overdueTasks, lowStock] = await Promise.all([
+      const [summary, previousSummary, activity, previousActivity, capacity, statuses, clinics, financeByDay, attentionCounts, debtors, unconfirmedAppointments, overdueTasks, lowStock, qualityCounts] = await Promise.all([
         db.get(metricQuery, [subdomain, ...range]), db.get(metricQuery, [subdomain, ...previousRange]),
         db.get(activityQuery, [subdomain, ...range]), db.get(activityQuery, [subdomain, ...previousRange]),
-        calculateTodayDoctorCapacity(req.currentUser.clinic_id, subdomain),
+        calculateTodayDoctorCapacity(req.currentUser.clinic_id, subdomain, asOf),
         db.all(`SELECT status,COUNT(*) count FROM clinic_appointments WHERE subdomain=? AND datetime(appointment_at)>=datetime(?) AND datetime(appointment_at)<datetime(?) GROUP BY status ORDER BY count DESC,status`, [subdomain, ...range]),
         db.all(`SELECT b.id,b.name,b.city,b.address,
           COALESCE((SELECT SUM(i.amount) FROM clinic_invoices i WHERE i.clinic_id=b.id AND datetime(i.invoice_date)>=datetime(?) AND datetime(i.invoice_date)<datetime(?)),0) revenue,
@@ -13391,28 +13507,39 @@ app.get(
           (SELECT COUNT(*) FROM clinic_invoices WHERE subdomain=? AND amount>paid_amount AND due_date IS NOT NULL AND datetime(due_date)<datetime(?)) overdueInvoices,
           (SELECT COUNT(*) FROM clinic_stock_items WHERE subdomain=? AND quantity<=min_quantity) lowStockItems,
           (SELECT COUNT(*) FROM clinic_appointments WHERE subdomain=? AND status IN ('planned','confirmed') AND datetime(appointment_at)>=datetime(?) AND datetime(appointment_at)<datetime(?) AND COALESCE(confirmation_status,'not_sent') IN ('not_sent','unconfirmed','failed')) unconfirmedAppointments,
-          (SELECT COUNT(*) FROM clinic_tasks WHERE clinic_id=? AND status NOT IN ('completed','cancelled') AND due_at IS NOT NULL AND datetime(due_at)<datetime(?)) overdueTasks`, [subdomain, new Date().toISOString(), subdomain, subdomain, ...range, req.currentUser.clinic_id, new Date().toISOString()]),
-        db.all(`SELECT i.id,b.name clinicName,COALESCE(c.full_name,'Клиент не указан') clientName,COALESCE(p.alias,'') petName,i.amount,i.paid_amount paidAmount,i.due_date dueDate,i.status FROM clinic_invoices i JOIN clinic_branches b ON b.id=i.clinic_id LEFT JOIN clients c ON c.id=i.canonical_client_id LEFT JOIN pets p ON p.id=i.pet_id WHERE i.subdomain=? AND i.amount>i.paid_amount AND i.due_date IS NOT NULL AND datetime(i.due_date)<datetime(?) ORDER BY datetime(i.due_date),i.id LIMIT 5`, [subdomain, new Date().toISOString()]),
-        db.all(`SELECT a.id,b.name clinicName,a.doctor_name doctorName,COALESCE(c.full_name,a.client_name) clientName,COALESCE(p.alias,a.pet_name) petName,a.appointment_at appointmentAt,a.status,a.confirmation_status confirmationStatus,a.amount FROM clinic_appointments a JOIN clinic_branches b ON b.id=a.clinic_id LEFT JOIN clients c ON c.id=a.canonical_client_id LEFT JOIN pets p ON p.id=a.pet_id WHERE a.subdomain=? AND a.status IN ('planned','confirmed','arrived') AND datetime(a.appointment_at)>=datetime(?) ORDER BY datetime(a.appointment_at) LIMIT 8`, [subdomain, new Date().toISOString()]),
-        db.all(`SELECT t.id,t.title,t.priority,t.due_at dueAt,COALESCE(a.name,'Не назначена') assigneeName FROM clinic_tasks t LEFT JOIN memberships m ON m.id=t.assignee_membership_id LEFT JOIN accounts a ON a.id=m.account_id WHERE t.clinic_id=? AND t.status NOT IN ('completed','cancelled') AND t.due_at IS NOT NULL AND datetime(t.due_at)<datetime(?) ORDER BY CASE t.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 ELSE 2 END,datetime(t.due_at) LIMIT 5`, [req.currentUser.clinic_id, new Date().toISOString()]),
+          (SELECT COUNT(*) FROM clinic_tasks WHERE clinic_id=? AND status NOT IN ('completed','cancelled') AND due_at IS NOT NULL AND datetime(due_at)<datetime(?)) overdueTasks`, [subdomain, asOfIso, subdomain, subdomain, ...range, req.currentUser.clinic_id, asOfIso]),
+        db.all(`SELECT i.id,b.name clinicName,COALESCE(c.full_name,'Клиент не указан') clientName,COALESCE(p.alias,'') petName,i.amount,i.paid_amount paidAmount,i.due_date dueDate,i.status FROM clinic_invoices i JOIN clinic_branches b ON b.id=i.clinic_id LEFT JOIN clients c ON c.id=i.canonical_client_id LEFT JOIN pets p ON p.id=i.pet_id WHERE i.subdomain=? AND i.amount>i.paid_amount AND i.due_date IS NOT NULL AND datetime(i.due_date)<datetime(?) ORDER BY datetime(i.due_date),i.id LIMIT 5`, [subdomain, asOfIso]),
+        db.all(`SELECT a.id,b.name clinicName,a.doctor_name doctorName,COALESCE(c.full_name,a.client_name) clientName,COALESCE(p.alias,a.pet_name) petName,a.appointment_at appointmentAt,a.status,a.confirmation_status confirmationStatus,a.amount FROM clinic_appointments a JOIN clinic_branches b ON b.id=a.clinic_id LEFT JOIN clients c ON c.id=a.canonical_client_id LEFT JOIN pets p ON p.id=a.pet_id WHERE a.subdomain=? AND a.status IN ('planned','confirmed','arrived') AND datetime(a.appointment_at)>=datetime(?) ORDER BY datetime(a.appointment_at) LIMIT 8`, [subdomain, asOfIso]),
+        db.all(`SELECT t.id,t.title,t.priority,t.due_at dueAt,COALESCE(a.name,'Не назначена') assigneeName FROM clinic_tasks t LEFT JOIN memberships m ON m.id=t.assignee_membership_id LEFT JOIN accounts a ON a.id=m.account_id WHERE t.clinic_id=? AND t.status NOT IN ('completed','cancelled') AND t.due_at IS NOT NULL AND datetime(t.due_at)<datetime(?) ORDER BY CASE t.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 ELSE 2 END,datetime(t.due_at) LIMIT 5`, [req.currentUser.clinic_id, asOfIso]),
         db.all(`SELECT s.id,b.name clinicName,s.title,s.quantity,s.min_quantity minQuantity,s.unit FROM clinic_stock_items s JOIN clinic_branches b ON b.id=s.clinic_id WHERE s.subdomain=? AND s.quantity<=s.min_quantity ORDER BY CASE WHEN s.min_quantity>0 THEN s.quantity*1.0/s.min_quantity ELSE 0 END,s.id LIMIT 8`, [subdomain]),
+        db.get(`SELECT
+          (SELECT COUNT(*) FROM clinic_invoices WHERE subdomain=? AND datetime(invoice_date)>=datetime(?) AND datetime(invoice_date)<datetime(?)) periodInvoices,
+          (SELECT COUNT(*) FROM clinic_invoices WHERE subdomain=? AND paid_amount>0 AND datetime(invoice_date)>=datetime(?) AND datetime(invoice_date)<datetime(?)) paidInvoices,
+          (SELECT COUNT(*) FROM clinic_appointments WHERE subdomain=? AND datetime(appointment_at)>=datetime(?) AND datetime(appointment_at)<datetime(?)) periodAppointments,
+          (SELECT COUNT(*) FROM clinic_appointments WHERE subdomain=? AND datetime(appointment_at)>=datetime(?)) futureAppointments,
+          (SELECT COUNT(*) FROM clinic_branches WHERE subdomain=?) branches,
+          (SELECT COUNT(*) FROM clinic_stock_items WHERE subdomain=?) stockItems,
+          (SELECT COUNT(*) FROM clinic_invoices WHERE subdomain=? AND datetime(invoice_date) IS NULL) invalidInvoiceDates,
+          (SELECT COUNT(*) FROM clinic_appointments WHERE subdomain=? AND datetime(appointment_at) IS NULL) invalidAppointmentDates,
+          (SELECT COUNT(*) FROM clinic_invoices WHERE subdomain=? AND datetime(invoice_date)>=datetime(?) AND datetime(invoice_date)<datetime(?) AND (amount<0 OR paid_amount<0 OR paid_amount>amount)) invalidInvoiceAmounts,
+          (SELECT COUNT(*) FROM clinic_invoices WHERE subdomain=? AND amount>paid_amount AND due_date IS NULL) missingInvoiceDueDates,
+          (SELECT COUNT(*) FROM clinic_tasks WHERE clinic_id=? AND status NOT IN ('completed','cancelled') AND due_at IS NULL) missingTaskDueDates,
+          (SELECT COUNT(*) FROM clinic_stock_items WHERE subdomain=? AND min_quantity<=0) missingStockThresholds,
+          (SELECT COUNT(*) FROM clinic_invoices WHERE subdomain=? AND amount>paid_amount) outstandingInvoices,
+          (SELECT COUNT(*) FROM clinic_tasks WHERE clinic_id=? AND status NOT IN ('completed','cancelled')) activeTasks`,
+          [subdomain, ...range, subdomain, ...range, subdomain, ...range, subdomain, asOfIso, subdomain, subdomain, subdomain, subdomain, subdomain, ...range, subdomain, req.currentUser.clinic_id, subdomain, subdomain, req.currentUser.clinic_id]),
       ]);
       for (const branch of clinics) {
         const branchCapacity = capacity.byBranch.get(branch.id);
         branch.occupancyPercent = branchCapacity?.totalSlots ? Math.round(branchCapacity.occupiedSlots * 100 / branchCapacity.totalSlots) : 0;
       }
       const value = (row, key) => Number(row?.[key] || 0);
+      qualityCounts.attentionSources = value(qualityCounts, "outstandingInvoices") + value(qualityCounts, "activeTasks") + value(qualityCounts, "stockItems") + value(qualityCounts, "periodAppointments");
       res.json({
-        generatedAt: new Date().toISOString(),
+        generatedAt: asOfIso,
         metricExplanations: dashboardMetricExplanationsFor(req),
-        period: {
-          preset: period.preset,
-          timeZone,
-          start: period.start.toISOString(),
-          end: period.end.toISOString(),
-          localStart: localIsoDate(period.start, timeZone),
-          localEndInclusive: localIsoDate(new Date(period.end.getTime() - 1), timeZone),
-        },
+        dataQuality: dashboardDataQualitySnapshot(qualityCounts),
+        period: dashboardPeriodDto(period, timeZone, asOf),
         summary: { revenueTotal:value(summary,'revenueTotal'), paidTotal:value(summary,'paidTotal'), debtTotal:value(summary,'debtTotal'), avgCheck:value(summary,'avgCheck'), appointments:value(activity,'appointments'), noShows:value(activity,'noShows') },
         comparison: { revenueTotal:value(previousSummary,'revenueTotal'), paidTotal:value(previousSummary,'paidTotal'), debtTotal:value(previousSummary,'debtTotal'), avgCheck:value(previousSummary,'avgCheck'), appointments:value(previousActivity,'appointments'), noShows:value(previousActivity,'noShows') },
         clinics: clinics.map((item) => ({ ...item, revenue:value(item,'revenue'), paid:value(item,'paid'), debt:value(item,'debt'), appointments:value(item,'appointments'), noShows:value(item,'noShows'), activeDoctors:value(item,'activeDoctors') })),
@@ -13440,12 +13567,17 @@ app.get(
         return res.status(403).json({ error: "Недостаточно прав для просмотра исходных записей", permission: config.permission });
       }
       const clinic = await db.get("SELECT timezone FROM clinics WHERE id=?", [req.currentUser.clinic_id]);
-      const period = clinicDashboardPeriod(clinic?.timezone || "Europe/Moscow", String(req.query.period || "week"));
+      const timeZone = clinic?.timezone || "Europe/Moscow";
+      const asOf = dashboardAsOf(req.query.asOf);
+      if (!asOf) return res.status(400).json({ error: "Некорректный snapshot времени", code: "invalid_dashboard_as_of" });
+      const period = clinicDashboardPeriod(timeZone, String(req.query.period || "week"), asOf);
       const limit = Math.min(50, Math.max(1, Number.parseInt(String(req.query.limit || "25"), 10) || 25));
-      const items = await dashboardSourceRecordList(req, widgetId, objectCode, period, limit);
+      const appliedFilter = dashboardSourceFilter(widgetId, objectCode, period, timeZone, asOf);
+      const items = await dashboardSourceRecordList(req, widgetId, objectCode, appliedFilter, limit);
       res.json({
         source: { object: objectCode, label: config.label, fields: source.fields },
-        period: { preset: period.preset, timeZone: clinic?.timezone || "Europe/Moscow" },
+        period: dashboardPeriodDto(period, timeZone, asOf),
+        appliedFilter,
         items,
         limit,
       });

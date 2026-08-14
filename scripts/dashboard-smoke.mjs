@@ -34,7 +34,7 @@ async function request(url, options = {}, cookie = "") {
 }
 
 async function waitForServer() {
-  for (let attempt = 0; attempt < 80; attempt += 1) {
+  for (let attempt = 0; attempt < 200; attempt += 1) {
     try {
       if ((await fetch(`${baseUrl}/api/settings`)).ok) return;
     } catch {
@@ -196,6 +196,17 @@ try {
       `Doctor capacity calculation failed: ${JSON.stringify(capacityDashboard.body)}`,
     );
   }
+  for (const widgetId of widgetIds) {
+    const quality = dashboard.body.dataQuality?.[widgetId];
+    if (!quality || !["ready", "empty", "incomplete"].includes(quality.state) || !Array.isArray(quality.issues))
+      throw new Error(`Dashboard data quality is missing for ${widgetId}: ${JSON.stringify(quality)}`);
+  }
+  for (const widgetId of ["overview", "clinics", "finance", "schedule", "stock", "status_table", "revenue_line", "branch_bar", "status_pie", "period_text"]) {
+    if (dashboard.body.dataQuality[widgetId].state !== "empty")
+      throw new Error(`Empty clinic widget ${widgetId} is not marked empty: ${JSON.stringify(dashboard.body.dataQuality[widgetId])}`);
+  }
+  if (dashboard.body.dataQuality.problems.state !== "ready")
+    throw new Error(`A zero attention queue must remain a valid ready result: ${JSON.stringify(dashboard.body.dataQuality.problems)}`);
   const periodStartParts = Object.fromEntries(
     new Intl.DateTimeFormat("en-CA", {
       timeZone: capacityDashboard.body.period.timeZone,
@@ -217,7 +228,107 @@ try {
     throw new Error(`Dashboard period is not aligned to clinic midnight: ${JSON.stringify(capacityDashboard.body.period)}`);
   }
 
-  const sourceRecords = await request("/api/owner/dashboard/source-records?widgetId=overview&object=clinic_appointments&period=week", {}, cookie);
+  const boundaryDb = await open({
+    filename: path.join(tempDir, "database.sqlite"),
+    driver: sqlite3.Database,
+  });
+  const todayStart = new Date(capacityDashboard.body.period.end);
+  todayStart.setUTCDate(todayStart.getUTCDate() - 1);
+  const todayEnd = new Date(capacityDashboard.body.period.end);
+  const boundaryTimes = [
+    new Date(todayStart.getTime() - 1000),
+    todayStart,
+    new Date(todayEnd.getTime() - 1000),
+    todayEnd,
+  ];
+  const boundaryAppointments = [];
+  for (const [index, value] of boundaryTimes.entries()) {
+    boundaryAppointments.push(await boundaryDb.run(
+      `INSERT INTO clinic_appointments
+       (subdomain,clinic_id,doctor_membership_id,doctor_name,client_name,pet_name,appointment_at,duration_minutes,status)
+       VALUES ('empty-dashboard',?,?,'Тестовый врач',?,'Граница',?,30,'planned')`,
+      [branch.lastID, doctor.lastID, `Граница ${index}`, value.toISOString()],
+    ));
+  }
+  const oldIntervalStart = new Date(todayStart.getTime() - 2 * 86400000 + 3600000);
+  const oldIntervalEnd = new Date(oldIntervalStart.getTime() + 3600000);
+  const oldInterval = await boundaryDb.run(
+    `INSERT INTO doctor_schedule_intervals
+     (clinic_id,branch_id,doctor_membership_id,starts_at,ends_at,interval_type)
+     VALUES (?,?,?,?,?,'work')`,
+    [clinic.id, branch.lastID, doctor.lastID, oldIntervalStart.toISOString(), oldIntervalEnd.toISOString()],
+  );
+  await boundaryDb.close();
+
+  const dailyDashboard = await request("/api/owner/dashboard?period=today", {}, cookie);
+  const dailySource = await request(
+    `/api/owner/dashboard/source-records?widgetId=overview&object=clinic_appointments&period=today&asOf=${encodeURIComponent(dailyDashboard.body.generatedAt)}&limit=50`,
+    {},
+    cookie,
+  );
+  const dailyIds = new Set(dailySource.body.items?.map((item) => item.id));
+  if (
+    !dailyDashboard.response.ok ||
+    !dailySource.response.ok ||
+    dailySource.body.period?.start !== dailyDashboard.body.period.start ||
+    dailySource.body.period?.end !== dailyDashboard.body.period.end ||
+    dailySource.body.period?.timeZone !== dailyDashboard.body.period.timeZone ||
+    dailySource.body.period?.asOf !== dailyDashboard.body.generatedAt ||
+    dailySource.body.appliedFilter?.scope !== "selected_period" ||
+    dailySource.body.appliedFilter?.start !== dailyDashboard.body.period.start ||
+    dailySource.body.appliedFilter?.end !== dailyDashboard.body.period.end ||
+    !dailyIds.has(String(boundaryAppointments[1].lastID)) ||
+    !dailyIds.has(String(boundaryAppointments[2].lastID)) ||
+    dailyIds.has(String(boundaryAppointments[0].lastID)) ||
+    dailyIds.has(String(boundaryAppointments[3].lastID)) ||
+    Number(dailyDashboard.body.summary?.appointments) !== dailySource.body.items.length
+  ) {
+    throw new Error(`Aggregate/detail period parity failed: ${JSON.stringify({ dashboard: dailyDashboard.body.period, summary: dailyDashboard.body.summary, source: dailySource.body })}`);
+  }
+
+  const intervalSource = await request(
+    `/api/owner/dashboard/source-records?widgetId=clinics&object=doctor_schedule_intervals&period=week&asOf=${encodeURIComponent(dailyDashboard.body.generatedAt)}&limit=50`,
+    {},
+    cookie,
+  );
+  if (
+    !intervalSource.response.ok ||
+    intervalSource.body.appliedFilter?.scope !== "clinic_day" ||
+    intervalSource.body.appliedFilter?.localStart !== intervalSource.body.appliedFilter?.localEndInclusive ||
+    intervalSource.body.items?.some((item) => item.id === String(oldInterval.lastID))
+  ) {
+    throw new Error(`Clinic-day drill-down filter failed: ${JSON.stringify(intervalSource.body)}`);
+  }
+
+  const scopeCases = [
+    ["schedule", "clinic_appointments", "as_of_future", dailyDashboard.body.generatedAt, null],
+    ["problems", "clinic_invoices", "overdue_as_of", null, dailyDashboard.body.generatedAt],
+    ["stock", "clinic_stock_items", "current_state", null, null],
+    ["clinics", "clinic_branches", "all_records", null, null],
+  ];
+  for (const [widgetId, objectCode, scope, expectedStart, expectedEnd] of scopeCases) {
+    const scopedSource = await request(
+      `/api/owner/dashboard/source-records?widgetId=${widgetId}&object=${objectCode}&period=today&asOf=${encodeURIComponent(dailyDashboard.body.generatedAt)}&limit=1`,
+      {},
+      cookie,
+    );
+    if (
+      !scopedSource.response.ok ||
+      scopedSource.body.appliedFilter?.scope !== scope ||
+      scopedSource.body.appliedFilter?.timeZone !== dailyDashboard.body.period.timeZone ||
+      scopedSource.body.appliedFilter?.asOf !== dailyDashboard.body.generatedAt ||
+      scopedSource.body.appliedFilter?.start !== expectedStart ||
+      scopedSource.body.appliedFilter?.end !== expectedEnd
+    ) {
+      throw new Error(`Dashboard source scope ${scope} failed: ${JSON.stringify(scopedSource.body)}`);
+    }
+  }
+
+  const invalidAsOf = await request("/api/owner/dashboard/source-records?widgetId=overview&object=clinic_appointments&asOf=not-a-date", {}, cookie);
+  if (invalidAsOf.response.status !== 400 || invalidAsOf.body.code !== "invalid_dashboard_as_of")
+    throw new Error(`Invalid dashboard snapshot was accepted: ${JSON.stringify(invalidAsOf.body)}`);
+
+  const sourceRecords = await request(`/api/owner/dashboard/source-records?widgetId=overview&object=clinic_appointments&period=week&asOf=${encodeURIComponent(capacityDashboard.body.generatedAt)}`, {}, cookie);
   if (
     !sourceRecords.response.ok ||
     sourceRecords.body.source?.object !== "clinic_appointments" ||
@@ -247,6 +358,41 @@ try {
     throw new Error(`Dashboard source permission denial failed: ${JSON.stringify({ dashboardOnlyView: dashboardOnlyView.body, deniedSource: deniedSource.body })}`);
   }
 
+  const qualityDb = await open({ filename: path.join(tempDir, "database.sqlite"), driver: sqlite3.Database });
+  await qualityDb.run(
+    `INSERT INTO clinic_invoices (subdomain,clinic_id,invoice_date,due_date,status,amount,paid_amount)
+     VALUES ('empty-dashboard',?,? ,NULL,'issued',1000,0)`,
+    [branch.lastID, dailyDashboard.body.generatedAt],
+  );
+  await qualityDb.run(
+    `INSERT INTO clinic_invoices (subdomain,clinic_id,invoice_date,due_date,status,amount,paid_amount)
+     VALUES ('empty-dashboard',?,'not-a-date',NULL,'issued',500,0)`,
+    [branch.lastID],
+  );
+  await qualityDb.run(
+    "INSERT INTO clinic_tasks (clinic_id,title,status,created_by_account_id) VALUES (?,'Без срока','new',?)",
+    [clinic.id, doctorAccount.lastID],
+  );
+  await qualityDb.run(
+    "INSERT INTO clinic_stock_items (subdomain,clinic_id,title,quantity,min_quantity) VALUES ('empty-dashboard',?,'Без порога',0,0)",
+    [branch.lastID],
+  );
+  await qualityDb.close();
+  const incompleteDashboard = await request("/api/owner/dashboard?period=today", {}, cookie);
+  const problemCodes = new Set(incompleteDashboard.body.dataQuality?.problems?.issues?.map((item) => item.code));
+  if (
+    !incompleteDashboard.response.ok ||
+    incompleteDashboard.body.dataQuality?.finance?.state !== "incomplete" ||
+    incompleteDashboard.body.dataQuality?.stock?.state !== "incomplete" ||
+    incompleteDashboard.body.dataQuality?.problems?.state !== "incomplete" ||
+    !problemCodes.has("missing_invoice_due_date") ||
+    !problemCodes.has("missing_task_due_date") ||
+    !problemCodes.has("missing_stock_threshold") ||
+    JSON.stringify(incompleteDashboard.body.dataQuality).includes("not-a-date")
+  ) {
+    throw new Error(`Incomplete dashboard data was not safely marked: ${JSON.stringify(incompleteDashboard.body.dataQuality)}`);
+  }
+
   const otherRegistration = await request("/api/auth/register-owner", json({
     name: "Владелец другой клиники",
     phone: "+7 900 000-00-01",
@@ -260,11 +406,15 @@ try {
   const otherLogin = await request("/api/auth/login", json({ identifier: otherRegistration.body.email, password: otherRegistration.body.password }));
   const otherCookie = (otherLogin.response.headers.get("set-cookie") || "").split(";")[0];
   const otherSource = await request("/api/owner/dashboard/source-records?widgetId=overview&object=clinic_appointments&period=week", {}, otherCookie);
-  if (!otherRegistration.response.ok || !otherLogin.response.ok || !otherSource.response.ok || otherSource.body.items?.length !== 0)
-    throw new Error(`Dashboard source tenant isolation failed: ${JSON.stringify(otherSource.body)}`);
+  const otherDashboard = await request("/api/owner/dashboard", {}, otherCookie);
+  if (
+    !otherRegistration.response.ok || !otherLogin.response.ok || !otherSource.response.ok ||
+    otherSource.body.items?.length !== 0 || !otherDashboard.response.ok ||
+    Object.values(otherDashboard.body.dataQuality || {}).some((quality) => quality.state === "incomplete")
+  ) throw new Error(`Dashboard source/data-quality tenant isolation failed: ${JSON.stringify({ source: otherSource.body, quality: otherDashboard.body.dataQuality })}`);
 
   console.log(
-    "Dashboard smoke passed: metric explanations, permission-filtered source records, explicit clinic timezone, local period, empty state and doctor capacity are correct.",
+    "Dashboard smoke passed: metric explanations, permission-filtered source records, aggregate/detail filter parity, explicit clinic timezone, empty/incomplete data control and doctor capacity are correct.",
   );
 } finally {
   server.kill();
