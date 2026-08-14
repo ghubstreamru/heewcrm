@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import sqlite3 from "sqlite3";
 import { open } from "sqlite";
+import PizZip from "pizzip";
 import { createReportBuilderService, initializeReportBuilder } from "../src-server/reports/report-builder.js";
+import { renderReportExport } from "../src-server/reports/report-export-formats.js";
 
 const db = await open({ filename: ":memory:", driver: sqlite3.Database });
 try {
@@ -46,8 +48,24 @@ try {
   await assert.rejects(() => service.execute(dsl, limited), (error) => error.status === 403 && error.code === "field_forbidden");
   const saved = await service.save({ name: "Выручка по категориям", visibility: "shared", dsl }, owner); assert.equal(saved.visibility, "shared"); assert.equal((await service.list(limited)).some((item) => item.id === saved.id), false);
   const queued = await service.execute(dsl, owner, { forceBackground: true, idempotencyKey: "report-run-1" }); assert.equal(queued.queued, true); const replay = await service.execute(dsl, owner, { forceBackground: true, idempotencyKey: "report-run-1" }); assert.equal(replay.replayed, true); assert.equal(replay.job.id, queued.job.id); await service.work(); const completed = await service.job(queued.job.id, owner); assert.equal(completed.status, "completed"); assert.equal(completed.result.rows[0].total, 150);
+  for (const format of ["csv", "xlsx", "pdf"]) {
+    const created = await service.export(dsl, owner, { format, reportName: "Выручка по категориям", savedReportId: saved.id, idempotencyKey: `export-${format}` });
+    assert.equal(created.job.status, "queued"); assert.equal(created.job.progress, 0); assert.equal(created.job.format, format);
+    const repeated = await service.export(dsl, owner, { format, reportName: "Выручка", idempotencyKey: `export-${format}` }); assert.equal(repeated.replayed, true); assert.equal(repeated.job.id, created.job.id);
+    await service.work(); const exported = await service.job(created.job.id, owner); assert.equal(exported.status, "completed", `${format}: ${exported.errorCode}`); assert.equal(exported.progress, 100); assert.equal(exported.downloadReady, true); assert.ok(exported.fileSize > 20); assert.match(exported.sha256, /^[a-f0-9]{64}$/);
+    const file = await service.download(created.job.id, owner); assert.equal(file.fileName.endsWith(`.${format}`), true);
+    if (format === "csv") { assert.equal(file.body.subarray(0, 3).toString("hex"), "efbbbf"); assert.match(file.body.toString("utf8"), /Терапия/); }
+    if (format === "xlsx") { const zip = new PizZip(file.body); assert.ok(zip.file("xl/workbook.xml")); assert.match(zip.file("xl/worksheets/sheet1.xml").asText(), /Терапия/); }
+    if (format === "pdf") { assert.equal(file.body.subarray(0, 5).toString(), "%PDF-"); assert.match(file.body.toString("latin1", 0, 1000), /PDFKit/); }
+  }
+  const exportList = await service.exportJobs(owner); assert.equal(exportList.length, 3); assert.deepEqual(new Set(exportList.map((item) => item.format)), new Set(["csv", "xlsx", "pdf"]));
+  const formulaSafe = await renderReportExport({ format: "csv", reportName: "Безопасность", columns: [{ key: "value", label: "Значение" }], result: { generatedAt: new Date().toISOString(), sourceRows: 1, rows: [{ value: "=HYPERLINK(\"https://invalid\")" }] } }); assert.match(formulaSafe.body.toString("utf8"), /'=HYPERLINK/);
+  const cancelledExport = await service.export(dsl, owner, { format: "csv", reportName: "Отмена" }); await service.cancel(cancelledExport.job.id, owner); await service.work(); assert.equal((await service.job(cancelledExport.job.id, owner)).status, "cancelled"); await assert.rejects(() => service.download(cancelledExport.job.id, owner), (error) => error.status === 409 && error.code === "export_not_ready");
+  const limitedDsl = { version: 1, rootObject: "visit", dimensions: [{ field: "status", alias: "status" }], measures: [{ aggregate: "count", alias: "count" }] };
+  const revoked = await service.export(limitedDsl, limited, { format: "csv", reportName: "Отозванный доступ" }); await db.run("DELETE FROM role_permissions WHERE role_id=2 AND permission='reports.view'"); await service.work(); assert.equal((await service.job(revoked.job.id, limited)).status, "failed"); assert.equal((await service.job(revoked.job.id, limited)).errorCode, "reports_forbidden");
   const foreign = await db.run("INSERT INTO report_jobs (id,clinic_id,owner_membership_id,dsl_json,schema_version,cost_json) VALUES ('foreign-job',2,200,'{}',1,'{}')"); assert.ok(foreign.changes); await assert.rejects(() => service.job("foreign-job", owner), (error) => error.status === 404);
+  await assert.rejects(() => service.download(exportList[0].id, { ...owner, clinicId: 2, membershipId: 200 }), (error) => error.status === 404);
   await service.deactivate(saved.id, owner); assert.equal((await service.list(owner)).some((item) => item.id === saved.id), false);
   const audits = await db.get("SELECT COUNT(*) count FROM audit_log WHERE clinic_id=1 AND entity_type='report'"); assert.ok(audits.count >= 4);
-  console.log("Report builder smoke passed: metadata DSL, relation aggregate, field suppression, jobs, tenant isolation and lifecycle.");
+  console.log("Report builder smoke passed: metadata DSL, permission-aware CSV/XLSX/PDF jobs, progress, cancellation, downloads, tenant isolation and lifecycle.");
 } finally { await db.close(); }
