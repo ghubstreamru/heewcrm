@@ -56,6 +56,7 @@
     "test:service-recipes": "node scripts/service-recipes-smoke.mjs",
     "test:service-consumptions": "node scripts/service-consumptions-smoke.mjs",
     "test:dashboard": "node scripts/dashboard-smoke.mjs && node scripts/dashboard-layouts-smoke.mjs",
+    "test:reports": "node scripts/reports-smoke.mjs",
     "test:tasks": "node scripts/tasks-smoke.mjs",
     "test:telephony": "node scripts/telephony-smoke.mjs",
     "test:pets": "node scripts/pets-smoke.mjs",

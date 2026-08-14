@@ -110,6 +110,7 @@ import { ProfilePage } from "@/components/profile/profile-page";
 import { InventoryPage } from "@/components/inventory/inventory-page";
 import { InpatientPage } from "@/components/inpatient/inpatient-page";
 import { PayrollPage } from "@/components/payroll/payroll-page";
+import { ReportsPage } from "@/components/reports/reports-page";
 const PrintTemplatesPage = lazy(() =>
   import("@/components/documents/print-templates-page").then((module) => ({
     default: module.PrintTemplatesPage,
@@ -1625,6 +1626,7 @@ export const OwnerDashboard: React.FC = () => {
   const isInventoryRoute = currentPath === "/inventory";
   const isInpatientRoute = currentPath === "/hospital" || currentPath.startsWith("/hospital/");
   const isPayrollRoute = currentPath === "/payroll";
+  const isReportsRoute = currentPath === "/reports";
   const isProfileRoute = currentPath === "/profile";
   const availableSettingsPath = settingsEntryPath(user?.permissions);
   const customObjectCode = currentPath.match(/^\/objects\/([a-z][a-z0-9_]*)$/)?.[1] || "";
@@ -1730,6 +1732,7 @@ export const OwnerDashboard: React.FC = () => {
       (isInventoryRoute && permissions.includes("inventory.view")) ||
       (isInpatientRoute && permissions.includes("hospital.census.view")) ||
       (isPayrollRoute && (permissions.includes("payroll.view") || permissions.includes("payroll.self.view"))) ||
+      (isReportsRoute && permissions.includes("reports.view")) ||
       (isCustomObjectRoute && (permissions.includes("objects.manage") || !customObjectsLoaded || customObjects.some((object) => object.code === customObjectCode))) ||
       (isSettingsRoute && canOpenSettings);
 
@@ -1780,6 +1783,7 @@ export const OwnerDashboard: React.FC = () => {
     isUnisenderReportsRoute,
     isBillingRoute,
     isInventoryRoute,
+    isReportsRoute,
     isInpatientRoute,
     isPayrollRoute,
     isClientsRoute,
@@ -2244,6 +2248,7 @@ export const OwnerDashboard: React.FC = () => {
       label: "Главное",
       items: [
         { id: "dashboard", label: "Обзор", path: "/", icon: LayoutDashboard, active: isDashboardRoute, visible: canViewDashboard },
+        { id: "reports", label: "Отчёты", path: "/reports", icon: BarChart3, active: isReportsRoute, visible: Boolean(user?.permissions.includes("reports.view")) },
         { id: "doctor-day", label: "Мой день", path: "/", icon: Stethoscope, active: isDoctorWorkdayRoute, visible: user?.role === "doctor" && Boolean(user.permissions.includes("appointments.view")) },
       ],
     },
@@ -2838,6 +2843,8 @@ export const OwnerDashboard: React.FC = () => {
             <InpatientPage admissionId={selectedAdmissionId} navigate={navigate} />
           ) : isPayrollRoute ? (
             <PayrollPage />
+          ) : isReportsRoute ? (
+            <ReportsPage canManage={Boolean(user?.permissions.includes("reports.manage"))} />
           ) : isTasksRoute ? (
             <TasksPage navigate={navigate} taskId={selectedTaskId} />
           ) : isTelephonyRoute ? (

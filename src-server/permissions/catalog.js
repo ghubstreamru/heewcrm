@@ -4,6 +4,8 @@ export const PERMISSION_GROUPS = [
     label: "Дашборд",
     permissions: [
       ["dashboard.manage", "Управленческий дашборд сети"],
+      ["reports.view", "Просмотр и запуск доступных отчётов"],
+      ["reports.manage", "Создание и управление общими отчётами"],
     ],
   },
   {
@@ -348,6 +350,7 @@ export const SYSTEM_ROLE_DEFINITIONS = [
       "billing.services.manage",
       "billing.services.prices",
       "billing.reports.view",
+      "reports.view",
       "billing.audit.view",
       "billing.export",
       "payroll.view",

@@ -119,6 +119,11 @@ import {
   registerDashboardLayoutRoutes,
 } from "./src-server/dashboard/dashboard-layouts.js";
 import {
+  createReportBuilderService,
+  initializeReportBuilder,
+  registerReportBuilderRoutes,
+} from "./src-server/reports/report-builder.js";
+import {
   initializeClientOperations,
   reconcileFollowUpsForAppointment,
   registerClientOperationsRoutes,
@@ -455,6 +460,16 @@ async function ensureClinicAccessRoles(clinicId) {
      WHERE clinic_id = ? AND code IN ('owner', 'manager')`,
     [clinicId],
   );
+  for (const [permission, roleCodes] of [
+    ["reports.view", ["owner", "manager", "accountant"]],
+    ["reports.manage", ["owner", "manager"]],
+  ]) {
+    for (const roleCode of roleCodes) await db.run(
+      `INSERT OR IGNORE INTO role_permissions (role_id, permission)
+       SELECT id, ? FROM clinic_roles WHERE clinic_id=? AND code=? AND is_system=1`,
+      [permission, clinicId, roleCode],
+    );
+  }
   for (const [permission, legacyPermission] of [
     ["schema.manage", "objects.manage"],
     ["workflow.manage", "objects.manage"],
@@ -2123,6 +2138,7 @@ let aiModelRegistry = null;
 let aiPlatform;
 let copilot;
 let workflowEngine;
+let reportBuilderService;
 
 function workflowAuditContext(run, reason) {
   return {
@@ -2432,6 +2448,7 @@ async function initDb() {
   await initializeBranchSchema();
   await initializeAuthSchema();
   await initializeDashboardLayouts(db);
+  await initializeReportBuilder(db);
   await initializeRoleObjectDefaults(db);
   await initializeMetadataFeatureFlags(db);
   await initializeObjectDefinitions(db);
@@ -2550,11 +2567,13 @@ async function initDb() {
   });
   importJobService = createImportJobService(db, { storageRoot: IMPORT_STAGING_DIR, customObjectService });
   publicApiService = createPublicApiService(db, { customObjectService });
+  reportBuilderService = createReportBuilderService(db);
   registerDashboardLayoutRoutes({
     app,
     service: createDashboardLayoutService(db),
     requirePermission,
   });
+  registerReportBuilderRoutes({ app, service: reportBuilderService, requirePermission });
   registerClientOperationsRoutes({ app, db, requirePermission });
   registerReceptionRoutes({ app, db, requirePermission });
   registerClinicalEpisodeRoutes({ app, db, requirePermission });
@@ -2591,6 +2610,7 @@ async function initDb() {
   importJobService.start();
   publicApiService.start();
   workflowEngine.start();
+  reportBuilderService.start();
   await initMangoSchema(db);
 }
 
