@@ -372,7 +372,7 @@ const availableWidgets: Array<{
   },
   {
     id: "finance",
-    title: "Финансы",
+    title: "Счета и оплаты",
     description: "Динамика счетов и оплат",
     icon: CreditCard,
     type: "system",
@@ -440,7 +440,10 @@ const defaultWidgetSize = (
 ): Pick<DashboardWidgetInstance, "width" | "height"> => ({
   width:
     widgetId === "overview" || widgetId === "clinics" ? "full" : "half",
-  height: "regular",
+  height:
+    widgetId === "overview" || widgetId === "paid_number"
+      ? "compact"
+      : "regular",
 });
 
 const createWidgetInstance = (
@@ -675,6 +678,8 @@ function MetricTile({
   comparisonUnit?: "count" | "money";
   inverseComparison?: boolean;
 }) {
+  const widgetHeight = useContext(DashboardSizeContext);
+  const compact = widgetHeight === "compact";
   const toneStyle = {
     neutral: {
       icon: "border-zinc-200 bg-zinc-50 text-zinc-700",
@@ -716,35 +721,47 @@ function MetricTile({
         : `${comparison > 0 ? "+" : "−"}${Math.abs(comparison).toLocaleString("ru-RU")}${comparisonUnit === "money" ? " ₽" : ""}`;
 
   return (
-    <div className="group relative flex h-full min-h-40 flex-col overflow-hidden rounded-xl border border-border bg-card p-5 transition-[border-color,box-shadow,transform] duration-200 hover:-translate-y-0.5 hover:border-foreground/15 hover:shadow-sm">
+    <div
+      className={cn(
+        "group relative flex h-full min-h-0 flex-col overflow-hidden rounded-xl bg-muted/35 transition-colors hover:bg-muted/55",
+        compact ? "p-2 sm:p-3" : "p-4",
+      )}
+    >
       <div
         aria-hidden="true"
         className={cn(
-          "pointer-events-none absolute -right-8 -top-8 size-24 rounded-full opacity-70 blur-2xl transition-opacity group-hover:opacity-100",
+          "pointer-events-none absolute -right-8 -top-8 size-20 rounded-full opacity-40 blur-2xl transition-opacity group-hover:opacity-70",
           toneStyle.glow,
         )}
       />
-      <div className="relative flex items-start justify-between gap-4">
-        <p className="pt-0.5 text-sm font-medium text-muted-foreground">
+      <div className="relative flex shrink-0 items-start justify-between gap-3">
+        <p className="pt-0.5 text-xs font-medium text-muted-foreground sm:text-sm">
           {title}
         </p>
         <div
           className={cn(
-            "flex size-10 shrink-0 items-center justify-center rounded-xl border",
+            "shrink-0 items-center justify-center rounded-lg border",
+            compact ? "hidden sm:flex" : "flex",
+            compact ? "size-7" : "size-8",
             toneStyle.icon,
           )}
         >
-          <Icon className="size-5" />
+          <Icon className={compact ? "size-3.5" : "size-4"} />
         </div>
       </div>
-      <p className="relative mt-4 truncate text-3xl font-semibold tracking-tight tabular-nums text-foreground xl:text-4xl">
+      <p
+        className={cn(
+          "relative shrink-0 truncate font-semibold tracking-tight tabular-nums text-foreground",
+          compact ? "mt-1.5 text-xl xl:text-2xl" : "mt-3 text-2xl xl:text-3xl",
+        )}
+      >
         {value}
       </p>
       {hasComparison && (
-        <div className="relative mt-auto flex flex-wrap items-center gap-2 pt-5">
+        <div className={cn("relative mt-auto flex shrink-0 flex-wrap items-center gap-1.5", compact ? "pt-1" : "pt-3")}>
           <span
             className={cn(
-              "inline-flex items-center gap-1 rounded-full px-2 py-1 text-xs font-semibold tabular-nums",
+              "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold tabular-nums",
               comparisonIsNeutral && "bg-muted text-muted-foreground",
               comparisonIsPositive && "bg-emerald-50 text-emerald-700",
               !comparisonIsNeutral &&
@@ -755,7 +772,7 @@ function MetricTile({
             <ComparisonIcon className="size-3.5" aria-hidden="true" />
             {comparisonValue}
           </span>
-          <span className="text-xs text-muted-foreground">
+          <span className={cn("text-[11px] text-muted-foreground", compact && "hidden 2xl:inline")}>
             к прошлому периоду
           </span>
         </div>
@@ -765,6 +782,7 @@ function MetricTile({
 }
 
 const DashboardQualityContext = createContext<DashboardDataQuality | null>(null);
+const DashboardSizeContext = createContext<DashboardWidgetHeight>("regular");
 
 function WidgetFrame({
   title,
@@ -776,13 +794,16 @@ function WidgetFrame({
   children: React.ReactNode;
 }) {
   const quality = useContext(DashboardQualityContext);
+  const widgetHeight = useContext(DashboardSizeContext);
   return (
-    <section className="flex h-full flex-col overflow-hidden rounded-lg border border-border bg-card">
-      <div className="flex h-11 items-center gap-2 border-b border-border px-4">
-        <Icon className="size-4 text-muted-foreground" />
+    <section className="flex h-full flex-col overflow-hidden rounded-xl border border-border/80 bg-card shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+      <div className="flex h-11 shrink-0 items-center gap-2 border-b border-border/70 px-4">
+        <span className="flex size-7 items-center justify-center rounded-lg bg-muted/70 text-muted-foreground">
+          <Icon className="size-3.5" />
+        </span>
         <h2 className="text-sm font-semibold">{title}</h2>
       </div>
-      <div className="min-h-0 flex-1 overflow-auto p-4">
+      <div className={cn("min-h-0 flex-1 overflow-auto", widgetHeight === "compact" ? "p-3" : "p-4")}>
         {quality?.state === "incomplete" && (
           <div className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-amber-950" role="status">
             <div className="flex items-start gap-2">
@@ -808,7 +829,7 @@ function WidgetFrame({
 const dashboardEmptyCopy: Record<WidgetId, { title: string; description: string; action: string; path: string }> = {
   overview: { title: "Пока нечего сравнивать", description: "Добавьте счета или приёмы — сводка и сравнение с прошлым периодом появятся автоматически.", action: "Перейти к приёмам", path: "/appointments" },
   clinics: { title: "Филиалы ещё не добавлены", description: "После настройки филиалов здесь появятся выручка, приёмы, врачи и загрузка по каждому адресу.", action: "Открыть настройки", path: "/settings/general" },
-  finance: { title: "Движения денег не было", description: "В выбранном периоде нет счетов. График появится после первого выставленного счёта.", action: "Перейти к счетам", path: "/billing" },
+  finance: { title: "Счетов и оплат не было", description: "В выбранном периоде нет счетов. График появится после первого выставленного счёта.", action: "Перейти к счетам", path: "/billing" },
   problems: { title: "Очередь пока пуста", description: "Здесь появятся просроченные счета и задачи, неподтверждённые записи и критичные остатки.", action: "Перейти к задачам", path: "/tasks" },
   schedule: { title: "Ближайших записей нет", description: "Новые будущие приёмы появятся здесь по времени клиники.", action: "Открыть расписание", path: "/appointments" },
   stock: { title: "Склад пока не заполнен", description: "Добавьте позиции и минимальные остатки, чтобы видеть своевременные предупреждения.", action: "Перейти на склад", path: "/inventory" },
@@ -820,20 +841,23 @@ const dashboardEmptyCopy: Record<WidgetId, { title: string; description: string;
   period_text: { title: "Комментарий появится вместе с данными", description: "Автоматическое резюме формируется только из реальных счетов, приёмов и очередей внимания.", action: "Перейти к приёмам", path: "/appointments" },
 };
 
-function DashboardEmptyState({ id, data, navigate }: { id: WidgetId; data: DashboardData; navigate: (path: string) => void }) {
+function DashboardEmptyState({ id, navigate }: { id: WidgetId; navigate: (path: string) => void }) {
   const copy = dashboardEmptyCopy[id];
   const widget = availableWidgets.find((item) => item.id === id)!;
   const Icon = widget.icon;
   return (
     <WidgetFrame title={widget.title} icon={Icon}>
-      <div className="flex min-h-64 flex-col items-center justify-center rounded-xl border border-dashed border-border bg-muted/15 px-5 py-8 text-center">
-        <div className="flex size-11 items-center justify-center rounded-xl border border-border bg-card text-muted-foreground shadow-sm">
-          <Icon className="size-5" aria-hidden="true" />
+      <div className="flex h-full min-h-28 items-center justify-center px-2 py-4 text-center">
+        <div className="flex max-w-lg flex-col items-center">
+          <div className="flex size-9 items-center justify-center rounded-xl bg-muted text-muted-foreground">
+            <Icon className="size-4" aria-hidden="true" />
+          </div>
+          <h3 className="mt-3 text-sm font-semibold">{copy.title}</h3>
+          <p className="mt-1.5 max-w-md text-xs leading-5 text-muted-foreground sm:text-sm">{copy.description}</p>
+          <button type="button" className="mt-3 text-xs font-medium text-foreground underline-offset-4 hover:underline" onClick={() => navigate(copy.path)}>
+            {copy.action} <span aria-hidden="true">→</span>
+          </button>
         </div>
-        <h3 className="mt-4 text-sm font-semibold">{copy.title}</h3>
-        <p className="mt-2 max-w-md text-sm leading-6 text-muted-foreground">{copy.description}</p>
-        <p className="mt-3 text-xs text-muted-foreground">Период: {formatDashboardPeriod(data.period)} · {data.period.timeZone}</p>
-        <Button variant="outline" size="sm" className="mt-5" onClick={() => navigate(copy.path)}>{copy.action}</Button>
       </div>
     </WidgetFrame>
   );
@@ -845,7 +869,7 @@ function OverviewWidget({ data }: { data: DashboardData }) {
   const countDelta = (key: "appointments" | "noShows") => data.summary[key] - comparison[key];
   return (
     <WidgetFrame title="Итоги периода" icon={BarChart3}>
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:h-full lg:grid-cols-3 lg:grid-rows-2">
+      <div className="grid h-full grid-cols-2 grid-rows-3 gap-2 lg:grid-cols-3 lg:grid-rows-2">
         <MetricTile
           title="Выставлено"
           value={formatMoney(data.summary.revenueTotal)}
@@ -902,7 +926,7 @@ function ClinicsWidget({ data }: { data: DashboardData }) {
   return (
     <WidgetFrame title="Филиалы" icon={Building2}>
       <div className="overflow-x-auto">
-        <table className="w-full text-sm">
+        <table className="w-full min-w-[760px] text-sm">
           <thead>
             <tr className="border-b text-left text-xs font-medium text-muted-foreground">
               <th className="pb-2">Филиал</th>
@@ -966,22 +990,22 @@ function ProblemsWidget({ data, navigate }: { data: DashboardData; navigate: (pa
     {
       title: "Просроченные счета",
       value: data.problems.overdueInvoices,
-      tone: "text-red-700",
+      activeTone: "text-red-700",
     },
     {
       title: "Неподтверждённые записи",
       value: data.problems.unconfirmedAppointments,
-      tone: "text-amber-700",
+      activeTone: "text-amber-700",
     },
     {
       title: "Критичные остатки",
       value: data.problems.lowStockItems,
-      tone: "text-amber-700",
+      activeTone: "text-amber-700",
     },
     {
       title: "Просроченные задачи",
       value: data.problems.overdueTasks,
-      tone: "text-rose-700",
+      activeTone: "text-rose-700",
     },
   ];
   const statusTotal = data.appointmentStatuses.reduce(
@@ -991,20 +1015,21 @@ function ProblemsWidget({ data, navigate }: { data: DashboardData; navigate: (pa
 
   return (
     <WidgetFrame title="Очередь руководителя" icon={AlertTriangle}>
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
         {problems.map((item) => (
           <div
             key={item.title}
-            className="rounded-lg border border-border bg-muted/20 p-3"
+            className="rounded-lg bg-muted/45 p-3"
           >
             <p className="text-xs text-muted-foreground">{item.title}</p>
-            <p className={cn("mt-2 text-2xl font-semibold", item.tone)}>
+            <p className={cn("mt-1.5 text-2xl font-semibold tabular-nums", item.value > 0 ? item.activeTone : "text-emerald-700")}>
               {item.value}
             </p>
+            {item.value === 0 && <p className="mt-0.5 text-[11px] text-emerald-700">Нет проблем</p>}
           </div>
         ))}
       </div>
-      <div className="mt-4 rounded-lg border border-border p-3">
+      <div className="mt-3 rounded-lg bg-muted/25 p-3">
         <div className="mb-3 flex items-center justify-between gap-3">
           <p className="text-sm font-medium">Записи за период по статусам</p>
           <span className="text-xs text-muted-foreground">Всего {statusTotal}</span>
@@ -1035,8 +1060,8 @@ function ProblemsWidget({ data, navigate }: { data: DashboardData; navigate: (pa
           <p className="py-3 text-center text-xs text-muted-foreground">В выбранном периоде записей нет</p>
         )}
       </div>
-      <div className="mt-4 grid gap-3 lg:grid-cols-2">
-        <div className="rounded-lg border border-border p-3">
+      <div className="mt-3 grid gap-3 lg:grid-cols-2">
+        <div className="rounded-lg bg-muted/25 p-3">
           <p className="text-sm font-medium">Просроченные счета</p>
           <div className="mt-2 space-y-2">
             {data.debtors.length ? data.debtors.map((invoice) => (
@@ -1047,7 +1072,7 @@ function ProblemsWidget({ data, navigate }: { data: DashboardData; navigate: (pa
             )) : <p className="py-3 text-xs text-muted-foreground">Просроченных счетов нет</p>}
           </div>
         </div>
-        <div className="rounded-lg border border-border p-3">
+        <div className="rounded-lg bg-muted/25 p-3">
           <p className="text-sm font-medium">Просроченные задачи</p>
           <div className="mt-2 space-y-2">
             {data.overdueTasks.length ? data.overdueTasks.map((task) => (
@@ -1078,10 +1103,10 @@ function FinanceWidget({ data }: { data: DashboardData }) {
   const selectedDay = activeDay === null ? null : data.financeByDay[activeDay];
 
   return (
-    <WidgetFrame title="Динамика денег" icon={CreditCard}>
-      <div className="flex h-full min-h-72 flex-col">
+    <WidgetFrame title="Счета и оплаты" icon={CreditCard}>
+      <div className="flex h-full min-h-0 flex-col">
         {data.financeByDay.length ? (
-          <div className="relative flex min-h-64 flex-1 pt-2">
+          <div className="relative flex min-h-44 flex-1 pt-1">
             <div className="flex w-12 shrink-0 flex-col justify-between pb-7 pr-2 text-right text-[10px] text-muted-foreground">
               {axisValues.map((value) => <span key={value}>{compactMoney(value)}</span>)}
             </div>
@@ -1140,7 +1165,7 @@ function ScheduleWidget({ data,navigate }: { data: DashboardData;navigate:(path:
           <button
             key={appointment.id}
             onClick={()=>navigate(`/appointments/${appointment.id}`)}
-            className="grid w-full grid-cols-[1fr_auto] gap-3 rounded-lg border border-border p-3 text-left hover:bg-muted/40"
+            className="grid w-full grid-cols-[1fr_auto] gap-3 rounded-lg px-3 py-2.5 text-left transition-colors hover:bg-muted/60"
           >
             <div className="min-w-0">
               <p className="truncate text-sm font-medium">
@@ -1176,7 +1201,7 @@ function StockWidget({ data }: { data: DashboardData }) {
             Math.round((item.quantity / item.minQuantity) * 100),
           );
           return (
-            <div key={item.id} className="rounded-lg border border-border p-3">
+            <div key={item.id} className="rounded-lg bg-muted/30 p-3">
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
                   <p className="truncate text-sm font-medium">{item.title}</p>
@@ -1499,7 +1524,7 @@ function PeriodTextWidget({ data }: { data: DashboardData }) {
 
   return (
     <WidgetFrame title="Комментарий по периоду" icon={TextQuote}>
-      <div className="flex min-h-64 flex-col rounded-xl border border-border bg-muted/20 p-5">
+      <div className="flex h-full min-h-0 flex-col px-1 py-0.5">
         <p className="text-sm font-semibold">Коротко о ситуации</p>
         <ul className="mt-4 space-y-3 text-sm leading-6 text-foreground/85">
           {notes.map((note) => (
@@ -1517,10 +1542,10 @@ function PeriodTextWidget({ data }: { data: DashboardData }) {
   );
 }
 
-function DashboardWidget({ id, data,navigate }: { id: WidgetId; data: DashboardData;navigate:(path:string)=>void }) {
+function DashboardWidget({ id, data, size, navigate }: { id: WidgetId; data: DashboardData; size: DashboardWidgetHeight; navigate:(path:string)=>void }) {
   const quality = data.dataQuality?.[id] || null;
   let content: React.ReactNode;
-  if (quality?.state === "empty") content = <DashboardEmptyState id={id} data={data} navigate={navigate} />;
+  if (quality?.state === "empty") content = <DashboardEmptyState id={id} navigate={navigate} />;
   else if (id === "overview") content = <OverviewWidget data={data} />;
   else if (id === "clinics") content = <ClinicsWidget data={data} />;
   else if (id === "finance") content = <FinanceWidget data={data} />;
@@ -1533,7 +1558,11 @@ function DashboardWidget({ id, data,navigate }: { id: WidgetId; data: DashboardD
   else if (id === "branch_bar") content = <BranchBarWidget data={data} />;
   else if (id === "status_pie") content = <StatusPieWidget data={data} />;
   else content = <PeriodTextWidget data={data} />;
-  return <DashboardQualityContext.Provider value={quality}>{content}</DashboardQualityContext.Provider>;
+  return (
+    <DashboardSizeContext.Provider value={size}>
+      <DashboardQualityContext.Provider value={quality}>{content}</DashboardQualityContext.Provider>
+    </DashboardSizeContext.Provider>
+  );
 }
 
 function WidgetExplanationContent({ explanation, widgetId, period, onNavigate }: {
@@ -2940,7 +2969,7 @@ export const OwnerDashboard: React.FC = () => {
               <kbd className="pointer-events-none rounded-md border bg-muted px-1.5 py-0.5 text-[10px] font-medium">⌘K</kbd>
             </button>
 
-            <div className="flex h-full shrink-0 items-center">
+            <div className="flex h-full max-w-[calc(100vw-4rem)] shrink-0 items-center overflow-x-auto lg:max-w-none lg:overflow-visible">
               {isDashboardRoute && (
                 <div className="flex h-full items-center gap-1 px-2">
                   <Button
@@ -3082,7 +3111,11 @@ export const OwnerDashboard: React.FC = () => {
 
         {telephonyEnabled && <IncomingCallPanel navigate={navigate} />}
 
-        <main className={cn("space-y-3 p-3 lg:p-4", isPetsRoute && isPetEditRoute && "lg:p-0 lg:space-y-0")}>
+        <main className={cn(
+          "space-y-3 p-3 lg:p-4",
+          isDashboardRoute && "min-h-[calc(100vh-3rem)] bg-zinc-50/70",
+          isPetsRoute && isPetEditRoute && "lg:p-0 lg:space-y-0",
+        )}>
           {isProfileRoute ? (
             <ProfilePage />
           ) : isPetsRoute && isPetEditRoute ? (
@@ -3308,8 +3341,8 @@ export const OwnerDashboard: React.FC = () => {
             </div>
           ) : (
             <>
-              <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-                <div className="flex rounded-lg border border-border bg-card p-1" aria-label="Период дашборда">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/80 bg-card px-3 py-2.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+                <div className="flex rounded-lg bg-muted/70 p-1" aria-label="Период дашборда">
                   {([
                     ["today", "Сегодня"],
                     ["week", "7 дней"],
@@ -3321,7 +3354,7 @@ export const OwnerDashboard: React.FC = () => {
                       onClick={() => setDashboardPeriod(value)}
                       className={cn(
                         "rounded-md px-3 py-1.5 text-xs font-medium transition-colors",
-                        dashboardPeriod === value ? "bg-zinc-900 text-white" : "text-muted-foreground hover:bg-muted hover:text-foreground",
+                        dashboardPeriod === value ? "bg-card text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground",
                       )}
                     >
                       {label}
@@ -3330,17 +3363,19 @@ export const OwnerDashboard: React.FC = () => {
                 </div>
                 {data && (
                   <div className="flex flex-wrap items-center justify-end gap-2 text-xs text-muted-foreground">
-                    <span className="inline-flex items-center gap-1 rounded-full border border-border bg-card px-2 py-1 font-medium text-foreground" title="Все границы периода и показатели рассчитаны в часовом поясе клиники">
+                    <span className="inline-flex items-center gap-1 rounded-full bg-muted/70 px-2 py-1 font-medium text-foreground" title="Все границы периода и показатели рассчитаны в часовом поясе клиники">
                       <Clock3 className="size-3.5" aria-hidden="true" />
                       {formatTimeZone(data.period.timeZone, data.generatedAt)}
                     </span>
-                    <span className="rounded-full bg-muted px-2 py-1 font-medium">
+                    <span className="rounded-full bg-muted/70 px-2 py-1 font-medium">
                       {formatDashboardPeriod(data.period)}
                     </span>
-                    <span className="rounded-full bg-muted px-2 py-1 font-medium">
-                      Версия {activeTab.version}
-                    </span>
-                    <span>Обновлено {formatDateTime(data.generatedAt, data.period.timeZone)}</span>
+                    {isDashboardEditing && (
+                      <span className="rounded-full bg-muted/70 px-2 py-1 font-medium">
+                        Версия {activeTab.version}
+                      </span>
+                    )}
+                    <span>Данные на {formatDateTime(data.generatedAt, data.period.timeZone)}</span>
                   </div>
                 )}
               </div>
@@ -3352,7 +3387,7 @@ export const OwnerDashboard: React.FC = () => {
               )}
 
               {!isLoading && data && (
-                <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+                <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
                   {activeTab.widgets.length === 0 && (
                     <div className="rounded-lg border border-border bg-card p-8 text-center text-sm text-muted-foreground xl:col-span-2">
                       В этом дашборде пока нет виджетов.
@@ -3368,9 +3403,10 @@ export const OwnerDashboard: React.FC = () => {
                       className={cn(
                         "group relative min-w-0 rounded-lg transition",
                         widget.width === "full" && "xl:col-span-2",
-                        widget.height === "compact" && "h-80",
-                        widget.height === "regular" && "h-[28rem]",
-                        widget.height === "tall" && "h-[38rem]",
+                        widget.height === "compact" && widget.widgetId === "overview" && "h-[21rem] sm:h-60",
+                        widget.height === "compact" && widget.widgetId !== "overview" && "h-60",
+                        widget.height === "regular" && "h-[23rem]",
+                        widget.height === "tall" && "h-[32rem]",
                         draggedWidgetId === widget.instanceId && "opacity-50",
                       )}
                     >
@@ -3467,7 +3503,7 @@ export const OwnerDashboard: React.FC = () => {
                         </button>
                       </div>
                       )}
-                      <DashboardWidget id={widget.widgetId} data={data} navigate={navigate} />
+                      <DashboardWidget id={widget.widgetId} data={data} size={widget.height} navigate={navigate} />
                     </div>
                   ))}
                 </div>
