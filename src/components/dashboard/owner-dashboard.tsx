@@ -2552,7 +2552,7 @@ export const OwnerDashboard: React.FC = () => {
       label: "Работа",
       items: [
         { id: "appointments", label: "Расписание", path: "/appointments", icon: CalendarDays, active: isAppointmentsRoute, visible: Boolean(user?.permissions.includes("appointments.view")) },
-        { id: "reception", label: "Очередь и обращения", path: "/reception", icon: UserRound, active: isReceptionRoute, visible: Boolean(user?.permissions.includes("reception.view")) },
+        { id: "reception", label: "Регистратура", path: "/reception", icon: UserRound, active: isReceptionRoute, visible: Boolean(user?.permissions.includes("reception.view")) },
         { id: "tasks", label: user?.role === "doctor" ? "Мои дела" : "Поручения", path: "/tasks", icon: ListTodo, active: isTasksRoute, visible: Boolean(user?.permissions.includes("tasks.view")) },
       ],
     },
@@ -2854,7 +2854,7 @@ export const OwnerDashboard: React.FC = () => {
               ) : isReceptionRoute ? (
                 <div className="flex h-full items-center gap-2 px-4 text-sm font-medium">
                   <UserRound className="size-4 text-muted-foreground" />
-                  Очередь и обращения
+                  Регистратура
                 </div>
               ) : isClientOperationsRoute ? (
                 <div className="flex h-full items-center gap-2 px-4 text-sm font-medium">
