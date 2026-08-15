@@ -1853,6 +1853,72 @@ function InlineClientFilters({
   );
 }
 
+function ClientQuickInspector({
+  client,
+  canManage,
+  canViewFinance,
+  onClose,
+  onOpen,
+  onEdit,
+}: {
+  client: ClientListItem;
+  canManage: boolean;
+  canViewFinance: boolean;
+  onClose: () => void;
+  onOpen: () => void;
+  onEdit: () => void;
+}) {
+  return (
+    <aside
+      aria-label={`Краткая карточка ${client.fullName}`}
+      className="fixed inset-x-0 bottom-0 top-12 z-40 overflow-y-auto border-t bg-background p-4 shadow-2xl xl:sticky xl:top-16 xl:z-0 xl:max-h-[calc(100vh-5rem)] xl:rounded-xl xl:border xl:shadow-sm"
+    >
+      <div className="flex items-start gap-3">
+        <span className="flex size-11 shrink-0 items-center justify-center rounded-full bg-zinc-900 text-sm font-semibold text-white">
+          {client.fullName.split(/\s+/).map((part) => part[0]).join("").slice(0, 2)}
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2">
+            <h2 className="truncate text-lg font-semibold">{client.fullName}</h2>
+            {client.status === "archived" && <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] text-muted-foreground">Архив</span>}
+          </div>
+          <p className="text-xs text-muted-foreground">Клиент №{client.id}</p>
+        </div>
+        <Button size="icon-sm" variant="ghost" onClick={onClose} aria-label="Закрыть краткую карточку"><X /></Button>
+      </div>
+
+      <div className="mt-4 grid grid-cols-2 gap-2">
+        <Button className="col-span-2" onClick={onOpen}><Eye />Открыть карточку</Button>
+        <Button variant="outline" disabled={!client.phone} onClick={() => client.phone && (window.location.href = `tel:${client.phone}`)}><Phone />Позвонить</Button>
+        {canManage ? <Button variant="outline" onClick={onEdit}><Pencil />Изменить</Button> : <TaskCreateDialog context={{ clientId: client.id, clientName: client.fullName }} label="Поручение" />}
+      </div>
+      {canManage && <div className="mt-2 [&>button]:w-full"><TaskCreateDialog context={{ clientId: client.id, clientName: client.fullName }} label="Новое поручение" /></div>}
+
+      <div className="mt-5 space-y-1 rounded-xl border bg-muted/15 p-3">
+        <InspectorRow label="Телефон" value={client.phone || "Не указан"} />
+        <InspectorRow label="Email" value={client.email || "Не указан"} />
+        <InspectorRow label="Питомцы" value={client.petNames || "Нет питомцев"} />
+        <InspectorRow label="Филиал" value={client.branchName || "Не назначен"} />
+        <InspectorRow label="Последний визит" value={formatDate(client.lastVisitAt)} />
+        {canViewFinance && <InspectorRow label={client.debt > 0 ? "Долг" : "Задолженность"} value={formatMoney(client.debt)} tone={client.debt > 0 ? "warning" : "default"} />}
+      </div>
+
+      <div className="mt-4 rounded-xl border p-3">
+        <p className="text-xs text-muted-foreground">Менеджер клиента</p>
+        <p className="mt-1 text-sm font-medium">{client.manager?.name || "Не назначен"}</p>
+        {client.manager && <p className="text-xs text-muted-foreground">{client.manager.roleName}</p>}
+      </div>
+    </aside>
+  );
+}
+
+function InspectorRow({ label, value, tone = "default" }: { label: string; value: string; tone?: "default" | "warning" }) {
+  return <div className="grid grid-cols-[110px_minmax(0,1fr)] gap-3 border-b py-2 text-sm last:border-0">
+    <span className="text-muted-foreground">{label}</span>
+    <span className={cn("min-w-0 break-words text-right font-medium", tone === "warning" && "text-amber-700")}>{value}</span>
+  </div>;
+}
+
 function ClientFieldsDialog({
   open,
   onOpenChange,
@@ -2025,6 +2091,7 @@ export const ClientsPage: React.FC<ClientsPageProps> = ({
   const [archiving, setArchiving] = useState(false);
   const [columnsOpen, setColumnsOpen] = useState(false);
   const [fieldsOpen, setFieldsOpen] = useState(false);
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [customFields, setCustomFields] = useState<ClientCustomField[]>([]);
   type ColumnId = string;
   const columnOptions: Array<{ id: ColumnId; label: string; group: "Основные" | "Дополнительные" | "Поля клиники" }> = [
@@ -2291,7 +2358,7 @@ export const ClientsPage: React.FC<ClientsPageProps> = ({
         )}
       </div>
 
-      <div className="flex flex-wrap gap-2 rounded-lg border border-border bg-card p-3">
+      <div className="flex min-w-0 flex-wrap gap-2 rounded-lg border border-border bg-card p-3">
         <div className="relative min-w-44 flex-1">
           <Search className="absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input
@@ -2338,12 +2405,15 @@ export const ClientsPage: React.FC<ClientsPageProps> = ({
           <SlidersHorizontal className="size-4" />
           Настроить таблицу
         </Button>
-        {canManage && (
-          <Button variant="outline" onClick={() => setFieldsOpen(true)}>
-            <Plus className="size-4" />
-            Поля клиентов
-          </Button>
-        )}
+        <Button variant={filtersOpen ? "secondary" : "outline"} onClick={() => setFiltersOpen((open) => !open)}>
+          <SlidersHorizontal className="size-4" />
+          Фильтры{activeFilters.length ? ` · ${activeFilters.length}` : ""}
+        </Button>
+        {canManage && <RecordActionsMenu label="Управление" actions={[{
+          id: "fields",
+          label: "Поля клиентов",
+          onSelect: () => setFieldsOpen(true),
+        }]} />}
         <div className="hidden" aria-hidden="true"><SavedViews
           pageKey="clients"
           currentFilters={filters}
@@ -2382,51 +2452,66 @@ export const ClientsPage: React.FC<ClientsPageProps> = ({
         )}
       </div>
 
-      <InlineClientFilters
-        branches={branches}
-        value={filters}
-        onChange={setFilters}
-        loading={filtersPending}
-        canViewFinance={canViewFinance}
-      />
+      {filtersOpen && <InlineClientFilters
+          branches={branches}
+          value={filters}
+          onChange={setFilters}
+          loading={filtersPending}
+          canViewFinance={canViewFinance}
+        />}
 
-      <UniversalRecordView
-        objectCode="client"
-        records={items}
-        loading={loading}
-        defaultColumnCodes={["full_name", "phone", "email", "pet_names", "primary_branch_id", "last_visit_at", ...(canViewFinance ? ["debt"] : [])]}
-        primaryFieldCode="full_name"
-        valueMap={(client) => ({
-          id: client.id, full_name: client.fullName, phone: client.phone, email: client.email,
-          pet_names: client.petNames, primary_branch_id: client.branchName,
-          last_visit_at: client.lastVisitAt, debt: client.debt, city: client.city,
-          client_type: client.clientType, source: client.source, discount: client.discount,
-          status: client.status, created_at: client.createdAt,
-        })}
-        onOpenRecord={(client) => onOpenClient(client.id)}
-        getRecordActions={canManage ? (client) => client.status === "archived"
-          ? canRestoreClients ? [{
-            id: "restore",
-            label: "Восстановить",
-            onSelect: () => void changeClientArchiveStatus(client, "active"),
-          }] : []
-          : canArchiveClients ? [{
-            id: "archive",
-            label: "Переместить в архив",
-            destructive: true,
-            onSelect: () => void prepareClientArchive(client),
-          }] : [] : undefined}
-        onSelectionChange={(clients) => setSelectedClientId(clients.at(-1)?.id ?? null)}
-        onQuickCreateField={canManage ? () => setFieldsOpen(true) : undefined}
-        legacyStorageKey="heew_clients_columns"
-        legacyColumnMap={{ client: "full_name", phone: "phone", email: "email", pets: "pet_names", branch: "primary_branch_id", lastVisit: "last_visit_at", debt: "debt", city: "city", clientType: "client_type", source: "source", discount: "discount", status: "status", createdAt: "created_at" }}
-      />
-      <div className="flex items-center justify-between rounded-lg border bg-card px-4 py-2 text-xs text-muted-foreground">
-        <span>Показано {items.length} из {total}</span>
-        <div className="flex gap-2">
-          <Button size="sm" variant="outline" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - limit))}>Назад</Button>
-          <Button size="sm" variant="outline" disabled={offset + limit >= total} onClick={() => setOffset(offset + limit)}>Далее</Button>
+      <div className={cn("grid min-w-0 gap-4", selectedClient && "xl:grid-cols-[minmax(0,1fr)_360px]")}>
+        <div className="min-w-0 space-y-4">
+          <UniversalRecordView
+            objectCode="client"
+            records={items}
+            loading={loading}
+            defaultColumnCodes={["full_name", "pet_names", "phone", "last_visit_at", ...(canViewFinance ? ["debt"] : []), "primary_branch_id"]}
+            primaryFieldCode="full_name"
+            valueMap={(client) => ({
+              id: client.id, full_name: client.fullName, phone: client.phone, email: client.email,
+              pet_names: client.petNames, primary_branch_id: client.branchName,
+              last_visit_at: client.lastVisitAt, debt: client.debt, city: client.city,
+              client_type: client.clientType, source: client.source, discount: client.discount,
+              status: client.status, created_at: client.createdAt,
+            })}
+            onOpenRecord={(client) => setSelectedClientId(client.id)}
+            getRecordActions={(client) => [{
+              id: "open",
+              label: "Открыть карточку",
+              onSelect: () => onOpenClient(client.id),
+            }, ...(client.status === "archived"
+              ? canRestoreClients ? [{
+                id: "restore",
+                label: "Восстановить",
+                onSelect: () => void changeClientArchiveStatus(client, "active"),
+              }] : []
+              : canArchiveClients ? [{
+                id: "archive",
+                label: "Переместить в архив",
+                destructive: true,
+                onSelect: () => void prepareClientArchive(client),
+              }] : [])]}
+            onQuickCreateField={canManage ? () => setFieldsOpen(true) : undefined}
+            legacyStorageKey="heew_clients_columns"
+            legacyColumnMap={{ client: "full_name", phone: "phone", email: "email", pets: "pet_names", branch: "primary_branch_id", lastVisit: "last_visit_at", debt: "debt", city: "city", clientType: "client_type", source: "source", discount: "discount", status: "status", createdAt: "created_at" }}
+          />
+          <div className="flex items-center justify-between rounded-lg border bg-card px-3 py-2 text-xs text-muted-foreground sm:px-4">
+            <span>Показано {items.length} из {total}</span>
+            <div className="flex gap-2">
+              <Button size="sm" variant="outline" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - limit))}>Назад</Button>
+              <Button size="sm" variant="outline" disabled={offset + limit >= total} onClick={() => setOffset(offset + limit)}>Далее</Button>
+            </div>
+          </div>
         </div>
+        {selectedClient && <ClientQuickInspector
+          client={selectedClient}
+          canManage={canManage}
+          canViewFinance={canViewFinance}
+          onClose={() => setSelectedClientId(null)}
+          onOpen={() => onOpenClient(selectedClient.id)}
+          onEdit={() => void editSelectedClient()}
+        />}
       </div>
       <div className="hidden overflow-hidden rounded-lg border border-border bg-card" aria-hidden="true">
         {selectedClient && (
@@ -2895,14 +2980,14 @@ function ClientDetails({
         <ArrowLeft className="size-4" />К списку клиентов
       </Button>
       <div className="rounded-lg border border-border bg-card p-4">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="flex gap-3">
+        <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-start">
+          <div className="flex min-w-0 gap-3">
             <span className="flex size-11 items-center justify-center rounded-full bg-zinc-900 text-white">
               <UserRound className="size-5" />
             </span>
-            <div>
-              <div className="flex items-center gap-2">
-                <h1 className="text-xl font-semibold">{client.fullName}</h1>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="truncate text-xl font-semibold">{client.fullName}</h1>
                 <span className="text-xs text-muted-foreground">
                   №{client.id}
                 </span>
@@ -2938,7 +3023,7 @@ function ClientDetails({
               </div>
             </div>
           </div>
-          <div className="flex flex-wrap gap-2">
+          <div className="grid grid-cols-2 gap-2 [&>button]:w-full sm:flex sm:flex-wrap sm:[&>button]:w-auto">
             <TaskCreateDialog
               context={{ clientId: client.id, clientName: client.fullName }}
             />
@@ -2979,7 +3064,7 @@ function ClientDetails({
                 }}
               >
                 <Plus className="size-4" />
-                Питомец
+                Добавить питомца
               </Button>
             )}
           </div>
@@ -3038,7 +3123,7 @@ function ClientDetails({
             )}
           </div>
         )}
-        <div className="mt-4 grid gap-3 border-t pt-4 sm:grid-cols-3 xl:grid-cols-6">
+        <div className="mt-4 grid grid-cols-2 gap-3 border-t pt-4 sm:grid-cols-3 xl:grid-cols-6">
           <Summary
             title="Питомцев"
             value={String(pets.length)}
@@ -3067,8 +3152,8 @@ function ClientDetails({
                 icon={CircleDollarSign}
               />
               <Summary
-                title="Баланс"
-                value={formatMoney(client.balance)}
+                title={client.balance < 0 ? "Долг" : client.balance > 0 ? "Аванс" : "Баланс"}
+                value={formatMoney(Math.abs(client.balance))}
                 icon={CircleDollarSign}
                 tone={client.balance < 0 ? "warning" : "default"}
               />
@@ -3402,10 +3487,11 @@ function Info({
   label: string;
   value: string | null | undefined;
 }) {
+  if (value === null || value === undefined || value === "") return null;
   return (
     <div className="grid grid-cols-[120px_1fr] gap-3 border-b py-2 text-sm last:border-0">
       <span className="text-muted-foreground">{label}</span>
-      <span>{value || "—"}</span>
+      <span>{value}</span>
     </div>
   );
 }

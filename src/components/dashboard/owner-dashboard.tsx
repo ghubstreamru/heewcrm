@@ -2602,7 +2602,7 @@ export const OwnerDashboard: React.FC = () => {
     .filter((section) => section.items.length > 0);
 
   return (
-    <div className="min-h-screen bg-zinc-50 text-foreground">
+    <div className="min-h-screen overflow-x-hidden bg-zinc-50 text-foreground">
       {mobileNavOpen&&<button className="fixed inset-0 z-20 bg-black/35 lg:hidden" aria-label="Закрыть меню" onClick={()=>setMobileNavOpen(false)}/>}<aside className={cn("fixed inset-y-0 left-0 z-30 w-64 border-r border-border bg-card lg:flex lg:flex-col",mobileNavOpen?"flex flex-col":"hidden")}>
         <div className="flex h-12 items-center gap-3 border-b border-border px-5">
           <img src="/favicon.svg" alt="" className="size-7 shrink-0" />
@@ -3112,7 +3112,7 @@ export const OwnerDashboard: React.FC = () => {
         {telephonyEnabled && <IncomingCallPanel navigate={navigate} />}
 
         <main className={cn(
-          "space-y-3 p-3 lg:p-4",
+          "min-w-0 space-y-3 p-3 lg:p-4",
           isDashboardRoute && "min-h-[calc(100vh-3rem)] bg-zinc-50/70",
           isPetsRoute && isPetEditRoute && "lg:p-0 lg:space-y-0",
         )}>

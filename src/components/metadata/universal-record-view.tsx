@@ -145,35 +145,56 @@ function defaultColumns(fields: MetadataViewField[], codes: string[]): ViewColum
 
 function TableRenderer<T extends { id: string | number }>({
   records, fields, columns, primaryFieldCode, valueMap, selected, setSelected,
-  onOpenRecord, onQuickCreateField, getRecordActions,
+  onOpenRecord, onQuickCreateField, getRecordActions, selectionEnabled,
 }: {
   records: T[]; fields: MetadataViewField[]; columns: ViewColumnConfig[];
   primaryFieldCode: string; valueMap: (record: T) => Record<string, unknown>;
   selected: Set<string | number>; setSelected: (next: Set<string | number>) => void;
   onOpenRecord?: (record: T) => void; onQuickCreateField?: () => void;
   getRecordActions?: (record: T) => RecordAction[];
+  selectionEnabled: boolean;
 }) {
   const fieldMap = new Map(fields.map((field) => [field.code, field]));
   const visible = columns.filter((column) => column.visible).sort((a, b) => a.order - b.order);
-  return <div className="overflow-x-auto">
-    <table className="w-full min-w-[680px] text-sm">
+  const secondary = visible.filter((column) => column.fieldCode !== primaryFieldCode).slice(0, 4);
+  return <>
+    <div className="divide-y md:hidden">
+      {records.map((record) => {
+        const values = valueMap(record);
+        return <article key={record.id} className="relative p-3.5 transition hover:bg-muted/35">
+          <button type="button" className="block w-full pr-9 text-left" onClick={() => onOpenRecord?.(record)}>
+            <div className="truncate font-medium">{display(values[primaryFieldCode])}</div>
+            <div className="mt-2 grid grid-cols-2 gap-x-4 gap-y-2">
+              {secondary.map((column) => <div key={column.fieldCode} className="min-w-0">
+                <div className="truncate text-[11px] text-muted-foreground">{fieldMap.get(column.fieldCode)?.label || column.fieldCode}</div>
+                <div className="truncate text-sm">{display(values[column.fieldCode], fieldMap.get(column.fieldCode)?.dataType)}</div>
+              </div>)}
+            </div>
+          </button>
+          {getRecordActions && <div className="absolute right-2.5 top-2.5"><RecordActionsMenu compact label={`Действия: ${display(values[primaryFieldCode])}`} actions={getRecordActions(record)} /></div>}
+        </article>;
+      })}
+    </div>
+    <div className="hidden min-w-0 max-w-full overflow-x-auto overscroll-x-contain md:block">
+    <table className="w-max min-w-full text-sm">
       <thead className="border-b bg-muted/40 text-left text-xs text-muted-foreground"><tr>
-        <th className="w-11 px-3 py-3"><span className="sr-only">Выбор</span></th>
-        {visible.map((column) => <th key={column.fieldCode} className={cn("px-3 py-3 font-medium", column.frozen === "left" && "sticky left-11 z-10 bg-muted")} style={{ width: column.width, minWidth: column.width }}>{fieldMap.get(column.fieldCode)?.label || column.fieldCode}</th>)}
+        {selectionEnabled && <th className="w-11 px-3 py-3"><span className="sr-only">Выбор</span></th>}
+        {visible.map((column) => <th key={column.fieldCode} className={cn("px-3 py-3 font-medium", column.frozen === "left" && "sticky z-10 bg-muted", column.frozen === "left" && (selectionEnabled ? "left-11" : "left-0"))} style={{ width: column.width, minWidth: column.width }}>{fieldMap.get(column.fieldCode)?.label || column.fieldCode}</th>)}
         {onQuickCreateField && <th className="w-12 px-2 py-2"><Button size="icon-sm" variant="ghost" onClick={onQuickCreateField} aria-label="Быстро создать поле"><Plus /></Button></th>}
         {getRecordActions && <th className="w-12 px-2 py-2"><span className="sr-only">Действия</span></th>}
       </tr></thead>
       <tbody>{records.map((record) => {
         const values = valueMap(record); const checked = selected.has(record.id);
         return <tr key={record.id} className={cn("border-b last:border-0 hover:bg-muted/40", onOpenRecord && "cursor-pointer", checked && "bg-muted/50")} onClick={() => onOpenRecord?.(record)}>
-          <td className="px-3 py-3" onClick={(event) => event.stopPropagation()}><input type="checkbox" className="size-4 rounded border-input accent-zinc-900" checked={checked} aria-label={`Выбрать ${display(values[primaryFieldCode])}`} onChange={(event) => { const next = new Set(selected); if (event.target.checked) next.add(record.id); else next.delete(record.id); setSelected(next); }} /></td>
-          {visible.map((column) => <td key={column.fieldCode} className={cn("truncate px-3 py-3", column.frozen === "left" && "sticky left-11 z-[1] bg-card", column.fieldCode === primaryFieldCode && "font-medium")} style={{ width: column.width, maxWidth: column.width }}>{display(values[column.fieldCode], fieldMap.get(column.fieldCode)?.dataType)}</td>)}
+          {selectionEnabled && <td className="px-3 py-3" onClick={(event) => event.stopPropagation()}><input type="checkbox" className="size-4 rounded border-input accent-zinc-900" checked={checked} aria-label={`Выбрать ${display(values[primaryFieldCode])}`} onChange={(event) => { const next = new Set(selected); if (event.target.checked) next.add(record.id); else next.delete(record.id); setSelected(next); }} /></td>}
+          {visible.map((column) => <td key={column.fieldCode} className={cn("truncate px-3 py-3", column.frozen === "left" && "sticky z-[1] bg-card", column.frozen === "left" && (selectionEnabled ? "left-11" : "left-0"), column.fieldCode === primaryFieldCode && "font-medium")} style={{ width: column.width, maxWidth: column.width }}>{display(values[column.fieldCode], fieldMap.get(column.fieldCode)?.dataType)}</td>)}
           {onQuickCreateField && <td />}
           {getRecordActions && <td className="px-2 py-2" onClick={(event) => event.stopPropagation()}><RecordActionsMenu compact label={`Действия: ${display(values[primaryFieldCode])}`} actions={getRecordActions(record)} /></td>}
         </tr>;
       })}</tbody>
     </table>
-  </div>;
+    </div>
+  </>;
 }
 
 function KanbanRenderer<T extends { id: string | number }>({ records, fields, groupCode, primaryFieldCode, valueMap, onOpenRecord, getRecordActions }: {
@@ -241,6 +262,7 @@ export function UniversalRecordView<T extends { id: string | number }>({
   useEffect(() => { loadSchema(); }, [loadSchema]);
 
   const active = useMemo(() => schema?.views.find((view) => view.id === activeId) || null, [activeId, schema]);
+  const isDirty = useMemo(() => !active || (draft ? JSON.stringify(draft) !== JSON.stringify(active) : false), [active, draft]);
   useEffect(() => {
     if (!schema || !legacyStorageKey || !legacyColumnMap) return;
     const marker = `heew_metadata_view_migrated:${objectCode}:${legacyStorageKey}`;
@@ -335,26 +357,26 @@ export function UniversalRecordView<T extends { id: string | number }>({
   const groupCode = draft.rendererConfig.groupFieldCode || draft.group.fieldCode || "status";
   const dateCode = draft.rendererConfig.dateFieldCode || "created_at";
   const titleCode = draft.rendererConfig.titleFieldCode || primaryFieldCode;
-  return <div className="overflow-hidden rounded-xl border bg-card">
+  return <div className="min-w-0 max-w-full overflow-hidden rounded-xl border bg-card" style={{ contain: "inline-size" }}>
     <div className="flex flex-wrap items-center gap-2 border-b p-2.5">
       <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
         {schema.views.map((view) => <button key={view.id} type="button" onClick={() => setActiveId(view.id)} className={cn("flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-sm", activeId === view.id ? "bg-muted font-medium" : "text-muted-foreground hover:bg-muted/60")}>
           {view.isPinned && <Pin className="size-3" />}{view.isFavorite && <Star className="size-3 fill-current" />}{view.name}
         </button>)}
-        {!schema.views.length && <span className="px-2 text-xs text-muted-foreground">Несохранённое представление</span>}
+        {!schema.views.length && <span className="hidden px-2 text-xs text-muted-foreground sm:inline">Несохранённое представление</span>}
       </div>
       <div className="flex items-center rounded-lg bg-muted p-0.5" aria-label="Тип представления">
         {([ ["table", Table2, "Таблица"], ["kanban", KanbanSquare, "Доска"], ["calendar", CalendarDays, "Календарь"] ] as const).map(([value, Icon, label]) => <button key={value} type="button" aria-label={label} title={label} onClick={() => chooseType(value)} className={cn("rounded-md p-1.5", type === value ? "bg-background shadow-sm" : "text-muted-foreground")}><Icon className="size-4" /></button>)}
       </div>
       <Button size="sm" variant="outline" onClick={() => setConfigOpen(true)}><ListFilter />Настроить</Button>
-      <Button size="sm" onClick={() => draft.id ? saveExisting() : setSaveOpen(true)} disabled={saving}><Save />Сохранить</Button>
+      {isDirty && <Button size="sm" onClick={() => draft.id ? saveExisting() : setSaveOpen(true)} disabled={saving}><Save />Сохранить</Button>}
     </div>
     {selected.size > 0 && <div className="border-b bg-muted/30 px-3 py-2 text-sm">Выбрано записей: <b>{selected.size}</b></div>}
     {loading ? <div className="flex h-48 items-center justify-center text-sm text-muted-foreground"><Loader2 className="mr-2 size-4 animate-spin" />Загрузка записей…</div>
       : prepared.length === 0 ? <div className="flex h-48 flex-col items-center justify-center p-6 text-center"><Rows3 className="mb-3 size-8 text-muted-foreground/60" /><p className="font-medium">{emptyTitle}</p><p className="mt-1 text-sm text-muted-foreground">Измените фильтры или создайте первую запись.</p></div>
       : type === "kanban" ? <KanbanRenderer records={prepared} fields={schema.fields} groupCode={groupCode} primaryFieldCode={primaryFieldCode} valueMap={valueMap} onOpenRecord={onOpenRecord} getRecordActions={getRecordActions} />
         : type === "calendar" ? <CalendarRenderer records={prepared} dateCode={dateCode} titleCode={titleCode} valueMap={valueMap} onOpenRecord={onOpenRecord} getRecordActions={getRecordActions} />
-          : <TableRenderer records={prepared} fields={schema.fields} columns={draft.columns} primaryFieldCode={primaryFieldCode} valueMap={valueMap} selected={selected} setSelected={applySelection} onOpenRecord={onOpenRecord} onQuickCreateField={onQuickCreateField} getRecordActions={getRecordActions} />}
+          : <TableRenderer records={prepared} fields={schema.fields} columns={draft.columns} primaryFieldCode={primaryFieldCode} valueMap={valueMap} selected={selected} setSelected={applySelection} selectionEnabled={Boolean(onSelectionChange)} onOpenRecord={onOpenRecord} onQuickCreateField={onQuickCreateField} getRecordActions={getRecordActions} />}
 
     <Dialog open={configOpen} onOpenChange={setConfigOpen}><DialogContent className="max-h-[88vh] overflow-y-auto sm:max-w-2xl"><DialogHeader><DialogTitle>Настройка представления</DialogTitle><DialogDescription>Порядок, ширина, видимость, закрепление, фильтры, многоуровневая сортировка и группировка сохраняются на сервере.</DialogDescription></DialogHeader>
       <div className="space-y-6">
