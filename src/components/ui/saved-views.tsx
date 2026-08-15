@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Bookmark, BookmarkCheck, ChevronDown, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
 
 interface SavedView {
@@ -47,16 +48,6 @@ export function SavedViews({ pageKey, currentFilters, currentColumns, currentSor
   const [isDefault, setIsDefault] = useState(false);
   const [saving, setSaving] = useState(false);
   const [listOpen, setListOpen] = useState(false);
-  const wrapperRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!listOpen) return;
-    const handler = (e: MouseEvent) => {
-      if (wrapperRef.current && !wrapperRef.current.contains(e.target as Node)) setListOpen(false);
-    };
-    document.addEventListener("mousedown", handler);
-    return () => document.removeEventListener("mousedown", handler);
-  }, [listOpen]);
 
   const load = useCallback(async () => {
     try {
@@ -129,50 +120,48 @@ export function SavedViews({ pageKey, currentFilters, currentColumns, currentSor
 
   return (
     <>
-      <div className="relative" ref={wrapperRef}>
-        <Button variant="outline" onClick={() => setListOpen(!listOpen)}>
+      <Popover open={listOpen} onOpenChange={setListOpen}>
+        <PopoverTrigger render={<Button type="button" variant="outline" />}>
           <BookmarkCheck className="size-4" />
           {views.length ? `${views.length} набор${views.length === 1 ? "" : "ов"}` : "Наборы"}
           <ChevronDown className={cn("size-3 transition-transform", listOpen && "rotate-180")} />
-        </Button>
-        {listOpen && (
-          <div className="absolute bottom-full left-0 z-50 mb-1 w-64 rounded-xl border bg-popover p-1 shadow-md">
-            {views.map(view => (
-              <div key={view.id} className="group flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm hover:bg-muted">
-                <button
-                  className="flex min-w-0 flex-1 items-center gap-2"
-                  onClick={() => { onApply(view); setListOpen(false); }}
-                >
-                  {view.is_default ? <BookmarkCheck className="size-3.5 shrink-0 text-primary" /> : <Bookmark className="size-3.5 shrink-0 text-muted-foreground" />}
-                  <span className="truncate">{view.name}</span>
-                </button>
-                <button
-                  className="shrink-0 rounded p-0.5 text-muted-foreground hover:text-foreground"
-                  title={view.is_default ? "Убрать из по умолчанию" : "Сделать по умолчанию"}
-                  onClick={() => setDefault(view)}
-                >
-                  <BookmarkCheck className={cn("size-3.5", view.is_default && "text-primary")} />
-                </button>
-                <button
-                  className="shrink-0 rounded p-0.5 text-muted-foreground hover:text-destructive"
-                  onClick={() => remove(view.id)}
-                >
-                  <Trash2 className="size-3.5" />
-                </button>
-              </div>
-            ))}
-            {!views.length && <div className="px-2 py-2 text-xs text-muted-foreground">Нет сохранённых наборов</div>}
-            {!isCurrentDefault && (
+        </PopoverTrigger>
+        <PopoverContent align="end" side="bottom" className="max-h-[min(24rem,calc(100vh-1rem))] w-[min(16rem,calc(100vw-1rem))] gap-0 overflow-y-auto p-1">
+          {views.map(view => (
+            <div key={view.id} className="group flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm hover:bg-muted">
               <button
-                className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-sm text-muted-foreground hover:bg-muted"
-                onClick={() => { setListOpen(false); setOpen(true); }}
+                className="flex min-w-0 flex-1 items-center gap-2"
+                onClick={() => { onApply(view); setListOpen(false); }}
               >
-                <Plus className="size-3.5" />Сохранить текущие
+                {view.is_default ? <BookmarkCheck className="size-3.5 shrink-0 text-primary" /> : <Bookmark className="size-3.5 shrink-0 text-muted-foreground" />}
+                <span className="truncate">{view.name}</span>
               </button>
-            )}
-          </div>
-        )}
-      </div>
+              <button
+                className="shrink-0 rounded p-0.5 text-muted-foreground hover:text-foreground"
+                title={view.is_default ? "Убрать из по умолчанию" : "Сделать по умолчанию"}
+                onClick={() => setDefault(view)}
+              >
+                <BookmarkCheck className={cn("size-3.5", view.is_default && "text-primary")} />
+              </button>
+              <button
+                className="shrink-0 rounded p-0.5 text-muted-foreground hover:text-destructive"
+                onClick={() => remove(view.id)}
+              >
+                <Trash2 className="size-3.5" />
+              </button>
+            </div>
+          ))}
+          {!views.length && <div className="px-2 py-2 text-xs text-muted-foreground">Нет сохранённых наборов</div>}
+          {!isCurrentDefault && (
+            <button
+              className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-sm text-muted-foreground hover:bg-muted"
+              onClick={() => { setListOpen(false); setOpen(true); }}
+            >
+              <Plus className="size-3.5" />Сохранить текущие
+            </button>
+          )}
+        </PopoverContent>
+      </Popover>
 
       <Dialog open={open} onOpenChange={(o) => { setOpen(o); if (!o) { setName(""); setIsDefault(false); } }}>
         <DialogContent className="sm:max-w-sm">
