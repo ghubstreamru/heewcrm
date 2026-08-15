@@ -87,6 +87,7 @@ interface ClientListItem {
   email: string;
   branchName: string;
   petNames: string;
+  pets?: ClientPetSummary[];
   petsCount: number;
   lastVisitAt: string | null;
   debt: number;
@@ -189,6 +190,12 @@ interface PetRecord {
 interface ClientOption {
   id: number;
   fullName: string;
+}
+
+interface ClientPetSummary {
+  id: number;
+  alias: string;
+  type: string;
 }
 
 interface ClientArchiveImpact {
@@ -1897,7 +1904,7 @@ function ClientQuickInspector({
       <div className="mt-5 space-y-1 rounded-xl border bg-muted/15 p-3">
         <InspectorRow label="Телефон" value={client.phone || "Не указан"} />
         <InspectorRow label="Email" value={client.email || "Не указан"} />
-        <InspectorRow label="Питомцы" value={client.petNames || "Нет питомцев"} />
+        <InspectorRow label="Питомцы" value={<ClientPets pets={client.pets} fallback={client.petNames || "Нет питомцев"} compact />} />
         <InspectorRow label="Филиал" value={client.branchName || "Не назначен"} />
         <InspectorRow label="Последний визит" value={formatDate(client.lastVisitAt)} />
         {canViewFinance && <InspectorRow label={client.debt > 0 ? "Долг" : "Задолженность"} value={formatMoney(client.debt)} tone={client.debt > 0 ? "warning" : "default"} />}
@@ -1912,7 +1919,17 @@ function ClientQuickInspector({
   );
 }
 
-function InspectorRow({ label, value, tone = "default" }: { label: string; value: string; tone?: "default" | "warning" }) {
+function ClientPets({ pets, fallback = "—", compact = false }: { pets?: ClientPetSummary[]; fallback?: string; compact?: boolean }) {
+  if (!pets?.length) return <span className="text-muted-foreground">{fallback}</span>;
+  return <span className={cn("flex min-w-0 flex-wrap", compact ? "justify-end gap-1.5" : "gap-2")}>
+    {pets.map((pet) => <span key={pet.id} className="inline-flex min-w-0 items-center gap-1.5 rounded-full bg-muted/60 py-1 pl-1 pr-2 text-xs font-medium">
+      <AnimalTypeIcon type={pet.type} className="size-6" iconClassName="size-3.5" />
+      <span className="truncate">{pet.alias} <span className="font-normal text-muted-foreground">({animalTypeLabel(pet.type)})</span></span>
+    </span>)}
+  </span>;
+}
+
+function InspectorRow({ label, value, tone = "default" }: { label: string; value: React.ReactNode; tone?: "default" | "warning" }) {
   return <div className="grid grid-cols-[110px_minmax(0,1fr)] gap-3 border-b py-2 text-sm last:border-0">
     <span className="text-muted-foreground">{label}</span>
     <span className={cn("min-w-0 break-words text-right font-medium", tone === "warning" && "text-amber-700")}>{value}</span>
@@ -2466,6 +2483,7 @@ export const ClientsPage: React.FC<ClientsPageProps> = ({
             objectCode="client"
             records={items}
             loading={loading}
+            fixedType="table"
             defaultColumnCodes={["full_name", "pet_names", "phone", "last_visit_at", ...(canViewFinance ? ["debt"] : []), "primary_branch_id"]}
             primaryFieldCode="full_name"
             valueMap={(client) => ({
@@ -2475,6 +2493,9 @@ export const ClientsPage: React.FC<ClientsPageProps> = ({
               client_type: client.clientType, source: client.source, discount: client.discount,
               status: client.status, created_at: client.createdAt,
             })}
+            renderValue={(fieldCode, _value, client) => fieldCode === "pet_names"
+              ? <ClientPets pets={client.pets} fallback={client.petNames || "—"} />
+              : undefined}
             onOpenRecord={(client) => setSelectedClientId(client.id)}
             getRecordActions={(client) => [{
               id: "open",

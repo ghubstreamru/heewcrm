@@ -11865,7 +11865,24 @@ app.get("/api/clients", requirePermission("clients.view"), async (req, res) => {
   );
 
   if (items.length) {
+    const clientIds = items.map((item) => item.id);
+    const pets = await db.all(
+      `SELECT id, client_id AS clientId, alias,
+              COALESCE(NULLIF(TRIM(type), ''), 'other') AS type
+       FROM pets
+       WHERE clinic_id = ? AND status != 'archived'
+         AND client_id IN (${clientIds.map(() => "?").join(", ")})
+       ORDER BY alias COLLATE NOCASE, id`,
+      [req.currentUser.clinic_id, ...clientIds],
+    );
+    const petsByClient = new Map();
+    for (const pet of pets) {
+      const current = petsByClient.get(pet.clientId) || [];
+      current.push({ id: pet.id, alias: pet.alias, type: pet.type });
+      petsByClient.set(pet.clientId, current);
+    }
     for (const item of items) {
+      item.pets = petsByClient.get(item.id) || [];
       item.customValues = await getClientCustomValues(
         req.currentUser.clinic_id,
         item.id,
