@@ -2934,7 +2934,7 @@ function ScheduleManager({
                 </div>
                 <div className="grid grid-cols-[148px_minmax(0,1fr)] sm:grid-cols-[240px_minmax(0,1fr)]">
                 <div className="border-r bg-zinc-50/70">
-                  <div className="flex h-20 flex-col justify-center gap-1.5 border-b p-2 sm:h-16 sm:p-2.5">
+                  <div className="flex h-20 flex-col justify-center gap-1.5 border-b p-3">
                     <div className="relative hidden sm:block">
                       <Search className="absolute left-2.5 top-2.5 size-4 text-muted-foreground" />
                       <Input value={doctorQuery} onChange={(event) => setDoctorQuery(event.target.value)} placeholder="Найти врача" className="h-9 bg-white pl-8" />
@@ -2954,7 +2954,7 @@ function ScheduleManager({
                       <button
                         type="button"
                         key={doctor.id}
-                        className={cn("flex h-20 w-full items-center gap-2 overflow-hidden border-b px-2 text-left transition-colors sm:h-16 sm:gap-2.5 sm:px-3", canManage && "hover:bg-muted/70", selected && canManage && "bg-primary/5")}
+                        className={cn("flex h-20 w-full items-center gap-2.5 overflow-hidden border-b px-3 text-left transition-colors sm:gap-3 sm:px-4", canManage && "hover:bg-muted/70", selected && canManage && "bg-primary/5")}
                         onClick={() => canManage && setBulkDoctorIds(selected ? bulkDoctorIds.filter((id) => id !== doctor.id) : [...bulkDoctorIds, doctor.id])}
                         aria-label={doctor.name}
                       >
@@ -2981,7 +2981,7 @@ function ScheduleManager({
                 </div>
                 <div className="overflow-x-auto" aria-label={`Матрица смен на ${weekSpan === 1 ? "одну неделю" : `${weekSpan} недели`}`}>
                   <div className="min-w-max">
-                    <div className="grid h-20 sm:h-16" style={{ gridTemplateColumns: `repeat(${days.length}, 96px)` }}>
+                    <div className="grid h-20" style={{ gridTemplateColumns: `repeat(${days.length}, 104px)` }}>
                       {days.map((day, index) => {
                         const dayStart = startOfDay(day);
                         const dayEnd = addDays(dayStart, 1);
@@ -2996,7 +2996,7 @@ function ScheduleManager({
                       })}
                     </div>
                     {visibleDoctors.map((doctor) => (
-                      <div key={doctor.id} className="grid h-20 sm:h-16" style={{ gridTemplateColumns: `repeat(${days.length}, 96px)` }}>
+                      <div key={doctor.id} className="grid h-20" style={{ gridTemplateColumns: `repeat(${days.length}, 104px)` }}>
                         {days.map((day, index) => {
                           const dayStart = startOfDay(day);
                           const dayEnd = addDays(dayStart, 1);
@@ -3010,14 +3010,14 @@ function ScheduleManager({
                           });
                           const conflicts = scheduleConflicts.filter((item) => item.doctorId === doctor.id && new Date(item.appointmentAt) >= dayStart && new Date(item.appointmentAt) < dayEnd);
                           return (
-                            <div key={day.toISOString()} className={cn("group relative border-b border-r p-1", index % 7 === 0 && "border-l-2", isSameDay(day, new Date()) && "bg-blue-50/40", conflicts.length && "bg-rose-50")}>
+                            <div key={day.toISOString()} className={cn("group relative border-b border-r p-2", index % 7 === 0 && "border-l-2", isSameDay(day, new Date()) && "bg-blue-50/40", conflicts.length && "bg-rose-50")}>
                               {cell.map((item) => {
                                 const meta = scheduleTypes.find((type) => type.value === item.intervalType) || scheduleTypes[0];
                                 const startsAt = new Date(item.startsAt);
                                 const endsAt = new Date(item.endsAt);
                                 const overnight = !isSameDay(startsAt, endsAt);
                                 return (
-                                  <button key={item.id} type="button" onClick={() => canManage && editInterval(item)} className={cn("w-full rounded-md border p-1.5 text-left text-[10px] leading-tight transition-shadow", meta.tone, canManage && "hover:shadow-sm")}>
+                                  <button key={item.id} type="button" onClick={() => canManage && editInterval(item)} className={cn("w-full rounded-md border p-2 text-left text-[10px] leading-tight transition-shadow", meta.tone, canManage && "hover:shadow-sm")}>
                                     <span className="flex items-center gap-1 font-semibold">{overnight && <Moon className="size-3" />}{format(startsAt, "HH:mm")}–{format(endsAt, "HH:mm")}{overnight && <sup>+1</sup>}</span>
                                     <span className="mt-1 block truncate opacity-75">{meta.label}</span>
                                   </button>
@@ -3025,7 +3025,7 @@ function ScheduleManager({
                               })}
                               {conflicts.length > 0 && <span className="absolute right-1 top-1 grid size-4 place-items-center rounded-full bg-rose-600 text-[9px] font-bold text-white" title="Приёмы вне графика">{conflicts.length}</span>}
                               {canManage && !cell.length && (
-                              <button type="button" onClick={() => openEditor(doctor.id, day)} className="grid size-full min-h-16 place-items-center rounded-md text-muted-foreground/35 transition-colors hover:bg-muted/60 hover:text-muted-foreground focus:text-muted-foreground sm:min-h-14" aria-label={`Добавить смену: ${doctor.name}, ${format(day, "d MMMM", { locale: ru })}`}><Plus className="size-4" /></button>
+                              <button type="button" onClick={() => openEditor(doctor.id, day)} className="grid size-full min-h-16 place-items-center rounded-md text-muted-foreground/35 transition-colors hover:bg-muted/60 hover:text-muted-foreground focus:text-muted-foreground" aria-label={`Добавить смену: ${doctor.name}, ${format(day, "d MMMM", { locale: ru })}`}><Plus className="size-4" /></button>
                               )}
                             </div>
                           );
@@ -3801,7 +3801,7 @@ function TimeGrid({
             )}
           >
             <div className="font-semibold">
-              {format(day, "EEE, d MMM", { locale: ru })}
+              {shortWeekday(day)}, {format(day, "d MMM", { locale: ru })}
             </div>
           </div>
         ))}
