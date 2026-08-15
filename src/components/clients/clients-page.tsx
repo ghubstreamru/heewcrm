@@ -10,14 +10,10 @@ import { ru } from "date-fns/locale";
 import type { DateRange } from "react-day-picker";
 import { toast } from "sonner";
 import {
-  ArrowLeft,
   CalendarDays,
-  CircleDollarSign,
   Download,
   Eye,
   Mail,
-  MapPin,
-  PawPrint,
   Pencil,
   Phone,
   Printer,
@@ -72,6 +68,7 @@ import {
 import { useAuth } from "@/context/auth-context";
 import { formatClinicDate } from "@/lib/clinic-time";
 import { TaskCreateDialog } from "@/components/tasks/task-create-dialog";
+import { RecordContextSection, RecordFact, RecordWorkspace } from "@/components/ui/record-workspace";
 import { domainLabel } from "@/lib/domain-labels";
 import { DATA_TYPE_LABELS, metadataLabel } from "@/lib/metadata-labels";
 
@@ -2986,220 +2983,85 @@ function ClientDetails({
     );
 
   const tabs = [
-    ["summary", layout?.tabs[0]?.label || "Сводка"],
-    ["pets", `Питомцы ${pets.length}`],
-    ["admissions", `Приемы ${admissions.length}`],
-    ["medical", `Медкарта ${medical.length}`],
-    ...(canViewInvoices ? [["invoices", `Счета ${invoices.length}`]] : []),
-    ...(canViewPayments ? [["payments", `Оплаты ${payments.length}`]] : []),
-    ["contacts", `Контакты ${contacts.length}`],
+    { id: "summary", label: layout?.tabs[0]?.label || "Обзор" },
+    { id: "contacts", label: `История ${contacts.length}` },
+    { id: "admissions", label: `Приёмы ${admissions.length}` },
+    { id: "medical", label: `Медицина ${medical.length}` },
+    ...((canViewInvoices || canViewPayments) ? [{ id: "finance", label: `Финансы ${invoices.length + payments.length}` }] : []),
   ];
 
   return (
-    <div className="space-y-4">
-      <Button variant="ghost" size="sm" onClick={onBack}>
-        <ArrowLeft className="size-4" />К списку клиентов
-      </Button>
-      <div className="rounded-lg border border-border bg-card p-4">
-        <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-start">
+    <>
+      <RecordWorkspace
+        backLabel="К списку клиентов"
+        onBack={onBack}
+        activeTab={tab}
+        onTabChange={setTab}
+        tabs={tabs}
+        actions={<>
+          <TaskCreateDialog context={{ clientId: client.id, clientName: client.fullName }} />
+          {canManageDocuments && <Button variant="outline" onClick={() => setDocumentsOpen(true)}><Printer className="size-4" />Документы</Button>}
+          {canManage && <Button variant="outline" onClick={() => setClientDialogOpen(true)}><Pencil className="size-4" />Редактировать</Button>}
+          {((client.status === "archived" && canRestoreClients) || (client.status !== "archived" && canArchiveClients)) && <RecordActionsMenu actions={[client.status === "archived" ? {
+            id: "restore", label: "Восстановить", onSelect: () => void changeArchiveStatus("active"),
+          } : {
+            id: "archive", label: "Переместить в архив", destructive: true, onSelect: () => void prepareArchive(),
+          }]} />}
+          {canManage && <Button onClick={() => { setEditingPet(null); setPetDialogOpen(true); }}><Plus className="size-4" />Добавить питомца</Button>}
+        </>}
+        sidebar={<div className="space-y-4">
           <div className="flex min-w-0 gap-3">
-            <span className="flex size-11 items-center justify-center rounded-full bg-zinc-900 text-white">
-              <UserRound className="size-5" />
-            </span>
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
+            <span className="flex size-11 shrink-0 items-center justify-center rounded-full bg-zinc-900 text-white"><UserRound className="size-5" /></span>
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <h1 className="truncate text-xl font-semibold">{client.fullName}</h1>
-                <span className="text-xs text-muted-foreground">
-                  №{client.id}
-                </span>
-                {client.vip ? (
-                  <span className="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-semibold text-primary">
-                    VIP
-                  </span>
-                ) : null}
-                {client.inBlacklist ? (
-                  <span className="rounded bg-destructive/10 px-1.5 py-0.5 text-[10px] font-semibold text-destructive">
-                    Черный список
-                  </span>
-                ) : null}
-                {client.status === "archived" ? (
-                  <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-semibold">
-                    Архив
-                  </span>
-                ) : null}
+                {client.vip ? <span className="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-semibold text-primary">VIP</span> : null}
+                {client.inBlacklist ? <span className="rounded bg-destructive/10 px-1.5 py-0.5 text-[10px] font-semibold text-destructive">Чёрный список</span> : null}
+                {client.status === "archived" ? <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-semibold">Архив</span> : null}
               </div>
-              <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
-                <span className="flex items-center gap-1">
-                  <Phone className="size-3" />
-                  {client.phone || "Телефон не указан"}
-                </span>
-                <span className="flex items-center gap-1">
-                  <Mail className="size-3" />
-                  {client.email || "Email не указан"}
-                </span>
-                <span className="flex items-center gap-1">
-                  <MapPin className="size-3" />
-                  {client.branchName || "Филиал не выбран"}
-                </span>
-              </div>
+              <p className="mt-1 text-xs text-muted-foreground">Клиент №{client.id} · {client.branchName || "Филиал не выбран"}</p>
             </div>
           </div>
-          <div className="grid grid-cols-2 gap-2 [&>button]:w-full sm:flex sm:flex-wrap sm:[&>button]:w-auto">
-            <TaskCreateDialog
-              context={{ clientId: client.id, clientName: client.fullName }}
-            />
-            {canManageDocuments && (
-              <Button variant="outline" onClick={() => setDocumentsOpen(true)}>
-                <Printer className="size-4" />
-                Печатные формы
-              </Button>
-            )}
-            {canManage && (
-              <Button
-                variant="outline"
-                onClick={() => setClientDialogOpen(true)}
-              >
-                <Pencil className="size-4" />
-                Редактировать
-              </Button>
-            )}
-            {((client.status === "archived" && canRestoreClients) || (client.status !== "archived" && canArchiveClients)) && (
-              <RecordActionsMenu
-                actions={[client.status === "archived" ? {
-                  id: "restore",
-                  label: "Восстановить",
-                  onSelect: () => void changeArchiveStatus("active"),
-                } : {
-                  id: "archive",
-                  label: "Переместить в архив",
-                  destructive: true,
-                  onSelect: () => void prepareArchive(),
-                }]}
-              />
-            )}
-            {canManage && (
-              <Button
-                onClick={() => {
-                  setEditingPet(null);
-                  setPetDialogOpen(true);
-                }}
-              >
-                <Plus className="size-4" />
-                Добавить питомца
-              </Button>
-            )}
-          </div>
-        </div>
-        {canViewManager && (
-          <div className="mt-4 flex flex-col gap-3 border-t pt-4 sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex min-w-0 items-center gap-3">
-              {client.manager?.avatarUrl ? (
-                <img
-                  src={client.manager.avatarUrl}
-                  alt=""
-                  className="size-9 rounded-full object-cover"
-                />
-              ) : (
-                <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-semibold">
-                  {(client.manager?.name || "—").split(/\s+/).map((part) => part[0]).join("").slice(0, 2)}
-                </span>
-              )}
-              <div className="min-w-0">
-                <p className="text-xs text-muted-foreground">Менеджер клиента</p>
-                <p className="truncate text-sm font-medium">
-                  {client.manager?.name || "Не назначен"}
-                </p>
-                {client.manager && (
-                  <p className="text-xs text-muted-foreground">
-                    {client.manager.roleName}
-                    {client.manager.status === "deactivated" ? " · деактивирован" : ""}
-                  </p>
-                )}
-              </div>
+
+          <RecordContextSection title="Связь">
+            <RecordFact label="Телефон" value={client.phone || "Не указан"} />
+            <RecordFact label="Email" value={client.email || "Не указан"} />
+            <RecordFact label="Предпочтение" value={{ phone: "Телефон", email: "Email", messenger: "Мессенджер", any: "Любой" }[client.preferredContact]} />
+          </RecordContextSection>
+
+          <RecordContextSection title={`Питомцы · ${pets.length}`} action={canManage ? <Button size="sm" variant="ghost" onClick={() => { setEditingPet(null); setPetDialogOpen(true); }}><Plus />Добавить</Button> : undefined}>
+            <div className="space-y-2">
+              {pets.map((pet) => <button key={pet.id} type="button" className="flex w-full items-center gap-2.5 rounded-lg border p-2.5 text-left transition hover:bg-muted/40" onClick={() => onOpenPet(pet.id)}>
+                <AnimalTypeIcon type={pet.type} className="size-8" iconClassName="size-4.5" />
+                <span className="min-w-0 flex-1"><b className="block truncate text-sm">{pet.alias}</b><span className="block truncate text-xs text-muted-foreground">{animalTypeLabel(pet.type)}{pet.breed ? ` · ${pet.breed}` : ""}</span></span>
+                <span className="text-xs text-primary">Открыть</span>
+              </button>)}
+              {!pets.length && <p className="rounded-lg border border-dashed p-3 text-center text-xs text-muted-foreground">Питомцев пока нет</p>}
             </div>
-            {canManageManager && (
-              <div className="w-full sm:w-72">
-                <label className="sr-only" htmlFor="client-manager-select">
-                  Назначить менеджера клиента
-                </label>
-                <Select
-                  value={client.manager ? String(client.manager.id) : null}
-                  onValueChange={(value) => value && changeManager(value)}
-                  disabled={managerSaving || managerOptions.length === 0}
-                >
-                  <SelectTrigger id="client-manager-select" className="w-full">
-                    <SelectValue>
-                      {managerSaving ? "Сохранение…" : client.manager?.name || "Выберите сотрудника"}
-                    </SelectValue>
-                  </SelectTrigger>
-                  <SelectContent>
-                    {managerOptions.map((manager) => (
-                      <SelectItem key={manager.id} value={String(manager.id)}>
-                        {manager.name} · {manager.roleName}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-            )}
-          </div>
-        )}
-        <div className="mt-4 grid grid-cols-2 gap-3 border-t pt-4 sm:grid-cols-3 xl:grid-cols-6">
-          <Summary
-            title="Питомцев"
-            value={String(pets.length)}
-            icon={PawPrint}
-          />
-          <Summary
-            title="Последний визит"
-            value={formatDate(client.lastVisitAt)}
-            icon={CalendarDays}
-          />
-          <Summary
-            title="Ближайший визит"
-            value={formatDate(client.nextVisitAt)}
-            icon={CalendarDays}
-          />
-          {canViewInvoices && (
-            <>
-              <Summary
-                title="Счета"
-                value={formatMoney(client.invoicedAmount)}
-                icon={CircleDollarSign}
-              />
-              <Summary
-                title="Оплачено"
-                value={formatMoney(client.paidAmount)}
-                icon={CircleDollarSign}
-              />
-              <Summary
-                title={client.balance < 0 ? "Долг" : client.balance > 0 ? "Аванс" : "Баланс"}
-                value={formatMoney(Math.abs(client.balance))}
-                icon={CircleDollarSign}
-                tone={client.balance < 0 ? "warning" : "default"}
-              />
-            </>
-          )}
-        </div>
-      </div>
-      <div className="overflow-x-auto border-b">
-        <div className="flex min-w-max">
-          {tabs.map(([id, label]) => (
-            <button
-              key={id}
-              className={cn(
-                "border-b-2 px-4 py-2.5 text-sm",
-                tab === id
-                  ? "border-zinc-900 font-medium text-foreground"
-                  : "border-transparent text-muted-foreground hover:text-foreground",
-              )}
-              onClick={() => setTab(id)}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-      </div>
+          </RecordContextSection>
+
+          <RecordContextSection title="Рабочий контекст">
+            <RecordFact label="Последний визит" value={formatDate(client.lastVisitAt)} />
+            <RecordFact label="Ближайший визит" value={formatDate(client.nextVisitAt)} />
+            {canViewInvoices && <>
+              <RecordFact label="Счета" value={formatMoney(client.invoicedAmount)} />
+              <RecordFact label="Оплачено" value={formatMoney(client.paidAmount)} />
+              <RecordFact label={client.balance < 0 ? "Долг" : client.balance > 0 ? "Аванс" : "Баланс"} value={formatMoney(Math.abs(client.balance))} tone={client.balance < 0 ? "warning" : "default"} />
+            </>}
+          </RecordContextSection>
+
+          {canViewManager && <RecordContextSection title="Менеджер">
+            <div className="mb-2 flex min-w-0 items-center gap-2.5">
+              {client.manager?.avatarUrl ? <img src={client.manager.avatarUrl} alt="" className="size-8 rounded-full object-cover" /> : <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-semibold">{(client.manager?.name || "—").split(/\s+/).map((part) => part[0]).join("").slice(0, 2)}</span>}
+              <span className="min-w-0"><b className="block truncate text-sm">{client.manager?.name || "Не назначен"}</b>{client.manager && <span className="block text-xs text-muted-foreground">{client.manager.roleName}{client.manager.status === "deactivated" ? " · деактивирован" : ""}</span>}</span>
+            </div>
+            {canManageManager && <Select value={client.manager ? String(client.manager.id) : null} onValueChange={(value) => value && changeManager(value)} disabled={managerSaving || managerOptions.length === 0}>
+              <SelectTrigger id="client-manager-select" className="w-full"><SelectValue>{managerSaving ? "Сохранение…" : client.manager?.name || "Выберите сотрудника"}</SelectValue></SelectTrigger>
+              <SelectContent>{managerOptions.map((manager) => <SelectItem key={manager.id} value={String(manager.id)}>{manager.name} · {manager.roleName}</SelectItem>)}</SelectContent>
+            </Select>}
+          </RecordContextSection>}
+        </div>}
+      >
       {tab === "summary" && (
         <div className="grid gap-4 lg:grid-cols-2">
           <Panel title="Контактные данные">
@@ -3270,56 +3132,6 @@ function ClientDetails({
           )}
         </div>
       )}
-      {tab === "pets" && (
-        <Panel
-          title="Питомцы"
-          action={
-            <Button
-              size="sm"
-              onClick={() => {
-                setEditingPet(null);
-                setPetDialogOpen(true);
-              }}
-            >
-              <Plus className="size-4" />
-              Добавить
-            </Button>
-          }
-        >
-          <div className="grid gap-3 md:grid-cols-2">
-            {pets.length ? (
-              pets.map((pet) => (
-                <button
-                  key={pet.id}
-                  className="flex gap-3 rounded-lg border p-3 text-left hover:bg-muted/40"
-                  onClick={() => onOpenPet(pet.id)}
-                >
-                  <AnimalTypeIcon type={pet.type} />
-                  <span className="min-w-0 flex-1">
-                    <span className="flex items-center justify-between">
-                      <span className="font-medium">{pet.alias}</span>
-                      <span className="text-xs text-primary">Открыть карту</span>
-                    </span>
-                    <span className="mt-1 block text-xs text-muted-foreground">
-                      {[animalTypeLabel(pet.type), pet.breed]
-                        .filter(Boolean)
-                        .join(" · ")}
-                    </span>
-                    <span className="mt-2 block text-xs">
-                      {pet.birthday
-                        ? `Дата рождения: ${formatDate(pet.birthday)}`
-                        : "Дата рождения не указана"}
-                      {pet.weight != null ? ` · ${pet.weight} кг` : ""}
-                    </span>
-                  </span>
-                </button>
-              ))
-            ) : (
-              <Empty text="У клиента пока нет питомцев" />
-            )}
-          </div>
-        </Panel>
-      )}
       {tab === "admissions" && (
         <Panel title="История приемов">
           <TimelineTable
@@ -3337,8 +3149,9 @@ function ClientDetails({
           />
         </Panel>
       )}
-      {tab === "invoices" && (
-        <Panel title="Счета">
+      {tab === "finance" && (
+        <div className="space-y-4">
+        {canViewInvoices && <Panel title="Счета">
           <TimelineTable
             headers={[
               "Дата",
@@ -3359,10 +3172,8 @@ function ClientDetails({
             onRowClick={invoices.map(()=>()=>onNavigate("/billing"))}
             empty="Счетов пока нет"
           />
-        </Panel>
-      )}
-      {tab === "payments" && (
-        <Panel title="Оплаты">
+        </Panel>}
+        {canViewPayments && <Panel title="Оплаты">
           <TimelineTable
             headers={["Дата", "Счет", "Филиал", "Способ", "Сумма"]}
             rows={payments.map((item) => [
@@ -3375,7 +3186,8 @@ function ClientDetails({
             onRowClick={payments.map(()=>()=>onNavigate("/billing"))}
             empty="Оплат пока нет"
           />
-        </Panel>
+        </Panel>}
+        </div>
       )}
       {tab === "medical" && (
         <Panel title="Медицинская карта">
@@ -3417,6 +3229,7 @@ function ClientDetails({
           />
         </Panel>
       )}
+      </RecordWorkspace>
       <ClientFormDialog
         open={clientDialogOpen}
         onOpenChange={setClientDialogOpen}
@@ -3450,38 +3263,10 @@ function ClientDetails({
         loading={archiving}
         onConfirm={(reason) => changeArchiveStatus("archived", reason)}
       />
-    </div>
+    </>
   );
 }
 
-function Summary({
-  title,
-  value,
-  icon: Icon,
-  tone = "default",
-}: {
-  title: string;
-  value: string;
-  icon: React.ElementType;
-  tone?: "default" | "warning";
-}) {
-  return (
-    <div className="flex items-center gap-2">
-      <span
-        className={cn(
-          "flex size-8 items-center justify-center rounded-lg bg-muted",
-          tone === "warning" && "bg-amber-50 text-amber-700",
-        )}
-      >
-        <Icon className="size-4" />
-      </span>
-      <span>
-        <p className="text-xs text-muted-foreground">{title}</p>
-        <p className="text-sm font-medium">{value}</p>
-      </span>
-    </div>
-  );
-}
 function Panel({
   title,
   action,

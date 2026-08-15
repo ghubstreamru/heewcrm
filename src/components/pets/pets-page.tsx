@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  Activity, AlertTriangle, ArrowLeft, CalendarDays,
+  Activity, AlertTriangle, CalendarDays,
   FileText, HeartPulse, Archive, Download, ExternalLink, Paperclip,
   PawPrint, Search, Upload, UserRound, Video, Stethoscope, Clock, Syringe, Pencil,
 } from "lucide-react";
@@ -19,6 +19,7 @@ import { ClinicalPetHeader, type ClinicalPetSummary } from "@/components/medical
 import { ClinicalRichContent, ClinicalRichEditor } from "@/components/medical/clinical-rich-editor";
 import { PetAnamnesisEditor } from "@/components/pets/pet-anamnesis-editor";
 import { TaskCreateDialog } from "@/components/tasks/task-create-dialog";
+import { RecordContextSection, RecordFact, RecordWorkspace } from "@/components/ui/record-workspace";
 import { AnimalTypeIcon } from "@/components/clients/animal-type-icon";
 import { animalTypeLabel } from "@/components/clients/animal-type-data";
 import { useAuth } from "@/context/auth-context";
@@ -224,74 +225,76 @@ function PetCard({ petId, navigate }: { petId: number; navigate: Navigate }) {
       setArchiving(false);
     }
   };
+  const allergies = data.clinicalSummary.conditions.filter((item) => item.conditionType === "allergy");
+  const chronic = data.clinicalSummary.conditions.filter((item) => item.conditionType === "chronic");
+  const nextVaccination = data.vaccinations.filter((item) => item.nextDueAt).sort((left, right) => String(left.nextDueAt).localeCompare(String(right.nextDueAt)))[0];
   const tabs = [
-    ["overview", layout?.tabs[0]?.label || "Обзор"],
-    ["profile", "Профиль"],
-    ["timeline", `История ${data.timeline.length}`],
-    ["medicine", `Медицина ${data.medicalRecords.length}`],
-    ["anamnesis", "Анамнез"],
-    ["visits", `Приёмы ${data.appointments.length}`],
-    ["vaccines", `Вакцинации ${data.vaccinations.length}`],
-    ["files", `Файлы ${data.attachments.length}`],
-    ...(data.invoices.length ? [["finance", `Финансы ${data.invoices.length}`]] : []),
-  ] as string[][];
+    { id: "overview", label: layout?.tabs[0]?.label || "Обзор" },
+    { id: "timeline", label: `История ${data.timeline.length}` },
+    { id: "visits", label: `Приёмы ${data.appointments.length}` },
+    { id: "medicine", label: `Медицина ${data.medicalRecords.length}` },
+    { id: "files", label: `Файлы ${data.attachments.length}` },
+    { id: "profile", label: "Профиль" },
+    ...(data.invoices.length ? [{ id: "finance", label: `Финансы ${data.invoices.length}` }] : []),
+  ];
 
-  return <div className="space-y-6">
-    <Button variant="ghost" size="sm" onClick={() => navigate("/pets")}><ArrowLeft className="size-4" />К реестру питомцев</Button>
-
-    <div className="rounded-xl border bg-card p-5">
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div className="flex gap-4">
+  return <>
+    <RecordWorkspace
+      backLabel="К реестру питомцев"
+      onBack={() => navigate("/pets")}
+      activeTab={tab}
+      onTabChange={setTab}
+      tabs={tabs}
+      actions={<>
+        <TaskCreateDialog context={{ clientId: pet.clientId, clientName: pet.clientName, petId: pet.id, petName: pet.alias }} />
+        {canManage && <Button variant="outline" onClick={() => navigate(`/pets/${pet.id}/edit`)}><Pencil className="size-4" />Редактировать</Button>}
+        <Button onClick={() => navigate("/appointments")}><CalendarDays className="size-4" />Расписание</Button>
+        {canManage && <RecordActionsMenu actions={[pet.status === "archived" ? { id: "restore", label: "Восстановить", onSelect: () => void changeArchiveStatus("active") } : { id: "archive", label: "Переместить в архив", destructive: true, onSelect: () => setArchiveOpen(true) }]} />}
+      </>}
+      sidebar={<div className="space-y-4">
+        <div className="flex items-start gap-3">
           <PetAvatar pet={pet} large />
-          <div>
+          <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
-              <h1 className="text-2xl font-semibold">{pet.alias}</h1>
-              <span className={cn("rounded-full px-2 py-0.5 text-xs font-medium", pet.status === "active" ? "bg-emerald-100 text-emerald-800" : "bg-muted text-muted-foreground")}>{domainLabel("petStatus", pet.status)}</span>
+              <h1 className="truncate text-xl font-semibold">{pet.alias}</h1>
+              <span className={cn("rounded-full px-2 py-0.5 text-[11px] font-medium", pet.status === "active" ? "bg-emerald-100 text-emerald-800" : "bg-muted text-muted-foreground")}>{domainLabel("petStatus", pet.status)}</span>
             </div>
-            <p className="text-sm text-muted-foreground">
-              <b className="text-foreground">{animalTypeLabel(pet.type)}</b>
-              {[pet.breed, age(pet.birthday), domainLabel("petSex", pet.sex)].filter(Boolean).map(value => ` · ${value}`)}
-            </p>
-            <button className="mt-2 flex items-center gap-1 text-sm font-medium hover:underline" onClick={() => navigate(`/clients/${pet.clientId}`)}>
-              <UserRound className="size-4" />{pet.clientName} · {pet.clientPhone || "без телефона"}
-            </button>
+            <p className="mt-1 text-sm font-medium">{animalTypeLabel(pet.type)}{pet.breed ? ` · ${pet.breed}` : ""}</p>
+            <p className="text-xs text-muted-foreground">{age(pet.birthday)} · {domainLabel("petSex", pet.sex)}</p>
           </div>
         </div>
-        <div className="flex flex-wrap gap-2">
-          <TaskCreateDialog context={{ clientId: pet.clientId, clientName: pet.clientName, petId: pet.id, petName: pet.alias }} />
-          <Button variant="outline" onClick={() => navigate(`/pets/${pet.id}/edit`)}><Pencil className="size-4" />Заполнить информацию</Button>
-          <Button onClick={() => { setTab("visits"); document.getElementById("pet-tabs")?.scrollIntoView({ behavior: "smooth" }); }}><CalendarDays className="size-4" />Приёмы питомца</Button>
-          {canManage && <RecordActionsMenu actions={[pet.status === "archived" ? { id: "restore", label: "Восстановить", onSelect: () => void changeArchiveStatus("active") } : { id: "archive", label: "Переместить в архив", destructive: true, onSelect: () => setArchiveOpen(true) }]} />}
-        </div>
-      </div>
-      <div className="mt-4 grid gap-3 border-t pt-4 sm:grid-cols-2 xl:grid-cols-5">
-        <Small label="Чип" value={pet.chipNumber || "Не установлен"} />
-        <Small label="Паспорт" value={pet.passportNumber || "Не указан"} />
-        <Small label="Полис" value={pet.insurancePolicy || "Не указан"} />
-        <Small label="Вес" value={(pet.latestWeight || pet.weight) ? `${pet.latestWeight || pet.weight} кг` : "Не измерен"} />
-        <Small label="Окрас" value={pet.color || "Не указан"} />
-      </div>
-    </div>
 
-    <ClinicalPetHeader summary={data.clinicalSummary} sticky={false} />
+        <RecordContextSection title="Владелец">
+          <button type="button" className="flex w-full items-center gap-3 rounded-lg border p-3 text-left transition hover:bg-muted/40" onClick={() => navigate(`/clients/${pet.clientId}`)}>
+            <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-muted"><UserRound className="size-4" /></span>
+            <span className="min-w-0 flex-1"><b className="block truncate text-sm">{pet.clientName}</b><span className="block truncate text-xs text-muted-foreground">{pet.clientPhone || pet.clientEmail || "Контакты не указаны"}</span></span>
+            <ExternalLink className="size-4 text-muted-foreground" />
+          </button>
+        </RecordContextSection>
 
-    <SmartAlerts data={data} />
+        <RecordContextSection title="Ключевые сведения">
+          <RecordFact label="Вес" value={(pet.latestWeight || pet.weight) ? `${pet.latestWeight || pet.weight} кг` : "Не измерен"} />
+          <RecordFact label="Чип" value={pet.chipNumber || "Не установлен"} />
+          <RecordFact label="Паспорт" value={pet.passportNumber || "Не указан"} />
+          <RecordFact label="Вакцинация" value={nextVaccination?.nextDueAt ? date(nextVaccination.nextDueAt) : "Не запланирована"} tone={(daysUntil(String(nextVaccination?.nextDueAt || "")) ?? 0) < 0 ? "danger" : "default"} />
+          <RecordFact label="Последний визит" value={date(pet.lastVisitAt)} />
+        </RecordContextSection>
 
-    <div id="pet-tabs" className="overflow-x-auto border-b">
-      <div className="flex min-w-max">
-        {tabs.map(([id, label]) => <button key={id} onClick={() => setTab(id)} className={cn("border-b-2 px-4 py-3 text-sm transition-colors", tab === id ? "border-foreground font-medium" : "border-transparent text-muted-foreground hover:text-foreground")}>{label}</button>)}
-      </div>
-    </div>
-
-    {tab === "overview" && <Overview data={data} />}
-    {tab === "profile" && <ProfileTab pet={pet} />}
-    {tab === "timeline" && <Timeline petId={pet.id} items={data.timeline} canWrite={canWrite} navigate={navigate} onCommented={load} />}
-    {tab === "medicine" && <Medicine data={data} navigate={navigate} />}
-    {tab === "anamnesis" && <PetAnamnesisEditor petId={pet.id} petType={pet.type} initial={data.anamnesis} canWrite={canWrite} onSaved={load} />}
-    {tab === "visits" && <VisitsTab appointments={data.appointments} navigate={navigate} />}
-    {tab === "vaccines" && <VaccinesTab vaccinations={data.vaccinations} />}
-    {tab === "files" && <Files petId={pet.id} items={data.attachments as unknown as PetFile[]} canWrite={canWrite || canManage} navigate={navigate} onChanged={load} />}
-    {tab === "finance" && <Panel title="Финансы питомца"><Rows items={data.invoices} fields={[["invoiceDate", "Дата"], ["status", "Статус"], ["amount", "Сумма"], ["paidAmount", "Оплачено"]]} dateFields={["invoiceDate"]} labelKinds={{ status: "invoiceStatus" }} moneyFields={["amount", "paidAmount"]} /></Panel>}
+        <RecordContextSection title="Клинический контекст">
+          <RecordFact label="Аллергии" value={allergies.length ? allergies.map((item) => item.name).join(", ") : "Нет"} tone={allergies.length ? "danger" : "default"} />
+          <RecordFact label="Хронические" value={chronic.length ? chronic.map((item) => item.name).join(", ") : "Нет"} tone={chronic.length ? "warning" : "default"} />
+          <RecordFact label="Назначения" value={data.clinicalSummary.prescriptions.length || "Нет"} />
+        </RecordContextSection>
+      </div>}
+    >
+      {tab === "overview" && <div className="space-y-4"><ClinicalPetHeader summary={data.clinicalSummary} sticky={false} /><SmartAlerts data={data} /><Overview data={data} /></div>}
+      {tab === "timeline" && <Timeline petId={pet.id} items={data.timeline} canWrite={canWrite} navigate={navigate} onCommented={load} />}
+      {tab === "visits" && <VisitsTab appointments={data.appointments} navigate={navigate} />}
+      {tab === "medicine" && <div className="space-y-4"><Medicine data={data} navigate={navigate} /><PetAnamnesisEditor petId={pet.id} petType={pet.type} initial={data.anamnesis} canWrite={canWrite} onSaved={load} /><VaccinesTab vaccinations={data.vaccinations} /></div>}
+      {tab === "files" && <Files petId={pet.id} items={data.attachments as unknown as PetFile[]} canWrite={canWrite || canManage} navigate={navigate} onChanged={load} />}
+      {tab === "profile" && <ProfileTab pet={pet} />}
+      {tab === "finance" && <Panel title="Финансы питомца"><Rows items={data.invoices} fields={[["invoiceDate", "Дата"], ["status", "Статус"], ["amount", "Сумма"], ["paidAmount", "Оплачено"]]} dateFields={["invoiceDate"]} labelKinds={{ status: "invoiceStatus" }} moneyFields={["amount", "paidAmount"]} /></Panel>}
+    </RecordWorkspace>
 
     <ArchiveRecordDialog
       open={archiveOpen}
@@ -301,7 +304,7 @@ function PetCard({ petId, navigate }: { petId: number; navigate: Navigate }) {
       loading={archiving}
       onConfirm={(reason) => changeArchiveStatus("archived", reason)}
     />
-  </div>;
+  </>;
 }
 
 /* ───────────────────── Overview (reordered) ───────────────────── */
