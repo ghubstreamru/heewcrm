@@ -1969,9 +1969,10 @@ export const OwnerDashboard: React.FC = () => {
   }, [user]);
 
   const navigate = (path: string) => {
-    if (window.location.pathname !== path)
+    const routePath = path.split("?")[0];
+    if (window.location.pathname + window.location.search !== path)
       window.history.pushState({}, "", path);
-    setCurrentPath(path);
+    setCurrentPath(routePath);
     setMobileNavOpen(false);
   };
 

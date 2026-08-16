@@ -117,6 +117,7 @@ function PetsRegistry({ navigate }: { navigate: Navigate }) {
         next_vaccine_at: pet.nextVaccineAt, alerts_count: pet.alertsCount,
         status: domainLabel("petStatus", pet.status),
       })}
+      renderValue={(fieldCode, _value, pet) => fieldCode === "type" ? <span className="flex min-w-0 items-center gap-2"><AnimalTypeIcon type={pet.type} className="size-6" iconClassName="size-3.5" /><span className="truncate">{animalTypeLabel(pet.type)}</span></span> : undefined}
       onOpenRecord={(pet) => navigate(`/pets/${pet.id}`)}
       getRecordActions={canManage ? (pet) => [pet.status === "archived" ? {
         id: "restore", label: "Восстановить", onSelect: () => void changeArchiveStatus(pet, "active"),

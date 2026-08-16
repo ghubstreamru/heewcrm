@@ -2088,9 +2088,10 @@ export const ClientsPage: React.FC<ClientsPageProps> = ({
   const [branches, setBranches] = useState<Branch[]>([]);
   const [items, setItems] = useState<ClientListItem[]>([]);
   const [total, setTotal] = useState(0);
-  const [query, setQuery] = useState("");
+  const initialQuery = () => new URLSearchParams(window.location.search).get("search") || "";
+  const [query, setQuery] = useState(initialQuery);
   const [filters, setFilters] = useState<ClientFilters>(defaultClientFilters);
-  const [debouncedQuery, setDebouncedQuery] = useState("");
+  const [debouncedQuery, setDebouncedQuery] = useState(initialQuery);
   const [debouncedFilters, setDebouncedFilters] =
     useState<ClientFilters>(defaultClientFilters);
   const [sort, setSort] = useState("name");
