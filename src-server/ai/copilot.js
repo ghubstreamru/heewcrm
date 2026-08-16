@@ -185,6 +185,7 @@ export async function initializeCopilot(db) {
   `);
   const conversationColumns=await db.all("PRAGMA table_info(ai_conversations)");
   if(!conversationColumns.some(column=>column.name==="pending_json"))await db.exec("ALTER TABLE ai_conversations ADD COLUMN pending_json TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(pending_json))");
+  await db.run("DELETE FROM ai_copilot_feedback WHERE conversation_id IN (SELECT id FROM ai_conversations WHERE expires_at < CURRENT_TIMESTAMP)");
   await db.run("DELETE FROM ai_conversation_messages WHERE conversation_id IN (SELECT id FROM ai_conversations WHERE expires_at < CURRENT_TIMESTAMP)");
 }
 
