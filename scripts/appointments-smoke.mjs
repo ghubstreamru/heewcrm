@@ -1019,6 +1019,180 @@ try {
     !medicalRegistry.body.items.some((item) => item.id === medicalRecordId)
   )
     throw new Error("Medical registry search failed");
+  const registryPagination = await request(
+    `/api/medical-records?status=completed&limit=1&offset=0`,
+    {},
+    ownerCookie,
+  );
+  if (
+    !registryPagination.response.ok ||
+    registryPagination.body.items.length !== 1 ||
+    typeof registryPagination.body.total !== "number" ||
+    registryPagination.body.total < 1
+  )
+    throw new Error("Medical registry pagination failed");
+  const registrySecondPage = await request(
+    `/api/medical-records?status=completed&limit=1&offset=1`,
+    {},
+    ownerCookie,
+  );
+  if (
+    !registrySecondPage.response.ok ||
+    registrySecondPage.body.total !== registryPagination.body.total ||
+    (registryPagination.body.total > 1 &&
+      registrySecondPage.body.items[0]?.id ===
+        registryPagination.body.items[0]?.id)
+  )
+    throw new Error("Medical registry offset failed");
+  const registryByDescription = await request(
+    `/api/medical-records?query=${encodeURIComponent("Осмотр smoke")}`,
+    {},
+    ownerCookie,
+  );
+  if (
+    !registryByDescription.response.ok ||
+    !registryByDescription.body.items.some((item) => item.id === medicalRecordId)
+  )
+    throw new Error("Medical registry description search failed");
+  const ownerProfile = await request("/api/profile", {}, ownerCookie);
+  const registryMine = await request(
+    `/api/medical-records?mine=1`,
+    {},
+    ownerCookie,
+  );
+  if (
+    !ownerProfile.response.ok ||
+    !registryMine.response.ok ||
+    !registryMine.body.items.every(
+      (item) => item.authorName === ownerProfile.body.profile.name,
+    )
+  )
+    throw new Error("Medical registry mine filter failed");
+  const enrichedDetail = await request(
+    `/api/medical-records/${medicalRecordId}`,
+    {},
+    ownerCookie,
+  );
+  if (
+    !enrichedDetail.response.ok ||
+    typeof enrichedDetail.body.record.episodeId !== "string" ||
+    !Array.isArray(enrichedDetail.body.structuredDiagnoses) ||
+    !("invoice" in enrichedDetail.body)
+  )
+    throw new Error("Medical record detail enrichment failed");
+  const doctorDetail = await request(
+    `/api/medical-records/${medicalRecordId}`,
+    {},
+    doctorCookie,
+  );
+  if (
+    !doctorDetail.response.ok ||
+    (doctorDetail.body.invoice !== null && doctorDetail.body.invoice !== undefined)
+  )
+    throw new Error("Doctor medical record invoice isolation failed");
+  const addendumRole = await request(
+    "/api/clinic/roles",
+    json("POST", {
+      name: "Smoke врач без вложений",
+      description: "Проверка разделения прав на дополнения и файлы",
+      permissions: [
+        "medical_records.view",
+        "medical_records.addenda",
+        "document_signatures.view",
+      ],
+    }),
+    ownerCookie,
+  );
+  if (addendumRole.response.status !== 201)
+    throw new Error("Addendum-only role fixture create failed");
+  const accessForAddendumRole = await request("/api/clinic/access", {}, ownerCookie);
+  const doctorSystemRole = accessForAddendumRole.body.roles?.find(
+    (role) => role.code === "doctor",
+  );
+  const doctorMemberForAddendum = accessForAddendumRole.body.members?.find(
+    (member) =>
+      member.account?.email === "anna@ibolit.ru" ||
+      member.email === "anna@ibolit.ru",
+  );
+  if (!doctorMemberForAddendum || !doctorSystemRole)
+    throw new Error("Addendum-only role member fixture is missing");
+  const assignAddendumRole = await request(
+    `/api/clinic/members/${doctorMemberForAddendum.id}/role`,
+    json("PUT", { roleId: addendumRole.body.id }),
+    ownerCookie,
+  );
+  if (!assignAddendumRole.response.ok)
+    throw new Error("Addendum-only role assignment failed");
+  const addendumWithoutFiles = await request(
+    `/api/medical-records/${medicalRecordId}/addenda`,
+    json("POST", { content: "Smoke дополнение без файлов ограниченной ролью" }),
+    doctorCookie,
+  );
+  if (addendumWithoutFiles.response.status !== 201)
+    throw new Error("Addendum-only role plain addendum failed");
+  const addendumWithFilesDenied = await request(
+    `/api/medical-records/${medicalRecordId}/addenda`,
+    json("POST", {
+      content: "Smoke попытка вложения ограниченной ролью",
+      attachments: [
+        {
+          fileName: "denied.txt",
+          mimeType: "text/plain",
+          dataUrl: "data:text/plain;base64,ZGVuaWVk",
+        },
+      ],
+    }),
+    doctorCookie,
+  );
+  if (addendumWithFilesDenied.response.status !== 403)
+    throw new Error("Addendum-only role attachment permission protection failed");
+  const restoreDoctorAfterAddendum = await request(
+    `/api/clinic/members/${doctorMemberForAddendum.id}/role`,
+    json("PUT", { roleId: doctorSystemRole.id }),
+    ownerCookie,
+  );
+  if (!restoreDoctorAfterAddendum.response.ok)
+    throw new Error("Addendum-only role restore failed");
+  const addendumWithFile = await request(
+    `/api/medical-records/${medicalRecordId}/addenda`,
+    json("POST", {
+      content: "Smoke дополнение с файлом",
+      attachments: [
+        {
+          fileName: "Осмотр.txt",
+          mimeType: "text/plain",
+          dataUrl: "data:text/plain;base64,0J7RgdC+0LPQviBzbW9rZQ==",
+        },
+      ],
+    }),
+    ownerCookie,
+  );
+  if (
+    addendumWithFile.response.status !== 201 ||
+    addendumWithFile.body.attachmentIds?.length !== 1
+  )
+    throw new Error("Medical addendum with attachment failed");
+  const detailAfterFileAddendum = await request(
+    `/api/medical-records/${medicalRecordId}`,
+    {},
+    ownerCookie,
+  );
+  if (
+    !detailAfterFileAddendum.response.ok ||
+    detailAfterFileAddendum.body.attachments.length !== 2
+  )
+    throw new Error("Medical addendum attachment registration failed");
+  const envelopeAfterFileAddendum = await request(
+    `/api/legal-documents/medical_record/${medicalRecordId}`,
+    {},
+    ownerCookie,
+  );
+  if (
+    !envelopeAfterFileAddendum.response.ok ||
+    envelopeAfterFileAddendum.body.versions[0]?.snapshot?.attachments?.length !== 2 ||
+    envelopeAfterFileAddendum.body.integrity !== "valid"
+  )
+    throw new Error("Medical addendum legal version attachment snapshot failed");
   const completedArchive = await request(
     `/api/medical-records/${medicalRecordId}/archive`,
     json("POST", { reason: "Completed record protection smoke" }),

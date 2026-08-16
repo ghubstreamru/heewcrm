@@ -9338,7 +9338,7 @@ app.post(
 async function getMedicalRecordForClinic(req, id) {
   return db.get(
     `SELECT m.id, m.clinic_id AS clinicId, m.client_id AS clientId, m.pet_id AS petId,
-       m.admission_id AS appointmentId, m.invoice_id AS invoiceId, m.doctor_name AS doctorName,
+       m.admission_id AS appointmentId, m.invoice_id AS invoiceId, m.episode_id AS episodeId, m.doctor_name AS doctorName,
        m.complaint, m.diagnosis, m.description, m.recommendation, m.weight, m.temperature,
        m.record_type AS recordType, m.status, m.created_at AS createdAt, m.updated_at AS updatedAt,
        m.completed_at AS completedAt, p.alias AS petName, c.full_name AS clientName, a.name AS authorName
@@ -9386,24 +9386,38 @@ app.get(
       where.push("date(m.created_at) <= date(?)");
       params.push(String(req.query.to));
     }
+    if (req.query.mine === "1") {
+      where.push("m.author_account_id = ?");
+      params.push(req.currentUser.account_id);
+    }
     if (req.query.query) {
       const query = `%${String(req.query.query).trim()}%`;
       where.push(
-        "(p.alias LIKE ? COLLATE NOCASE OR c.full_name LIKE ? COLLATE NOCASE OR m.doctor_name LIKE ? COLLATE NOCASE OR m.diagnosis LIKE ? COLLATE NOCASE OR m.complaint LIKE ? COLLATE NOCASE)",
+        "(p.alias LIKE ? COLLATE NOCASE OR c.full_name LIKE ? COLLATE NOCASE OR m.doctor_name LIKE ? COLLATE NOCASE OR m.diagnosis LIKE ? COLLATE NOCASE OR m.complaint LIKE ? COLLATE NOCASE OR m.description LIKE ? COLLATE NOCASE)",
       );
-      params.push(query, query, query, query, query);
+      params.push(query, query, query, query, query, query);
     }
+    const limit = Math.min(
+      Math.max(Number(req.query.limit) || 50, 1),
+      200,
+    );
+    const offset = Math.max(Number(req.query.offset) || 0, 0);
+    const [{ total }] = await db.all(
+      `SELECT COUNT(*) AS total FROM medical_records m JOIN pets p ON p.id = m.pet_id JOIN clients c ON c.id = m.client_id WHERE ${where.join(" AND ")}`,
+      params,
+    );
     const items = await db.all(
-      `SELECT m.id, m.client_id AS clientId, m.pet_id AS petId, m.admission_id AS appointmentId, m.record_type AS recordType,
+      `SELECT m.id, m.client_id AS clientId, m.pet_id AS petId, m.admission_id AS appointmentId, m.episode_id AS episodeId, m.record_type AS recordType,
        m.doctor_name AS doctorName, m.complaint, m.diagnosis, m.status, m.created_at AS createdAt,
        m.description,m.recommendation,m.weight,m.temperature,m.updated_at AS updatedAt, m.completed_at AS completedAt, p.alias AS petName, c.full_name AS clientName,
        a.name AS authorName, (SELECT COUNT(*) FROM medical_record_addenda ma WHERE ma.medical_record_id = m.id) AS addendaCount
        ,(SELECT COUNT(*) FROM medical_record_items mi WHERE mi.medical_record_id=m.id) AS itemsCount
+       ,(SELECT COUNT(*) FROM medical_record_attachments mt WHERE mt.medical_record_id=m.id) AS attachmentsCount
      FROM medical_records m JOIN pets p ON p.id = m.pet_id JOIN clients c ON c.id = m.client_id
-     LEFT JOIN accounts a ON a.id = m.author_account_id WHERE ${where.join(" AND ")} ORDER BY datetime(m.created_at) DESC LIMIT 500`,
-      params,
+     LEFT JOIN accounts a ON a.id = m.author_account_id WHERE ${where.join(" AND ")} ORDER BY datetime(m.created_at) DESC LIMIT ? OFFSET ?`,
+      [...params, limit, offset],
     );
-    res.json({ items, total: items.length });
+    res.json({ items, total, limit, offset });
   },
 );
 
@@ -9422,6 +9436,7 @@ app.get(
       conditions,
       attachments,
       clinicalSummary,
+      invoice,
     ] =
       await Promise.all([
         db.all(
@@ -9457,6 +9472,13 @@ app.get(
           [record.id],
         ),
         getPetClinicalSummary(req.currentUser.clinic_id, record.petId),
+        req.currentUser.permissions?.includes("billing.invoices.view") &&
+          record.invoiceId
+          ? db.get(
+              "SELECT id, status, amount, paid_amount AS paidAmount FROM clinic_invoices WHERE id=? AND clinic_id=?",
+              [record.invoiceId, req.currentUser.clinic_id],
+            )
+          : null,
       ]);
     res.json({
       record,
@@ -9471,6 +9493,7 @@ app.get(
       conditions,
       attachments,
       clinicalSummary,
+      invoice: invoice || null,
     });
   },
 );
@@ -9491,28 +9514,81 @@ app.post(
         .json({ error: "Дополнения предназначены для завершённых записей" });
     if (!content)
       return res.status(400).json({ error: "Введите текст дополнения" });
-    const result = await db.run(
-      "INSERT INTO medical_record_addenda (clinic_id, medical_record_id, content, created_by_account_id) VALUES (?, ?, ?, ?)",
-      [
-        req.currentUser.clinic_id,
-        record.id,
-        content,
-        req.currentUser.account_id,
-      ],
+    const requestedFiles = Array.isArray(req.body.attachments)
+      ? req.body.attachments.slice(0, 10)
+      : [];
+    if (requestedFiles.length) {
+      if (!req.currentUser.permissions?.includes("medical_records.attach"))
+        return res.status(403).json({
+          error: "Нет прав на прикрепление файлов к медицинским записям",
+        });
+      for (const file of requestedFiles) {
+        const fileName = String(file?.fileName || "").trim();
+        const dataUrl = String(file?.dataUrl || "");
+        if (
+          !fileName ||
+          fileName.length > 255 ||
+          !dataUrl.startsWith("data:") ||
+          dataUrl.length > 7_000_000
+        )
+          return res
+            .status(400)
+            .json({ error: "Некорректный файл или превышен размер 5 МБ" });
+      }
+    }
+    const { addendumId, attachmentIds } = await withTransaction(
+      db,
+      async (tx) => {
+        const result = await tx.run(
+          "INSERT INTO medical_record_addenda (clinic_id, medical_record_id, content, created_by_account_id) VALUES (?, ?, ?, ?)",
+          [
+            req.currentUser.clinic_id,
+            record.id,
+            content,
+            req.currentUser.account_id,
+          ],
+        );
+        const attachmentIds = [];
+        for (const file of requestedFiles) {
+          const fileName = String(file.fileName).trim().slice(0, 255);
+          const mimeType = String(
+            file.mimeType || "application/octet-stream",
+          ).slice(0, 120);
+          const dataUrl = String(file.dataUrl);
+          const sizeBytes = Math.floor(
+            (dataUrl.split(",")[1]?.length || 0) * 0.75,
+          );
+          const inserted = await tx.run(
+            "INSERT INTO medical_record_attachments (clinic_id,medical_record_id,file_name,mime_type,size_bytes,data_url,created_by_account_id) VALUES (?,?,?,?,?,?,?)",
+            [
+              req.currentUser.clinic_id,
+              record.id,
+              fileName,
+              mimeType,
+              sizeBytes,
+              dataUrl,
+              req.currentUser.account_id,
+            ],
+          );
+          attachmentIds.push(inserted.lastID);
+        }
+        return { addendumId: result.lastID, attachmentIds };
+      },
     );
     const legalVersion = await documentSignatureService.createVersion({
       clinicId: req.currentUser.clinic_id,
       sourceType: "medical_record",
       sourceId: record.id,
       accountId: req.currentUser.account_id,
-      correctionReason: `Дополнение #${result.lastID}`,
+      correctionReason: `Дополнение #${addendumId}`,
     });
     await writeAudit(req, "addendum", "medical_record", record.id, {
-      addendumId: result.lastID,
+      addendumId,
+      attachmentIds,
       legalVersionId: legalVersion.id,
       snapshotHash: legalVersion.snapshotHash,
     });
-    res.status(201).json({ id: result.lastID });
+    res.status(201).json({ id: addendumId, attachmentIds });
   },
 );
 
