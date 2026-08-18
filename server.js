@@ -154,6 +154,12 @@ import {
   registerLaboratoryRoutes,
 } from "./src-server/clinical/laboratory.js";
 import {
+  buildSearchVariants,
+  buildSmartCondition,
+  normalizePhonePattern,
+  smartValueMatches,
+} from "./src-server/search.js";
+import {
   initializeSurgery,
   registerSurgeryRoutes,
 } from "./src-server/clinical/surgery.js";
@@ -886,6 +892,18 @@ async function initializeAuthSchema() {
     );
   }
 
+  const attachmentColumns = await db.all(
+    "PRAGMA table_info(medical_record_attachments)",
+  );
+  if (
+    attachmentColumns.length > 0 &&
+    !attachmentColumns.some((column) => column.name === "caption")
+  ) {
+    await db.exec(
+      "ALTER TABLE medical_record_attachments ADD COLUMN caption TEXT NOT NULL DEFAULT ''",
+    );
+  }
+
   const legacyUsers = await db.all("SELECT * FROM users ORDER BY id");
   await db.exec("BEGIN");
   try {
@@ -1155,6 +1173,7 @@ async function initializeClientSchema() {
       mime_type TEXT NOT NULL,
       size_bytes INTEGER NOT NULL,
       data_url TEXT NOT NULL,
+      caption TEXT NOT NULL DEFAULT '',
       created_by_account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
@@ -7872,11 +7891,12 @@ app.get(
       params.push(String(req.query.status));
     }
     if (req.query.query) {
-      const query = `%${String(req.query.query).trim()}%`;
-      where.push(
-        `(COALESCE(c.full_name, a.client_name) LIKE ? COLLATE NOCASE OR COALESCE(p.alias, a.pet_name) LIKE ? COLLATE NOCASE OR COALESCE(da.name, a.doctor_name) LIKE ? COLLATE NOCASE OR a.reason LIKE ? COLLATE NOCASE OR a.room LIKE ? COLLATE NOCASE)`,
+      const smart = buildSmartCondition(
+        ["c.full_name", "COALESCE(a.client_name, '')", "p.alias", "COALESCE(a.pet_name, '')", "COALESCE(da.name, '')", "COALESCE(a.doctor_name, '')", "a.reason", "a.room", "CAST(a.id AS TEXT)"],
+        String(req.query.query).trim(),
       );
-      params.push(query, query, query, query, query);
+      where.push(`(${smart.sql})`);
+      params.push(...smart.params);
     }
     const items = await db.all(
       `SELECT a.*, b.name AS branch_name, c.full_name, c.phone, p.alias AS pet_alias, p.type AS pet_type, p.breed AS pet_breed,
@@ -8463,9 +8483,10 @@ const MEDICAL_RECORD_TYPES = new Set([
   "other",
 ]);
 
-async function getPetClinicalSummary(clinicId, petId) {
+async function getPetClinicalSummary(clinicId, petId, permissions = []) {
   const pet = await db.get(
     `SELECT p.id, p.alias, p.type, p.breed, p.sex, p.birthday, p.weight,
+       p.chip_number AS chipNumber,
        p.status, p.updated_at AS updatedAt, c.id AS clientId, c.full_name AS clientName
      FROM pets p
      JOIN clients c ON c.id = p.client_id AND c.clinic_id = p.clinic_id
@@ -8473,6 +8494,21 @@ async function getPetClinicalSummary(clinicId, petId) {
     [Number(petId), Number(clinicId)],
   );
   if (!pet) return null;
+  const laboratoryReports =
+    permissions.includes("laboratory.view") ?
+    await db.all(
+      `SELECT rp.id, ot.test_name_snapshot testName, rp.verified_at verifiedAt,
+         (SELECT COUNT(*) FROM laboratory_results r WHERE r.clinic_id=rp.clinic_id AND r.report_id=rp.id) totalCount,
+         (SELECT COUNT(*) FROM laboratory_results r WHERE r.clinic_id=rp.clinic_id AND r.report_id=rp.id AND r.flag LIKE 'critical%') criticalCount,
+         (SELECT COUNT(*) FROM laboratory_results r WHERE r.clinic_id=rp.clinic_id AND r.report_id=rp.id AND r.flag LIKE 'abnormal%') abnormalCount
+       FROM laboratory_reports rp
+       JOIN laboratory_order_tests ot ON ot.id=rp.order_test_id AND ot.clinic_id=rp.clinic_id
+       JOIN laboratory_orders o ON o.id=ot.order_id AND o.clinic_id=rp.clinic_id
+       WHERE rp.clinic_id=? AND o.pet_id=? AND rp.status='final'
+       ORDER BY datetime(rp.verified_at) DESC, datetime(rp.created_at) DESC LIMIT 3`,
+      [Number(clinicId), pet.id],
+    )
+    : [];
 
   const [recordedWeights, conditions, prescriptions, vaccinations] =
     await Promise.all([
@@ -8531,7 +8567,7 @@ async function getPetClinicalSummary(clinicId, petId) {
     });
   }
 
-  return {
+  const summary = {
     pet: {
       id: pet.id,
       alias: pet.alias,
@@ -8539,6 +8575,7 @@ async function getPetClinicalSummary(clinicId, petId) {
       breed: pet.breed,
       sex: pet.sex,
       birthday: pet.birthday,
+      chipNumber: pet.chipNumber,
       status: pet.status,
       clientId: pet.clientId,
       clientName: pet.clientName,
@@ -8548,6 +8585,16 @@ async function getPetClinicalSummary(clinicId, petId) {
     prescriptions,
     vaccinations,
   };
+  if (laboratoryReports.length)
+    summary.laboratory = laboratoryReports.map((item) => ({
+      id: item.id,
+      testName: item.testName,
+      verifiedAt: item.verifiedAt,
+      totalCount: Number(item.totalCount),
+      criticalCount: Number(item.criticalCount),
+      abnormalCount: Number(item.abnormalCount),
+    }));
+  return summary;
 }
 
 function medicalRecordSnapshot(record) {
@@ -8769,6 +8816,7 @@ app.get(
     const clinicalSummary = await getPetClinicalSummary(
       req.currentUser.clinic_id,
       appointment.pet_id,
+      req.currentUser.permissions || [],
     );
     res.json({
       appointment: toAppointmentDto(appointment),
@@ -9081,11 +9129,12 @@ app.get(
       baseParams.push(Number(req.query.medicalRecordId));
     }
     if (req.query.query) {
-      const query = `%${String(req.query.query).trim()}%`;
-      baseWhere.push(
-        "(t.title LIKE ? COLLATE NOCASE OR t.description LIKE ? COLLATE NOCASE OR c.full_name LIKE ? COLLATE NOCASE OR p.alias LIKE ? COLLATE NOCASE)",
+      const smart = buildSmartCondition(
+        ["t.title", "t.description", "COALESCE(c.full_name, '')", "COALESCE(p.alias, '')", "CAST(t.id AS TEXT)"],
+        String(req.query.query).trim(),
       );
-      baseParams.push(query, query, query, query);
+      baseWhere.push(`(${smart.sql})`);
+      baseParams.push(...smart.params);
     }
     const where = [...baseWhere];
     const params = [...baseParams];
@@ -9391,11 +9440,12 @@ app.get(
       params.push(req.currentUser.account_id);
     }
     if (req.query.query) {
-      const query = `%${String(req.query.query).trim()}%`;
-      where.push(
-        "(p.alias LIKE ? COLLATE NOCASE OR c.full_name LIKE ? COLLATE NOCASE OR m.doctor_name LIKE ? COLLATE NOCASE OR m.diagnosis LIKE ? COLLATE NOCASE OR m.complaint LIKE ? COLLATE NOCASE OR m.description LIKE ? COLLATE NOCASE)",
+      const smart = buildSmartCondition(
+        ["p.alias", "c.full_name", "m.doctor_name", "m.diagnosis", "m.complaint", "m.description", "CAST(m.id AS TEXT)"],
+        String(req.query.query).trim(),
       );
-      params.push(query, query, query, query, query, query);
+      where.push(`(${smart.sql})`);
+      params.push(...smart.params);
     }
     const limit = Math.min(
       Math.max(Number(req.query.limit) || 50, 1),
@@ -9409,7 +9459,7 @@ app.get(
     const items = await db.all(
       `SELECT m.id, m.client_id AS clientId, m.pet_id AS petId, m.admission_id AS appointmentId, m.episode_id AS episodeId, m.record_type AS recordType,
        m.doctor_name AS doctorName, m.complaint, m.diagnosis, m.status, m.created_at AS createdAt,
-       m.description,m.recommendation,m.weight,m.temperature,m.updated_at AS updatedAt, m.completed_at AS completedAt, p.alias AS petName, c.full_name AS clientName,
+       m.description,m.recommendation,m.weight,m.temperature,m.updated_at AS updatedAt, m.completed_at AS completedAt, p.alias AS petName, p.type AS petType, p.breed AS petBreed, p.birthday AS petBirthday, c.full_name AS clientName,
        a.name AS authorName, (SELECT COUNT(*) FROM medical_record_addenda ma WHERE ma.medical_record_id = m.id) AS addendaCount
        ,(SELECT COUNT(*) FROM medical_record_items mi WHERE mi.medical_record_id=m.id) AS itemsCount
        ,(SELECT COUNT(*) FROM medical_record_attachments mt WHERE mt.medical_record_id=m.id) AS attachmentsCount
@@ -9468,10 +9518,10 @@ app.get(
           [record.petId],
         ),
         db.all(
-          `SELECT id, file_name AS fileName, mime_type AS mimeType, size_bytes AS sizeBytes, created_at AS createdAt FROM medical_record_attachments WHERE medical_record_id=? ORDER BY id`,
+          `SELECT id, file_name AS fileName, mime_type AS mimeType, size_bytes AS sizeBytes, caption, created_at AS createdAt FROM medical_record_attachments WHERE medical_record_id=? ORDER BY id`,
           [record.id],
         ),
-        getPetClinicalSummary(req.currentUser.clinic_id, record.petId),
+        getPetClinicalSummary(req.currentUser.clinic_id, record.petId, req.currentUser.permissions || []),
         req.currentUser.permissions?.includes("billing.invoices.view") &&
           record.invoiceId
           ? db.get(
@@ -9555,11 +9605,12 @@ app.post(
             file.mimeType || "application/octet-stream",
           ).slice(0, 120);
           const dataUrl = String(file.dataUrl);
+          const caption = String(file.caption || "").trim().slice(0, 300);
           const sizeBytes = Math.floor(
             (dataUrl.split(",")[1]?.length || 0) * 0.75,
           );
           const inserted = await tx.run(
-            "INSERT INTO medical_record_attachments (clinic_id,medical_record_id,file_name,mime_type,size_bytes,data_url,created_by_account_id) VALUES (?,?,?,?,?,?,?)",
+            "INSERT INTO medical_record_attachments (clinic_id,medical_record_id,file_name,mime_type,size_bytes,data_url,caption,created_by_account_id) VALUES (?,?,?,?,?,?,?,?)",
             [
               req.currentUser.clinic_id,
               record.id,
@@ -9567,6 +9618,7 @@ app.post(
               mimeType,
               sizeBytes,
               dataUrl,
+              caption,
               req.currentUser.account_id,
             ],
           );
@@ -9685,6 +9737,7 @@ app.post(
       req.body.mimeType || "application/octet-stream",
     ).slice(0, 120);
     const dataUrl = String(req.body.dataUrl || "");
+    const caption = String(req.body.caption || "").trim().slice(0, 300);
     if (!record)
       return res.status(404).json({ error: "Медицинская запись не найдена" });
     if (record.status === "completed")
@@ -9697,7 +9750,7 @@ app.post(
         .json({ error: "Некорректный файл или превышен размер 5 МБ" });
     const sizeBytes = Math.floor((dataUrl.split(",")[1]?.length || 0) * 0.75);
     const result = await db.run(
-      "INSERT INTO medical_record_attachments (clinic_id,medical_record_id,file_name,mime_type,size_bytes,data_url,created_by_account_id) VALUES (?,?,?,?,?,?,?)",
+      "INSERT INTO medical_record_attachments (clinic_id,medical_record_id,file_name,mime_type,size_bytes,data_url,caption,created_by_account_id) VALUES (?,?,?,?,?,?,?,?)",
       [
         req.currentUser.clinic_id,
         record.id,
@@ -9705,6 +9758,7 @@ app.post(
         mimeType,
         sizeBytes,
         dataUrl,
+        caption,
         req.currentUser.account_id,
       ],
     );
@@ -9712,6 +9766,7 @@ app.post(
       attachmentId: result.lastID,
       fileName,
       sizeBytes,
+      caption,
     });
     res.status(201).json({ id: result.lastID });
   },
@@ -10106,11 +10161,12 @@ app.get(
       params.push(Number(req.query.branchId));
     }
     if (req.query.query) {
-      const q = `%${String(req.query.query).trim()}%`;
-      where.push(
-        "(c.full_name LIKE ? COLLATE NOCASE OR p.alias LIKE ? COLLATE NOCASE OR CAST(i.id AS TEXT) LIKE ?)",
+      const smart = buildSmartCondition(
+        ["COALESCE(c.full_name, '')", "COALESCE(p.alias, '')", "CAST(i.id AS TEXT)"],
+        String(req.query.query).trim(),
       );
-      params.push(q, q, q);
+      where.push(`(${smart.sql})`);
+      params.push(...smart.params);
     }
     const items = await db.all(
       `SELECT i.id,i.clinic_id AS branchId,b.name AS branchName,i.canonical_client_id AS clientId,c.full_name AS clientName,i.pet_id AS petId,p.alias AS petName,i.appointment_id AS appointmentId,i.invoice_date AS invoiceDate,i.due_date AS dueDate,i.status,i.amount,i.paid_amount AS paidAmount,i.notes FROM clinic_invoices i JOIN clinic_branches b ON b.id=i.clinic_id LEFT JOIN clients c ON c.id=i.canonical_client_id LEFT JOIN pets p ON p.id=i.pet_id WHERE ${where.join(" AND ")} ORDER BY datetime(i.invoice_date) DESC LIMIT 500`,
@@ -10714,7 +10770,7 @@ app.get(
       [req.currentUser.clinic_id, type, species],
     );
     const items = [...custom, ...builtIn]
-      .filter((item) => !search || item.name.toLocaleLowerCase("ru").includes(search))
+      .filter((item) => !search || smartValueMatches(item.name, search))
       .sort((a, b) => a.group.localeCompare(b.group, "ru") || a.name.localeCompare(b.name, "ru"));
     res.json({ items });
   },
@@ -10762,7 +10818,14 @@ app.get(
     const params = [req.currentUser.clinic_id];
     if (req.query.species) { where.push("species=? OR species='all'"); params.push(req.query.species); }
     if (req.query.category) { where.push("category=?"); params.push(req.query.category); }
-    if (req.query.search) { where.push("(lower(name) LIKE ? OR lower(manufacturer) LIKE ?)"); const s = `%${req.query.search.toLowerCase()}%`; params.push(s, s); }
+    if (req.query.search) {
+      const smart = buildSmartCondition(
+        ["name", "manufacturer"],
+        String(req.query.search).trim(),
+      );
+      where.push(`(${smart.sql})`);
+      params.push(...smart.params);
+    }
     const items = await db.all(
       `SELECT id,name,manufacturer,country,category,species,segment,status FROM food_catalog WHERE ${where.join(" AND ")} ORDER BY name`,
       params,
@@ -11903,18 +11966,25 @@ app.get("/api/clients", requirePermission("clients.view"), async (req, res) => {
     params.push(...invoiceParams);
   }
   if (search) {
-    const pattern = `%${search}%`;
+    const mainSmart = buildSmartCondition(
+      ["c.full_name", "c.email"],
+      search,
+    );
+    const petSmart = buildSmartCondition(
+      ["p.alias", "p.lab_number"],
+      search,
+    );
     const normalizedSearchPhone = normalizePhone(search);
     const phonePattern = normalizedSearchPhone
       ? `%${normalizedSearchPhone}%`
       : "__NO_PHONE_MATCH__";
+    const isExactId = /^\d+$/.test(search);
     where.push(`(
-      c.full_name LIKE ? COLLATE NOCASE OR c.email LIKE ? COLLATE NOCASE OR CAST(c.id AS TEXT) = ? OR
-      c.phone_normalized LIKE ? OR EXISTS (
-        SELECT 1 FROM pets p WHERE p.client_id = c.id AND (p.alias LIKE ? COLLATE NOCASE OR p.lab_number LIKE ? COLLATE NOCASE)
-      )
+      (${mainSmart.sql}) OR c.phone_normalized LIKE ? OR
+      ${isExactId ? "CAST(c.id AS TEXT) = ? OR " : ""}
+      EXISTS (SELECT 1 FROM pets p WHERE p.client_id = c.id AND (${petSmart.sql}))
     )`);
-    params.push(pattern, pattern, search, phonePattern, pattern, pattern);
+    params.push(...mainSmart.params, phonePattern, ...(isExactId ? [search] : []), ...petSmart.params);
   }
 
   const whereSql = where.join(" AND ");
@@ -12105,11 +12175,12 @@ app.get("/api/pets", requirePermission("pets.view"), async (req, res) => {
     params.push(type);
   }
   if (search) {
-    const pattern = `%${search}%`;
-    where.push(`(p.alias LIKE ? COLLATE NOCASE OR p.breed LIKE ? COLLATE NOCASE OR
-      p.chip_number LIKE ? COLLATE NOCASE OR p.lab_number LIKE ? COLLATE NOCASE OR
-      c.full_name LIKE ? COLLATE NOCASE OR c.phone LIKE ? COLLATE NOCASE)`);
-    params.push(pattern, pattern, pattern, pattern, pattern, pattern);
+    const smart = buildSmartCondition(
+      ["p.alias", "p.breed", "p.chip_number", "p.lab_number", "COALESCE(c.full_name, '')", "COALESCE(c.phone, '')", "CAST(p.id AS TEXT)"],
+      search,
+    );
+    where.push(`(${smart.sql})`);
+    params.push(...smart.params);
   }
   if (risk === "alerts")
     where.push(`EXISTS (SELECT 1 FROM pet_medical_conditions pc
@@ -12169,7 +12240,7 @@ app.get("/api/pets/:id", requirePermission("pets.view"), async (req, res) => {
   if (!pet) return res.status(404).json({ error: "Питомец не найден" });
   const petId = pet.id;
   const [clinicalSummary, anamnesisRow, medicalRecords, appointments, vaccinations, tasks, legacyAttachments, clinicalMedia, ownerHistory] = await Promise.all([
-    getPetClinicalSummary(clinicId, petId),
+    getPetClinicalSummary(clinicId, petId, req.currentUser.permissions || []),
     db.get(`SELECT lifestyle,housing,nutrition,parasite_prevention AS parasitePrevention,
       housing_type AS housingType,housing_comment AS housingComment,
       nutrition_items_json AS nutritionItemsJson,nutrition_comment AS nutritionComment,
@@ -12195,7 +12266,7 @@ app.get("/api/pets/:id", requirePermission("pets.view"), async (req, res) => {
       created_at AS createdAt FROM clinic_tasks WHERE clinic_id=? AND pet_id=?
       ORDER BY CASE WHEN status IN ('new','in_progress') THEN 0 ELSE 1 END,datetime(COALESCE(due_at,created_at)) DESC LIMIT 100`, [clinicId, petId]),
     db.all(`SELECT ma.id,ma.file_name AS fileName,ma.mime_type AS mimeType,ma.size_bytes AS sizeBytes,
-      ma.created_at AS createdAt,ma.medical_record_id AS medicalRecordId,a.name AS authorName
+      ma.caption,ma.created_at AS createdAt,ma.medical_record_id AS medicalRecordId,a.name AS authorName
       FROM medical_record_attachments ma JOIN medical_records mr ON mr.id=ma.medical_record_id
       LEFT JOIN accounts a ON a.id=ma.created_by_account_id
       WHERE ma.clinic_id=? AND mr.pet_id=? ORDER BY datetime(ma.created_at) DESC LIMIT 100`, [clinicId, petId]),
@@ -13798,126 +13869,6 @@ app.delete("/api/table-preferences/:id", requireSession, async (req, res) => {
 });
 
 // ─── Глобальный поиск ────────────────────────────────────────────────────────
-
-// ─── Транслитерация для поиска ──────────────────────────────────────────────
-
-const enToRuMap = {
-  "q":"й", "w":"ц", "e":"у", "r":"к", "t":"е", "y":"н", "u":"г", "i":"ш", "o":"щ", "p":"з", "[":"х", "]":"ъ",
-  "a":"ф", "s":"ы", "d":"в", "f":"а", "g":"п", "h":"р", "j":"о", "k":"л", "l":"д", ";":"ж", "'":"э",
-  "z":"я", "x":"ч", "c":"с", "v":"м", "b":"и", "n":"т", "m":"ь", ",":"б", ".":"ю", "/":".", "`":"ё",
-  "Q":"Й", "W":"Ц", "E":"У", "R":"К", "T":"Е", "Y":"Н", "U":"Г", "I":"Ш", "O":"Щ", "P":"З", "{":"Х", "}":"Ъ",
-  "A":"Ф", "S":"Ы", "D":"В", "F":"А", "G":"П", "H":"Р", "J":"О", "K":"Л", "L":"Д", ":":"Ж", "\"":"Э",
-  "Z":"Я", "X":"Ч", "C":"С", "V":"М", "B":"И", "N":"Т", "M":"Ь", "<":"Б", ">":"Ю", "?":",", "~":"Ё",
-  "@":"\"", "#":"№", "$":";", "^":":", "&":"?"
-};
-
-const ruToEnMap = {};
-for (const [en, ru] of Object.entries(enToRuMap)) ruToEnMap[ru] = en;
-
-function translitEnToRu(s) {
-  return s.split("").map(ch => enToRuMap[ch] || ch).join("");
-}
-
-function translitRuToEn(s) {
-  return s.split("").map(ch => ruToEnMap[ch] || ch).join("");
-}
-
-function hasRu(s) { return /[а-яёА-ЯЁ]/.test(s); }
-function hasEn(s) { return /[a-zA-Z]/.test(s); }
-
-function buildSearchVariants(q) {
-  const variants = [q];
-  if (!hasRu(q) && !hasEn(q)) {
-    variants.push(translitRuToEn(q));
-    variants.push(translitEnToRu(q));
-  } else if (!hasRu(q)) {
-    variants.push(translitEnToRu(q));
-  } else if (!hasEn(q)) {
-    variants.push(translitRuToEn(q));
-  }
-  return [...new Set(variants)];
-}
-
-// ─── Синонимы для поиска ────────────────────────────────────────────────────
-
-const petSynonyms = {
-  "кот": ["кошка","котик","киса","котёнок","котята","cat","cats"],
-  "кошка": ["кот","котик","киса","котёнок","cat","cats"],
-  "пёс": ["собака","пес","собачка","щенок","щенки","dog","dogs"],
-  "собака": ["пёс","пес","собачка","щенок","dog","dogs"],
-  "хвост": ["питомец","pet"], "питомец": ["хвост","pet"],
-  "друг": ["питомец","pet"], "друзья": ["питомец","pet"],
-  "кастрация": ["стерилизация"], "стерилизация": ["кастрация"],
-  "прививка": ["вакцина","вакцинация"], "вакцина": ["прививка","вакцинация"], "вакцинация": ["прививка","вакцина"]
-};
-
-function getCaseVariants(word) {
-  if (!word) return [];
-  const lower = word.toLowerCase();
-  const upper = word.toUpperCase();
-  const title = lower.charAt(0).toUpperCase() + lower.slice(1);
-  return [word, lower, upper, title];
-}
-
-function buildTokenPatterns(token) {
-  const lowerToken = token.toLowerCase();
-  const baseVariants = buildSearchVariants(token);
-  
-  const allVariants = new Set();
-  for (const v of baseVariants) {
-    getCaseVariants(v).forEach(cv => allVariants.add(cv));
-  }
-  
-  const pats = Array.from(allVariants).map(v => `%${v}%`);
-  
-  for (const [key, syns] of Object.entries(petSynonyms)) {
-    if (lowerToken.includes(key)) {
-      syns.forEach(s => {
-        getCaseVariants(s).forEach(cv => pats.push(`%${cv}%`));
-      });
-    }
-  }
-  return [...new Set(pats)];
-}
-
-function normalizePhonePattern(token) {
-  const digits = token.replace(/\D/g, "");
-  return digits ? `%${digits}%` : null;
-}
-
-function buildSmartCondition(fields, q) {
-  const tokens = q.split(/\s+/).filter(t => t.length > 0);
-  if (tokens.length === 0) return { sql: "1=0", params: [] };
-  
-  const tokenConditions = [];
-  const queryParams = [];
-  
-  for (const token of tokens) {
-    const pats = buildTokenPatterns(token);
-    const phonePat = normalizePhonePattern(token);
-    const fieldConditions = [];
-    
-    for (const field of fields) {
-      if (field === "c.phone_normalized") {
-        if (phonePat) {
-          fieldConditions.push(`${field} LIKE ?`);
-          queryParams.push(phonePat);
-        }
-      } else {
-        for (const pat of pats) {
-          fieldConditions.push(`${field} LIKE ? COLLATE NOCASE`);
-          queryParams.push(pat);
-        }
-      }
-    }
-    if (fieldConditions.length > 0) {
-      tokenConditions.push(`(${fieldConditions.join(" OR ")})`);
-    } else {
-      tokenConditions.push(`(1=0)`);
-    }
-  }
-  return { sql: tokenConditions.join(" AND ") || "1=1", params: queryParams };
-}
 
 const fuzzyCache = {};
 

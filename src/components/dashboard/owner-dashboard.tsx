@@ -1908,7 +1908,7 @@ export const OwnerDashboard: React.FC = () => {
   const isReceptionRoute = currentPath === "/reception";
   const isUnisenderReportsRoute = currentPath === "/unisender-reports";
   const isMedicalRoute = currentPath === "/medical-records" || currentPath.startsWith("/medical-records/");
-  const isLaboratoryRoute = currentPath === "/laboratory";
+  const isLaboratoryRoute = currentPath === "/laboratory" || currentPath.startsWith("/laboratory/");
   const isTasksRoute = currentPath === "/tasks" || currentPath.startsWith("/tasks/");
   const isTelephonyRoute = currentPath === "/telephony";
   const isBillingRoute = currentPath === "/billing";
@@ -1941,6 +1941,7 @@ export const OwnerDashboard: React.FC = () => {
   const selectedMedicalRecordId = isMedicalRoute ? Number(currentPath.match(/^\/medical-records\/(\d+)/)?.[1]) || null : null;
   const selectedTaskId = isTasksRoute ? Number(currentPath.match(/^\/tasks\/(\d+)/)?.[1]) || null : null;
   const selectedAdmissionId = isInpatientRoute ? currentPath.match(/^\/hospital\/([0-9a-f-]+)$/i)?.[1] || null : null;
+  const selectedLaboratoryOrderId = isLaboratoryRoute ? currentPath.match(/^\/laboratory\/([0-9a-f-]{36})/i)?.[1] || null : null;
   const [mobileNavOpen,setMobileNavOpen]=useState(false);
 
   useEffect(() => {
@@ -3144,7 +3145,7 @@ export const OwnerDashboard: React.FC = () => {
           ) : isMedicalRoute ? (
             <MedicalRecordsPage recordId={selectedMedicalRecordId} navigate={navigate} />
           ) : isLaboratoryRoute ? (
-            <LaboratoryPage navigate={navigate} />
+            <LaboratoryPage navigate={navigate} orderId={selectedLaboratoryOrderId} />
           ) : isInpatientRoute ? (
             <InpatientPage admissionId={selectedAdmissionId} navigate={navigate} />
           ) : isPayrollRoute ? (

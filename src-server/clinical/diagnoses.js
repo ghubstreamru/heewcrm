@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { withTransaction } from "../db/transactions.js";
+import { smartValueMatches } from "../search.js";
 
 const DIAGNOSIS_STATUSES = new Set(["preliminary", "confirmed"]);
 const SPECIES = new Set(["all", "cat", "dog", "other"]);
@@ -165,7 +166,7 @@ export function registerDiagnosisRoutes({ app, db, requirePermission }) {
     );
     const items = rows.map(diagnosisDto).filter((item) => {
       const matchesQuery = !query || [item.code, item.label, ...item.synonyms]
-        .some((value) => String(value).toLocaleLowerCase("ru-RU").includes(query));
+        .some((value) => smartValueMatches(value, query));
       const matchesSpecies = !species || species === "all" || item.speciesScope.includes("all") || item.speciesScope.includes(species);
       return matchesQuery && matchesSpecies;
     }).slice(0, 100);

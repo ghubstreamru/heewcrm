@@ -1,6 +1,7 @@
 import {
   Activity,
   AlertTriangle,
+  FlaskConical,
   HeartPulse,
   Pill,
   Syringe,
@@ -17,6 +18,7 @@ export interface ClinicalPetSummary {
     breed: string;
     sex: string;
     birthday: string | null;
+    chipNumber?: string;
     status: string;
     clientId: number;
     clientName: string;
@@ -55,6 +57,14 @@ export interface ClinicalPetSummary {
     scheme: string;
     reactions: string;
   }>;
+  laboratory?: Array<{
+    id: string;
+    testName: string;
+    verifiedAt: string | null;
+    totalCount: number;
+    criticalCount: number;
+    abnormalCount: number;
+  }>;
 }
 
 function ageLabel(birthday: string | null) {
@@ -72,6 +82,18 @@ function ageLabel(birthday: string | null) {
   const years = Math.floor(months / 12);
   const rest = months % 12;
   return rest ? `${years} г. ${rest} мес.` : `${years} г.`;
+}
+
+// eslint-disable-next-line react/only-export-components
+export function petSexLabel(sex?: string) {
+  if (sex === "male") return "Самец";
+  if (sex === "female") return "Самка";
+  return "Пол не указан";
+}
+
+// eslint-disable-next-line react/only-export-components
+export function petAgeLabel(birthday: string | null) {
+  return ageLabel(birthday);
 }
 
 function shortDate(value: string | null) {
@@ -96,6 +118,8 @@ export function ClinicalPetHeader({
   const chronic = summary.conditions.filter(
     (item) => item.conditionType === "chronic",
   );
+  const laboratory = summary.laboratory || [];
+  const latestLab = laboratory[0];
   const currentWeight = summary.weights[0];
   const previousWeight = summary.weights[1];
   const weightDelta =
@@ -138,7 +162,7 @@ export function ClinicalPetHeader({
         </span>
       </div>
 
-      <div className="grid divide-y text-sm sm:grid-cols-2 sm:divide-x sm:divide-y-0 xl:grid-cols-5">
+      <div className="grid divide-y text-sm sm:grid-cols-2 sm:divide-x sm:divide-y-0 xl:grid-cols-6">
         <ClinicalCell icon={Activity} title="Вес и динамика">
           {currentWeight ? (
             <>
@@ -216,6 +240,34 @@ export function ClinicalPetHeader({
             </div>
           ) : (
             <EmptyValue>Записей нет</EmptyValue>
+          )}
+        </ClinicalCell>
+
+        <ClinicalCell
+          icon={FlaskConical}
+          title="Лаборатория"
+          danger={Boolean(latestLab?.criticalCount)}
+        >
+          {latestLab ? (
+            <div className="space-y-1">
+              <div className="font-medium">
+                {latestLab.testName} · {shortDate(latestLab.verifiedAt)}
+              </div>
+              <div className={cn("text-xs", latestLab.criticalCount ? "font-medium text-red-700" : "text-muted-foreground")}>
+                {latestLab.criticalCount
+                  ? `Критические показатели: ${latestLab.criticalCount}`
+                  : latestLab.abnormalCount
+                    ? `Отклонений: ${latestLab.abnormalCount} из ${latestLab.totalCount}`
+                    : `Показателей: ${latestLab.totalCount}, без отклонений`}
+              </div>
+              {laboratory.length > 1 && (
+                <div className="text-xs text-muted-foreground">
+                  Всего исследований: {laboratory.length}
+                </div>
+              )}
+            </div>
+          ) : (
+            <EmptyValue>Подтверждённых результатов нет</EmptyValue>
           )}
         </ClinicalCell>
       </div>

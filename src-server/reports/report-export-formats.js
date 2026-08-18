@@ -1,9 +1,8 @@
-import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
 import PDFDocument from "pdfkit";
 import PizZip from "pizzip";
 
-const require = createRequire(import.meta.url);
-const PDF_FONT = require.resolve("@fontsource/noto-sans/files/noto-sans-cyrillic-400-normal.woff");
+const PDF_FONT = fileURLToPath(new URL("./assets/NotoSans-Regular.ttf", import.meta.url));
 
 const xml = (value) => String(value ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&apos;");
 const display = (value) => value === null || value === undefined || value === "" ? "—" : typeof value === "object" ? JSON.stringify(value) : String(value);

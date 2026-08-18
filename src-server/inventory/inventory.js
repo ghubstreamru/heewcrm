@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { withTransaction } from "../db/transactions.js";
+import { buildSmartCondition } from "../search.js";
 
 const ITEM_STATUSES = new Set(["active", "deactivated"]);
 const PURCHASE_STATUSES = new Set(["draft", "posted", "cancelled"]);
@@ -946,8 +947,9 @@ export function registerInventoryRoutes({ app, db, requirePermission }) {
     const where = ["i.clinic_id=?", "i.status=?"];
     const params = [current.clinicId, status];
     if (query) {
-      where.push("(lower(i.name) LIKE lower(?) OR lower(i.code) LIKE lower(?) OR i.barcode=?)");
-      params.push(`%${query}%`, `%${query}%`, query);
+      const smart = buildSmartCondition(["i.name", "i.code", "i.barcode"], query);
+      where.push(`(${smart.sql})`);
+      params.push(...smart.params);
     }
     const total = await db.get(`SELECT COUNT(*) count FROM inventory_items i WHERE ${where.join(" AND ")}`, params);
     const rows = await db.all(

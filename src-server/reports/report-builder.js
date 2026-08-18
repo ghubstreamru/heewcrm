@@ -362,7 +362,7 @@ export function createReportBuilderService(db) {
         await db.run("INSERT OR IGNORE INTO report_schedule_deliveries (id,schedule_id,clinic_id,membership_id,scheduled_for,report_job_id,status) VALUES (?,?,?,?,?,?, 'queued')", [deliveryId, row.id, row.clinic_id, recipient.membershipId, scheduledFor, actualJob]); queued += 1;
       } catch (error) { await db.run("INSERT OR IGNORE INTO report_schedule_deliveries (id,schedule_id,clinic_id,membership_id,scheduled_for,status,reason_code,completed_at) VALUES (?,?,?,?,?,'denied',?,CURRENT_TIMESTAMP)", [deliveryId, row.id, row.clinic_id, recipientRow.membership_id, scheduledFor, text(error.code || "recipient_forbidden", 80)]); denied += 1; }
     }
-    const nextRunAt = nextScheduleAt(row, new Date(new Date(scheduledFor).getTime() + 1000));
+    const nextRunAt = nextScheduleAt(row, new Date());
     await db.run("UPDATE report_schedules SET last_run_at=?,next_run_at=?,blocked_reason=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=? AND clinic_id=? AND status='active'", [scheduledFor, nextRunAt, row.id, row.clinic_id]);
     await audit(creator, "report.schedule.run", row.id, { scheduledFor, queued, denied, nextRunAt }); return true;
   }

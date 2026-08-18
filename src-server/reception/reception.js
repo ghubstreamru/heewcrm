@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { withTransaction } from "../db/transactions.js";
+import { buildSmartCondition } from "../search.js";
 
 const SOURCES = new Set(["phone_manual", "walk_in", "mango", "online", "internal"]);
 const STATUSES = new Set(["new", "in_progress", "needs_clarification", "unassigned", "waiting_room", "callback", "scheduled", "closed", "cancelled"]);
@@ -233,7 +234,14 @@ export function registerReceptionRoutes({ app, db, requirePermission }) {
     const source = String(req.query.source || "");
     if (SOURCES.has(source)) { where.push("r.source=?"); params.push(source); }
     const query = String(req.query.query || "").trim();
-    if (query) { const pattern = `%${query}%`; where.push("(r.contact_name LIKE ? COLLATE NOCASE OR r.phone LIKE ? OR r.pet_name LIKE ? COLLATE NOCASE OR r.reason LIKE ? COLLATE NOCASE OR c.full_name LIKE ? COLLATE NOCASE OR p.alias LIKE ? COLLATE NOCASE)"); params.push(pattern, pattern, pattern, pattern, pattern, pattern); }
+    if (query) {
+      const smart = buildSmartCondition(
+        ["r.contact_name", "r.phone", "r.pet_name", "r.reason", "COALESCE(c.full_name, '')", "COALESCE(p.alias, '')", "CAST(r.id AS TEXT)"],
+        query,
+      );
+      where.push(`(${smart.sql})`);
+      params.push(...smart.params);
+    }
     const limit = Math.max(1, Math.min(200, Number(req.query.limit) || 100));
     const items = await db.all(`${CASE_SELECT} WHERE ${where.join(" AND ")} ORDER BY CASE r.status WHEN 'waiting_room' THEN 0 WHEN 'new' THEN 1 WHEN 'unassigned' THEN 2 WHEN 'callback' THEN 3 ELSE 4 END,r.priority DESC,datetime(r.created_at),r.id LIMIT ?`, [...params, limit]);
     res.json({ items: items.map(caseDto) });

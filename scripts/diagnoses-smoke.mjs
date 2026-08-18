@@ -50,7 +50,7 @@ try {
   const immutable = await request(`/api/diagnoses/${catalog.id}`, json("PUT", { code: "changed_code", label: catalog.label }), owner.cookie);
   if (immutable.response.status !== 409) throw new Error("Diagnosis code was changed");
   const synonymSearch = ok(await request("/api/diagnoses?query=воспаление", {}, doctorUser.cookie), "synonym search");
-  if (synonymSearch.items[0]?.id !== catalog.id) throw new Error("Diagnosis synonym search failed");
+  if (!synonymSearch.items.some((item) => item.id === catalog.id)) throw new Error("Diagnosis synonym search failed");
   const deniedManage = await request("/api/diagnoses", json("POST", { code: "doctor_write", label: "Нельзя", speciesScope: ["all"] }), doctorUser.cookie);
   if (deniedManage.response.status !== 403) throw new Error("Doctor managed the shared diagnosis catalog");
 
