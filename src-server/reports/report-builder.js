@@ -164,11 +164,17 @@ export async function initializeReportBuilder(db) {
 
 export function createReportBuilderService(db) {
   let timer = null;
+  const adapterColumnsCache = new Map();
   const audit = (actor, action, entityId, payload = {}) => db.run(
     "INSERT INTO audit_log (clinic_id,account_id,membership_id,action,entity_type,entity_id,payload) VALUES (?,?,?,?,?,?,?)",
     [actor.clinicId, actor.accountId, actor.membershipId, action, "report", String(entityId), JSON.stringify(payload)],
   );
   const schemaVersion = async (clinicId) => Number((await db.get("SELECT current_version FROM metadata_schema_versions WHERE clinic_id=?", [clinicId]))?.current_version || 1);
+  const adapterColumns = async (code) => {
+    const adapter = SYSTEM_ADAPTERS[code]; if (!adapter) return new Set();
+    if (!adapterColumnsCache.has(code)) adapterColumnsCache.set(code, new Set((await db.all(`PRAGMA table_info(${adapter.table})`)).map((item) => item.name)));
+    return adapterColumnsCache.get(code);
+  };
   const roleId = async (actor) => (await db.get(`SELECT mra.role_id id FROM membership_role_assignments mra JOIN clinic_roles cr ON cr.id=mra.role_id AND cr.clinic_id=? AND cr.status='active' WHERE mra.membership_id=? ORDER BY cr.is_system DESC,cr.id LIMIT 1`, [actor.clinicId, actor.membershipId]))?.id || null;
   async function resolveActor(clinicId, membershipId) {
     const member = await db.get("SELECT m.*,COALESCE(cr.code,m.role) role_code,a.id account_id,a.name account_name,a.email account_email FROM memberships m JOIN accounts a ON a.id=m.account_id LEFT JOIN membership_role_assignments mra ON mra.membership_id=m.id LEFT JOIN clinic_roles cr ON cr.id=mra.role_id AND cr.status='active' WHERE m.id=? AND m.clinic_id=? AND m.is_banned=0 AND a.is_banned=0 LIMIT 1", [membershipId, clinicId]);
@@ -194,7 +200,10 @@ export function createReportBuilderService(db) {
     let rows = await db.all(`SELECT id,code,label,data_type dataType,value_source valueSource,is_sensitive isSensitive,validation_json FROM field_definitions WHERE clinic_id=? AND object_definition_id=? AND status='active' ORDER BY label,code LIMIT 500`, [actor.clinicId, object.id]);
     if (object.definition_type === "system") {
       const adapter = SYSTEM_ADAPTERS[object.code];
-      rows = adapter ? rows.filter((field) => adapter.fields[field.code]) : [];
+      if (adapter) {
+        const columns = await adapterColumns(object.code);
+        rows = rows.filter((field) => adapter.fields[field.code] && columns.has(adapter.fields[field.code]));
+      } else rows = [];
     }
     if (actor.role === "clinic_owner" || actor.roleCode === "owner") return rows.map(withFieldOptions);
     const rid = await roleId(actor); if (!rid) return [];
@@ -306,7 +315,7 @@ export function createReportBuilderService(db) {
     const placeholders = filtered.map(() => "?").join(",");
     const rows = target === "client" ? await db.all(`SELECT id,full_name name FROM clients WHERE clinic_id=? AND id IN (${placeholders})`, [actor.clinicId, ...filtered])
       : target === "pet" ? await db.all(`SELECT id,alias name FROM pets WHERE clinic_id=? AND id IN (${placeholders})`, [actor.clinicId, ...filtered])
-      : target === "branch" ? await db.all(`SELECT id,name name FROM clinic_branches WHERE clinic_id=? AND id IN (${placeholders})`, [actor.clinicId, ...filtered])
+      : target === "branch" ? await db.all(`SELECT id,name name FROM clinic_branches WHERE subdomain=(SELECT subdomain FROM clinics WHERE id=?) AND id IN (${placeholders})`, [actor.clinicId, ...filtered])
       : target === "doctor" ? await db.all(`SELECT m.id,a.name name FROM memberships m JOIN accounts a ON a.id=m.account_id WHERE m.clinic_id=? AND m.id IN (${placeholders})`, [actor.clinicId, ...filtered])
       : target === "account" ? await db.all(`SELECT id,name name FROM accounts WHERE id IN (${placeholders})`, [...filtered])
       : [];
