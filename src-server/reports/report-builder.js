@@ -7,6 +7,23 @@ const FILTER_OPERATORS = new Set(["eq", "neq", "contains", "gt", "gte", "lt", "l
 const LIST_SOURCE_ROWS = 10000;
 const LIST_RESULT_ROWS = 5000;
 const LIST_MAX_COLUMNS = 50;
+// Служебные поля не подставляются в «все поля», но доступны при явном выборе.
+const LIST_HIDDEN_FIELD_CODES = new Set(["id", "clinic_id"]);
+const AGGREGATE_LABELS = Object.freeze({ count: "Количество", count_distinct: "Количество уникальных", sum: "Сумма", avg: "Среднее", min: "Минимум", max: "Максимум" });
+// Метки системных select-полей (серверный источник; опции пользовательских select читаются из validation.options).
+const SYSTEM_SELECT_LABELS = Object.freeze({
+  status: { active: "Активен", archived: "В архиве", draft: "Черновик", completed: "Завершён", planned: "Запланирован", cancelled: "Отменён", no_show: "Не явился", new: "Новый", in_progress: "В работе", pending: "Ожидает", contacted: "Связались", booked: "Приём назначен", paid: "Оплачен", partially_paid: "Оплачен частично", unpaid: "Не оплачен", overdue: "Просрочен", refunded: "Возвращён", open: "Открыт", partial: "Частично оплачен", deactivated: "Деактивирован", blocked: "Заблокирован", queued: "В очереди", delivered: "Доставлен", denied: "Отказано", failed: "Ошибка" },
+  type: { dog: "Собака", cat: "Кошка", bird: "Птица", reptile: "Рептилия", other: "Другое" },
+  sex: { male: "Самец", female: "Самка", unknown: "Не указан" },
+  client_type: { permanent: "Постоянный", temporary: "Временный" },
+  source: { reception: "Ресепшн", website: "Сайт", referral: "Рекомендация", social: "Соцсети", advertising: "Реклама", other: "Другое" },
+  item_type: { service: "Услуга", product: "Товар" },
+  role: { owner: "Владелец", doctor: "Врач", registrar: "Регистратор", assistant: "Ассистент", laboratory: "Лаборант", groomer: "Грумер", accountant: "Бухгалтер", manager: "Менеджер", client: "Клиент" },
+});
+// Display-резолвер relation-полей: сырой FK заменяется на название связанной записи.
+const RELATION_DISPLAY = Object.freeze({
+  client_id: "client", pet_id: "pet", primary_branch_id: "branch", branch_id: "branch", doctor_id: "doctor", account_id: "account",
+});
 const OBJECT_PERMISSIONS = Object.freeze({
   client: "clients.view", pet: "pets.view", appointment: "appointments.view",
   medical_record: "medical_records.view", invoice: "billing.invoices.view",
@@ -32,6 +49,11 @@ function text(value, maximum = 120) { return String(value || "").trim().slice(0,
 function actorFrom(req) { return { clinicId: req.currentUser.clinic_id, accountId: req.currentUser.account_id, membershipId: req.currentUser.id, role: req.currentUser.role, roleCode: req.currentUser.role_code, permissions: req.currentUser.permissions || [] }; }
 function json(value, fallback = null) { try { return JSON.parse(value); } catch { return fallback; } }
 function keyOf(ref) { return `${ref.relation || "root"}.${ref.field}`; }
+function selectLabel(field, value) {
+  if (value === null || value === undefined || value === "") return value;
+  const option = (field?.options || []).find((item) => String(item.code) === String(value));
+  return option ? option.label : value;
+}
 function timeZoneParts(value, timeZone) {
   const parts = new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).formatToParts(value);
   return Object.fromEntries(parts.filter((part) => part.type !== "literal").map((part) => [part.type, Number(part.value)]));
@@ -169,18 +191,31 @@ export function createReportBuilderService(db) {
   }
 
   async function visibleFields(object, actor) {
-    let rows = await db.all(`SELECT id,code,label,data_type dataType,value_source valueSource,is_sensitive isSensitive FROM field_definitions WHERE clinic_id=? AND object_definition_id=? AND status='active' ORDER BY label,code LIMIT 500`, [actor.clinicId, object.id]);
+    let rows = await db.all(`SELECT id,code,label,data_type dataType,value_source valueSource,is_sensitive isSensitive,validation_json FROM field_definitions WHERE clinic_id=? AND object_definition_id=? AND status='active' ORDER BY label,code LIMIT 500`, [actor.clinicId, object.id]);
     if (object.definition_type === "system") {
       const adapter = SYSTEM_ADAPTERS[object.code];
       rows = adapter ? rows.filter((field) => adapter.fields[field.code]) : [];
     }
-    if (actor.role === "clinic_owner" || actor.roleCode === "owner") return rows;
+    if (actor.role === "clinic_owner" || actor.roleCode === "owner") return rows.map(withFieldOptions);
     const rid = await roleId(actor); if (!rid) return [];
     const grants = await db.all("SELECT field_definition_id,can_view FROM custom_field_role_permissions WHERE clinic_id=? AND role_id=?", [actor.clinicId, rid]);
     const byId = new Map(grants.map((item) => [item.field_definition_id, Boolean(item.can_view)]));
     if (object.definition_type === "custom") rows = rows.filter((field) => byId.get(field.id) === true);
     else rows = rows.filter((field) => byId.get(field.id) !== false);
-    return rows.filter((field) => !field.isSensitive || actor.permissions.includes("sensitive_fields.view"));
+    return rows.filter((field) => !field.isSensitive || actor.permissions.includes("sensitive_fields.view")).map(withFieldOptions);
+  }
+
+  function withFieldOptions(field) {
+    const result = { ...field };
+    const validation = json(result.validation_json, {});
+    delete result.validation_json;
+    if (result.dataType === "select") {
+      let options = [];
+      if (result.valueSource === "system") options = Object.entries(SYSTEM_SELECT_LABELS[result.code] || {}).map(([code, label]) => ({ code, label }));
+      else options = Array.isArray(validation.options) ? validation.options : [];
+      result.options = options;
+    }
+    return result;
   }
 
   async function catalog(actor) {
@@ -198,7 +233,8 @@ export function createReportBuilderService(db) {
       }
       items.push({ code: object.code, label: object.singular_label, pluralLabel: object.plural_label, definitionType: object.definition_type, fields, relations });
     }
-    return { version: await schemaVersion(actor.clinicId), objects: items, limits: { dimensions: 8, measures: 8, filters: 20, relationHops: 1, synchronousSourceRows: 1000, resultRows: 200, listSourceRows: LIST_SOURCE_ROWS, listResultRows: LIST_RESULT_ROWS } };
+    const clinic = await db.get("SELECT timezone FROM clinics WHERE id=?", [actor.clinicId]);
+    return { version: await schemaVersion(actor.clinicId), objects: items, timeZone: clinic?.timezone || "Europe/Moscow", limits: { dimensions: 8, measures: 8, filters: 20, relationHops: 1, synchronousSourceRows: 1000, resultRows: 200, listSourceRows: LIST_SOURCE_ROWS, listResultRows: LIST_RESULT_ROWS } };
   }
 
   function normalizeRef(raw, name) {
@@ -235,7 +271,7 @@ export function createReportBuilderService(db) {
     const dsl = validated.dsl;
     if (dsl.mode !== "list") return [];
     if (dsl.dimensions.length) return dsl.dimensions;
-    return validated.root.fields.map((field) => ({ field: field.code, relation: null, alias: field.code }));
+    return validated.root.fields.filter((field) => !LIST_HIDDEN_FIELD_CODES.has(field.code)).map((field) => ({ field: field.code, relation: null, alias: field.code }));
   }
 
   async function validate(raw, actor) {
@@ -264,6 +300,18 @@ export function createReportBuilderService(db) {
   }
 
   function decodeValue(row, type) { if (!row) return null; if (row.value_text !== null) return row.value_text; if (row.value_number !== null) return Number(row.value_number); if (row.value_boolean !== null) return Boolean(row.value_boolean); if (row.value_date !== null) return row.value_date; if (row.value_datetime !== null) return row.value_datetime; if (row.value_json !== null) return json(row.value_json, null); return type === "number" ? 0 : null; }
+  async function loadRelationTitles(target, ids, actor) {
+    const filtered = [...new Set(ids.map(String))];
+    if (!filtered.length) return new Map();
+    const placeholders = filtered.map(() => "?").join(",");
+    const rows = target === "client" ? await db.all(`SELECT id,full_name name FROM clients WHERE clinic_id=? AND id IN (${placeholders})`, [actor.clinicId, ...filtered])
+      : target === "pet" ? await db.all(`SELECT id,alias name FROM pets WHERE clinic_id=? AND id IN (${placeholders})`, [actor.clinicId, ...filtered])
+      : target === "branch" ? await db.all(`SELECT id,name name FROM clinic_branches WHERE clinic_id=? AND id IN (${placeholders})`, [actor.clinicId, ...filtered])
+      : target === "doctor" ? await db.all(`SELECT m.id,a.name name FROM memberships m JOIN accounts a ON a.id=m.account_id WHERE m.clinic_id=? AND m.id IN (${placeholders})`, [actor.clinicId, ...filtered])
+      : target === "account" ? await db.all(`SELECT id,name name FROM accounts WHERE id IN (${placeholders})`, [...filtered])
+      : [];
+    return new Map(rows.map((row) => [String(row.id), row.name]));
+  }
   async function loadObjectRows(objectCode, fieldCodes, actor, ids = null) {
     const object = await db.get("SELECT id,definition_type FROM object_definitions WHERE clinic_id=? AND code=? AND status='active'", [actor.clinicId, objectCode]); if (!object) return [];
     if (object.definition_type === "custom") {
@@ -288,6 +336,12 @@ export function createReportBuilderService(db) {
     const listColumns = listColumnsOf(validated);
     const direct = [...new Set([...refs.filter((ref) => !ref.relation).map((ref) => ref.field), ...listColumns.filter((ref) => !ref.relation).map((ref) => ref.field)])];
     const rows = await loadObjectRows(validated.root.code, direct, actor); if (!rows.length) return rows;
+    for (const [fieldCode, target] of Object.entries(RELATION_DISPLAY)) {
+      if (!(fieldCode in rows[0])) continue;
+      const ids = rows.map((row) => row[fieldCode]).filter((value) => value !== null && value !== undefined && value !== "");
+      const titles = await loadRelationTitles(target, ids, actor);
+      for (const row of rows) row[`@display_${fieldCode}`] = titles.get(String(row[fieldCode])) ?? row[fieldCode] ?? null;
+    }
     for (const relationCode of [...new Set(refs.filter((ref) => ref.relation).map((ref) => ref.relation))]) {
       const relation = validated.root.relations.find((item) => item.code === relationCode); const relationRow = await db.get("SELECT id FROM relation_definitions WHERE clinic_id=? AND code=? AND status='active'", [actor.clinicId, relationCode]);
       const links = relationRow ? await db.all(`SELECT source_record_id sourceId,target_record_id targetId FROM relation_values WHERE clinic_id=? AND relation_definition_id=? AND status='active' AND source_record_id IN (${rows.map(() => "?").join(",")})`, [actor.clinicId, relationRow.id, ...rows.map((item) => String(item.id))]) : [];
@@ -298,11 +352,30 @@ export function createReportBuilderService(db) {
     return rows;
   }
   const valueOf = (row, ref) => ref.relation ? row[`@${ref.relation}`]?.[ref.field] ?? null : row[ref.field] ?? null;
+  function displayValueOf(validated, row, ref) {
+    if (!ref.relation) {
+      if (row[`@display_${ref.field}`] !== undefined) return row[`@display_${ref.field}`];
+      const field = validated.resolved.get(keyOf(ref)) || validated.root.fields.find((item) => item.code === ref.field);
+      if (field?.dataType === "select") return selectLabel(field, valueOf(row, ref));
+      return valueOf(row, ref);
+    }
+    const relation = validated.root.relations.find((item) => item.code === ref.relation);
+    const targetField = relation?.fields.find((item) => item.code === ref.field);
+    if (targetField?.dataType === "select") return selectLabel(targetField, valueOf(row, ref));
+    return valueOf(row, ref);
+  }
   function matches(row, filter) { if (!filter) return true; if (filter.children) return filter.op === "and" ? filter.children.every((item) => matches(row, item)) : filter.children.some((item) => matches(row, item)); const value = valueOf(row, filter), expected = filter.value; switch (filter.operator) { case "eq": return String(value ?? "") === String(expected ?? ""); case "neq": return String(value ?? "") !== String(expected ?? ""); case "contains": return String(value ?? "").toLocaleLowerCase("ru").includes(String(expected ?? "").toLocaleLowerCase("ru")); case "gt": return value > expected; case "gte": return value >= expected; case "lt": return value < expected; case "lte": return value <= expected; case "in": return Array.isArray(expected) && expected.map(String).includes(String(value)); case "is_empty": return value === null || value === ""; case "is_not_empty": return value !== null && value !== ""; default: return false; } }
   function aggregate(values, type) { const present = values.filter((value) => value !== null && value !== undefined && value !== ""); if (type === "count") return values.length; if (type === "count_distinct") return new Set(present.map((value) => JSON.stringify(value))).size; if (!present.length) return null; if (type === "sum") return present.reduce((sum, value) => sum + Number(value || 0), 0); if (type === "avg") return present.reduce((sum, value) => sum + Number(value || 0), 0) / present.length; if (type === "min") return present.reduce((a, b) => a < b ? a : b); return present.reduce((a, b) => a > b ? a : b); }
-  function buildResult(rows, dsl) { const filtered = rows.filter((row) => matches(row, dsl.filter)); const groups = new Map(); for (const row of filtered) { const dimensions = Object.fromEntries(dsl.dimensions.map((ref) => [ref.alias, valueOf(row, ref)])); const key = JSON.stringify(dimensions); if (!groups.has(key)) groups.set(key, { dimensions, rows: [] }); groups.get(key).rows.push(row); } if (!dsl.dimensions.length && !groups.size) groups.set("{}", { dimensions: {}, rows: [] }); let output = [...groups.values()].map((group) => ({ ...group.dimensions, ...Object.fromEntries(dsl.measures.map((measure) => [measure.alias, aggregate(measure.field ? group.rows.map((row) => valueOf(row, measure)) : group.rows.map(() => 1), measure.aggregate)])) })); for (const sort of [...dsl.sorts].reverse()) output.sort((a, b) => (a[sort.key] > b[sort.key] ? 1 : a[sort.key] < b[sort.key] ? -1 : 0) * (sort.direction === "asc" ? 1 : -1)); return { rows: output.slice(0, 200), sourceRows: filtered.length, truncated: output.length > 200 }; }
-  function buildListResult(rows, dsl, validated) { const filtered = rows.filter((row) => matches(row, dsl.filter)); const columns = listColumnsOf(validated); const output = filtered.slice(0, LIST_RESULT_ROWS).map((row) => Object.fromEntries(columns.map((ref) => [ref.alias, valueOf(row, ref)]))); return { rows: output, sourceRows: filtered.length, truncated: filtered.length > LIST_RESULT_ROWS }; }
-  async function executeValidated(validated, actor) { const rows = await hydrate(validated, actor); const currentDsl = validated.dsl.comparison ? { ...validated.dsl, filter: { op: "and", children: [validated.dsl.filter, { ...validated.dsl.comparison, operator: "gte", value: validated.dsl.comparison.start }, { ...validated.dsl.comparison, operator: "lt", value: validated.dsl.comparison.end }].filter(Boolean) }, comparison: null } : validated.dsl; const result = validated.dsl.mode === "list" ? buildListResult(rows, currentDsl, validated) : buildResult(rows, currentDsl); if (validated.dsl.comparison) { const comparisonDsl = { ...validated.dsl, filter: { op: "and", children: [validated.dsl.filter, { ...validated.dsl.comparison, operator: "gte", value: validated.dsl.comparison.compareStart }, { ...validated.dsl.comparison, operator: "lt", value: validated.dsl.comparison.compareEnd }].filter(Boolean) }, comparison: null }; result.comparison = buildResult(rows, comparisonDsl); } return { ...result, schemaVersion: validated.schemaVersion, generatedAt: new Date().toISOString() }; }
+  function buildResult(rows, dsl, validated) { const filtered = rows.filter((row) => matches(row, dsl.filter)); const groups = new Map(); for (const row of filtered) { const dimensions = Object.fromEntries(dsl.dimensions.map((ref) => [ref.alias, displayValueOf(validated, row, ref)])); const key = JSON.stringify(dimensions); if (!groups.has(key)) groups.set(key, { dimensions, rows: [] }); groups.get(key).rows.push(row); } if (!dsl.dimensions.length && !groups.size) groups.set("{}", { dimensions: {}, rows: [] }); let output = [...groups.values()].map((group) => ({ ...group.dimensions, ...Object.fromEntries(dsl.measures.map((measure) => [measure.alias, aggregate(measure.field ? group.rows.map((row) => valueOf(row, measure)) : group.rows.map(() => 1), measure.aggregate)])) })); for (const sort of [...dsl.sorts].reverse()) output.sort((a, b) => (a[sort.key] > b[sort.key] ? 1 : a[sort.key] < b[sort.key] ? -1 : 0) * (sort.direction === "asc" ? 1 : -1)); return { rows: output.slice(0, 200), sourceRows: filtered.length, truncated: output.length > 200 }; }
+  function buildListResult(rows, dsl, validated) { const filtered = rows.filter((row) => matches(row, dsl.filter)); const columns = listColumnsOf(validated); let output = filtered.map((row) => Object.fromEntries(columns.map((ref) => [ref.alias, displayValueOf(validated, row, ref)]))); for (const sort of [...dsl.sorts].reverse()) output.sort((a, b) => (a[sort.key] > b[sort.key] ? 1 : a[sort.key] < b[sort.key] ? -1 : 0) * (sort.direction === "asc" ? 1 : -1)); output = output.slice(0, LIST_RESULT_ROWS); return { rows: output, sourceRows: filtered.length, truncated: filtered.length > LIST_RESULT_ROWS }; }
+  function resultColumns(validated) {
+    const { dsl } = validated;
+    const fieldInfo = (ref) => { const resolvedField = validated.resolved.get(keyOf(ref)); if (resolvedField) return resolvedField; if (!ref.relation) return validated.root.fields.find((field) => field.code === ref.field); const relation = validated.root.relations.find((item) => item.code === ref.relation); return relation?.fields.find((field) => field.code === ref.field); };
+    const labelOf = (ref) => { const field = fieldInfo(ref); if (field?.label) return field.label; if (!ref.relation) return ref.alias; const relation = validated.root.relations.find((item) => item.code === ref.relation); return `${relation?.label || ref.relation} → ${ref.alias}`; };
+    if (dsl.mode === "list") return listColumnsOf(validated).map((ref) => ({ key: ref.alias, label: labelOf(ref), dataType: fieldInfo(ref)?.dataType || null }));
+    return [...dsl.dimensions.map((ref) => ({ key: ref.alias, label: labelOf(ref), dataType: fieldInfo(ref)?.dataType || null })), ...dsl.measures.map((measure) => ({ key: measure.alias, label: measure.field ? `${AGGREGATE_LABELS[measure.aggregate] || measure.aggregate}: ${labelOf(measure)}` : "Количество", dataType: measure.field ? fieldInfo(measure)?.dataType || "number" : "count" }))];
+  }
+  async function executeValidated(validated, actor) { const rows = await hydrate(validated, actor); const currentDsl = validated.dsl.comparison ? { ...validated.dsl, filter: { op: "and", children: [validated.dsl.filter, { ...validated.dsl.comparison, operator: "gte", value: validated.dsl.comparison.start }, { ...validated.dsl.comparison, operator: "lt", value: validated.dsl.comparison.end }].filter(Boolean) }, comparison: null } : validated.dsl; const result = validated.dsl.mode === "list" ? buildListResult(rows, currentDsl, validated) : buildResult(rows, currentDsl, validated); if (validated.dsl.comparison) { const comparisonDsl = { ...validated.dsl, filter: { op: "and", children: [validated.dsl.filter, { ...validated.dsl.comparison, operator: "gte", value: validated.dsl.comparison.compareStart }, { ...validated.dsl.comparison, operator: "lt", value: validated.dsl.comparison.compareEnd }].filter(Boolean) }, comparison: null }; result.comparison = buildResult(rows, comparisonDsl, validated); } return { ...result, columns: resultColumns(validated), schemaVersion: validated.schemaVersion, generatedAt: new Date().toISOString() }; }
   async function cost(validated, actor) { const estimatedRows = await sourceCount(validated, actor); if (validated.dsl.mode === "list") { if (estimatedRows > LIST_SOURCE_ROWS) problem(413, "list_too_many_rows", "Слишком много записей для списка. Добавьте условие, чтобы сузить выборку"); return { estimatedRows, fieldReferences: validated.resolved.size, relationHops: 0, score: estimatedRows, execution: estimatedRows > 1000 ? "background" : "synchronous" }; } const fieldReferences = validated.resolved.size, relationHops = [...validated.resolved.values()].filter((item) => item.relation).length ? 1 : 0, score = estimatedRows * Math.max(1, fieldReferences) * (relationHops ? 3 : 1); if (estimatedRows > 50000 || score > 500000) problem(413, "query_cost_limit", "Отчёт превышает допустимую стоимость. Сузьте источник фильтрами или периодом"); return { estimatedRows, fieldReferences, relationHops, score, execution: estimatedRows > 1000 || score > 6000 ? "background" : "synchronous" }; }
 
   async function savedForSchedule(savedReportId, actor) {
@@ -355,8 +428,7 @@ export function createReportBuilderService(db) {
     return true;
   }
 
-  function exportColumns(validated) { if (validated.dsl.mode === "list") return listColumnsOf(validated).map((ref) => { const resolvedField = validated.resolved.get(keyOf(ref)); const rootField = ref.relation ? null : validated.root.fields.find((field) => field.code === ref.field); return { key: ref.alias, label: resolvedField?.label || rootField?.label || ref.alias }; }); return [...validated.dsl.dimensions.map((item) => ({ key: item.alias, label: validated.resolved.get(keyOf(item))?.label || item.alias })), ...validated.dsl.measures.map((item) => ({ key: item.alias, label: item.field ? `${item.aggregate}: ${validated.resolved.get(keyOf(item))?.label || item.alias}` : "Количество" }))]; }
-  async function runJob(row) { const actor = await resolveActor(row.clinic_id, row.owner_membership_id); if (!actor.permissions.includes("reports.view")) problem(403, "reports_forbidden", "Доступ к отчётам отозван"); const validated = await validate(json(row.dsl_json, {}), actor); return { actor, validated, result: await executeValidated(validated, actor) }; }
+  async function runJob(row) { const actor = await resolveActor(row.clinic_id, row.owner_membership_id); if (!actor.permissions.includes("reports.view")) problem(403, "reports_forbidden", "Доступ к отчётам отозван"); const validated = await validate(json(row.dsl_json, {}), actor); const clinic = await db.get("SELECT timezone FROM clinics WHERE id=?", [row.clinic_id]); return { actor, validated, result: await executeValidated(validated, actor), timeZone: clinic?.timezone || "Europe/Moscow" }; }
   async function enqueueDueSchedule() {
     const moved = await db.get("SELECT rs.* FROM report_schedules rs JOIN clinics c ON c.id=rs.clinic_id WHERE rs.status='active' AND rs.time_zone!=COALESCE(c.timezone,'Europe/Moscow') ORDER BY rs.updated_at LIMIT 1");
     if (moved) { const clinic = await db.get("SELECT timezone FROM clinics WHERE id=?", [moved.clinic_id]), timeZone = clinic?.timezone || "Europe/Moscow", nextRunAt = nextScheduleAt({ ...moved, time_zone: timeZone }, new Date()); await db.run("UPDATE report_schedules SET time_zone=?,next_run_at=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND clinic_id=? AND status='active'", [timeZone, nextRunAt, moved.id, moved.clinic_id]); try { const creator = await resolveActor(moved.clinic_id, moved.creator_membership_id); await audit(creator, "report.schedule.timezone_reschedule", moved.id, { from: moved.time_zone, to: timeZone, nextRunAt }); } catch { /* Clinic preference audit remains the source when the creator is inactive. */ } return true; }
@@ -387,7 +459,7 @@ export function createReportBuilderService(db) {
     if (await purgeExpiredArtifact()) return;
     if (await enqueueDueSchedule()) return;
     const row = await db.get("SELECT * FROM report_jobs WHERE status='queued' AND (lease_until IS NULL OR lease_until<CURRENT_TIMESTAMP) ORDER BY created_at LIMIT 1"); if (!row) return; const claimed = await db.run("UPDATE report_jobs SET status='running',progress=10,started_at=CURRENT_TIMESTAMP,lease_until=datetime('now','+2 minutes') WHERE id=? AND status='queued'", [row.id]); if (!claimed.changes) return;
-    try { const output = await runJob(row); if (!row.export_format) { await db.run("UPDATE report_jobs SET status='completed',progress=100,result_json=?,completed_at=CURRENT_TIMESTAMP,lease_until=NULL WHERE id=? AND status='running'", [JSON.stringify(output.result), row.id]); return; } const queried = await db.run("UPDATE report_jobs SET progress=60,lease_until=datetime('now','+2 minutes') WHERE id=? AND status='running'", [row.id]); if (!queried.changes) return; const artifact = await renderReportExport({ format: row.export_format, result: output.result, columns: exportColumns(output.validated), reportName: row.file_name || "Отчёт Heew" }); const rendered = await db.run("UPDATE report_jobs SET progress=90 WHERE id=? AND status='running'", [row.id]); if (!rendered.changes) return; const safeBase = text(row.file_name || "heew-report", 100).replace(/[^\p{L}\p{N}._-]+/gu, "-").replace(/^-+|-+$/g, "") || "heew-report"; const fileName = `${safeBase}.${artifact.extension}`; const digest = crypto.createHash("sha256").update(artifact.body).digest("hex"); const completed = await db.run("UPDATE report_jobs SET status='completed',progress=100,result_json=?,file_name=?,media_type=?,file_blob=?,file_size=?,file_sha256=?,completed_at=CURRENT_TIMESTAMP,lease_until=NULL WHERE id=? AND status='running'", [JSON.stringify({ sourceRows: output.result.sourceRows, resultRows: output.result.rows.length, schemaVersion: output.result.schemaVersion, generatedAt: output.result.generatedAt }), fileName, artifact.mediaType, artifact.body, artifact.body.length, digest, row.id]); if (completed.changes) { if (row.schedule_id) await db.run("UPDATE report_schedule_deliveries SET status='delivered',completed_at=CURRENT_TIMESTAMP WHERE report_job_id=? AND status='queued'", [row.id]); await audit(output.actor, "report.export.complete", row.id, { format: row.export_format, sizeBytes: artifact.body.length, sha256: digest, scheduleId: row.schedule_id || null }); } }
+    try { const output = await runJob(row); if (!row.export_format) { await db.run("UPDATE report_jobs SET status='completed',progress=100,result_json=?,completed_at=CURRENT_TIMESTAMP,lease_until=NULL WHERE id=? AND status='running'", [JSON.stringify(output.result), row.id]); return; } const queried = await db.run("UPDATE report_jobs SET progress=60,lease_until=datetime('now','+2 minutes') WHERE id=? AND status='running'", [row.id]); if (!queried.changes) return;     const artifact = await renderReportExport({ format: row.export_format, result: output.result, columns: resultColumns(output.validated), reportName: row.file_name || "Отчёт Heew", timeZone: output.timeZone }); const rendered = await db.run("UPDATE report_jobs SET progress=90 WHERE id=? AND status='running'", [row.id]); if (!rendered.changes) return; const safeBase = text(row.file_name || "heew-report", 100).replace(/[^\p{L}\p{N}._-]+/gu, "-").replace(/^-+|-+$/g, "") || "heew-report"; const fileName = `${safeBase}.${artifact.extension}`; const digest = crypto.createHash("sha256").update(artifact.body).digest("hex"); const completed = await db.run("UPDATE report_jobs SET status='completed',progress=100,result_json=?,file_name=?,media_type=?,file_blob=?,file_size=?,file_sha256=?,completed_at=CURRENT_TIMESTAMP,lease_until=NULL WHERE id=? AND status='running'", [JSON.stringify({ sourceRows: output.result.sourceRows, resultRows: output.result.rows.length, schemaVersion: output.result.schemaVersion, generatedAt: output.result.generatedAt }), fileName, artifact.mediaType, artifact.body, artifact.body.length, digest, row.id]); if (completed.changes) { if (row.schedule_id) await db.run("UPDATE report_schedule_deliveries SET status='delivered',completed_at=CURRENT_TIMESTAMP WHERE report_job_id=? AND status='queued'", [row.id]); await audit(output.actor, "report.export.complete", row.id, { format: row.export_format, sizeBytes: artifact.body.length, sha256: digest, scheduleId: row.schedule_id || null }); } }
     catch (error) { const code = text(error.code || "execution_failed", 80); await db.run("UPDATE report_jobs SET status='failed',progress=100,error_code=?,completed_at=CURRENT_TIMESTAMP,lease_until=NULL,file_blob=NULL WHERE id=? AND status='running'", [code, row.id]); if (row.schedule_id) await db.run("UPDATE report_schedule_deliveries SET status='failed',reason_code=?,completed_at=CURRENT_TIMESTAMP WHERE report_job_id=? AND status='queued'", [code, row.id]); }
   }
 
