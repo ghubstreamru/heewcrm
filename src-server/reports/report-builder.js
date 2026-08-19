@@ -4,6 +4,9 @@ import { renderReportExport } from "./report-export-formats.js";
 const AGGREGATES = new Set(["count", "count_distinct", "sum", "avg", "min", "max"]);
 const NUMERIC_TYPES = new Set(["number", "money", "percent"]);
 const FILTER_OPERATORS = new Set(["eq", "neq", "contains", "gt", "gte", "lt", "lte", "in", "is_empty", "is_not_empty"]);
+const LIST_SOURCE_ROWS = 10000;
+const LIST_RESULT_ROWS = 5000;
+const LIST_MAX_COLUMNS = 50;
 const OBJECT_PERMISSIONS = Object.freeze({
   client: "clients.view", pet: "pets.view", appointment: "appointments.view",
   medical_record: "medical_records.view", invoice: "billing.invoices.view",
@@ -195,7 +198,7 @@ export function createReportBuilderService(db) {
       }
       items.push({ code: object.code, label: object.singular_label, pluralLabel: object.plural_label, definitionType: object.definition_type, fields, relations });
     }
-    return { version: await schemaVersion(actor.clinicId), objects: items, limits: { dimensions: 8, measures: 8, filters: 20, relationHops: 1, synchronousSourceRows: 1000, resultRows: 200 } };
+    return { version: await schemaVersion(actor.clinicId), objects: items, limits: { dimensions: 8, measures: 8, filters: 20, relationHops: 1, synchronousSourceRows: 1000, resultRows: 200, listSourceRows: LIST_SOURCE_ROWS, listResultRows: LIST_RESULT_ROWS } };
   }
 
   function normalizeRef(raw, name) {
@@ -213,14 +216,26 @@ export function createReportBuilderService(db) {
   }
   function normalizeDsl(raw) {
     if (!raw || Number(raw.version) !== 1) problem(400, "invalid_dsl_version", "Поддерживается DSL версии 1");
+    const mode = raw.mode === "list" ? "list" : "aggregate";
     const rootObject = text(raw.rootObject, 63); if (!/^[a-z][a-z0-9_]{1,62}$/.test(rootObject)) problem(400, "invalid_root", "Выберите объект отчёта");
-    const dimensions = (Array.isArray(raw.dimensions) ? raw.dimensions : []).slice(0, 9).map((item, index) => ({ ...normalizeRef(item, `Измерение ${index + 1}`), alias: text(item.alias, 63) || `dimension_${index + 1}` }));
+    const dimensions = (Array.isArray(raw.dimensions) ? raw.dimensions : []).slice(0, mode === "list" ? LIST_MAX_COLUMNS + 1 : 9).map((item, index) => ({ ...normalizeRef(item, `Измерение ${index + 1}`), alias: text(item.alias, 63) || `dimension_${index + 1}` }));
     const measures = (Array.isArray(raw.measures) ? raw.measures : []).slice(0, 9).map((item, index) => { const aggregate = text(item.aggregate, 30); if (!AGGREGATES.has(aggregate)) problem(400, "invalid_aggregate", "Агрегат недоступен"); return { ...(aggregate === "count" && !item.field ? { field: null, relation: null } : normalizeRef(item, `Метрика ${index + 1}`)), aggregate, alias: text(item.alias, 63) || `measure_${index + 1}` }; });
-    if (dimensions.length > 8 || measures.length > 8 || !measures.length) problem(413, "query_too_complex", "Нужно 1–8 метрик и не более 8 измерений");
+    if (mode === "list") {
+      if (dimensions.length > LIST_MAX_COLUMNS) problem(413, "query_too_complex", "В списке можно вывести не более 50 полей");
+      if (measures.length) problem(400, "list_measures_forbidden", "В списке записей показатели не нужны");
+      if (raw.comparison) problem(400, "list_period_forbidden", "Сравнение периодов доступно только в сводных итогах");
+    } else if (dimensions.length > 8 || measures.length > 8 || !measures.length) problem(413, "query_too_complex", "Нужно 1–8 метрик и не более 8 измерений");
     const sorts = (Array.isArray(raw.sorts) ? raw.sorts : []).slice(0, 4).map((item) => ({ key: text(item.key, 63), direction: item.direction === "asc" ? "asc" : "desc" }));
     let comparison = null;
     if (raw.comparison) { const ref = normalizeRef(raw.comparison, "Сравнение периода"); const dates = ["start", "end", "compareStart", "compareEnd"].map((key) => text(raw.comparison[key], 40)); if (dates.some((item) => !/^\d{4}-\d{2}-\d{2}/.test(item))) problem(400, "invalid_period", "Укажите оба сравниваемых периода"); comparison = { ...ref, start: dates[0], end: dates[1], compareStart: dates[2], compareEnd: dates[3] }; }
-    return { version: 1, rootObject, dimensions, measures, filter: normalizeFilter(raw.filter), sorts, comparison };
+    return { version: 1, mode, rootObject, dimensions, measures, filter: normalizeFilter(raw.filter), sorts, comparison };
+  }
+
+  function listColumnsOf(validated) {
+    const dsl = validated.dsl;
+    if (dsl.mode !== "list") return [];
+    if (dsl.dimensions.length) return dsl.dimensions;
+    return validated.root.fields.map((field) => ({ field: field.code, relation: null, alias: field.code }));
   }
 
   async function validate(raw, actor) {
@@ -270,7 +285,8 @@ export function createReportBuilderService(db) {
 
   async function hydrate(validated, actor) {
     const refs = [...validated.dsl.dimensions, ...validated.dsl.measures.filter((item) => item.field), ...(validated.dsl.comparison ? [validated.dsl.comparison] : [])]; const walk = (filter) => { if (!filter) return; if (filter.children) filter.children.forEach(walk); else refs.push(filter); }; walk(validated.dsl.filter);
-    const direct = [...new Set(refs.filter((ref) => !ref.relation).map((ref) => ref.field))];
+    const listColumns = listColumnsOf(validated);
+    const direct = [...new Set([...refs.filter((ref) => !ref.relation).map((ref) => ref.field), ...listColumns.filter((ref) => !ref.relation).map((ref) => ref.field)])];
     const rows = await loadObjectRows(validated.root.code, direct, actor); if (!rows.length) return rows;
     for (const relationCode of [...new Set(refs.filter((ref) => ref.relation).map((ref) => ref.relation))]) {
       const relation = validated.root.relations.find((item) => item.code === relationCode); const relationRow = await db.get("SELECT id FROM relation_definitions WHERE clinic_id=? AND code=? AND status='active'", [actor.clinicId, relationCode]);
@@ -285,8 +301,9 @@ export function createReportBuilderService(db) {
   function matches(row, filter) { if (!filter) return true; if (filter.children) return filter.op === "and" ? filter.children.every((item) => matches(row, item)) : filter.children.some((item) => matches(row, item)); const value = valueOf(row, filter), expected = filter.value; switch (filter.operator) { case "eq": return String(value ?? "") === String(expected ?? ""); case "neq": return String(value ?? "") !== String(expected ?? ""); case "contains": return String(value ?? "").toLocaleLowerCase("ru").includes(String(expected ?? "").toLocaleLowerCase("ru")); case "gt": return value > expected; case "gte": return value >= expected; case "lt": return value < expected; case "lte": return value <= expected; case "in": return Array.isArray(expected) && expected.map(String).includes(String(value)); case "is_empty": return value === null || value === ""; case "is_not_empty": return value !== null && value !== ""; default: return false; } }
   function aggregate(values, type) { const present = values.filter((value) => value !== null && value !== undefined && value !== ""); if (type === "count") return values.length; if (type === "count_distinct") return new Set(present.map((value) => JSON.stringify(value))).size; if (!present.length) return null; if (type === "sum") return present.reduce((sum, value) => sum + Number(value || 0), 0); if (type === "avg") return present.reduce((sum, value) => sum + Number(value || 0), 0) / present.length; if (type === "min") return present.reduce((a, b) => a < b ? a : b); return present.reduce((a, b) => a > b ? a : b); }
   function buildResult(rows, dsl) { const filtered = rows.filter((row) => matches(row, dsl.filter)); const groups = new Map(); for (const row of filtered) { const dimensions = Object.fromEntries(dsl.dimensions.map((ref) => [ref.alias, valueOf(row, ref)])); const key = JSON.stringify(dimensions); if (!groups.has(key)) groups.set(key, { dimensions, rows: [] }); groups.get(key).rows.push(row); } if (!dsl.dimensions.length && !groups.size) groups.set("{}", { dimensions: {}, rows: [] }); let output = [...groups.values()].map((group) => ({ ...group.dimensions, ...Object.fromEntries(dsl.measures.map((measure) => [measure.alias, aggregate(measure.field ? group.rows.map((row) => valueOf(row, measure)) : group.rows.map(() => 1), measure.aggregate)])) })); for (const sort of [...dsl.sorts].reverse()) output.sort((a, b) => (a[sort.key] > b[sort.key] ? 1 : a[sort.key] < b[sort.key] ? -1 : 0) * (sort.direction === "asc" ? 1 : -1)); return { rows: output.slice(0, 200), sourceRows: filtered.length, truncated: output.length > 200 }; }
-  async function executeValidated(validated, actor) { const rows = await hydrate(validated, actor); const currentDsl = validated.dsl.comparison ? { ...validated.dsl, filter: { op: "and", children: [validated.dsl.filter, { ...validated.dsl.comparison, operator: "gte", value: validated.dsl.comparison.start }, { ...validated.dsl.comparison, operator: "lt", value: validated.dsl.comparison.end }].filter(Boolean) }, comparison: null } : validated.dsl; const result = buildResult(rows, currentDsl); if (validated.dsl.comparison) { const comparisonDsl = { ...validated.dsl, filter: { op: "and", children: [validated.dsl.filter, { ...validated.dsl.comparison, operator: "gte", value: validated.dsl.comparison.compareStart }, { ...validated.dsl.comparison, operator: "lt", value: validated.dsl.comparison.compareEnd }].filter(Boolean) }, comparison: null }; result.comparison = buildResult(rows, comparisonDsl); } return { ...result, schemaVersion: validated.schemaVersion, generatedAt: new Date().toISOString() }; }
-  async function cost(validated, actor) { const estimatedRows = await sourceCount(validated, actor), fieldReferences = validated.resolved.size, relationHops = [...validated.resolved.values()].filter((item) => item.relation).length ? 1 : 0, score = estimatedRows * Math.max(1, fieldReferences) * (relationHops ? 3 : 1); if (estimatedRows > 50000 || score > 500000) problem(413, "query_cost_limit", "Отчёт превышает допустимую стоимость. Сузьте источник фильтрами или периодом"); return { estimatedRows, fieldReferences, relationHops, score, execution: estimatedRows > 1000 || score > 6000 ? "background" : "synchronous" }; }
+  function buildListResult(rows, dsl, validated) { const filtered = rows.filter((row) => matches(row, dsl.filter)); const columns = listColumnsOf(validated); const output = filtered.slice(0, LIST_RESULT_ROWS).map((row) => Object.fromEntries(columns.map((ref) => [ref.alias, valueOf(row, ref)]))); return { rows: output, sourceRows: filtered.length, truncated: filtered.length > LIST_RESULT_ROWS }; }
+  async function executeValidated(validated, actor) { const rows = await hydrate(validated, actor); const currentDsl = validated.dsl.comparison ? { ...validated.dsl, filter: { op: "and", children: [validated.dsl.filter, { ...validated.dsl.comparison, operator: "gte", value: validated.dsl.comparison.start }, { ...validated.dsl.comparison, operator: "lt", value: validated.dsl.comparison.end }].filter(Boolean) }, comparison: null } : validated.dsl; const result = validated.dsl.mode === "list" ? buildListResult(rows, currentDsl, validated) : buildResult(rows, currentDsl); if (validated.dsl.comparison) { const comparisonDsl = { ...validated.dsl, filter: { op: "and", children: [validated.dsl.filter, { ...validated.dsl.comparison, operator: "gte", value: validated.dsl.comparison.compareStart }, { ...validated.dsl.comparison, operator: "lt", value: validated.dsl.comparison.compareEnd }].filter(Boolean) }, comparison: null }; result.comparison = buildResult(rows, comparisonDsl); } return { ...result, schemaVersion: validated.schemaVersion, generatedAt: new Date().toISOString() }; }
+  async function cost(validated, actor) { const estimatedRows = await sourceCount(validated, actor); if (validated.dsl.mode === "list") { if (estimatedRows > LIST_SOURCE_ROWS) problem(413, "list_too_many_rows", "Слишком много записей для списка. Добавьте условие, чтобы сузить выборку"); return { estimatedRows, fieldReferences: validated.resolved.size, relationHops: 0, score: estimatedRows, execution: estimatedRows > 1000 ? "background" : "synchronous" }; } const fieldReferences = validated.resolved.size, relationHops = [...validated.resolved.values()].filter((item) => item.relation).length ? 1 : 0, score = estimatedRows * Math.max(1, fieldReferences) * (relationHops ? 3 : 1); if (estimatedRows > 50000 || score > 500000) problem(413, "query_cost_limit", "Отчёт превышает допустимую стоимость. Сузьте источник фильтрами или периодом"); return { estimatedRows, fieldReferences, relationHops, score, execution: estimatedRows > 1000 || score > 6000 ? "background" : "synchronous" }; }
 
   async function savedForSchedule(savedReportId, actor) {
     const saved = await db.get("SELECT * FROM saved_reports WHERE clinic_id=? AND id=? AND status='active' AND (owner_membership_id=? OR visibility='shared')", [actor.clinicId, savedReportId, actor.membershipId]);
@@ -338,7 +355,7 @@ export function createReportBuilderService(db) {
     return true;
   }
 
-  function exportColumns(validated) { return [...validated.dsl.dimensions.map((item) => ({ key: item.alias, label: validated.resolved.get(keyOf(item))?.label || item.alias })), ...validated.dsl.measures.map((item) => ({ key: item.alias, label: item.field ? `${item.aggregate}: ${validated.resolved.get(keyOf(item))?.label || item.alias}` : "Количество" }))]; }
+  function exportColumns(validated) { if (validated.dsl.mode === "list") return listColumnsOf(validated).map((ref) => { const resolvedField = validated.resolved.get(keyOf(ref)); const rootField = ref.relation ? null : validated.root.fields.find((field) => field.code === ref.field); return { key: ref.alias, label: resolvedField?.label || rootField?.label || ref.alias }; }); return [...validated.dsl.dimensions.map((item) => ({ key: item.alias, label: validated.resolved.get(keyOf(item))?.label || item.alias })), ...validated.dsl.measures.map((item) => ({ key: item.alias, label: item.field ? `${item.aggregate}: ${validated.resolved.get(keyOf(item))?.label || item.alias}` : "Количество" }))]; }
   async function runJob(row) { const actor = await resolveActor(row.clinic_id, row.owner_membership_id); if (!actor.permissions.includes("reports.view")) problem(403, "reports_forbidden", "Доступ к отчётам отозван"); const validated = await validate(json(row.dsl_json, {}), actor); return { actor, validated, result: await executeValidated(validated, actor) }; }
   async function enqueueDueSchedule() {
     const moved = await db.get("SELECT rs.* FROM report_schedules rs JOIN clinics c ON c.id=rs.clinic_id WHERE rs.status='active' AND rs.time_zone!=COALESCE(c.timezone,'Europe/Moscow') ORDER BY rs.updated_at LIMIT 1");

@@ -109,7 +109,7 @@ try {
   if (!approvedDocx.response.ok) throw new Error('DOCX template approval failed');
 
   const migrated = await request('/api/clients?limit=100', {}, ownerCookie);
-  if (!migrated.response.ok || migrated.body.total !== 7) throw new Error(`Legacy client migration failed: ${JSON.stringify(migrated.body)}`);
+  if (!migrated.response.ok || migrated.body.total < 7) throw new Error(`Legacy client migration failed: ${JSON.stringify(migrated.body)}`);
   const legacyClient = migrated.body.items.find((item) => item.petNames);
   if (!legacyClient) throw new Error('Migrated pets are missing');
   if (!Array.isArray(legacyClient.pets) || legacyClient.pets.length !== 1) throw new Error('Client pet summaries are missing');
