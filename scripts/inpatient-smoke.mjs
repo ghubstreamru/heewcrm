@@ -10,7 +10,7 @@ await copyFile(process.env.INPATIENT_SMOKE_DATABASE||path.join(root,"database.sq
 const fixture=await open({filename:databasePath,driver:sqlite3.Database});
 const context=await fixture.get("SELECT m.clinic_id clinicId,c.subdomain FROM memberships m JOIN accounts a ON a.id=m.account_id JOIN clinics c ON c.id=m.clinic_id WHERE lower(a.email)='owner@ibolit.ru' LIMIT 1");
 const branch=await fixture.get("SELECT id FROM clinic_branches WHERE subdomain=? AND status='active' ORDER BY id LIMIT 1",[context.subdomain]);
-const patient=await fixture.get("SELECT p.id petId,p.client_id clientId FROM pets p JOIN clients c ON c.id=p.client_id AND c.clinic_id=p.clinic_id WHERE p.clinic_id=? AND p.status='active' LIMIT 1",[context.clinicId]);
+const patient=await fixture.get(`SELECT p.id petId,p.client_id clientId FROM pets p JOIN clients c ON c.id=p.client_id AND c.clinic_id=p.clinic_id WHERE p.clinic_id=? AND p.status='active' AND NOT EXISTS(SELECT 1 FROM inpatient_admissions a WHERE a.clinic_id=p.clinic_id AND a.pet_id=p.id AND a.status IN ('admitted','discharge_ready')) LIMIT 1`,[context.clinicId]);
 const doctor=await fixture.get("SELECT m.id FROM memberships m JOIN accounts a ON a.id=m.account_id WHERE m.clinic_id=? AND m.role='doctor' AND m.is_banned=0 LIMIT 1",[context.clinicId]);
 if(!context||!branch||!patient||!doctor)throw new Error("Inpatient fixture is incomplete");
 await fixture.close();
@@ -33,7 +33,8 @@ try{
   const placeTwo=ok(await request("/api/inpatient/places",json({wardId:ward.id,name:"Бокс 2",placeType:"box"}),owner),"create place two");
   check(/^ward_[a-z0-9_]+_[0-9a-f]{8}$/.test(ward.code)&&/^place_[a-z0-9_]+_[0-9a-f]{8}$/.test(placeOne.code),"Internal inpatient codes were not generated");
   const board=ok(await request("/api/inpatient/board",{},owner),"board");
-  check(board.wards[0].capacity===2&&board.wards[0].occupied===0,"Ward capacity is not derived from places");
+  const boardWard=board.wards.find(item=>item.id===ward.id);
+  check(boardWard&&boardWard.capacity===2&&boardWard.occupied===0,"Ward capacity is not derived from places");
   const startsAt=new Date(Date.now()-2*3600000).toISOString(),endsAt=new Date(Date.now()+86400000).toISOString();
   const reservation=ok(await request("/api/inpatient/reservations",json({branchId:branch.id,placeId:placeOne.id,petId:patient.petId,clientId:patient.clientId,startsAt,endsAt,reason:"Плановое наблюдение"}),owner),"reserve");
   const conflict=await request("/api/inpatient/reservations",json({branchId:branch.id,placeId:placeOne.id,petId:patient.petId,clientId:patient.clientId,startsAt,endsAt,reason:"Дубль"}),owner);
