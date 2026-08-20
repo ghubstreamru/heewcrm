@@ -66,7 +66,7 @@ try {
     const file = await service.download(created.job.id, owner); assert.equal(file.fileName.endsWith(`.${format}`), true);
     if (format === "csv") { assert.equal(file.body.subarray(0, 3).toString("hex"), "efbbbf"); assert.match(file.body.toString("utf8"), /Терапия/); }
     if (format === "xlsx") { const zip = new PizZip(file.body); assert.ok(zip.file("xl/workbook.xml")); assert.match(zip.file("xl/worksheets/sheet1.xml").asText(), /Терапия/); }
-    if (format === "pdf") { assert.equal(file.body.subarray(0, 5).toString(), "%PDF-"); assert.match(file.body.toString("latin1", 0, 1000), /PDFKit/); }
+    if (format === "pdf") { assert.equal(file.body.subarray(0, 5).toString(), "%PDF-"); assert.match(file.body.toString("latin1"), /PDFKit/); }
   }
   const exportList = await service.exportJobs(owner); assert.equal(exportList.length, 3); assert.deepEqual(new Set(exportList.map((item) => item.format)), new Set(["csv", "xlsx", "pdf"]));
   const listDsl = { version: 1, mode: "list", rootObject: "visit", dimensions: [{ field: "status", relation: null, alias: "status" }, { field: "amount", relation: null, alias: "amount" }], filter: { field: "status", operator: "eq", value: "done" } };

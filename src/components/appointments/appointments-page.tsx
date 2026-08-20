@@ -102,6 +102,7 @@ import { TaskCreateDialog } from "@/components/tasks/task-create-dialog";
 import { ClinicalEpisodePanel } from "@/components/medical/clinical-episode-panel";
 import { animalTypeLabel } from "@/components/clients/animal-type-data";
 import { AppointmentReservationDialog } from "@/components/inventory/appointment-reservation-dialog";
+import { AppointmentCardPage } from "@/components/appointments/appointment-card-page";
 
 type View = "calendar" | "kanban" | "list" | "schedule";
 type CalendarMode = "day" | "week" | "month";
@@ -503,9 +504,11 @@ function StatusBadge({ status }: { status: AppointmentStatus }) {
 export function AppointmentsPage({
   navigate,
   appointmentId,
+  isNew = false,
 }: {
   navigate: (path: string) => void;
   appointmentId?: number | null;
+  isNew?: boolean;
 }) {
   const { user } = useAuth();
   const [view, setView] = useState<View>("calendar");
@@ -553,8 +556,8 @@ export function AppointmentsPage({
   } | null>(null);
   const [structuredStatusCode, setStructuredStatusCode] = useState("");
   const [structuredStatusNote, setStructuredStatusNote] = useState("");
-  const [moveHistory, setMoveHistory] = useState<AppointmentMoveHistory[]>([]);
-  const [isMoveHistoryLoading, setIsMoveHistoryLoading] = useState(false);
+  const [moveHistory] = useState<AppointmentMoveHistory[]>([]);
+  const [isMoveHistoryLoading] = useState(false);
   const [repeatSource, setRepeatSource] = useState<Appointment | null>(null);
   const [repeatDate, setRepeatDate] = useState(new Date());
   const [repeatTime, setRepeatTime] = useState("09:00");
@@ -686,84 +689,15 @@ export function AppointmentsPage({
   }, [branchFilter, doctorFilter, period.from, period.to]);
 
   const openCreate = (date = anchor, hour = 10) => {
-    const next = emptyForm(date);
-    next.time = `${String(hour).padStart(2, "0")}:00`;
-    next.doctorId =
-      doctorFilter !== "all"
-        ? Number(doctorFilter)
-        : options.doctors[0]?.id || null;
-    next.branchId =
-      branchFilter !== "all"
-        ? Number(branchFilter)
-        : options.branches[0]?.id || null;
-    next.resourceId = resourceFilter !== "all" ? Number(resourceFilter) : null;
-    setEditing(null);
-    setForm(next);
-    setIsFormOpen(true);
+    const query = new URLSearchParams();
+    query.set("date", format(date, "yyyy-MM-dd"));
+    query.set("time", `${String(hour).padStart(2, "0")}:00`);
+    navigate(`/appointments/new?${query.toString()}`);
   };
 
-  const loadMoveHistory = async (appointmentId: number) => {
-    setIsMoveHistoryLoading(true);
-    try {
-      const result = await api<{ items: AppointmentMoveHistory[] }>(
-        `/api/appointments/${appointmentId}/moves`,
-      );
-      setMoveHistory(result.items);
-    } catch (error) {
-      toast.error(
-        error instanceof Error
-          ? error.message
-          : "Не удалось загрузить историю переносов",
-      );
-      setMoveHistory([]);
-    } finally {
-      setIsMoveHistoryLoading(false);
-    }
+const openEdit = (appointment: Appointment) => {
+    navigate(`/appointments/${appointment.id}`);
   };
-
-  const openEdit = (appointment: Appointment) => {
-    const date = new Date(appointment.appointmentAt);
-    setEditing(appointment);
-    setForm({
-      clientId: appointment.clientId,
-      petId: appointment.petId,
-      doctorId: appointment.doctorId,
-      branchId: appointment.branchId,
-      date,
-      time: format(date, "HH:mm"),
-      durationMinutes: appointment.durationMinutes,
-      reasonId: appointment.reasonId,
-      reason: appointment.reason,
-      resourceId: appointment.resourceId,
-      room: appointment.room,
-      escorterName: appointment.escorterName,
-      referral: appointment.referral,
-      notes: appointment.notes,
-      status: appointment.status,
-      channel: appointment.channel || "phone",
-      confirmationStatus: appointment.confirmationStatus || "not_sent",
-      overrideSchedule: false,
-      overrideReason: "",
-      cancellationReasonCode: appointment.cancellationReasonCode || "",
-      cancellationNote: appointment.cancellationNote || "",
-      visitResultCode: appointment.visitResultCode || "",
-      visitResultNote: appointment.visitResultNote || "",
-    });
-    setMoveHistory([]);
-    void loadMoveHistory(appointment.id);
-    setIsFormOpen(true);
-  };
-
-  useEffect(() => {
-    if (!appointmentId) return;
-    let active = true;
-    api<{ appointment: Appointment }>(`/api/appointments/${appointmentId}`)
-      .then((result) => active && openEdit(result.appointment))
-      .catch((error) => toast.error(error instanceof Error ? error.message : "Не удалось открыть приём"));
-    return () => { active = false; };
-  // openEdit intentionally reads current dictionaries but the appointment API is the source of truth.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [appointmentId]);
 
   const openRepeat = (appointment: Appointment) => {
     const sourceDate = new Date(appointment.appointmentAt);
@@ -1160,6 +1094,15 @@ export function AppointmentsPage({
       setAnchor(direction < 0 ? subWeeks(anchor, 1) : addWeeks(anchor, 1));
     else setAnchor(direction < 0 ? subMonths(anchor, 1) : addMonths(anchor, 1));
   };
+
+  if (isNew) {
+    return <AppointmentCardPage isNew appointmentId={null} navigate={navigate} />;
+  }
+  if (appointmentId) {
+    return (
+      <AppointmentCardPage key={appointmentId} appointmentId={appointmentId} navigate={navigate} />
+    );
+  }
 
   return (
     <div className="flex min-h-[calc(100vh-3rem)] flex-col bg-zinc-50">

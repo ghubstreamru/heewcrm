@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Clock,
   FlaskConical,
+  History,
   Loader2,
   PackageCheck,
   Pencil,
@@ -15,13 +16,15 @@ import {
   RefreshCw,
   Search,
   ShieldAlert,
+  SlidersHorizontal,
   TestTubes,
   X,
+  XCircle,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/context/auth-context";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
@@ -241,6 +244,90 @@ const flagLabels: Record<ResultFlag, string> = {
   critical_high: "Критически высоко",
   critical: "Критическое",
 };
+const flagSummary = (results: ReportResult[]) => ({
+  critical: results.filter((item) => item.flag.startsWith("critical")).length,
+  abnormal: results.filter(
+    (item) => !item.flag.startsWith("critical") && item.flag !== "normal",
+  ).length,
+});
+type TimelineEntry = {
+  id: string;
+  at: string;
+  label: string;
+  detail?: string;
+  actor?: string;
+  note?: string;
+  tone: "neutral" | "amber" | "sky" | "emerald" | "rose" | "muted";
+};
+const timelineTone: Record<TimelineEntry["tone"], string> = {
+  neutral: "bg-muted-foreground/50",
+  amber: "bg-amber-500",
+  sky: "bg-sky-500",
+  emerald: "bg-emerald-500",
+  rose: "bg-rose-500",
+  muted: "bg-muted-foreground/30",
+};
+const buildTimeline = (order: Order): TimelineEntry[] => {
+  const entries: TimelineEntry[] = [
+    { id: "created", at: order.createdAt, label: "Заявка создана", tone: "neutral" },
+  ];
+  for (const sample of order.samples) {
+    for (const event of sample.events) {
+      entries.push({
+        id: event.id,
+        at: event.createdAt,
+        label: `${sample.barcode} · ${statusLabels[event.toStatus] || event.eventType}`,
+        actor: event.actorName,
+        note: event.note,
+        tone:
+          event.toStatus === "rejected"
+            ? "rose"
+            : ["collected", "received"].includes(event.toStatus)
+              ? "amber"
+              : event.toStatus === "sent"
+                ? "sky"
+                : "neutral",
+      });
+    }
+  }
+  for (const test of order.tests) {
+    for (const report of test.reports) {
+      const context = `${test.name} · версия ${report.version}`;
+      entries.push({
+        id: `report-${report.id}`,
+        at: report.createdAt,
+        label:
+          report.version === 1
+            ? `${test.name}: предварительный результат`
+            : `${test.name}: исправление`,
+        detail: report.correctionReason || context,
+        tone: report.version === 1 ? "sky" : "amber",
+      });
+      if (report.verifiedAt) {
+        entries.push({
+          id: `verify-${report.id}`,
+          at: report.verifiedAt,
+          label: `${test.name}: результат подтверждён`,
+          detail: context,
+          tone: "emerald",
+        });
+      }
+      if (report.acknowledgment) {
+        entries.push({
+          id: `ack-${report.id}`,
+          at: report.acknowledgment.createdAt,
+          label: `${test.name}: критический результат ознакомлен`,
+          actor: report.acknowledgment.actorName,
+          note: report.acknowledgment.note,
+          tone: "rose",
+        });
+      }
+    }
+  }
+  return entries.sort(
+    (a, b) => new Date(a.at).getTime() - new Date(b.at).getTime(),
+  );
+};
 const providerTypeLabels: Record<string, string> = {
   internal: "Внутренняя",
   external: "Внешняя",
@@ -350,16 +437,20 @@ function printLabel(data: LabelData, context: { clientName?: string; volume?: st
   doc.open();
   doc.write(`<!doctype html><html><head><meta charset="utf-8"><style>
     @page { size: 50mm auto; margin: 0 }
-    body { font-family: Arial, sans-serif; width: 46mm; padding: 2mm; box-sizing: border-box; }
-    .pet { font-size: 12px; font-weight: 700; margin: 0 0 1mm; }
-    .meta { font-size: 9px; margin: 0 0 1mm; }
-    .bc { font-family: "Courier New", monospace; font-size: 12px; font-weight: 700; letter-spacing: 0.5px; word-break: break-all; border-top: 1px dashed #000; padding-top: 1mm; margin: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif; width: 50mm; box-sizing: border-box; margin: 0; padding: 2mm; color: #16181d; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    .bar { height: 2px; background: #18181b; margin-bottom: 2mm; }
+    .pet { font-size: 13px; font-weight: 700; margin: 0 0 1.5mm; }
+    .meta { font-size: 9.5px; color: #6b7280; margin: 0 0 1mm; }
+    .meta strong { color: #16181d; font-weight: 600; }
+    .bc-wrap { margin-top: 2mm; border-top: 1px dashed #16181d; padding-top: 1.5mm; }
+    .bc { font-family: "Courier New", monospace; font-size: 12px; font-weight: 700; letter-spacing: 0.5px; word-break: break-all; margin: 0; }
   </style></head><body>
+    <div class="bar"></div>
     <p class="pet">${data.petName}</p>
-    <p class="meta">${data.specimenType} · ${data.container}${context.volume ? ` · ${context.volume}` : ""}</p>
+    <p class="meta"><strong>${data.specimenType}</strong> · ${data.container}${context.volume ? ` · ${context.volume}` : ""}</p>
     ${context.clientName ? `<p class="meta">${context.clientName}</p>` : ""}
-    <p class="meta">${data.collectedAt ? dateTime(data.collectedAt) : ""}</p>
-    <p class="bc">${data.barcode}</p>
+    ${data.collectedAt ? `<p class="meta">${dateTime(data.collectedAt)}</p>` : ""}
+    <div class="bc-wrap"><p class="bc">${data.barcode}</p></div>
   </body></html>`);
   doc.close();
   window.setTimeout(() => {
@@ -393,6 +484,8 @@ export function LaboratoryPage({
     [total, setTotal] = useState(0),
     [criticalTotal, setCriticalTotal] = useState(0),
     [catalogOpen, setCatalogOpen] = useState(false);
+  const [filtersOpen, setFiltersOpen] = useState(false),
+    [mobileDetailOpen, setMobileDetailOpen] = useState(false);
   const [sampleOpen, setSampleOpen] = useState(false),
     [sampleForm, setSampleForm] = useState({
       specimenType: "",
@@ -422,6 +515,8 @@ export function LaboratoryPage({
     Boolean(user?.permissions.includes(permission));
   const filtersActive =
     Boolean(query.trim()) || providerFilter !== "all" || Boolean(from) || Boolean(to);
+  const activeFilterCount =
+    (providerFilter !== "all" ? 1 : 0) + (from ? 1 : 0) + (to ? 1 : 0);
   const load = useCallback(async () => {
     try {
       setError("");
@@ -459,7 +554,10 @@ export function LaboratoryPage({
     return () => clearTimeout(timer);
   }, [load]);
   useEffect(() => {
-    if (orderId) setSelectedId(orderId);
+    if (orderId) {
+      setSelectedId(orderId);
+      setMobileDetailOpen(true);
+    }
   }, [orderId]);
   useEffect(() => {
     if (!orderId) {
@@ -493,7 +591,13 @@ export function LaboratoryPage({
   };
   const openOrder = (id: string) => {
     setSelectedId(id);
+    setMobileDetailOpen(true);
     navigate(`/laboratory/${id}`);
+  };
+  const closeDetail = () => {
+    setSelectedId(null);
+    setMobileDetailOpen(false);
+    navigate("/laboratory");
   };
   const collect = () =>
     run(async () => {
@@ -708,40 +812,42 @@ export function LaboratoryPage({
             Заявки, образцы, результаты и клиническая реакция
           </p>
         </div>
-        <div className="flex gap-2">
-          <Button variant="outline" onClick={() => void load()}>
-            <RefreshCw />
-            Обновить
+        {can("laboratory.catalog.manage") && (
+          <Button variant="outline" onClick={() => setCatalogOpen(true)}>
+            <Plus />
+            Справочник
           </Button>
-          {can("laboratory.catalog.manage") && (
-            <Button variant="outline" onClick={() => setCatalogOpen(true)}>
-              <Plus />
-              Справочник
-            </Button>
-          )}
-        </div>
+        )}
       </div>
-      <div className="flex gap-2 overflow-x-auto pb-1">
-        {[
-          ["active", "В работе"],
-          ["ready", "Готовые"],
-          ["critical", "Критические"],
-          ["all", "Все"],
-        ].map(([code, label]) => (
-          <Button
-            key={code}
-            size="sm"
-            variant={scope === code ? "default" : "outline"}
-            onClick={() => { setScope(code); setPage(1); }}
-          >
-            {label}
-            {code === "critical" && criticalTotal > 0 ? ` · ${criticalTotal}` : ""}
-          </Button>
-        ))}
-      </div>
-      <Card>
-        <CardContent className="flex flex-wrap items-center gap-3 p-3">
-          <div className="relative min-w-56 flex-1">
+      <div className="space-y-2 rounded-xl border bg-card p-3 shadow-sm">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="no-scrollbar flex max-w-full overflow-x-auto rounded-lg bg-muted p-1">
+            <ScopeButton
+              active={scope === "active"}
+              onClick={() => { setScope("active"); setPage(1); }}
+            >
+              В работе
+            </ScopeButton>
+            <ScopeButton
+              active={scope === "ready"}
+              onClick={() => { setScope("ready"); setPage(1); }}
+            >
+              Готовые
+            </ScopeButton>
+            <ScopeButton
+              active={scope === "critical"}
+              onClick={() => { setScope("critical"); setPage(1); }}
+            >
+              Критические{criticalTotal > 0 ? ` · ${criticalTotal}` : ""}
+            </ScopeButton>
+            <ScopeButton
+              active={scope === "all"}
+              onClick={() => { setScope("all"); setPage(1); }}
+            >
+              Все
+            </ScopeButton>
+          </div>
+          <div className="relative min-w-52 flex-1">
             <Search className="absolute left-3 top-2.5 size-4 text-muted-foreground" />
             <Input
               className="pl-9"
@@ -750,57 +856,77 @@ export function LaboratoryPage({
               placeholder="Штрих-код, питомец, клиент, исследование"
             />
           </div>
-          <Select
-            value={providerFilter}
-            onValueChange={(value) => { if (value) { setProviderFilter(value); setPage(1); } }}
+          <Button
+            variant={filtersOpen || activeFilterCount ? "secondary" : "outline"}
+            onClick={() => setFiltersOpen((value) => !value)}
           >
-            <SelectTrigger className="w-52">
-              <SelectValue>
-                {providerFilter === "all"
-                  ? "Все лаборатории"
-                  : catalog?.providers.find((item) => item.id === providerFilter)?.name || "Все лаборатории"}
-              </SelectValue>
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">Все лаборатории</SelectItem>
-              {catalog?.providers
-                .filter((item) => item.status === "active")
-                .map((item) => (
-                  <SelectItem key={item.id} value={item.id}>
-                    {item.name}
-                  </SelectItem>
-                ))}
-            </SelectContent>
-          </Select>
-          <Input
-            type="date"
-            className="w-40"
-            value={from}
-            max={to || undefined}
-            onChange={(e) => { setFrom(e.target.value); setPage(1); }}
-            aria-label="Заявки с даты"
-            title="Заявки с даты"
-          />
-          <Input
-            type="date"
-            className="w-40"
-            value={to}
-            min={from || undefined}
-            onChange={(e) => { setTo(e.target.value); setPage(1); }}
-            aria-label="Заявки по дату"
-            title="Заявки по дату"
-          />
-          {filtersActive && (
-            <Button
-              variant="ghost"
-              onClick={() => { setQuery(""); setProviderFilter("all"); setFrom(""); setTo(""); setPage(1); }}
+            <SlidersHorizontal />
+            Фильтры{activeFilterCount ? <span className="rounded-full bg-primary px-1.5 py-0.5 text-[10px] font-semibold text-primary-foreground">{activeFilterCount}</span> : null}
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            onClick={() => void load()}
+            aria-label="Обновить"
+            title="Обновить"
+          >
+            <RefreshCw />
+          </Button>
+        </div>
+        {filtersOpen && (
+          <div className="flex flex-wrap items-center gap-2 border-t pt-3">
+            <Select
+              value={providerFilter}
+              onValueChange={(value) => { if (value) { setProviderFilter(value); setPage(1); } }}
             >
-              <X />
-              Сбросить
-            </Button>
-          )}
-        </CardContent>
-      </Card>
+              <SelectTrigger className="w-52">
+                <SelectValue>
+                  {providerFilter === "all"
+                    ? "Все лаборатории"
+                    : catalog?.providers.find((item) => item.id === providerFilter)?.name || "Все лаборатории"}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">Все лаборатории</SelectItem>
+                {catalog?.providers
+                  .filter((item) => item.status === "active")
+                  .map((item) => (
+                    <SelectItem key={item.id} value={item.id}>
+                      {item.name}
+                    </SelectItem>
+                  ))}
+              </SelectContent>
+            </Select>
+            <Input
+              type="date"
+              className="w-40"
+              value={from}
+              max={to || undefined}
+              onChange={(e) => { setFrom(e.target.value); setPage(1); }}
+              aria-label="Заявки с даты"
+              title="Заявки с даты"
+            />
+            <Input
+              type="date"
+              className="w-40"
+              value={to}
+              min={from || undefined}
+              onChange={(e) => { setTo(e.target.value); setPage(1); }}
+              aria-label="Заявки по дату"
+              title="Заявки по дату"
+            />
+            {filtersActive && (
+              <Button
+                variant="ghost"
+                onClick={() => { setQuery(""); setProviderFilter("all"); setFrom(""); setTo(""); setPage(1); }}
+              >
+                <X />
+                Сбросить
+              </Button>
+            )}
+          </div>
+        )}
+      </div>
       {total === 0 ? (
         <Card>
           <CardContent className="flex min-h-60 flex-col items-center justify-center text-center">
@@ -839,81 +965,32 @@ export function LaboratoryPage({
           </CardContent>
         </Card>
       ) : (
-        <div className="grid gap-4 xl:grid-cols-[minmax(300px,0.8fr)_minmax(0,1.7fr)]">
-          <Card className="h-fit">
-            <CardHeader>
-              <CardTitle className="text-sm">Очередь · {total}</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-2">
-              {orders.map((item) => {
-                const due = dueInfo(
-                  item.createdAt,
-                  item.tests.reduce(
-                    (max, test) => Math.max(max, test.turnaroundMinutes || 0),
-                    0,
-                  ) || null,
-                );
-                return (
-                  <button
+        <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_380px]">
+          <div className="min-w-0">
+            <div className="overflow-hidden rounded-xl border bg-card shadow-sm">
+              <div className="flex items-center justify-between border-b px-4 py-2.5">
+                <h2 className="text-sm font-semibold">Очередь</h2>
+                <span className="rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground">
+                  {total}
+                </span>
+              </div>
+              <div className="divide-y">
+                {orders.map((item) => (
+                  <QueueRow
                     key={item.id}
-                    onClick={() => openOrder(item.id)}
-                    className={cn(
-                      "w-full rounded-xl border p-3 text-left",
-                      selectedId === item.id && "border-zinc-900 bg-muted/40",
-                      item.criticalPending && "border-red-400 bg-red-50",
-                    )}
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <p className="font-medium">{item.petName}</p>
-                        <p className="text-xs text-muted-foreground">
-                          {item.clientName}
-                        </p>
-                      </div>
-                      <Badge
-                        variant={
-                          item.priority === "urgent" ? "destructive" : "outline"
-                        }
-                      >
-                        {item.priority === "urgent"
-                          ? "Срочно"
-                          : statusLabels[item.displayStatus]}
-                      </Badge>
-                    </div>
-                    <p className="mt-2 line-clamp-2 text-sm">
-                      {item.tests.map((test) => test.name).join(", ")}
-                    </p>
-                    <p className="mt-1 text-xs text-muted-foreground">
-                      {dateTime(item.createdAt)}
-                      {item.providerName ? ` · ${item.providerName}` : ""}
-                    </p>
-                    {due && !["confirmed", "cancelled", "ready"].includes(item.displayStatus) && (
-                      <p
-                        className={cn(
-                          "mt-1 flex items-center gap-1 text-xs",
-                          due.overdue ? "font-semibold text-red-700" : "text-muted-foreground",
-                        )}
-                      >
-                        <Clock className="size-3" />
-                        {due.label}
-                      </p>
-                    )}
-                    {item.criticalPending && (
-                      <p className="mt-2 flex items-center gap-1 text-xs font-semibold text-red-700">
-                        <ShieldAlert className="size-3.5" />
-                        Требуется действие врача
-                      </p>
-                    )}
-                  </button>
-                );
-              })}
-              {!orders.length && (
-                <p className="rounded-lg bg-muted/30 p-4 text-sm text-muted-foreground">
-                  В этой очереди нет заявок.
-                </p>
-              )}
+                    item={item}
+                    selected={selectedId === item.id}
+                    onOpen={openOrder}
+                  />
+                ))}
+                {!orders.length && (
+                  <p className="bg-muted/30 p-4 text-sm text-muted-foreground">
+                    В этой очереди нет заявок.
+                  </p>
+                )}
+              </div>
               {total > pageSize && (
-                <div className="flex items-center justify-between pt-1">
+                <div className="flex items-center justify-between border-t px-4 py-2.5">
                   <p className="text-xs text-muted-foreground">
                     Показано {(page - 1) * pageSize + 1}–{Math.min(page * pageSize, total)} из {total}
                   </p>
@@ -927,35 +1004,44 @@ export function LaboratoryPage({
                   </div>
                 </div>
               )}
-            </CardContent>
-          </Card>
+            </div>
+          </div>
           {selected && (
-            <OrderDetail
-              order={selected}
-              can={can}
-              busy={busy}
-              navigate={navigate}
-              onCancel={cancelOrder}
-              onCollect={() => {
-                const first = selected.tests[0];
-                setSampleForm({
-                  specimenType: first?.specimenType || "",
-                  container: first?.container || "",
-                  volume: "",
-                  barcode: "",
-                  parentSampleId:
-                    selected.samples.find((item) => item.status === "rejected")
-                      ?.id || "",
-                });
-                setSampleOpen(true);
-              }}
-              onTransition={transition}
-              onResult={openResult}
-              onCorrection={openCorrection}
-              onVerify={verify}
-              onAck={setAckTarget}
-              onLabel={printSampleLabel}
-            />
+            <div
+              className={cn(
+                "fixed inset-0 z-50 overflow-y-auto bg-background p-4 shadow-2xl xl:sticky xl:top-4 xl:z-0 xl:max-h-[calc(100vh-2rem)] xl:rounded-xl xl:border xl:p-5 xl:shadow-sm",
+                !mobileDetailOpen && "hidden xl:block",
+              )}
+              aria-label="Карточка заявки"
+            >
+              <OrderDetail
+                order={selected}
+                can={can}
+                busy={busy}
+                navigate={navigate}
+                onClose={closeDetail}
+                onCancel={cancelOrder}
+                onCollect={() => {
+                  const first = selected.tests[0];
+                  setSampleForm({
+                    specimenType: first?.specimenType || "",
+                    container: first?.container || "",
+                    volume: "",
+                    barcode: "",
+                    parentSampleId:
+                      selected.samples.find((item) => item.status === "rejected")
+                        ?.id || "",
+                  });
+                  setSampleOpen(true);
+                }}
+                onTransition={transition}
+                onResult={openResult}
+                onCorrection={openCorrection}
+                onVerify={verify}
+                onAck={setAckTarget}
+                onLabel={printSampleLabel}
+              />
+            </div>
           )}
         </div>
       )}
@@ -1353,41 +1439,147 @@ function Field({
     </div>
   );
 }
-function Badge({
-  variant = "outline",
-  children,
-}: {
-  variant?: "outline" | "destructive" | "secondary";
-  children: React.ReactNode;
-}) {
+function FlagBadge({ flag }: { flag: ResultFlag }) {
   return (
     <span
       className={cn(
-        "inline-flex rounded-full border px-2 py-0.5 text-xs font-medium",
-        variant === "destructive"
-          ? "border-red-200 bg-red-100 text-red-800"
-          : variant === "secondary"
-            ? "border-amber-200 bg-amber-100 text-amber-900"
-            : "bg-background text-foreground",
+        "inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-xs font-medium",
+        flag.startsWith("critical")
+          ? "bg-rose-50 text-rose-700"
+          : flag === "normal"
+            ? "bg-emerald-50 text-emerald-700"
+            : "bg-amber-50 text-amber-700",
       )}
     >
-      {children}
+      {flagLabels[flag]}
     </span>
   );
 }
-function FlagBadge({ flag }: { flag: ResultFlag }) {
+
+const statusTone: Record<string, string> = {
+  ordered: "bg-slate-100 text-slate-700",
+  planned: "bg-slate-100 text-slate-700",
+  collected: "bg-amber-50 text-amber-700",
+  sent: "bg-amber-50 text-amber-700",
+  received: "bg-amber-50 text-amber-700",
+  in_progress: "bg-sky-50 text-sky-700",
+  preliminary: "bg-sky-50 text-sky-700",
+  ready: "bg-emerald-50 text-emerald-700",
+  confirmed: "bg-emerald-50 text-emerald-700",
+  final: "bg-emerald-50 text-emerald-700",
+  cancelled: "bg-muted text-muted-foreground",
+  rejected: "bg-muted text-muted-foreground",
+  superseded: "bg-muted text-muted-foreground",
+};
+function StatusBadge({ status }: { status: string }) {
   return (
-    <Badge
-      variant={
-        flag.startsWith("critical")
-          ? "destructive"
-          : flag === "normal"
-            ? "outline"
-            : "secondary"
-      }
+    <span
+      className={cn(
+        "inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-xs font-medium",
+        statusTone[status] || "bg-muted text-muted-foreground",
+      )}
     >
-      {flagLabels[flag]}
-    </Badge>
+      {statusLabels[status] || status}
+    </span>
+  );
+}
+
+function ScopeButton({
+  active,
+  onClick,
+  children,
+}: {
+  active: boolean;
+  onClick: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      className={cn(
+        "whitespace-nowrap rounded-md px-3 py-1.5 text-sm",
+        active
+          ? "bg-background font-medium shadow-sm"
+          : "text-muted-foreground hover:text-foreground",
+      )}
+      onClick={onClick}
+    >
+      {children}
+    </button>
+  );
+}
+
+function QueueRow({
+  item,
+  selected,
+  onOpen,
+}: {
+  item: Order;
+  selected: boolean;
+  onOpen: (id: string) => void;
+}) {
+  const due = dueInfo(
+    item.createdAt,
+    item.tests.reduce(
+      (max, test) => Math.max(max, test.turnaroundMinutes || 0),
+      0,
+    ) || null,
+  );
+  const showDue =
+    due && !["confirmed", "cancelled", "ready"].includes(item.displayStatus);
+  return (
+    <div
+      className={cn(
+        "group relative px-4 py-3.5 transition-colors hover:bg-muted/35",
+        selected && "bg-primary/5",
+        item.criticalPending &&
+          "before:absolute before:inset-y-0 before:left-0 before:w-0.5 before:bg-rose-500",
+      )}
+    >
+      <button
+        className="flex w-full min-w-0 items-start justify-between gap-3 text-left"
+        onClick={() => onOpen(item.id)}
+      >
+        <div className="min-w-0">
+          <div className="flex min-w-0 items-center gap-2">
+            {item.priority === "urgent" && (
+              <span
+                className="size-2 shrink-0 rounded-full bg-rose-500"
+                title="Срочный заказ"
+              />
+            )}
+            <span className="truncate font-medium group-hover:text-primary">
+              {item.petName}
+            </span>
+          </div>
+          <p className="mt-1 line-clamp-1 text-xs text-muted-foreground">
+            {item.tests.map((test) => test.name).join(", ")}
+          </p>
+          <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
+            <span>{dateTime(item.createdAt)}</span>
+            {showDue && (
+              <span
+                className={cn(
+                  "flex items-center gap-1",
+                  due.overdue && "font-semibold text-red-700",
+                )}
+              >
+                <Clock className="size-3" />
+                {due.label}
+              </span>
+            )}
+          </div>
+          {item.criticalPending && (
+            <p className="mt-1 flex items-center gap-1 text-xs font-semibold text-red-700">
+              <ShieldAlert className="size-3.5" />
+              Требуется действие врача
+            </p>
+          )}
+        </div>
+        <span className="shrink-0 pt-0.5">
+          <StatusBadge status={item.displayStatus} />
+        </span>
+      </button>
+    </div>
   );
 }
 
@@ -1462,6 +1654,7 @@ function OrderDetail({
   can,
   busy,
   navigate,
+  onClose,
   onCancel,
   onCollect,
   onTransition,
@@ -1475,6 +1668,7 @@ function OrderDetail({
   can: (permission: string) => boolean;
   busy: boolean;
   navigate: (path: string) => void;
+  onClose: () => void;
   onCancel: () => void;
   onCollect: () => void;
   onTransition: (sample: Sample, status: string) => void;
@@ -1488,36 +1682,44 @@ function OrderDetail({
     order.createdAt,
     order.tests.reduce((max, test) => Math.max(max, test.turnaroundMinutes || 0), 0) || null,
   );
+  const timeline = useMemo(() => buildTimeline(order), [order]);
   return (
-    <Card>
-      <CardHeader>
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <CardTitle>
-              {order.petName} ·{" "}
-              {order.tests.map((item) => item.name).join(", ")}
-            </CardTitle>
-            <p className="mt-1 text-sm text-muted-foreground">
-              {order.clientName} · {statusLabels[order.displayStatus]} ·{" "}
-              {dateTime(order.createdAt)}
-              {order.providerName ? ` · ${order.providerName}` : ""}
-            </p>
-            {orderDue &&
-              !["confirmed", "cancelled", "ready"].includes(order.displayStatus) && (
-                <p
-                  className={cn(
-                    "mt-1 flex items-center gap-1 text-xs",
-                    orderDue.overdue
-                      ? "font-semibold text-red-700"
-                      : "text-muted-foreground",
-                  )}
-                >
-                  <Clock className="size-3" />
-                  {orderDue.label}
-                </p>
-              )}
+    <div className="flex h-full flex-col">
+      <div className="flex items-start justify-between gap-3 border-b pb-4">
+        <div className="min-w-0">
+          <div className="mb-2 flex flex-wrap items-center gap-2">
+            <StatusBadge status={order.displayStatus} />
+            {order.priority === "urgent" && (
+              <span className="rounded-full bg-rose-50 px-2 py-0.5 text-[11px] font-medium text-rose-700">
+                Срочный заказ
+              </span>
+            )}
+            {order.criticalPending && (
+              <span className="rounded-full bg-red-50 px-2 py-0.5 text-[11px] font-medium text-red-700">
+                Требует действия
+              </span>
+            )}
           </div>
-          <div className="flex flex-wrap gap-2">
+          <h2 className="text-lg font-semibold leading-snug">{order.petName}</h2>
+          <p className="mt-1 text-sm text-muted-foreground">
+            {order.clientName} · {dateTime(order.createdAt)}
+            {order.providerName ? ` · ${order.providerName}` : ""}
+          </p>
+          {orderDue &&
+            !["confirmed", "cancelled", "ready"].includes(order.displayStatus) && (
+              <p
+                className={cn(
+                  "mt-1 flex items-center gap-1 text-xs",
+                  orderDue.overdue
+                    ? "font-semibold text-red-700"
+                    : "text-muted-foreground",
+                )}
+              >
+                <Clock className="size-3" />
+                {orderDue.label}
+              </p>
+            )}
+          <div className="mt-3 flex flex-wrap gap-2">
             <Button
               size="sm"
               variant="outline"
@@ -1550,8 +1752,17 @@ function OrderDetail({
             )}
           </div>
         </div>
-      </CardHeader>
-      <CardContent className="space-y-5">
+        <Button
+          size="icon-sm"
+          variant="ghost"
+          onClick={onClose}
+          aria-label="Закрыть заявку"
+          className="xl:hidden"
+        >
+          <X />
+        </Button>
+      </div>
+      <div className="space-y-5 py-5">
         {order.criticalPending && (
           <div className="flex gap-3 rounded-xl border border-red-300 bg-red-50 p-4 text-red-900">
             <ShieldAlert className="mt-0.5 size-5 shrink-0" />
@@ -1569,10 +1780,10 @@ function OrderDetail({
           <div className="flex justify-end">
             <Button
               size="sm"
-              variant="ghost"
-              className="text-destructive"
+              variant="destructive"
               onClick={onCancel}
             >
+              <XCircle />
               Отменить заявку
             </Button>
           </div>
@@ -1603,13 +1814,13 @@ function OrderDetail({
               Ожидается забор материала.
             </p>
           ) : (
-            <div className="space-y-2">
+            <div className="divide-y overflow-hidden rounded-lg border">
               {order.samples.map((sample) => (
                 <div
                   key={sample.id}
                   className={cn(
-                    "rounded-lg border p-3",
-                    sample.status === "rejected" && "border-red-300 bg-red-50",
+                    "p-3",
+                    sample.status === "rejected" && "bg-red-50",
                   )}
                 >
                   <div className="flex flex-wrap items-start justify-between gap-2">
@@ -1622,13 +1833,7 @@ function OrderDetail({
                         {sample.volume ? ` · ${sample.volume}` : ""}
                       </p>
                     </div>
-                    <Badge
-                      variant={
-                        sample.status === "rejected" ? "destructive" : "outline"
-                      }
-                    >
-                      {statusLabels[sample.status]}
-                    </Badge>
+                    <StatusBadge status={sample.status} />
                   </div>
                   {sample.rejectionReason && (
                     <p className="mt-2 text-sm text-red-700">
@@ -1691,20 +1896,6 @@ function OrderDetail({
                       )}
                     </div>
                   )}
-                  <details className="mt-2 text-xs text-muted-foreground">
-                    <summary className="cursor-pointer">
-                      История передачи · {sample.events.length}
-                    </summary>
-                    <div className="mt-2 space-y-1">
-                      {sample.events.map((event) => (
-                        <p key={event.id}>
-                          {dateTime(event.createdAt)} · {event.actorName} ·{" "}
-                          {statusLabels[event.toStatus] || event.eventType}
-                          {event.note ? ` · ${event.note}` : ""}
-                        </p>
-                      ))}
-                    </div>
-                  </details>
                 </div>
               ))}
             </div>
@@ -1719,8 +1910,8 @@ function OrderDetail({
             {order.tests.map((test) => {
               const testDue = dueInfo(order.createdAt, test.turnaroundMinutes);
               return (
-                <div key={test.id} className="rounded-xl border p-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
+                <div key={test.id} className="overflow-hidden rounded-lg border">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/30 px-3 py-2.5">
                     <div>
                       <p className="font-medium">{test.name}</p>
                       <p className="text-xs text-muted-foreground">
@@ -1741,8 +1932,8 @@ function OrderDetail({
                           </p>
                         )}
                     </div>
-                    <div className="flex gap-2">
-                      <Badge variant="outline">{statusLabels[test.status]}</Badge>
+                    <div className="flex items-center gap-2">
+                      <StatusBadge status={test.status} />
                       {can("laboratory.result") &&
                         order.samples.some(
                           (item) => item.status === "received",
@@ -1756,22 +1947,39 @@ function OrderDetail({
                         )}
                     </div>
                   </div>
-                  {test.reports.map((report) => (
+                  {test.reports.length ? (
+                    <div className="divide-y">
+                  {test.reports.map((report) => {
+                    const flags = flagSummary(report.results);
+                    return (
                     <div
                       key={report.id}
                       className={cn(
-                        "mt-3 rounded-lg border p-3",
+                        "p-3",
                         report.status === "superseded" && "opacity-60",
                         report.critical &&
                           report.status === "final" &&
                           !report.acknowledgment &&
-                          "border-red-300 bg-red-50",
+                          "bg-red-50",
                       )}
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <p className="text-sm font-semibold">
-                          Версия {report.version} · {statusLabels[report.status]}
-                        </p>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-semibold">
+                            Версия {report.version}
+                          </span>
+                          <StatusBadge status={report.status} />
+                          {flags.critical > 0 && (
+                            <span className="rounded-full bg-rose-50 px-2 py-0.5 text-[11px] font-medium text-rose-700">
+                              {flags.critical} крит.
+                            </span>
+                          )}
+                          {flags.abnormal > 0 && (
+                            <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-700">
+                              {flags.abnormal} откл.
+                            </span>
+                          )}
+                        </div>
                         <div className="flex flex-wrap gap-2">
                           {report.attachment &&
                             report.attachment.mimeType.startsWith("image/") && (
@@ -1825,31 +2033,38 @@ function OrderDetail({
                             )}
                         </div>
                       </div>
-                      <div className="mt-2 overflow-x-auto">
-                        <table className="w-full min-w-[520px] text-sm">
-                          <tbody>
-                            {report.results.map((result) => (
-                              <tr key={result.id} className="border-t">
-                                <td className="py-2 font-medium">
-                                  {result.name}
-                                </td>
-                                <td className="py-2">
-                                  {result.numericValue ?? result.textValue}{" "}
-                                  {result.unit}
-                                </td>
-                                <td className="py-2 text-xs text-muted-foreground">
-                                  {result.referenceLow !== null ||
-                                  result.referenceHigh !== null
-                                    ? `${result.referenceLow ?? "—"}–${result.referenceHigh ?? "—"}`
-                                    : "Диапазон не задан"}
-                                </td>
-                                <td className="py-2 text-right">
-                                  <FlagBadge flag={result.flag} />
-                                </td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
+                      <div className="mt-2 divide-y overflow-hidden rounded-lg border">
+                        {report.results.map((result) => (
+                          <div
+                            key={result.id}
+                            className={cn(
+                              "flex items-start justify-between gap-3 px-3 py-2.5",
+                              result.flag.startsWith("critical")
+                                ? "bg-rose-50"
+                                : result.flag !== "normal"
+                                  ? "bg-amber-50"
+                                  : undefined,
+                            )}
+                          >
+                            <div className="min-w-0">
+                              <p className="text-sm font-medium">
+                                {result.name}
+                              </p>
+                              <p className="mt-0.5 text-xs text-muted-foreground">
+                                {result.referenceLow !== null ||
+                                result.referenceHigh !== null
+                                  ? `норма ${result.referenceLow ?? "—"}–${result.referenceHigh ?? "—"}`
+                                  : "Диапазон не задан"}
+                              </p>
+                            </div>
+                            <div className="flex shrink-0 flex-col items-end gap-1">
+                              <p className="text-sm font-semibold tabular-nums">
+                                {result.numericValue ?? result.textValue} {result.unit}
+                              </p>
+                              <FlagBadge flag={result.flag} />
+                            </div>
+                          </div>
+                        ))}
                       </div>
                       {report.conclusion && (
                         <p className="mt-2 text-sm">{report.conclusion}</p>
@@ -1885,15 +2100,61 @@ function OrderDetail({
                           </Button>
                         )
                       )}
+                        </div>
+                      );
+                    })}
                     </div>
-                  ))}
+                  ) : (
+                    <p className="bg-muted/30 p-3 text-sm text-muted-foreground">
+                      Результатов ещё нет.
+                    </p>
+                  )}
                 </div>
               );
             })}
           </div>
         </section>
-      </CardContent>
-    </Card>
+        <section>
+          <h3 className="mb-2 flex items-center gap-2 text-sm font-semibold">
+            <History className="size-4" />
+            Хронология · {timeline.length}
+          </h3>
+          <div className="mt-3 border-l pl-4">
+            {timeline.map((entry) => (
+              <div key={entry.id} className="relative pb-5 last:pb-0">
+                <span
+                  className={cn(
+                    "absolute -left-[21px] top-1 size-2.5 rounded-full border-2 border-background",
+                    timelineTone[entry.tone],
+                  )}
+                />
+                <div className="flex flex-wrap justify-between gap-2 text-xs">
+                  <b>{entry.label}</b>
+                  <span className="text-muted-foreground">
+                    {dateTime(entry.at)}
+                  </span>
+                </div>
+                {entry.detail && (
+                  <p className="mt-0.5 text-xs text-muted-foreground">
+                    {entry.detail}
+                  </p>
+                )}
+                {entry.actor && (
+                  <p className="mt-0.5 text-xs text-muted-foreground">
+                    {entry.actor}
+                  </p>
+                )}
+                {entry.note && (
+                  <p className="mt-1 text-sm text-muted-foreground">
+                    {entry.note}
+                  </p>
+                )}
+              </div>
+            ))}
+          </div>
+        </section>
+      </div>
+    </div>
   );
 }
 
@@ -1927,7 +2188,7 @@ function CatalogDialog({
   run: (action: () => Promise<void>) => Promise<void>;
   reload: () => Promise<void>;
 }) {
-  const [mode, setMode] = useState<"test" | "provider" | "range" | "manage">("test");
+  const [mode, setMode] = useState<"test" | "provider" | "range" | "manage">("manage");
   const [editTestId, setEditTestId] = useState<string | null>(null);
   const [editProviderId, setEditProviderId] = useState<string | null>(null);
   const [provider, setProvider] = useState({
@@ -2007,6 +2268,25 @@ function CatalogDialog({
     setProvider({ code: item.code, name: item.name, providerType: item.providerType });
     setMode("provider");
   };
+  useEffect(() => {
+    if (!open || !catalog || catalog.tests.length || mode !== "manage") return;
+    setEditTestId(null);
+    setTest({
+      code: "",
+      name: "",
+      kind: "test",
+      discipline: "",
+      specimenType: "Кровь",
+      container: "Пробирка",
+      minimumVolume: "",
+      preparation: "",
+      storageInstructions: "",
+      turnaroundMinutes: "1440",
+      serviceId: "",
+    });
+    setAnalyteRows([emptyAnalyteRow()]);
+    setMode("test");
+  }, [open, catalog, mode]);
   const setStatus = (kind: "test" | "provider", id: string, status: string) =>
     void run(async () => {
       await request(
@@ -2101,41 +2381,55 @@ function CatalogDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
-          <DialogTitle>Справочник лаборатории</DialogTitle>
+          <DialogTitle>
+            {mode === "manage"
+              ? "Справочник лаборатории"
+              : mode === "test"
+                ? editTestId
+                  ? `Исследование: ${test.name}`
+                  : "Новое исследование"
+                : mode === "provider"
+                  ? editProviderId
+                    ? `Лаборатория: ${provider.name}`
+                    : "Новая лаборатория"
+                  : "Новый диапазон"}
+          </DialogTitle>
           <DialogDescription>
-            Коды immutable, диапазоны публикуются новыми версиями.
+            {mode === "manage"
+              ? "Коды immutable, диапазоны публикуются новыми версиями."
+              : mode === "test"
+                ? "Код immutable после публикации, существующие показатели не изменяются."
+                : mode === "provider"
+                  ? "Внутренняя, внешняя или анализатор."
+                  : "Новая версия диапазона публикуется без перезаписи истории."}
           </DialogDescription>
         </DialogHeader>
-        <div className="flex flex-wrap gap-2">
+        {mode === "manage" ? (
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" onClick={startCreateTest}>
+              <Plus />
+              Новое исследование
+            </Button>
+            <Button size="sm" variant="outline" onClick={startCreateProvider}>
+              <Plus />
+              Новая лаборатория
+            </Button>
+            <Button size="sm" variant="outline" onClick={() => setMode("range")}>
+              <Plus />
+              Новый диапазон
+            </Button>
+          </div>
+        ) : (
           <Button
             size="sm"
-            variant={mode === "test" ? "default" : "outline"}
-            onClick={startCreateTest}
-          >
-            Исследование
-          </Button>
-          <Button
-            size="sm"
-            variant={mode === "provider" ? "default" : "outline"}
-            onClick={startCreateProvider}
-          >
-            Провайдер
-          </Button>
-          <Button
-            size="sm"
-            variant={mode === "range" ? "default" : "outline"}
-            onClick={() => setMode("range")}
-          >
-            Диапазон
-          </Button>
-          <Button
-            size="sm"
-            variant={mode === "manage" ? "default" : "outline"}
+            variant="ghost"
+            className="w-fit -ml-2"
             onClick={() => setMode("manage")}
           >
-            Управление
+            <ChevronLeft />
+            К списку
           </Button>
-        </div>
+        )}
         {mode === "provider" ? (
           <div className="grid gap-3 sm:grid-cols-2">
             <Field label="Код">

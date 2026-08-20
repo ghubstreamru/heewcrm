@@ -1938,6 +1938,7 @@ export const OwnerDashboard: React.FC = () => {
     : null;
   const isPetEditRoute = isPetsRoute && currentPath.endsWith("/edit");
   const selectedAppointmentId = isAppointmentsRoute ? Number(currentPath.match(/^\/appointments\/(\d+)/)?.[1]) || null : null;
+  const isAppointmentNewRoute = isAppointmentsRoute && currentPath === "/appointments/new";
   const selectedMedicalRecordId = isMedicalRoute ? Number(currentPath.match(/^\/medical-records\/(\d+)/)?.[1]) || null : null;
   const selectedTaskId = isTasksRoute ? Number(currentPath.match(/^\/tasks\/(\d+)/)?.[1]) || null : null;
   const selectedAdmissionId = isInpatientRoute ? currentPath.match(/^\/hospital\/([0-9a-f-]+)$/i)?.[1] || null : null;
@@ -3135,7 +3136,11 @@ export const OwnerDashboard: React.FC = () => {
           ) : isPetsRoute ? (
             <PetsPage petId={selectedPetId} navigate={navigate} />
           ) : isAppointmentsRoute ? (
-            <AppointmentsPage navigate={navigate} appointmentId={selectedAppointmentId} />
+            <AppointmentsPage
+              navigate={navigate}
+              appointmentId={selectedAppointmentId}
+              isNew={isAppointmentNewRoute}
+            />
           ) : isReceptionRoute ? (
             <ReceptionWorkspacePage navigate={navigate} />
           ) : isClientOperationsRoute ? (

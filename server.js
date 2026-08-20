@@ -191,6 +191,11 @@ import {
   registerDocumentSignatureRoutes,
 } from "./src-server/documents/signatures.js";
 import {
+  DOCUMENT_VARIABLES,
+  renderPrintDocument,
+} from "./src-server/documents/print-brand.js";
+import { buildStarterDocx } from "./src-server/documents/docx-starter.js";
+import {
   initializeInventory,
   registerInventoryRoutes,
 } from "./src-server/inventory/inventory.js";
@@ -7879,6 +7884,10 @@ app.get(
       where.push("a.resource_id = ?");
       params.push(Number(req.query.resourceId));
     }
+    if (req.query.petId) {
+      where.push("a.pet_id = ?");
+      params.push(Number(req.query.petId));
+    }
     if (req.query.archived === "1") {
       where.push("a.status = 'cancelled'");
     } else if (req.query.hideCancelled === "1") {
@@ -8859,12 +8868,25 @@ app.put(
     ) {
       return res.status(400).json({ error: "Проверьте вес и температуру" });
     }
-    const existing = await db.get(
+    let existing = await db.get(
       "SELECT * FROM medical_records WHERE admission_id = ? AND clinic_id = ?",
       [appointment.id, req.currentUser.clinic_id],
     );
-    if (!existing)
-      return res.status(409).json({ error: "Сначала запустите прием" });
+    if (!existing) {
+      const result = await db.run(
+        `INSERT INTO medical_records (clinic_id, client_id, pet_id, admission_id, doctor_name, complaint, status, author_account_id)
+       VALUES (?, ?, ?, ?, ?, '', 'draft', ?)`,
+        [
+          req.currentUser.clinic_id,
+          appointment.canonical_client_id,
+          appointment.pet_id,
+          appointment.id,
+          appointment.resolved_doctor_name,
+          req.currentUser.account_id,
+        ],
+      );
+      existing = { id: result.lastID };
+    }
     if (existing.status === "completed")
       return res.status(409).json({
         error:
@@ -10160,6 +10182,10 @@ app.get(
       where.push("i.clinic_id=?");
       params.push(Number(req.query.branchId));
     }
+    if (req.query.appointmentId) {
+      where.push("i.appointment_id=?");
+      params.push(Number(req.query.appointmentId));
+    }
     if (req.query.query) {
       const smart = buildSmartCondition(
         ["COALESCE(c.full_name, '')", "COALESCE(p.alias, '')", "CAST(i.id AS TEXT)"],
@@ -11373,6 +11399,48 @@ app.get(
       [req.currentUser.clinic_id],
     );
     res.json({ items });
+  },
+);
+
+app.get(
+  "/api/document-variables",
+  requirePermission("documents.manage"),
+  async (req, res) => {
+    res.json({ items: DOCUMENT_VARIABLES });
+  },
+);
+
+app.get(
+  "/api/document-templates/starter-docx",
+  requirePermission("documents.manage"),
+  async (req, res) => {
+    const clinic = await db.get(
+      "SELECT name, city, address FROM clinics WHERE id = ?",
+      [req.currentUser.clinic_id],
+    );
+    const settings = await db.get(
+      `SELECT legal_name AS legalName, inn, kpp, ogrn, legal_address AS legalAddress, phone, email,
+       website, accent_color AS accentColor FROM clinic_print_settings WHERE clinic_id = ?`,
+      [req.currentUser.clinic_id],
+    );
+    const buffer = buildStarterDocx({
+      branding: {
+        clinicName: clinic?.name,
+        legalName: settings?.legalName || clinic?.name,
+        legalAddress:
+          settings?.legalAddress ||
+          [clinic?.city, clinic?.address].filter(Boolean).join(", "),
+        phone: settings?.phone,
+        email: settings?.email,
+        website: settings?.website,
+      },
+    });
+    res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+    res.setHeader(
+      "Content-Disposition",
+      `attachment; filename*=UTF-8''${encodeURIComponent("Heew-стартовый-шаблон.docx")}`,
+    );
+    res.send(buffer);
   },
 );
 
@@ -12709,13 +12777,21 @@ async function prepareClientDocument(req, { requireApproved = false } = {}) {
     };
   }
   const body = renderDocumentTemplate(template.content_html, variables);
-  const accent = /^#[0-9a-f]{6}$/i.test(String(clinic.accent_color || ""))
-    ? clinic.accent_color
-    : "#18181b";
-  const logo = clinic.logo_data_url
-    ? `<img src="${escapeDocumentValue(clinic.logo_data_url)}" alt="Логотип" class="logo">`
-    : "";
-  const html = `<!doctype html><html lang="ru"><head><meta charset="utf-8"><title>${escapeDocumentValue(template.name)}</title><style>@page{size:A4;margin:16mm}*{box-sizing:border-box}body{font:14px/1.55 Arial,sans-serif;color:#18181b;margin:0}.document{max-width:178mm;margin:auto}.brand{display:flex;align-items:center;gap:16px;border-bottom:2px solid ${accent};padding-bottom:14px;margin-bottom:28px}.logo{max-width:120px;max-height:64px}.brand h1{font-size:18px;margin:0}.muted{color:#71717a}.content h1{font-size:22px;color:${accent}}.content h2{font-size:16px;margin-top:24px}.content table{width:100%;border-collapse:collapse}.content td,.content th{border:1px solid #d4d4d8;padding:6px}.footer{border-top:1px solid #d4d4d8;margin-top:36px;padding-top:10px;font-size:11px;color:#71717a}@media print{.no-print{display:none}}</style></head><body><main class="document"><header class="brand">${logo}<div><h1>${escapeDocumentValue(legalName)}</h1><div class="muted">${escapeDocumentValue(legalAddress)}</div>${clinic.header_text ? `<div>${escapeDocumentValue(clinic.header_text)}</div>` : ""}</div></header><article class="content">${body}</article><footer class="footer">${escapeDocumentValue(clinic.footer_text || [clinic.phone, clinic.email, clinic.website].filter(Boolean).join(" · "))}</footer></main></body></html>`;
+  const html = renderPrintDocument({
+    title: template.name,
+    content: body,
+    branding: {
+      accentColor: clinic.accent_color,
+      logoDataUrl: clinic.logo_data_url,
+      legalName,
+      legalAddress,
+      headerText: clinic.header_text,
+      footerText: clinic.footer_text,
+      phone: clinic.phone,
+      email: clinic.email,
+      website: clinic.website,
+    },
+  });
   return {
     client,
     pet,

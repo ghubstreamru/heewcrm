@@ -95,24 +95,75 @@ function pdfTable(doc, title, rows, columns, timeZone) {
   doc.moveDown(1);
 }
 
-async function pdf(result, columns, reportName, timeZone) {
-  const doc = new PDFDocument({ layout: "landscape", size: "A4", margin: 32, info: { Title: reportName, Creator: "Heew CRM" } });
+function normalizeAccent(value) {
+  return /^#[0-9a-f]{6}$/i.test(String(value || ""))
+    ? String(value)
+    : "#18181b";
+}
+
+function logoBuffer(logoDataUrl) {
+  if (typeof logoDataUrl !== "string" || !logoDataUrl.startsWith("data:image/"))
+    return null;
+  const base64 = logoDataUrl.split(",")[1];
+  if (!base64) return null;
+  try {
+    const buffer = Buffer.from(base64, "base64");
+    return buffer.length ? buffer : null;
+  } catch {
+    return null;
+  }
+}
+
+async function pdf(result, columns, reportName, timeZone, branding) {
+  const doc = new PDFDocument({ layout: "landscape", size: "A4", margin: 32, bufferPages: true, info: { Title: reportName, Creator: "Heew CRM" } });
   doc.registerFont("Heew", PDF_FONT).font("Heew");
   const chunks = [];
   doc.on("data", (chunk) => chunks.push(chunk));
   const done = new Promise((resolve, reject) => { doc.on("end", () => resolve(Buffer.concat(chunks))); doc.on("error", reject); });
-  doc.fontSize(18).fillColor("#18181b").text(reportName).fontSize(9).fillColor("#71717a").text(`Сформировано: ${new Date(result.generatedAt).toLocaleString("ru-RU", { timeZone: "UTC" })} UTC · исходных записей: ${result.sourceRows}`).moveDown(1);
+  const accent = normalizeAccent(branding?.accentColor);
+  const legalName = branding?.legalName || branding?.clinicName || "Heew";
+  const logo = logoBuffer(branding?.logoDataUrl);
+  const pageWidth = doc.page.width - doc.page.margins.left - doc.page.margins.right;
+  const drawHeader = () => {
+    doc.save();
+    doc.rect(0, 0, doc.page.width, 3).fillColor(accent).fill();
+    if (logo) {
+      try { doc.image(logo, doc.page.margins.left, 10, { width: 34, height: 34, fit: [34, 34] }); }
+      catch { /* Логотип клиники некорректен — пропускаем изображение. */ }
+    }
+    doc.fontSize(10).fillColor("#16181d");
+    doc.text(legalName, doc.page.margins.left + (logo ? 42 : 0), 14, { width: pageWidth - (logo ? 42 : 0) });
+    doc.fontSize(8).fillColor("#6b7280").text(`Отчёт: ${reportName}`, doc.page.margins.left + (logo ? 42 : 0), 27, { width: pageWidth - (logo ? 42 : 0) });
+    doc.restore();
+  };
+  const drawFooter = (pageNumber, totalPages) => {
+    doc.save();
+    doc.fontSize(8).fillColor("#6b7280");
+    doc.text(`Сформировано: ${new Date(result.generatedAt).toLocaleString("ru-RU", { timeZone: "UTC" })} UTC · исходных записей: ${result.sourceRows}`, doc.page.margins.left, doc.page.height - 18, { width: pageWidth * 0.7 });
+    doc.text(`стр. ${pageNumber} из ${totalPages}`, doc.page.margins.left + pageWidth * 0.7, doc.page.height - 18, { width: pageWidth * 0.3, align: "right" });
+    doc.restore();
+  };
+  drawHeader();
+  doc.moveDown(2);
+  doc.fontSize(18).fillColor("#16181d").text(reportName).fontSize(9).fillColor("#6b7280").text(`Сформировано: ${new Date(result.generatedAt).toLocaleString("ru-RU", { timeZone: "UTC" })} UTC · исходных записей: ${result.sourceRows}`).moveDown(1);
   pdfTable(doc, "Результат", result.rows, columns, timeZone);
   if (result.comparison) pdfTable(doc, "Сравниваемый период", result.comparison.rows, columns, timeZone);
   const note = truncationNote(result);
   if (note) doc.moveDown(0.5).fontSize(8).fillColor("#a16207").text(`Примечание: ${note}`);
+  const range = doc.bufferedPageRange();
+  const total = range.count;
+  for (let index = range.start; index < range.start + total; index += 1) {
+    doc.switchToPage(index);
+    drawHeader();
+    drawFooter(index - range.start + 1, total);
+  }
   doc.end();
   return done;
 }
 
-export async function renderReportExport({ format, result, columns, reportName, timeZone = "Europe/Moscow" }) {
+export async function renderReportExport({ format, result, columns, reportName, timeZone = "Europe/Moscow", branding = null }) {
   if (format === "csv") return { body: csv(result, columns, timeZone), mediaType: "text/csv; charset=utf-8", extension: "csv" };
   if (format === "xlsx") return { body: xlsx(result, columns, timeZone), mediaType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", extension: "xlsx" };
-  if (format === "pdf") return { body: await pdf(result, columns, reportName, timeZone), mediaType: "application/pdf", extension: "pdf" };
+  if (format === "pdf") return { body: await pdf(result, columns, reportName, timeZone, branding), mediaType: "application/pdf", extension: "pdf" };
   throw Object.assign(new Error("Формат экспорта недоступен"), { status: 400, code: "invalid_export_format" });
 }

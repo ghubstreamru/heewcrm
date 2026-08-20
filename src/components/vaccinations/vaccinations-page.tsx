@@ -1,8 +1,16 @@
-import { useCallback, useEffect, useState } from "react";
-import { Plus, Syringe } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  AlertTriangle,
+  CalendarClock,
+  Loader2,
+  Plus,
+  RefreshCw,
+  Syringe,
+} from "lucide-react";
 import { toast } from "sonner";
+import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import {
   Dialog,
   DialogContent,
@@ -20,7 +28,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import { formatClinicDateTime } from "@/lib/clinic-time";
+import { formatClinicDate, formatClinicDateTime } from "@/lib/clinic-time";
 import { useAuth } from "@/context/auth-context";
 async function api<T>(url: string, options?: RequestInit): Promise<T> {
   const r = await fetch(url, { credentials: "same-origin", ...options }),
@@ -33,6 +41,46 @@ const post = (body: unknown): RequestInit => ({
   headers: { "Content-Type": "application/json" },
   body: JSON.stringify(body),
 });
+const statusTone: Record<string, string> = {
+  active: "bg-emerald-50 text-emerald-700",
+  cancelled: "bg-muted text-muted-foreground",
+};
+function StatusBadge({ status }: { status: string }) {
+  return (
+    <span
+      className={cn(
+        "inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-xs font-medium",
+        statusTone[status] || "bg-muted text-muted-foreground",
+      )}
+    >
+      {status === "cancelled" ? "Отменена" : "Активна"}
+    </span>
+  );
+}
+function ScopeButton({
+  active,
+  onClick,
+  children,
+}: {
+  active: boolean;
+  onClick: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      className={cn(
+        "whitespace-nowrap rounded-md px-3 py-1.5 text-sm",
+        active
+          ? "bg-background font-medium shadow-sm"
+          : "text-muted-foreground hover:text-foreground",
+      )}
+      onClick={onClick}
+    >
+      {children}
+    </button>
+  );
+}
+const today = () => new Date().toISOString().slice(0, 10);
 export function VaccinationsPage({navigate}:{navigate?:(path:string)=>void}) {
   const { user } = useAuth();
   const canManage = user?.permissions.includes("vaccinations.manage");
@@ -45,6 +93,9 @@ export function VaccinationsPage({navigate}:{navigate?:(path:string)=>void}) {
       services: [],
     }),
     [reminders, setReminders] = useState<any[]>([]),
+    [loading, setLoading] = useState(true),
+    [error, setError] = useState(""),
+    [scope, setScope] = useState("all"),
     [open, setOpen] = useState(false),
     [catalogOpen, setCatalogOpen] = useState(false),
     [cancelling, setCancelling] = useState<any | null>(null);
@@ -75,18 +126,40 @@ export function VaccinationsPage({navigate}:{navigate?:(path:string)=>void}) {
     serviceId: 0,
   });
   const load = useCallback(async () => {
-    const [a, b, c] = await Promise.all([
-      api<any>("/api/vaccinations"),
-      api<any>("/api/vaccinations/options"),
-      api<any>("/api/vaccination-reminders"),
-    ]);
-    setItems(a.items);
-    setOptions(b);
-    setReminders(c.items);
+    try {
+      setError("");
+      const [a, b, c] = await Promise.all([
+        api<any>("/api/vaccinations"),
+        api<any>("/api/vaccinations/options"),
+        api<any>("/api/vaccination-reminders"),
+      ]);
+      setItems(a.items);
+      setOptions(b);
+      setReminders(c.items);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Не удалось загрузить вакцинации");
+    } finally {
+      setLoading(false);
+    }
   }, []);
   useEffect(() => {
-    load().catch((e) => toast.error(e.message));
+    load().catch(() => {});
   }, [load]);
+  const visibleItems = useMemo(() => {
+    if (scope === "active") return items.filter((item) => item.status !== "cancelled");
+    if (scope === "cancelled") return items.filter((item) => item.status === "cancelled");
+    return items;
+  }, [items, scope]);
+  const activeCount = items.filter((item) => item.status !== "cancelled").length;
+  const cancelledCount = items.length - activeCount;
+  const plannedReminders = useMemo(
+    () =>
+      reminders
+        .filter((item) => item.status === "planned")
+        .sort((a, b) => a.remindAt.localeCompare(b.remindAt))
+        .slice(0, 20),
+    [reminders],
+  );
   const save = async () => {
     try {
       await api(
@@ -128,12 +201,29 @@ export function VaccinationsPage({navigate}:{navigate?:(path:string)=>void}) {
       toast.error(e instanceof Error ? e.message : "Ошибка отмены");
     }
   };
+  if (loading)
+    return (
+      <div className="flex min-h-72 items-center justify-center">
+        <Loader2 className="animate-spin" />
+      </div>
+    );
+  if (error)
+    return (
+      <Card className="border-destructive/40">
+        <CardContent className="flex min-h-40 flex-col items-center justify-center gap-3 text-sm text-destructive">
+          <p>{error}</p>
+          <Button variant="outline" onClick={() => void load()}>
+            Повторить
+          </Button>
+        </CardContent>
+      </Card>
+    );
   return (
-    <div className="space-y-5">
-      <div className="flex justify-between gap-3">
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold">Вакцинации</h1>
-          <p className="mt-1 text-sm text-muted-foreground">
+          <p className="text-sm text-muted-foreground">
             Журнал введений и будущие напоминания.
           </p>
         </div>
@@ -155,87 +245,214 @@ export function VaccinationsPage({navigate}:{navigate?:(path:string)=>void}) {
           </div>
         )}
       </div>
+      <div className="space-y-2 rounded-xl border bg-card p-3 shadow-sm">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="no-scrollbar flex max-w-full overflow-x-auto rounded-lg bg-muted p-1">
+            <ScopeButton active={scope === "all"} onClick={() => setScope("all")}>
+              Все{items.length ? ` · ${items.length}` : ""}
+            </ScopeButton>
+            <ScopeButton active={scope === "active"} onClick={() => setScope("active")}>
+              Активные{activeCount ? ` · ${activeCount}` : ""}
+            </ScopeButton>
+            <ScopeButton active={scope === "cancelled"} onClick={() => setScope("cancelled")}>
+              Отменённые{cancelledCount ? ` · ${cancelledCount}` : ""}
+            </ScopeButton>
+          </div>
+          <div className="ml-auto">
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              onClick={() => void load()}
+              aria-label="Обновить"
+              title="Обновить"
+            >
+              <RefreshCw />
+            </Button>
+          </div>
+        </div>
+      </div>
       <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_340px]">
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-sm">Журнал вакцинаций</CardTitle>
-          </CardHeader>
-          <CardContent className="p-0">
+        <div className="min-w-0">
+          <div className="overflow-hidden rounded-xl border bg-card shadow-sm">
+            <div className="flex items-center justify-between border-b px-4 py-2.5">
+              <h2 className="flex items-center gap-2 text-sm font-semibold">
+                <Syringe className="size-4 text-muted-foreground" />
+                Журнал вакцинаций
+              </h2>
+              <span className="rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground">
+                {visibleItems.length}
+              </span>
+            </div>
+            <div className="hidden border-b bg-muted/30 px-4 py-2 text-xs font-medium text-muted-foreground md:grid md:grid-cols-[150px_minmax(0,1fr)_minmax(0,1.1fr)_170px] md:gap-3">
+              <span>Дата</span>
+              <span>Питомец</span>
+              <span>Вакцина</span>
+              <span>Врач и следующая</span>
+            </div>
             <div className="divide-y">
-              {items.map((item) => (
-                <div key={item.id} className="flex items-start gap-2 p-2 hover:bg-muted/40">
-                  <button
-                    onClick={()=>navigate?.(`/pets/${item.petId}`)}
-                    className="grid min-w-0 flex-1 gap-2 p-2 text-left md:grid-cols-[150px_1fr_1fr_180px]"
+              {visibleItems.map((item) => {
+                const overdue =
+                  item.status !== "cancelled" &&
+                  Boolean(item.nextDueAt) &&
+                  String(item.nextDueAt).slice(0, 10) < today();
+                return (
+                  <div
+                    key={item.id}
+                    className={cn(
+                      "group relative px-4 py-3.5 transition-colors hover:bg-muted/35",
+                      overdue &&
+                        "before:absolute before:inset-y-0 before:left-0 before:w-0.5 before:bg-amber-500",
+                    )}
                   >
-                    <span>
-                      {formatClinicDateTime(item.administeredAt)}
-                      {item.status === "cancelled" && <small className="block text-destructive">Отменена</small>}
-                    </span>
-                    <span>
-                      <b>{item.petName}</b>
-                      <small className="block text-muted-foreground">{item.clientName}</small>
-                    </span>
-                    <span>
-                      <b>{item.vaccineName}</b>
-                      <small className="block text-muted-foreground">
-                        {item.manufacturer}{item.batchNumber ? ` · серия ${item.batchNumber}` : ""}
-                      </small>
-                    </span>
-                    <span>
-                      {item.doctorName || "Врач не указан"}
-                      {item.nextDueAt && item.status !== "cancelled" && (
-                        <small className="block text-muted-foreground">Следующая: {formatClinicDateTime(item.nextDueAt)}</small>
+                    <div className="flex items-start gap-3">
+                      <div className="min-w-0 flex-1 grid gap-2 md:grid-cols-[150px_minmax(0,1fr)_minmax(0,1.1fr)_170px] md:gap-3">
+                        <div>
+                          <div className="text-sm font-medium">
+                            {formatClinicDateTime(item.administeredAt)}
+                          </div>
+                          <div className="mt-1">
+                            <StatusBadge status={item.status} />
+                          </div>
+                          {item.status === "cancelled" && (
+                            <div className="mt-1 text-xs text-destructive">
+                              Отменена
+                              {item.cancelledAt
+                                ? ` · ${formatClinicDateTime(item.cancelledAt)}`
+                                : ""}
+                            </div>
+                          )}
+                        </div>
+                        <button
+                          onClick={() => navigate?.(`/pets/${item.petId}`)}
+                          className="min-w-0 text-left"
+                        >
+                          <div className="truncate font-medium group-hover:underline">
+                            {item.petName}
+                          </div>
+                          <div className="truncate text-xs text-muted-foreground">
+                            {item.clientName}
+                          </div>
+                        </button>
+                        <div className="min-w-0">
+                          <div className="truncate font-medium">
+                            {item.vaccineName}
+                          </div>
+                          <div className="truncate text-xs text-muted-foreground">
+                            {item.manufacturer}
+                            {item.batchNumber
+                              ? ` · серия ${item.batchNumber}`
+                              : ""}
+                          </div>
+                        </div>
+                        <div className="min-w-0">
+                          <div className="truncate text-sm">
+                            {item.doctorName || "Врач не указан"}
+                          </div>
+                          {item.nextDueAt && item.status !== "cancelled" && (
+                            <div
+                              className={cn(
+                                "mt-1 flex items-center gap-1 text-xs",
+                                overdue
+                                  ? "font-medium text-amber-700"
+                                  : "text-muted-foreground",
+                              )}
+                            >
+                              {overdue && <AlertTriangle className="size-3 shrink-0" />}
+                              <span className="truncate">
+                                {overdue
+                                  ? `Просрочена · ${formatClinicDate(item.nextDueAt)}`
+                                  : `Следующая · ${formatClinicDate(item.nextDueAt)}`}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                      {canManage && item.status !== "cancelled" && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="h-8 shrink-0 px-2 text-xs text-destructive"
+                          onClick={() => {
+                            setCancelling(item);
+                            setCancellationReason("");
+                          }}
+                        >
+                          Отменить
+                        </Button>
                       )}
-                    </span>
-                  </button>
-                  {canManage && item.status !== "cancelled" && (
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="mt-1 text-destructive"
-                      onClick={() => {
-                        setCancelling(item);
-                        setCancellationReason("");
-                      }}
-                    >
-                      Отменить
-                    </Button>
-                  )}
-                </div>
-              ))}
-              {!items.length && (
-                <div className="p-10 text-center text-sm text-muted-foreground">
-                  Вакцинаций пока нет
+                    </div>
+                  </div>
+                );
+              })}
+              {!visibleItems.length && (
+                <div className="p-8 text-center text-sm text-muted-foreground">
+                  {items.length
+                    ? scope === "cancelled"
+                      ? "Отменённых вакцинаций нет"
+                      : "Активных вакцинаций нет"
+                    : "Вакцинаций пока нет"}
                 </div>
               )}
             </div>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-sm">Будущие напоминания</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-2">
-            {reminders
-              .filter((item) => item.status === "planned")
-              .slice(0, 20)
-              .map((item) => (
-                <div key={item.id} className="rounded-lg border p-3 text-sm">
-                  <b>{item.petName}</b>
-                  <div>{item.vaccineName}</div>
-                  <div className="text-xs text-muted-foreground">
-                    {formatClinicDateTime(item.remindAt)}
+          </div>
+        </div>
+        <div className="h-fit overflow-hidden rounded-xl border bg-card shadow-sm">
+          <div className="flex items-center justify-between border-b px-4 py-2.5">
+            <h2 className="flex items-center gap-2 text-sm font-semibold">
+              <CalendarClock className="size-4 text-muted-foreground" />
+              Будущие напоминания
+            </h2>
+            <span className="rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground">
+              {plannedReminders.length}
+            </span>
+          </div>
+          <div className="divide-y">
+            {plannedReminders.map((item) => {
+              const overdue = String(item.remindAt).slice(0, 10) < today();
+              const isToday = String(item.remindAt).slice(0, 10) === today();
+              return (
+                <div
+                  key={item.id}
+                  className={cn("px-4 py-3", overdue && "bg-rose-50/50")}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="truncate text-sm font-medium">
+                        {item.petName}
+                      </div>
+                      <div className="truncate text-xs text-muted-foreground">
+                        {item.vaccineName}
+                      </div>
+                    </div>
+                    <span
+                      className={cn(
+                        "shrink-0 text-xs",
+                        overdue
+                          ? "font-medium text-rose-700"
+                          : isToday
+                            ? "font-medium text-amber-700"
+                            : "text-muted-foreground",
+                      )}
+                    >
+                      {formatClinicDate(item.remindAt)}
+                    </span>
                   </div>
+                  {overdue && (
+                    <div className="mt-1 flex items-center gap-1 text-xs font-medium text-rose-700">
+                      <AlertTriangle className="size-3" />
+                      Просрочено
+                    </div>
+                  )}
                 </div>
-              ))}
-            {!reminders.some((item)=>item.status==="planned") && (
-              <div className="text-sm text-muted-foreground">
+              );
+            })}
+            {!plannedReminders.length && (
+              <div className="p-8 text-center text-sm text-muted-foreground">
                 Напоминаний пока нет
               </div>
             )}
-          </CardContent>
-        </Card>
+          </div>
+        </div>
       </div>
       <Dialog open={catalogOpen} onOpenChange={setCatalogOpen}>
         <DialogContent>

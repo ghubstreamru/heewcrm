@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { EditorContent, useEditor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
-import { Archive, ArchiveRestore, Bold, CheckCircle2, Copy, Heading2, History, Italic, List, Plus, Redo2, Save, Trash2, Undo2, Upload } from 'lucide-react';
+import { Archive, ArchiveRestore, Bold, CheckCircle2, Copy, Download, Heading2, History, Italic, List, Plus, Redo2, Save, Trash2, Undo2, Upload } from 'lucide-react';
 import { toast } from 'sonner';
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
@@ -12,6 +12,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
 import { cn } from '@/lib/utils';
+import { renderPrintDocumentHtml } from '@/lib/print-brand';
 
 interface PrintSettings {
   legalName: string; inn: string; kpp: string; ogrn: string; legalAddress: string; phone: string;
@@ -29,6 +30,8 @@ interface DocumentTemplate {
 
 interface TemplateVersion { version: number; name: string; formType: FormType; format: DocumentFormat; approvalStatus: string; createdAt: string; }
 
+interface DocumentVariable { key: string; label: string; category: string; hint?: string; }
+
 const emptySettings: PrintSettings = {
   legalName: '', inn: '', kpp: '', ogrn: '', legalAddress: '', phone: '', email: '', website: '',
   accentColor: '#18181b', logoDataUrl: '', headerText: '', footerText: ''
@@ -39,11 +42,29 @@ const formTypes: Array<[FormType, string]> = [
   ['medical_record', 'Медицинская карта'], ['vaccination', 'Вакцинация']
 ];
 
-const variables = [
-  ['Клиника', '{{clinic.legal_name}}'], ['Реквизиты', '{{clinic.requisites}}'], ['ФИО клиента', '{{client.full_name}}'],
-  ['Паспорт', '{{client.passport}}'], ['Телефон', '{{client.phone}}'], ['Адрес клиента', '{{client.address}}'],
-  ['Кличка', '{{pet.alias}}'], ['Вид питомца', '{{pet.type}}'], ['Порода', '{{pet.breed}}'], ['Дата', '{{document.date}}']
+const fallbackVariables: DocumentVariable[] = [
+  { key: 'document.date', label: 'Дата документа', category: 'Документ', hint: 'Текущая дата' },
+  { key: 'clinic.name', label: 'Название клиники', category: 'Клиника' },
+  { key: 'clinic.legal_name', label: 'Юридическое название', category: 'Клиника' },
+  { key: 'clinic.requisites', label: 'Реквизиты одной строкой', category: 'Клиника', hint: 'Название, ИНН, КПП, ОГРН, адрес' },
+  { key: 'clinic.address', label: 'Адрес клиники', category: 'Клиника' },
+  { key: 'clinic.phone', label: 'Телефон клиники', category: 'Клиника' },
+  { key: 'clinic.email', label: 'Email клиники', category: 'Клиника' },
+  { key: 'clinic.website', label: 'Сайт клиники', category: 'Клиника' },
+  { key: 'client.id', label: 'Номер клиента', category: 'Клиент' },
+  { key: 'client.full_name', label: 'ФИО владельца', category: 'Клиент' },
+  { key: 'client.phone', label: 'Телефон владельца', category: 'Клиент' },
+  { key: 'client.email', label: 'Email владельца', category: 'Клиент' },
+  { key: 'client.address', label: 'Адрес владельца', category: 'Клиент' },
+  { key: 'client.passport', label: 'Паспортные данные', category: 'Клиент' },
+  { key: 'pet.alias', label: 'Кличка питомца', category: 'Питомец' },
+  { key: 'pet.type', label: 'Вид питомца', category: 'Питомец' },
+  { key: 'pet.breed', label: 'Порода', category: 'Питомец' },
+  { key: 'pet.sex', label: 'Пол', category: 'Питомец' },
+  { key: 'pet.birthday', label: 'Дата рождения', category: 'Питомец' },
 ];
+
+const variableCategories = ['Документ', 'Клиника', 'Клиент', 'Питомец'];
 
 async function api<T>(url: string, options?: RequestInit): Promise<T> {
   const response = await fetch(url, { credentials: 'same-origin', ...options });
@@ -67,6 +88,7 @@ export function PrintTemplatesPage() {
   const [showArchived, setShowArchived] = useState(false);
   const [saving, setSaving] = useState(false);
   const [editorRevision, setEditorRevision] = useState(0);
+  const [variableItems, setVariableItems] = useState<DocumentVariable[]>(fallbackVariables);
   const selected = templates.find((item) => item.id === selectedId) || null;
 
   const editor = useEditor({
@@ -77,12 +99,14 @@ export function PrintTemplatesPage() {
   });
 
   const load = async (preferredId?: number) => {
-    const [settingsData, templatesData] = await Promise.all([
+    const [settingsData, templatesData, variablesData] = await Promise.all([
       api<{ settings: Partial<PrintSettings> }>('/api/print-settings'),
-      api<{ items: DocumentTemplate[] }>('/api/document-templates')
+      api<{ items: DocumentTemplate[] }>('/api/document-templates'),
+      api<{ items: DocumentVariable[] }>('/api/document-variables').catch(() => null)
     ]);
     setSettings({ ...emptySettings, ...settingsData.settings });
     setTemplates(templatesData.items);
+    if (variablesData?.items?.length) setVariableItems(variablesData.items);
     setSelectedId((current) => {
       const target = preferredId ?? current;
       return templatesData.items.some((item) => item.id === target) ? target : templatesData.items.find((item) => item.isActive)?.id || templatesData.items[0]?.id || null;
@@ -102,8 +126,8 @@ export function PrintTemplatesPage() {
   const previewHtml = useMemo(() => {
     void editorRevision;
     const content = editor?.getHTML() || '';
-    return `<!doctype html><html lang="ru"><head><style>body{font:14px/1.55 Arial,sans-serif;color:#18181b;margin:0;padding:32px}.brand{border-bottom:2px solid ${settings.accentColor};padding-bottom:16px;margin-bottom:28px;display:flex;gap:16px;align-items:center}.brand img{max-width:110px;max-height:60px}h1{color:${settings.accentColor};font-size:22px}h2{font-size:17px}</style></head><body><header class="brand">${settings.logoDataUrl ? `<img src="${settings.logoDataUrl}" alt="">` : ''}<div><strong>${settings.legalName || 'Название клиники'}</strong><div>${settings.legalAddress}</div></div></header>${content}<footer style="border-top:1px solid #ddd;margin-top:36px;padding-top:10px;color:#71717a">${settings.footerText || [settings.phone, settings.email, settings.website].filter(Boolean).join(' · ')}</footer></body></html>`;
-  }, [editor, editorRevision, settings]);
+    return renderPrintDocumentHtml({ title: name || 'Предпросмотр', content, branding: settings });
+  }, [editor, editorRevision, settings, name]);
 
   const saveSettings = async () => {
     setSaving(true);
@@ -163,6 +187,22 @@ export function PrintTemplatesPage() {
     setDocxTemplateBase64(base64); toast.success('DOCX загружен. Сохраните новую версию.');
   };
 
+  const downloadStarterDocx = async () => {
+    try {
+      const response = await fetch('/api/document-templates/starter-docx', { credentials: 'same-origin' });
+      if (!response.ok) { const payload = await response.json().catch(() => null); throw new Error(payload?.error || 'Не удалось скачать шаблон'); }
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = 'Heew-стартовый-шаблон.docx';
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      URL.revokeObjectURL(url);
+    } catch (error) { toast.error(error instanceof Error ? error.message : 'Не удалось скачать шаблон'); }
+  };
+
   const visibleTemplates = templates.filter((item) => Boolean(item.isActive) !== showArchived);
   const canEdit = selected && !selected.isSystem && selected.isActive;
 
@@ -177,7 +217,14 @@ export function PrintTemplatesPage() {
           <Card><CardHeader><CardTitle className="text-sm">Формы</CardTitle></CardHeader><CardContent className="space-y-1">{visibleTemplates.length ? visibleTemplates.map((template) => <button key={template.id} onClick={() => setSelectedId(template.id)} className={cn('w-full rounded-lg px-3 py-2 text-left text-sm hover:bg-muted', template.id === selectedId && 'bg-muted')}><span className="block font-medium">{template.name}</span><span className="mt-1 flex flex-wrap gap-1 text-[11px] text-muted-foreground"><span>{typeLabel(template.formType)}</span><span>·</span><span>{formatLabel(template.format)}</span><span>·</span><span>{template.isSystem ? 'Базовый' : template.approvalStatus === 'approved' ? `Утверждена v${template.version}` : template.approvalStatus === 'archived' ? 'Архив' : `Черновик v${template.version}`}</span></span></button>) : <p className="py-8 text-center text-sm text-muted-foreground">Здесь пока пусто</p>}</CardContent></Card>
           <Card><CardHeader className="space-y-3"><div className="flex flex-wrap items-center gap-2"><Input className="min-w-56 flex-1" value={name} onChange={(event) => setName(event.target.value)} disabled={!canEdit} /><Button variant="outline" onClick={duplicate} disabled={!selected}><Copy />Копия</Button><Button onClick={saveTemplate} disabled={saving || !canEdit}><Save />Сохранить версию</Button></div>
             <div className="grid gap-3 sm:grid-cols-2"><div className="space-y-1.5"><Label>Тип формы</Label><Select value={formType} onValueChange={(value) => setFormType(value as FormType)} disabled={!canEdit}><SelectTrigger className="w-full"><SelectValue>{typeLabel(formType)}</SelectValue></SelectTrigger><SelectContent>{formTypes.map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}</SelectContent></Select></div><div className="space-y-1.5"><Label>Формат</Label><Select value={format} onValueChange={(value) => setFormat(value as DocumentFormat)} disabled={!canEdit}><SelectTrigger className="w-full"><SelectValue>{formatLabel(format)}</SelectValue></SelectTrigger><SelectContent><SelectItem value="html">Визуальный редактор</SelectItem><SelectItem value="docx">DOCX-шаблон</SelectItem></SelectContent></Select></div></div>
-            {format === 'html' ? <><div className="flex flex-wrap gap-1"><Button size="icon-sm" variant="ghost" disabled={!canEdit} onClick={() => editor?.chain().focus().toggleBold().run()}><Bold /></Button><Button size="icon-sm" variant="ghost" disabled={!canEdit} onClick={() => editor?.chain().focus().toggleItalic().run()}><Italic /></Button><Button size="icon-sm" variant="ghost" disabled={!canEdit} onClick={() => editor?.chain().focus().toggleHeading({ level: 2 }).run()}><Heading2 /></Button><Button size="icon-sm" variant="ghost" disabled={!canEdit} onClick={() => editor?.chain().focus().toggleBulletList().run()}><List /></Button><Button size="icon-sm" variant="ghost" disabled={!canEdit} onClick={() => editor?.chain().focus().undo().run()}><Undo2 /></Button><Button size="icon-sm" variant="ghost" disabled={!canEdit} onClick={() => editor?.chain().focus().redo().run()}><Redo2 /></Button></div><div className="flex flex-wrap gap-1">{variables.map(([label, value]) => <Button key={value} size="xs" variant="outline" disabled={!canEdit} onClick={() => editor?.chain().focus().insertContent(value).run()}>{label}</Button>)}</div></> : <div className="rounded-lg border border-dashed p-4"><Label htmlFor="docx-template" className="mb-2 block">Файл шаблона DOCX</Label><Input id="docx-template" type="file" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" disabled={!canEdit} onChange={(event) => uploadDocx(event.target.files?.[0])} /><p className="mt-2 text-xs text-muted-foreground">До 6 МБ. Переменные пишутся как {'{{client.full_name}}'} прямо в Word. {docxTemplateBase64 ? 'Файл загружен.' : ''}</p></div>}
+            {format === 'html' ? <><div className="flex flex-wrap gap-1"><Button size="icon-sm" variant="ghost" disabled={!canEdit} onClick={() => editor?.chain().focus().toggleBold().run()}><Bold /></Button><Button size="icon-sm" variant="ghost" disabled={!canEdit} onClick={() => editor?.chain().focus().toggleItalic().run()}><Italic /></Button><Button size="icon-sm" variant="ghost" disabled={!canEdit} onClick={() => editor?.chain().focus().toggleHeading({ level: 2 }).run()}><Heading2 /></Button><Button size="icon-sm" variant="ghost" disabled={!canEdit} onClick={() => editor?.chain().focus().toggleBulletList().run()}><List /></Button><Button size="icon-sm" variant="ghost" disabled={!canEdit} onClick={() => editor?.chain().focus().undo().run()}><Undo2 /></Button><Button size="icon-sm" variant="ghost" disabled={!canEdit} onClick={() => editor?.chain().focus().redo().run()}><Redo2 /></Button></div><div className="flex flex-wrap gap-1">{variableCategories.flatMap((category) => {
+            const items = variableItems.filter((item) => item.category === category);
+            if (!items.length) return [];
+            return [
+              <span key={category} className="px-1 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">{category}</span>,
+              ...items.map((item) => <Button key={item.key} size="xs" variant="outline" disabled={!canEdit} title={item.hint} onClick={() => editor?.chain().focus().insertContent(`{{${item.key}}}`).run()}>{item.label}</Button>)
+            ];
+          })}</div></> : <div className="rounded-lg border border-dashed p-4"><Label htmlFor="docx-template" className="mb-2 block">Файл шаблона DOCX</Label><Input id="docx-template" type="file" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" disabled={!canEdit} onChange={(event) => uploadDocx(event.target.files?.[0])} /><p className="mt-2 text-xs text-muted-foreground">До 6 МБ. Переменные пишутся как {'{{client.full_name}}'} прямо в Word. {docxTemplateBase64 ? 'Файл загружен.' : ''}</p><Button size="sm" variant="outline" className="mt-3" onClick={downloadStarterDocx}><Download />Скачать стартовый шаблон</Button></div>}
           </CardHeader><CardContent>{format === 'html' ? <div className="overflow-hidden rounded-lg border bg-white"><EditorContent editor={editor} /></div> : <div className="flex min-h-[260px] flex-col items-center justify-center rounded-lg border bg-muted/30 text-center"><Upload className="mb-3 size-8 text-muted-foreground"/><p className="font-medium">DOCX сохраняет оформление Word</p><p className="mt-1 max-w-sm text-sm text-muted-foreground">После подстановки данных пользователь получит новый DOCX. Выданный файл сохраняется неизменяемым снимком.</p></div>}
             {selected?.isSystem ? <p className="mt-2 text-xs text-muted-foreground">Базовый шаблон защищен. Создайте копию, чтобы изменить и утвердить его для клиники.</p> : null}
             {selected && !selected.isSystem ? <div className="mt-4 flex flex-wrap items-center gap-2 border-t pt-4">{selected.isActive ? <><Button variant="outline" onClick={() => mutateTemplate('approve')} disabled={selected.approvalStatus === 'approved'}><CheckCircle2 />{selected.approvalStatus === 'approved' ? 'Утверждено клиникой' : 'Утвердить версию'}</Button><Button variant="outline" onClick={() => mutateTemplate('archive')}><Archive />В архив</Button></> : <Button variant="outline" onClick={() => mutateTemplate('restore')}><ArchiveRestore />Восстановить</Button>}
