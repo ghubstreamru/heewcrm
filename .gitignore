@@ -23,12 +23,18 @@ auth.mjs
 # Local and production data must never be committed
 database.sqlite
 database.sqlite-*
+*.bak
 *.sqlite-wal
 *.sqlite-shm
 *.sqlite-journal
 backups/
 storage/clinical/
 storage/imports/
+
+# Generated introspection artifacts and third-party scaffolding
+api-catalog.json
+component-map.json
+heew-stat/
 
 # Editor directories and files
 .vscode/*

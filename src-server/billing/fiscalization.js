@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { withTransaction } from "../db/transactions.js";
+import { acquireLock, releaseLock } from "../cache/redis.js";
 
 const METHODS=new Set(["cash","card","sbp","bank","other"]);
 function problem(status,code,message){return Object.assign(new Error(message),{status,code});}
@@ -42,21 +43,29 @@ export async function initializeFiscalization(db){
 }
 
 export async function processInvoicePayment(db,req,invoiceRow){
-  const current=actor(req),amountMinor=cents(req.body.amount,"Сумма оплаты"),method=text(req.body.method,20),note=text(req.body.note);
-  if(!METHODS.has(method))throw problem(400,"invalid_method","Выберите способ оплаты");
-  const shift=(method==="cash"||req.body.cashShiftId)?await openShift(db,current,req.body.cashShiftId,invoiceRow.clinic_id):null;
-  const items=await db.all("SELECT name,quantity,unit_price unitPrice,total,tax_code taxCode FROM clinic_invoice_items WHERE invoice_id=? ORDER BY id",[invoiceRow.id]);
-  const payload={invoiceId:invoiceRow.id,branchId:invoiceRow.clinic_id,amountMinor,method,cashShiftId:shift?.id||null,note,items};
-  const result=await idempotent(db,current,req.get("Idempotency-Key"),"payment",payload,async()=>withTransaction(db,async tx=>{
-    const fresh=await tx.get("SELECT status,paid_amount,amount FROM clinic_invoices WHERE id=? AND subdomain=?",[invoiceRow.id,current.subdomain]);
-    if(!fresh||["draft","cancelled","paid"].includes(fresh.status))throw problem(409,"invoice_unavailable","Счёт недоступен для оплаты");
-    if(money(amountMinor)+Number(fresh.paid_amount)>Number(fresh.amount))throw problem(409,"invoice_overpayment","Сумма превышает остаток счёта");
-    const payment=await tx.run("INSERT INTO clinic_payments (subdomain,clinic_id,invoice_id,payment_date,amount,method,operation_type,note,account_id,cash_shift_id) VALUES (?,?,?,CURRENT_TIMESTAMP,?,?,?,?,?,?)",[current.subdomain,invoiceRow.clinic_id,invoiceRow.id,money(amountMinor),method,"payment",note,current.accountId,shift?.id||null]);
-    const paid=Number(fresh.paid_amount)+money(amountMinor);await tx.run("UPDATE clinic_invoices SET paid_amount=?,status=?,updated_at=CURRENT_TIMESTAMP WHERE id=?",[paid,paid>=Number(fresh.amount)?"paid":"partial",invoiceRow.id]);
-    const operation=await tx.run("INSERT INTO clinic_finance_operations (clinic_id,branch_id,invoice_id,payment_id,cash_shift_id,operation_type,amount,method,note,account_id) VALUES (?,?,?,?,?,'payment',?,?,?,?)",[current.clinicId,invoiceRow.clinic_id,invoiceRow.id,payment.lastID,shift?.id||null,money(amountMinor),method,note,current.accountId]);
-    const receipt=await createReceipt(tx,current,{operationId:operation.lastID,invoiceId:invoiceRow.id,receiptType:"sale",amountMinor,method,payload});return{paymentId:payment.lastID,receipt};
-  }));
-  await audit(db,req,"payment","invoice",invoiceRow.id,{paymentId:result.paymentId,amount:money(amountMinor),method,receiptId:result.receipt.id});return result;
+  const lockKey = `billing_invoice_${invoiceRow.id}`;
+  const token = await acquireLock(lockKey, 5);
+  if (!token) throw problem(429, "concurrent_payment_in_progress", "Счёт уже обрабатывается другой кассовой операцией. Пожалуйста, подождите.");
+
+  try {
+    const current=actor(req),amountMinor=cents(req.body.amount,"Сумма оплаты"),method=text(req.body.method,20),note=text(req.body.note);
+    if(!METHODS.has(method))throw problem(400,"invalid_method","Выберите способ оплаты");
+    const shift=(method==="cash"||req.body.cashShiftId)?await openShift(db,current,req.body.cashShiftId,invoiceRow.clinic_id):null;
+    const items=await db.all("SELECT name,quantity,unit_price unitPrice,total,tax_code taxCode FROM clinic_invoice_items WHERE invoice_id=? ORDER BY id",[invoiceRow.id]);
+    const payload={invoiceId:invoiceRow.id,branchId:invoiceRow.clinic_id,amountMinor,method,cashShiftId:shift?.id||null,note,items};
+    const result=await idempotent(db,current,req.get("Idempotency-Key"),"payment",payload,async()=>withTransaction(db,async tx=>{
+      const fresh=await tx.get("SELECT status,paid_amount,amount FROM clinic_invoices WHERE id=? AND subdomain=?",[invoiceRow.id,current.subdomain]);
+      if(!fresh||["draft","cancelled","paid"].includes(fresh.status))throw problem(409,"invoice_unavailable","Счёт недоступен для оплаты");
+      if(money(amountMinor)+Number(fresh.paid_amount)>Number(fresh.amount))throw problem(409,"invoice_overpayment","Сумма превышает остаток счёта");
+      const payment=await tx.run("INSERT INTO clinic_payments (subdomain,clinic_id,invoice_id,payment_date,amount,method,operation_type,note,account_id,cash_shift_id) VALUES (?,?,?,CURRENT_TIMESTAMP,?,?,?,?,?,?)",[current.subdomain,invoiceRow.clinic_id,invoiceRow.id,money(amountMinor),method,"payment",note,current.accountId,shift?.id||null]);
+      const paid=Number(fresh.paid_amount)+money(amountMinor);await tx.run("UPDATE clinic_invoices SET paid_amount=?,status=?,updated_at=CURRENT_TIMESTAMP WHERE id=?",[paid,paid>=Number(fresh.amount)?"paid":"partial",invoiceRow.id]);
+      const operation=await tx.run("INSERT INTO clinic_finance_operations (clinic_id,branch_id,invoice_id,payment_id,cash_shift_id,operation_type,amount,method,note,account_id) VALUES (?,?,?,?,?,'payment',?,?,?,?)",[current.clinicId,invoiceRow.clinic_id,invoiceRow.id,payment.lastID,shift?.id||null,money(amountMinor),method,note,current.accountId]);
+      const receipt=await createReceipt(tx,current,{operationId:operation.lastID,invoiceId:invoiceRow.id,receiptType:"sale",amountMinor,method,payload});return{paymentId:payment.lastID,receipt};
+    }));
+    await audit(db,req,"payment","invoice",invoiceRow.id,{paymentId:result.paymentId,amount:money(amountMinor),method,receiptId:result.receipt.id});return result;
+  } finally {
+    await releaseLock(lockKey, token);
+  }
 }
 
 export function registerFiscalizationRoutes({app,db,requirePermission}){

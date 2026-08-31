@@ -14,6 +14,8 @@ export default defineConfig({
     },
   },
   server: {
+    host: true,
+    allowedHosts: true,
     proxy: {
       "/api": {
         target: apiProxyTarget,

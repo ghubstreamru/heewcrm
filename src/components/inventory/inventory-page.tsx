@@ -27,7 +27,7 @@ import {
 import { toast } from "sonner";
 import { useAuth } from "@/context/auth-context";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import {
   Dialog,
   DialogContent,
@@ -468,6 +468,48 @@ const money = (value: number) =>
 const date = (value?: string | null) =>
   value ? new Intl.DateTimeFormat("ru-RU").format(new Date(value)) : "—";
 
+const inventoryStatusTone: Record<string, string> = {
+  draft: "border-zinc-200 bg-zinc-100 text-zinc-600",
+  posted: "border-emerald-200 bg-emerald-50 text-emerald-700",
+  published: "border-emerald-200 bg-emerald-50 text-emerald-700",
+  active: "border-sky-200 bg-sky-50 text-sky-700",
+  shipped: "border-sky-200 bg-sky-50 text-sky-700",
+  counted: "border-sky-200 bg-sky-50 text-sky-700",
+  received: "border-emerald-200 bg-emerald-50 text-emerald-700",
+  approved: "border-emerald-200 bg-emerald-50 text-emerald-700",
+  recount_requested: "border-amber-200 bg-amber-50 text-amber-700",
+  low: "border-amber-200 bg-amber-50 text-amber-700",
+  reversed: "border-zinc-200 bg-zinc-100 text-zinc-500",
+  released: "border-zinc-200 bg-zinc-100 text-zinc-500",
+  cancelled: "border-zinc-200 bg-zinc-100 text-zinc-500",
+  deactivated: "border-zinc-200 bg-zinc-100 text-zinc-500",
+  expired: "border-red-200 bg-red-50 text-red-700",
+};
+
+const inventoryStatusLabels: Record<string, string> = {
+  draft: "Черновик",
+  posted: "Проведён",
+  published: "Опубликована",
+  active: "Активен",
+  shipped: "В пути",
+  counted: "Ожидает approval",
+  received: "Принят",
+  approved: "Подтверждена",
+  recount_requested: "Нужен пересчёт",
+  low: "Ниже минимума",
+  reversed: "Сторнировано",
+  released: "Освобождён",
+  cancelled: "Отменён",
+  deactivated: "Деактивирован",
+};
+
+const ITEM_PAGE_SIZE = 12;
+const MOVEMENT_PAGE_SIZE = 15;
+const PURCHASE_PAGE_SIZE = 10;
+const TRANSFER_PAGE_SIZE = 8;
+const COUNT_PAGE_SIZE = 8;
+const RESERVATION_PAGE_SIZE = 8;
+
 function Field({
   label,
   children,
@@ -593,6 +635,18 @@ export function InventoryPage() {
   const [preview, setPreview] = useState<DepletionPreview | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState("");
+  const [itemFilter, setItemFilter] = useState<"all" | "low" | "empty">("all");
+  const [itemPage, setItemPage] = useState(1);
+  const [purchaseFilter, setPurchaseFilter] = useState<"all" | "draft" | "posted" | "cancelled">("all");
+  const [purchasePage, setPurchasePage] = useState(1);
+  const [transferFilter, setTransferFilter] = useState<"all" | "draft" | "shipped" | "received" | "cancelled">("all");
+  const [transferPage, setTransferPage] = useState(1);
+  const [countFilter, setCountFilter] = useState<"all" | "draft" | "counted" | "recount_requested" | "approved" | "cancelled">("all");
+  const [countPage, setCountPage] = useState(1);
+  const [reservationFilter, setReservationFilter] = useState<"all" | "active" | "released">("all");
+  const [reservationPage, setReservationPage] = useState(1);
+  const [movementFilter, setMovementFilter] = useState<"all" | "receipt" | "opening" | "transfer" | "count" | "reversal">("all");
+  const [movementPage, setMovementPage] = useState(1);
 
   const [itemForm, setItemForm] = useState({
     code: "",
@@ -980,18 +1034,71 @@ export function InventoryPage() {
         ? user?.permissions.includes("medical_records.write")
         : user?.permissions.includes("vaccinations.manage"),
   );
-  const inventoryTabs: Array<{ value: typeof tab; label: string; icon: typeof Boxes }> = [
-    { value: "alerts", label: `Контроль${alerts && (alerts.totals.lowStock + alerts.totals.expiry) > 0 ? ` · ${alerts.totals.lowStock + alerts.totals.expiry}` : ""}`, icon: Bell },
-    ...(canViewRecipes ? [{ value: "recipes" as const, label: "Нормы услуг", icon: ClipboardList }] : []),
-    ...(canViewConsumptions ? [{ value: "consumptions" as const, label: "Списания услуг", icon: PackageMinus }] : []),
-    { value: "items", label: "Остатки", icon: Boxes },
-    { value: "reservations", label: "Резервы", icon: Bookmark },
-    { value: "transfers", label: "Перемещения", icon: ArrowRightLeft },
-    { value: "counts", label: "Инвентаризации", icon: ClipboardCheck },
-    { value: "purchases", label: "Поступления", icon: ArrowDownToLine },
-    { value: "movements", label: "Движения", icon: History },
-    { value: "directories", label: "Справочники", icon: Settings2 },
+  const activeReservations = reservations.filter((entry) => entry.status === "active").length;
+  const inTransitTransfers = transfers.filter((entry) => entry.status === "shipped").length;
+  const draftPurchases = purchases.filter((entry) => entry.status === "draft").length;
+  const pendingCounts = counts.filter((entry) => entry.status === "counted" || entry.status === "recount_requested").length;
+  const publishedRecipes = serviceRecipes.filter((entry) => entry.status === "published").length;
+  const alertTotal = alerts ? alerts.totals.lowStock + alerts.totals.expiry : 0;
+  const segments: Array<{
+    id: typeof tab;
+    label: string;
+    icon: typeof Boxes;
+    visible: boolean;
+    count?: number;
+  }> = [
+    { id: "alerts", label: "Обзор", icon: Bell, visible: true, count: alertTotal },
+    { id: "items", label: "Остатки", icon: Boxes, visible: true, count: items.length },
+    { id: "purchases", label: "Поступления", icon: ArrowDownToLine, visible: true, count: draftPurchases },
+    { id: "transfers", label: "Перемещения", icon: ArrowRightLeft, visible: true, count: inTransitTransfers },
+    { id: "reservations", label: "Резервы", icon: Bookmark, visible: true, count: activeReservations },
+    { id: "counts", label: "Инвентаризации", icon: ClipboardCheck, visible: true, count: pendingCounts },
+    ...(canViewRecipes ? [{ id: "recipes" as const, label: "Нормы услуг", icon: ClipboardList, visible: true, count: publishedRecipes }] : []),
+    ...(canViewConsumptions ? [{ id: "consumptions" as const, label: "Списания услуг", icon: PackageMinus, visible: true }] : []),
+    { id: "movements", label: "Движения", icon: History, visible: true },
+    { id: "directories", label: "Справочники", icon: Settings2, visible: true },
   ];
+
+  const filteredItems = useMemo(() => {
+    if (itemFilter === "low") return items.filter((entry) => entry.quantity <= entry.minStock);
+    if (itemFilter === "empty") return items.filter((entry) => entry.quantity <= 0);
+    return items;
+  }, [items, itemFilter]);
+  const itemPages = Math.max(1, Math.ceil(filteredItems.length / ITEM_PAGE_SIZE));
+  const safeItemPage = Math.min(itemPage, itemPages);
+  const pagedItems = filteredItems.slice((safeItemPage - 1) * ITEM_PAGE_SIZE, safeItemPage * ITEM_PAGE_SIZE);
+
+  const filteredPurchases = purchaseFilter === "all" ? purchases : purchases.filter((entry) => entry.status === purchaseFilter);
+  const purchasePages = Math.max(1, Math.ceil(filteredPurchases.length / PURCHASE_PAGE_SIZE));
+  const safePurchasePage = Math.min(purchasePage, purchasePages);
+  const pagedPurchases = filteredPurchases.slice((safePurchasePage - 1) * PURCHASE_PAGE_SIZE, safePurchasePage * PURCHASE_PAGE_SIZE);
+
+  const filteredTransfers = transferFilter === "all" ? transfers : transfers.filter((entry) => entry.status === transferFilter);
+  const transferPages = Math.max(1, Math.ceil(filteredTransfers.length / TRANSFER_PAGE_SIZE));
+  const safeTransferPage = Math.min(transferPage, transferPages);
+  const pagedTransfers = filteredTransfers.slice((safeTransferPage - 1) * TRANSFER_PAGE_SIZE, safeTransferPage * TRANSFER_PAGE_SIZE);
+
+  const filteredCounts = countFilter === "all" ? counts : counts.filter((entry) => entry.status === countFilter);
+  const countPages = Math.max(1, Math.ceil(filteredCounts.length / COUNT_PAGE_SIZE));
+  const safeCountPage = Math.min(countPage, countPages);
+  const pagedCounts = filteredCounts.slice((safeCountPage - 1) * COUNT_PAGE_SIZE, safeCountPage * COUNT_PAGE_SIZE);
+
+  const filteredReservations = reservationFilter === "all" ? reservations : reservations.filter((entry) => entry.status === reservationFilter);
+  const reservationPages = Math.max(1, Math.ceil(filteredReservations.length / RESERVATION_PAGE_SIZE));
+  const safeReservationPage = Math.min(reservationPage, reservationPages);
+  const pagedReservations = filteredReservations.slice((safeReservationPage - 1) * RESERVATION_PAGE_SIZE, safeReservationPage * RESERVATION_PAGE_SIZE);
+
+  const filteredMovements =
+    movementFilter === "all"
+      ? movements
+      : movementFilter === "transfer"
+        ? movements.filter((entry) => entry.sourceType.startsWith("transfer_"))
+        : movementFilter === "count"
+          ? movements.filter((entry) => entry.sourceType === "inventory_count_approval")
+          : movements.filter((entry) => entry.movementType === movementFilter);
+  const movementPages = Math.max(1, Math.ceil(filteredMovements.length / MOVEMENT_PAGE_SIZE));
+  const safeMovementPage = Math.min(movementPage, movementPages);
+  const pagedMovements = filteredMovements.slice((safeMovementPage - 1) * MOVEMENT_PAGE_SIZE, safeMovementPage * MOVEMENT_PAGE_SIZE);
 
   if (loading) {
     return (
@@ -1022,7 +1129,7 @@ export function InventoryPage() {
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-start">
+      <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold">Склад</h1>
           <p className="mt-1 text-sm text-muted-foreground">
@@ -1030,409 +1137,480 @@ export function InventoryPage() {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <Button variant="outline" size="sm" disabled={refreshing} onClick={() => void load(true)}>
-            <RefreshCw className={cn(refreshing && "animate-spin")} />
-            Обновить
-          </Button>
-          {canManage && (
-            <>
-              {(canUseAppointmentSource || canUseOrderSource) && (
-                <Button variant="outline" size="sm" onClick={openReservation}>
-                  <Bookmark />
-                  Новый резерв
-                </Button>
-              )}
-              <Button variant="outline" size="sm" onClick={openTransfer} disabled={options.warehouses.filter((entry) => entry.status === "active").length < 2}>
-                <ArrowRightLeft />
-                Перемещение
-              </Button>
-              <Button variant="outline" size="sm" onClick={openCount} disabled={!items.some((entry) => entry.status === "active" && entry.quantity > 0)}>
-                <ClipboardCheck />
-                Инвентаризация
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  setPurchaseOpen(true);
-                  setPurchaseForm((current) => ({
-                    ...current,
-                    supplierId: current.supplierId || options.suppliers.find((entry) => entry.status === "active")?.id || "",
-                    warehouseId: current.warehouseId || options.warehouses.find((entry) => entry.status === "active")?.id || "",
-                  }));
-                }}
-              >
-                <PackagePlus />
-                Новая поставка
-              </Button>
-              <Button
-                size="sm"
-                onClick={() => {
-                  resetItem();
-                  setItemOpen(true);
-                }}
-              >
-                <Plus />
-                Позиция
-              </Button>
-            </>
+          {(tab === "alerts" || tab === "items") && canManage && (
+            <Button size="sm" onClick={() => { resetItem(); setItemOpen(true); }}>
+              <Plus />
+              Позиция
+            </Button>
+          )}
+          {tab === "purchases" && canManage && (
+            <Button
+              size="sm"
+              onClick={() => {
+                setPurchaseOpen(true);
+                setPurchaseForm((current) => ({
+                  ...current,
+                  supplierId: current.supplierId || options.suppliers.find((entry) => entry.status === "active")?.id || "",
+                  warehouseId: current.warehouseId || options.warehouses.find((entry) => entry.status === "active")?.id || "",
+                }));
+              }}
+            >
+              <PackagePlus />
+              Новая поставка
+            </Button>
+          )}
+          {tab === "transfers" && canManage && (
+            <Button size="sm" onClick={openTransfer} disabled={options.warehouses.filter((entry) => entry.status === "active").length < 2}>
+              <ArrowRightLeft />
+              Перемещение
+            </Button>
+          )}
+          {tab === "reservations" && canManage && (canUseAppointmentSource || canUseOrderSource) && (
+            <Button size="sm" onClick={openReservation}>
+              <Bookmark />
+              Новый резерв
+            </Button>
+          )}
+          {tab === "counts" && canManage && (
+            <Button size="sm" onClick={openCount} disabled={!items.some((entry) => entry.status === "active" && entry.quantity > 0)}>
+              <ClipboardCheck />
+              Инвентаризация
+            </Button>
+          )}
+          {tab === "recipes" && canManageRecipes && (
+            <Button size="sm" onClick={() => openRecipe()}>
+              <Plus />
+              Новая норма
+            </Button>
+          )}
+          {tab === "consumptions" && canManageConsumptions && (
+            <Button size="sm" onClick={openConsumption}>
+              <PackageMinus />
+              Провести списание
+            </Button>
           )}
         </div>
       </div>
 
-      <div className="flex gap-1 overflow-x-auto rounded-lg border bg-card p-1">
-        {inventoryTabs.map(({ value, label, icon: Icon }) => (
-          <button
-            key={value}
-            onClick={() => setTab(value)}
-            className={cn(
-              "flex shrink-0 items-center gap-2 rounded-md px-3 py-2 text-sm font-medium",
-              tab === value ? "bg-foreground text-background" : "text-muted-foreground hover:bg-muted hover:text-foreground",
-            )}
-          >
-            <Icon className="size-4" />
-            {label}
-          </button>
-        ))}
+      <div className="space-y-2 rounded-xl border bg-card p-3 shadow-sm">
+        <div className="no-scrollbar flex max-w-full overflow-x-auto rounded-lg bg-muted p-1">
+          {segments
+            .filter((segment) => segment.visible)
+            .map((segment) => (
+              <button
+                key={segment.id}
+                className={cn(
+                  "flex shrink-0 items-center gap-2 whitespace-nowrap rounded-md px-3 py-1.5 text-sm",
+                  tab === segment.id
+                    ? "bg-background font-medium shadow-sm"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+                onClick={() => setTab(segment.id)}
+              >
+                <segment.icon className="size-4" />
+                {segment.label}
+                {segment.count !== undefined && segment.count > 0 && (
+                  <span
+                    className={cn(
+                      "rounded-full px-2 py-0.5 text-xs",
+                      tab === segment.id
+                        ? "bg-primary text-primary-foreground"
+                        : "bg-muted-foreground/10 text-muted-foreground",
+                    )}
+                  >
+                    {segment.count}
+                  </span>
+                )}
+              </button>
+            ))}
+          <div className="ml-auto self-center pl-2">
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              onClick={() => void load(true)}
+              aria-label="Обновить"
+              title="Обновить"
+            >
+              <RefreshCw className={cn(refreshing && "animate-spin")} />
+            </Button>
+          </div>
+        </div>
       </div>
 
       {tab === "alerts" && alerts && (
-        <div className="grid gap-4 xl:grid-cols-3">
-          <Card>
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2 text-base">
-                <AlertTriangle className="size-4 text-amber-600" />
-                Ниже минимума · {alerts.totals.lowStock}
-              </CardTitle>
-              <p className="text-xs text-muted-foreground">Фактический clinic-wide ledger без прибавления ожидаемых поставок.</p>
-            </CardHeader>
-            <CardContent className="space-y-2">
-              {alerts.lowStock.map((entry) => (
-                <div key={entry.itemId} className="rounded-lg border p-3">
-                  <div className="flex items-start justify-between gap-3">
-                    <b className="text-sm">{entry.itemName}</b>
-                    <span className="text-sm font-semibold tabular-nums text-amber-700">
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card p-4 shadow-sm">
+            <div>
+              <div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+                Складской день · {date(new Date().toISOString())}
+              </div>
+              <div className="mt-1 text-xl font-semibold">
+                {items.length ? `${items.length} активных позиций` : "Номенклатура пока пуста"}
+              </div>
+              <div className="mt-1 text-sm text-muted-foreground">
+                Фактический остаток считается по неизменяемому ledger; резервы и планы его не меняют.
+              </div>
+            </div>
+            <div className="text-right">
+              <div className="text-xs text-muted-foreground">Активных складов</div>
+              <div className="text-2xl font-semibold tabular-nums">
+                {options.warehouses.filter((entry) => entry.status === "active").length}
+              </div>
+            </div>
+          </div>
+          <KpiGrid
+            items={[
+              { title: "Позиций всего", value: String(items.length) },
+              { title: "Ниже минимума", value: String(alerts.totals.lowStock), tone: alerts.totals.lowStock > 0 ? "danger" : undefined },
+              { title: "Истекает скоро", value: String(alerts.totals.expiry), tone: alerts.totals.expiry > 0 ? "danger" : undefined },
+              { title: "Ожидаемые приходы", value: String(alerts.totals.expectedReceipts) },
+            ]}
+          />
+          <div className="grid gap-3 xl:grid-cols-3">
+            <SectionCard
+              title="Ниже минимума"
+              icon={AlertTriangle}
+              action={<span className="rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground">{alerts.totals.lowStock}</span>}
+            >
+              <ColumnHead cols="md:grid-cols-[minmax(0,1fr)_auto]">
+                <span>Позиция</span>
+                <span className="text-right">Остаток / минимум</span>
+              </ColumnHead>
+              <div className="divide-y">
+                {alerts.lowStock.map((entry) => (
+                  <div key={entry.itemId} className="grid items-center gap-2 p-3 md:grid-cols-[minmax(0,1fr)_auto] md:gap-3">
+                    <div className="min-w-0">
+                      <div className="truncate font-medium">{entry.itemName}</div>
+                      <div className="text-xs text-muted-foreground">
+                        В draft-поставках: {entry.expectedPurchaseQuantity.toLocaleString("ru-RU")} {entry.unit}
+                        {" · "}в пути: {entry.inTransitQuantity.toLocaleString("ru-RU")} {entry.unit}
+                      </div>
+                    </div>
+                    <span className="font-semibold tabular-nums text-amber-700">
                       {entry.onHandQuantity.toLocaleString("ru-RU")} / {entry.minStock.toLocaleString("ru-RU")} {entry.unit}
                     </span>
                   </div>
-                  <p className="mt-1 text-xs text-muted-foreground">
-                    В draft-поставках: {entry.expectedPurchaseQuantity.toLocaleString("ru-RU")} {entry.unit}
-                    {" · "}в пути: {entry.inTransitQuantity.toLocaleString("ru-RU")} {entry.unit}
-                  </p>
-                </div>
-              ))}
-              {!alerts.lowStock.length && <div className="py-10 text-center text-sm text-muted-foreground">Все позиции выше заданного минимума</div>}
-            </CardContent>
-          </Card>
+                ))}
+                {!alerts.lowStock.length && <EmptyState text="Все позиции выше заданного минимума" />}
+              </div>
+            </SectionCard>
 
-          <Card>
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2 text-base">
-                <PackagePlus className="size-4 text-blue-600" />
-                Ожидаемые приходы · {alerts.totals.expectedReceipts}
-              </CardTitle>
-              <p className="text-xs text-muted-foreground">План не влияет на фактический или доступный остаток.</p>
-            </CardHeader>
-            <CardContent className="space-y-2">
-              {alerts.expectedReceipts.map((entry) => (
-                <div key={`${entry.sourceType}:${entry.sourceId}:${entry.sourceLineId}`} className="rounded-lg border p-3">
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <b className="text-sm">{entry.itemName}</b>
-                      <p className="text-xs text-muted-foreground">
-                        {entry.sourceType === "purchase" ? "Поставка" : "Перемещение"} {entry.documentNumber} · {entry.counterpartyName}
-                      </p>
+            <SectionCard
+              title="Ожидаемые приходы"
+              icon={PackagePlus}
+              action={<span className="rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground">{alerts.totals.expectedReceipts}</span>}
+            >
+              <ColumnHead cols="md:grid-cols-[minmax(0,1fr)_auto]">
+                <span>Позиция</span>
+                <span className="text-right">Кол-во</span>
+              </ColumnHead>
+              <div className="divide-y">
+                {alerts.expectedReceipts.map((entry) => (
+                  <div key={`${entry.sourceType}:${entry.sourceId}:${entry.sourceLineId}`} className="grid items-center gap-2 p-3 md:grid-cols-[minmax(0,1fr)_auto] md:gap-3">
+                    <div className="min-w-0">
+                      <div className="truncate font-medium">{entry.itemName}</div>
+                      <div className="text-xs text-muted-foreground">
+                        {entry.sourceType === "purchase" ? "Поставка" : "Перемещение"} {entry.documentNumber}
+                        {entry.counterpartyName ? ` · ${entry.counterpartyName}` : ""}
+                        <span className="block">
+                          {entry.warehouseName} · {entry.expectedAt ? `ожидается ${date(entry.expectedAt)}` : entry.sourceType === "transfer" ? "отправлено, ожидает приёмки" : "дата не задана"}
+                        </span>
+                      </div>
                     </div>
                     <span className="font-semibold tabular-nums">{entry.quantity.toLocaleString("ru-RU")} {entry.unit}</span>
                   </div>
-                  <p className="mt-2 text-xs text-muted-foreground">
-                    {entry.warehouseName} · {entry.expectedAt ? `ожидается ${date(entry.expectedAt)}` : entry.sourceType === "transfer" ? "отправлено, ожидает приёмки" : "дата не задана"}
-                  </p>
-                </div>
-              ))}
-              {!alerts.expectedReceipts.length && <div className="py-10 text-center text-sm text-muted-foreground">Ожидаемых приходов нет</div>}
-            </CardContent>
-          </Card>
+                ))}
+                {!alerts.expectedReceipts.length && <EmptyState text="Ожидаемых приходов нет" />}
+              </div>
+            </SectionCard>
 
-          <Card>
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2 text-base">
-                <AlertCircle className="size-4 text-destructive" />
-                Сроки партий · {alerts.totals.expiry}
-              </CardTitle>
-              <p className="text-xs text-muted-foreground">Положительный остаток, истёкший или истекающий в ближайшие {alerts.expiryDays} дней.</p>
-            </CardHeader>
-            <CardContent className="space-y-2">
-              {alerts.expiryAlerts.map((entry) => (
-                <div key={`${entry.batchId}:${entry.warehouseId}`} className={cn("rounded-lg border p-3", entry.daysUntilExpiry < 0 && "border-destructive/40 bg-destructive/5")}>
-                  <div className="flex items-start justify-between gap-3">
-                    <b className="text-sm">{entry.itemName}</b>
-                    <span className={cn("text-xs font-semibold", entry.daysUntilExpiry < 0 ? "text-destructive" : "text-amber-700")}>
-                      {entry.daysUntilExpiry < 0 ? `истёк ${Math.abs(entry.daysUntilExpiry)} дн. назад` : entry.daysUntilExpiry === 0 ? "истекает сегодня" : `${entry.daysUntilExpiry} дн.`}
-                    </span>
+            <SectionCard
+              title="Сроки партий"
+              icon={AlertCircle}
+              action={<span className="rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground">{alerts.totals.expiry}</span>}
+            >
+              <ColumnHead cols="md:grid-cols-[minmax(0,1fr)_auto]">
+                <span>Партия</span>
+                <span className="text-right">Остаток</span>
+              </ColumnHead>
+              <div className="divide-y">
+                {alerts.expiryAlerts.map((entry) => (
+                  <div key={`${entry.batchId}:${entry.warehouseId}`} className="grid items-center gap-2 p-3 md:grid-cols-[minmax(0,1fr)_auto] md:gap-3">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="truncate font-medium">{entry.itemName}</span>
+                        <span className={cn(
+                          "rounded-full border px-2 py-0.5 text-xs font-medium",
+                          entry.daysUntilExpiry < 0 ? "border-red-200 bg-red-50 text-red-700" : "border-amber-200 bg-amber-50 text-amber-700",
+                        )}>
+                          {entry.daysUntilExpiry < 0 ? `истёк ${Math.abs(entry.daysUntilExpiry)} дн.` : entry.daysUntilExpiry === 0 ? "истекает сегодня" : `${entry.daysUntilExpiry} дн.`}
+                        </span>
+                      </div>
+                      <div className="text-xs text-muted-foreground">
+                        {entry.serialNumber ? `серия ${entry.serialNumber}` : entry.batchNumber ? `партия ${entry.batchNumber}` : "без номера"} · до {date(entry.expiresAt)}
+                      </div>
+                      <div className="text-xs text-muted-foreground">{entry.warehouseName}</div>
+                    </div>
+                    <span className="font-semibold tabular-nums">{entry.quantity.toLocaleString("ru-RU")} {entry.unit}</span>
                   </div>
-                  <p className="mt-1 text-xs text-muted-foreground">
-                    {entry.serialNumber ? `серия ${entry.serialNumber}` : entry.batchNumber ? `партия ${entry.batchNumber}` : "без номера"} · до {date(entry.expiresAt)}
-                  </p>
-                  <p className="mt-1 text-xs text-muted-foreground">{entry.warehouseName} · {entry.quantity.toLocaleString("ru-RU")} {entry.unit}</p>
-                </div>
-              ))}
-              {!alerts.expiryAlerts.length && <div className="py-10 text-center text-sm text-muted-foreground">Партий с близким сроком нет</div>}
-            </CardContent>
-          </Card>
+                ))}
+                {!alerts.expiryAlerts.length && <EmptyState text="Партий с близким сроком нет" />}
+              </div>
+            </SectionCard>
+          </div>
         </div>
       )}
 
       {tab === "recipes" && canViewRecipes && (
-        <Card>
-          <CardHeader className="gap-3 border-b sm:flex-row sm:items-start sm:justify-between">
-            <div>
-              <CardTitle className="text-base">Нормы расхода по услугам</CardTitle>
-              <p className="mt-1 max-w-3xl text-xs text-muted-foreground">
-                Опубликованная версия задаёт количество в единицах хранения. При проведении услуги система повторно проверяет доступность, выбирает фактические партии по FEFO/FIFO и фиксирует себестоимость.
-              </p>
-            </div>
-            {canManageRecipes && (
-              <Button size="sm" onClick={() => openRecipe()}>
-                <Plus />
-                Новая норма
-              </Button>
-            )}
-          </CardHeader>
-          <CardContent className="p-0">
-            <div className="divide-y">
-              {serviceRecipes.map((recipe) => (
-                <div key={recipe.id} className="space-y-3 p-4">
-                  <div className="flex flex-col justify-between gap-3 lg:flex-row lg:items-start">
-                    <div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <b>{recipe.serviceName}</b>
-                        <span className="rounded-full bg-muted px-2 py-1 text-xs">Версия {recipe.version}</span>
-                        <span className={cn(
-                          "rounded-full px-2 py-1 text-xs",
-                          recipe.status === "published" && "bg-emerald-100 text-emerald-800",
-                          recipe.status === "draft" && "bg-amber-100 text-amber-800",
-                          recipe.status === "deactivated" && "bg-muted text-muted-foreground",
-                        )}>
-                          {recipe.status === "published" ? "Опубликована" : recipe.status === "draft" ? "Черновик" : "Деактивирована"}
-                        </span>
-                        {recipe.serviceStatus !== "active" && (
-                          <span className="rounded-full bg-muted px-2 py-1 text-xs text-muted-foreground">Услуга в архиве</span>
-                        )}
-                      </div>
-                      <p className="mt-1 text-xs text-muted-foreground">
-                        Создано {new Date(recipe.createdAt).toLocaleString("ru-RU")}
-                        {recipe.createdBy ? ` · ${recipe.createdBy}` : ""}
-                        {recipe.publishedAt ? ` · опубликовано ${new Date(recipe.publishedAt).toLocaleString("ru-RU")}` : ""}
-                      </p>
-                      {recipe.note && <p className="mt-2 max-w-3xl text-sm text-muted-foreground">{recipe.note}</p>}
+        <SectionCard
+          title="Нормы расхода по услугам"
+          icon={ClipboardList}
+          action={canManageRecipes ? (
+            <Button size="sm" onClick={() => openRecipe()}>
+              <Plus />
+              Новая норма
+            </Button>
+          ) : undefined}
+        >
+          <div className="border-b bg-muted/30 px-4 py-2 text-xs text-muted-foreground">
+            Опубликованная версия задаёт количество в единицах хранения. При проведении услуги система повторно проверяет доступность, выбирает фактические партии по FEFO/FIFO и фиксирует себестоимость.
+          </div>
+          <div className="divide-y">
+            {serviceRecipes.map((recipe) => (
+              <div key={recipe.id} className="space-y-3 p-4">
+                <div className="flex flex-col justify-between gap-3 lg:flex-row lg:items-start">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <b>{recipe.serviceName}</b>
+                      <span className="rounded-full border bg-card px-2 py-0.5 text-xs text-muted-foreground">Версия {recipe.version}</span>
+                      <InventoryStatusBadge status={recipe.status}>
+                        {recipe.status === "published" ? "Опубликована" : recipe.status === "draft" ? "Черновик" : "Деактивирована"}
+                      </InventoryStatusBadge>
+                      {recipe.serviceStatus !== "active" && (
+                        <span className="rounded-full border bg-card px-2 py-0.5 text-xs text-muted-foreground">Услуга в архиве</span>
+                      )}
                     </div>
-                    {canManageRecipes && (
-                      <div className="flex flex-wrap gap-2">
-                        {recipe.status === "draft" && (
-                          <>
-                            <Button variant="outline" size="sm" onClick={() => openRecipe(recipe, true)}>Редактировать</Button>
-                            <Button size="sm" onClick={() => {
-                              setRecipeAction({ recipe, type: "publish" });
-                              setRecipeActionReason("");
-                            }}>Опубликовать</Button>
-                          </>
-                        )}
-                        {recipe.status === "published" && (
-                          <>
-                            <Button variant="outline" size="sm" onClick={() => openRecipe(recipe)}>Новая версия</Button>
-                            <Button variant="outline" size="sm" onClick={() => {
-                              setRecipeAction({ recipe, type: "deactivate" });
-                              setRecipeActionReason("");
-                            }}>Деактивировать</Button>
-                          </>
-                        )}
-                        {recipe.status === "draft" && (
-                          <Button variant="ghost" size="sm" onClick={() => {
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      Создано {new Date(recipe.createdAt).toLocaleString("ru-RU")}
+                      {recipe.createdBy ? ` · ${recipe.createdBy}` : ""}
+                      {recipe.publishedAt ? ` · опубликовано ${new Date(recipe.publishedAt).toLocaleString("ru-RU")}` : ""}
+                    </p>
+                    {recipe.note && <p className="mt-2 max-w-3xl text-sm text-muted-foreground">{recipe.note}</p>}
+                  </div>
+                  {canManageRecipes && (
+                    <div className="flex flex-wrap gap-2">
+                      {recipe.status === "draft" && (
+                        <>
+                          <Button variant="outline" size="sm" onClick={() => openRecipe(recipe, true)}>Редактировать</Button>
+                          <Button size="sm" onClick={() => {
+                            setRecipeAction({ recipe, type: "publish" });
+                            setRecipeActionReason("");
+                          }}>Опубликовать</Button>
+                        </>
+                      )}
+                      {recipe.status === "published" && (
+                        <>
+                          <Button variant="outline" size="sm" onClick={() => openRecipe(recipe)}>Новая версия</Button>
+                          <Button variant="outline" size="sm" onClick={() => {
                             setRecipeAction({ recipe, type: "deactivate" });
                             setRecipeActionReason("");
-                          }}>Отбросить черновик</Button>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                  <div className="grid gap-2 md:grid-cols-2 xl:grid-cols-3">
-                    {recipe.lines.map((line) => (
-                      <div key={line.id} className="rounded-lg border p-3">
-                        <div className="flex items-start justify-between gap-3">
-                          <div>
-                            <b className="text-sm">{line.itemName}</b>
-                            <p className="text-xs text-muted-foreground">{line.itemCode}</p>
-                          </div>
-                          <span className="font-semibold tabular-nums">{line.quantity.toLocaleString("ru-RU")} {line.unit}</span>
+                          }}>Деактивировать</Button>
+                        </>
+                      )}
+                      {recipe.status === "draft" && (
+                        <Button variant="ghost" size="sm" onClick={() => {
+                          setRecipeAction({ recipe, type: "deactivate" });
+                          setRecipeActionReason("");
+                        }}>Отбросить черновик</Button>
+                      )}
+                    </div>
+                  )}
+                </div>
+                <div className="grid gap-2 md:grid-cols-2 xl:grid-cols-3">
+                  {recipe.lines.map((line) => (
+                    <div key={line.id} className="rounded-lg border p-3">
+                      <div className="flex items-start justify-between gap-3">
+                        <div>
+                          <b className="text-sm">{line.itemName}</b>
+                          <p className="text-xs text-muted-foreground">{line.itemCode}</p>
                         </div>
-                        <p className="mt-2 text-xs text-muted-foreground">
-                          {line.isRequired ? "Обязательная позиция" : "Необязательная позиция"}
-                          {" · "}{line.allowSubstitution ? "замена разрешена" : "без замены"}
-                        </p>
-                        {line.note && <p className="mt-1 text-xs text-muted-foreground">{line.note}</p>}
+                        <span className="font-semibold tabular-nums">{line.quantity.toLocaleString("ru-RU")} {line.unit}</span>
                       </div>
-                    ))}
-                  </div>
+                      <p className="mt-2 text-xs text-muted-foreground">
+                        {line.isRequired ? "Обязательная позиция" : "Необязательная позиция"}
+                        {" · "}{line.allowSubstitution ? "замена разрешена" : "без замены"}
+                      </p>
+                      {line.note && <p className="mt-1 text-xs text-muted-foreground">{line.note}</p>}
+                    </div>
+                  ))}
                 </div>
-              ))}
-              {!serviceRecipes.length && (
-                <div className="flex min-h-52 flex-col items-center justify-center gap-2 p-8 text-center">
-                  <ClipboardList className="size-8 text-muted-foreground/60" />
-                  <p className="font-medium">Норм расхода пока нет</p>
-                  <p className="max-w-lg text-sm text-muted-foreground">
-                    {canManageRecipes
-                      ? "Создайте черновик для активной услуги, проверьте состав и опубликуйте версию."
-                      : "Опубликованные нормы появятся здесь после настройки владельцем склада."}
-                  </p>
-                </div>
-              )}
-            </div>
-          </CardContent>
-        </Card>
+              </div>
+            ))}
+            {!serviceRecipes.length && (
+              <div className="flex min-h-52 flex-col items-center justify-center gap-2 p-8 text-center">
+                <ClipboardList className="size-8 text-muted-foreground/60" />
+                <p className="font-medium">Норм расхода пока нет</p>
+                <p className="max-w-lg text-sm text-muted-foreground">
+                  {canManageRecipes
+                    ? "Создайте черновик для активной услуги, проверьте состав и опубликуйте версию."
+                    : "Опубликованные нормы появятся здесь после настройки владельцем склада."}
+                </p>
+              </div>
+            )}
+          </div>
+        </SectionCard>
       )}
 
       {tab === "consumptions" && canViewConsumptions && (
-        <Card>
-          <CardHeader className="gap-3 border-b sm:flex-row sm:items-start sm:justify-between">
-            <div>
-              <CardTitle className="text-base">Фактические списания по услугам</CardTitle>
-              <p className="mt-1 max-w-3xl text-xs text-muted-foreground">
-                Документ хранит использованную версию нормы, партии, закупочную стоимость и маржу. Отмена создаёт компенсирующие движения и не удаляет историю.
-              </p>
-            </div>
-            {canManageConsumptions && (
-              <Button size="sm" onClick={openConsumption}>
-                <PackageMinus />
-                Провести списание
-              </Button>
-            )}
-          </CardHeader>
-          <CardContent className="p-0">
-            <div className="divide-y">
-              {serviceConsumptions.map((consumption) => (
-                <div key={consumption.id} className="space-y-3 p-4">
-                  <div className="flex flex-col justify-between gap-3 lg:flex-row lg:items-start">
-                    <div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <b>{consumption.sourceLabel}</b>
-                        <span className={cn(
-                          "rounded-full px-2 py-1 text-xs",
-                          consumption.status === "posted"
-                            ? "bg-emerald-100 text-emerald-800"
-                            : "bg-muted text-muted-foreground",
-                        )}>
-                          {consumption.status === "posted" ? "Проведено" : "Сторнировано"}
-                        </span>
-                        <span className="rounded-full bg-muted px-2 py-1 text-xs">
-                          {consumption.sourceType === "invoice"
-                            ? "Счёт"
-                            : consumption.sourceType === "medical_record"
-                              ? "Медкарта"
-                              : "Вакцинация"}
-                        </span>
-                      </div>
-                      <p className="mt-1 text-xs text-muted-foreground">
-                        {consumption.warehouseName} · {new Date(consumption.createdAt).toLocaleString("ru-RU")}
-                        {consumption.createdBy ? ` · ${consumption.createdBy}` : ""}
-                      </p>
-                      {consumption.reversalReason && (
-                        <p className="mt-1 text-xs text-muted-foreground">
-                          Сторно: {consumption.reversalReason}
-                          {consumption.reversedAt ? ` · ${new Date(consumption.reversedAt).toLocaleString("ru-RU")}` : ""}
-                        </p>
-                      )}
-                    </div>
+        <SectionCard
+          title="Фактические списания по услугам"
+          icon={PackageMinus}
+          action={canManageConsumptions ? (
+            <Button size="sm" onClick={openConsumption}>
+              <PackageMinus />
+              Провести списание
+            </Button>
+          ) : undefined}
+        >
+          <div className="border-b bg-muted/30 px-4 py-2 text-xs text-muted-foreground">
+            Документ хранит использованную версию нормы, партии, закупочную стоимость и маржу. Отмена создаёт компенсирующие движения и не удаляет историю.
+          </div>
+          <ColumnHead cols="md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
+            <span>Источник</span>
+            <span className="text-right">Экономика</span>
+            <span className="text-right">Действия</span>
+          </ColumnHead>
+          <div className="divide-y">
+            {serviceConsumptions.map((consumption) => (
+              <div key={consumption.id} className="space-y-3 p-4">
+                <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] md:items-start">
+                  <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
-                      <div className="grid grid-cols-3 gap-2 text-right text-xs">
-                        <div><span className="block text-muted-foreground">Выручка</span><b>{money(consumption.totalRevenue)}</b></div>
-                        <div><span className="block text-muted-foreground">Себестоимость</span><b>{money(consumption.totalCost)}</b></div>
-                        <div><span className="block text-muted-foreground">Маржа</span><b>{money(consumption.totalMargin)}</b></div>
-                      </div>
-                      {consumption.status === "posted" && canReverseConsumption(consumption) && (
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          onClick={() => {
-                            setConsumptionToReverse(consumption);
-                            setConsumptionReverseReason("");
-                          }}
-                        >
-                          <RotateCcw />
-                          Сторнировать
-                        </Button>
-                      )}
+                      <b>{consumption.sourceLabel}</b>
+                      <InventoryStatusBadge status={consumption.status === "posted" ? "posted" : "reversed"}>
+                        {consumption.status === "posted" ? "Проведено" : "Сторнировано"}
+                      </InventoryStatusBadge>
+                      <span className="rounded-full border bg-card px-2 py-0.5 text-xs text-muted-foreground">
+                        {consumption.sourceType === "invoice"
+                          ? "Счёт"
+                          : consumption.sourceType === "medical_record"
+                            ? "Медкарта"
+                            : "Вакцинация"}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      {consumption.warehouseName} · {new Date(consumption.createdAt).toLocaleString("ru-RU")}
+                      {consumption.createdBy ? ` · ${consumption.createdBy}` : ""}
+                    </p>
+                    {consumption.reversalReason && (
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        Сторно: {consumption.reversalReason}
+                        {consumption.reversedAt ? ` · ${new Date(consumption.reversedAt).toLocaleString("ru-RU")}` : ""}
+                      </p>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3 md:justify-end">
+                    <div className="grid grid-cols-3 gap-3 text-right text-xs">
+                      <div><span className="block text-muted-foreground">Выручка</span><b className="tabular-nums">{money(consumption.totalRevenue)}</b></div>
+                      <div><span className="block text-muted-foreground">Себестоимость</span><b className="tabular-nums">{money(consumption.totalCost)}</b></div>
+                      <div><span className="block text-muted-foreground">Маржа</span><b className="tabular-nums">{money(consumption.totalMargin)}</b></div>
                     </div>
                   </div>
-                  <div className="space-y-2">
-                    {consumption.occurrences.map((occurrence) => (
-                      <div key={occurrence.id} className="rounded-lg border p-3">
-                        <div className="flex flex-col justify-between gap-2 sm:flex-row sm:items-start">
-                          <div>
-                            <b className="text-sm">{occurrence.serviceName}</b>
-                            <p className="text-xs text-muted-foreground">
-                              Версия нормы {occurrence.recipeVersion} · {occurrence.quantity.toLocaleString("ru-RU")} усл.
-                            </p>
-                          </div>
-                          <p className="text-xs tabular-nums text-muted-foreground">
-                            {money(occurrence.revenue)} − {money(occurrence.cost)} = <b className="text-foreground">{money(occurrence.margin)}</b>
+                  <div className="flex md:justify-end">
+                    {consumption.status === "posted" && canReverseConsumption(consumption) && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => {
+                          setConsumptionToReverse(consumption);
+                          setConsumptionReverseReason("");
+                        }}
+                      >
+                        <RotateCcw />
+                        Сторнировать
+                      </Button>
+                    )}
+                  </div>
+                </div>
+                <div className="space-y-2">
+                  {consumption.occurrences.map((occurrence) => (
+                    <div key={occurrence.id} className="rounded-lg border p-3">
+                      <div className="flex flex-col justify-between gap-2 sm:flex-row sm:items-start">
+                        <div>
+                          <b className="text-sm">{occurrence.serviceName}</b>
+                          <p className="text-xs text-muted-foreground">
+                            Версия нормы {occurrence.recipeVersion} · {occurrence.quantity.toLocaleString("ru-RU")} усл.
                           </p>
                         </div>
-                        <div className="mt-3 grid gap-2 md:grid-cols-2 xl:grid-cols-3">
-                          {occurrence.lines.map((line) => (
-                            <div key={line.id} className="rounded-md bg-muted/40 p-2.5">
-                              <div className="flex items-start justify-between gap-2">
-                                <div>
-                                  <b className="text-xs">{line.itemName}</b>
-                                  <p className="text-[11px] text-muted-foreground">
-                                    {line.substituted ? `Замена вместо ${line.originalItemName}` : line.itemCode}
-                                  </p>
-                                </div>
-                                <span className="text-xs font-semibold tabular-nums">
-                                  {line.consumedQuantity.toLocaleString("ru-RU")} {line.unit}
-                                </span>
-                              </div>
-                              <p className="mt-1 text-[11px] text-muted-foreground">
-                                {line.required ? "Обязательная" : "Необязательная"} · {money(line.cost)}
-                              </p>
-                              {line.allocations.map((allocation) => (
-                                <p key={allocation.id} className="mt-1 text-[11px] text-muted-foreground">
-                                  {allocation.serialNumber
-                                    ? `серия ${allocation.serialNumber}`
-                                    : allocation.batchNumber
-                                      ? `партия ${allocation.batchNumber}`
-                                      : "без номера"}
-                                  {" · "}{allocation.quantity.toLocaleString("ru-RU")} × {money(allocation.unitCost)}
-                                </p>
-                              ))}
-                            </div>
-                          ))}
-                        </div>
+                        <p className="text-xs tabular-nums text-muted-foreground">
+                          {money(occurrence.revenue)} − {money(occurrence.cost)} = <b className="text-foreground">{money(occurrence.margin)}</b>
+                        </p>
                       </div>
-                    ))}
-                  </div>
+                      <div className="mt-3 grid gap-2 md:grid-cols-2 xl:grid-cols-3">
+                        {occurrence.lines.map((line) => (
+                          <div key={line.id} className="rounded-md bg-muted/40 p-2.5">
+                            <div className="flex items-start justify-between gap-2">
+                              <div>
+                                <b className="text-xs">{line.itemName}</b>
+                                <p className="text-[11px] text-muted-foreground">
+                                  {line.substituted ? `Замена вместо ${line.originalItemName}` : line.itemCode}
+                                </p>
+                              </div>
+                              <span className="text-xs font-semibold tabular-nums">
+                                {line.consumedQuantity.toLocaleString("ru-RU")} {line.unit}
+                              </span>
+                            </div>
+                            <p className="mt-1 text-[11px] text-muted-foreground">
+                              {line.required ? "Обязательная" : "Необязательная"} · {money(line.cost)}
+                            </p>
+                            {line.allocations.map((allocation) => (
+                              <p key={allocation.id} className="mt-1 text-[11px] text-muted-foreground">
+                                {allocation.serialNumber
+                                  ? `серия ${allocation.serialNumber}`
+                                  : allocation.batchNumber
+                                    ? `партия ${allocation.batchNumber}`
+                                    : "без номера"}
+                                {" · "}{allocation.quantity.toLocaleString("ru-RU")} × {money(allocation.unitCost)}
+                              </p>
+                            ))}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
                 </div>
-              ))}
-              {!serviceConsumptions.length && (
-                <div className="flex min-h-52 flex-col items-center justify-center gap-2 p-8 text-center">
-                  <PackageMinus className="size-8 text-muted-foreground/60" />
-                  <p className="font-medium">Проведённых списаний пока нет</p>
-                  <p className="max-w-xl text-sm text-muted-foreground">
-                    Выставление счёта и вакцинация проводят опубликованные нормы автоматически. Здесь можно заранее проверить партии или провести источник вручную.
-                  </p>
-                </div>
-              )}
-            </div>
-          </CardContent>
-        </Card>
+              </div>
+            ))}
+            {!serviceConsumptions.length && (
+              <div className="flex min-h-52 flex-col items-center justify-center gap-2 p-8 text-center">
+                <PackageMinus className="size-8 text-muted-foreground/60" />
+                <p className="font-medium">Проведённых списаний пока нет</p>
+                <p className="max-w-xl text-sm text-muted-foreground">
+                  Выставление счёта и вакцинация проводят опубликованные нормы автоматически. Здесь можно заранее проверить партии или провести источник вручную.
+                </p>
+              </div>
+            )}
+          </div>
+        </SectionCard>
       )}
 
       {tab === "items" && (
-        <Card>
-          <CardHeader className="gap-3 border-b sm:flex-row sm:items-center sm:justify-between">
-            <div>
-              <CardTitle className="text-base">{showArchived ? "Деактивированная номенклатура" : "Фактические остатки"}</CardTitle>
-              <p className="mt-1 text-xs text-muted-foreground">Количество рассчитано по ledger, прямое редактирование недоступно.</p>
+        <SectionCard
+          title={showArchived ? "Деактивированная номенклатура" : "Фактические остатки"}
+          icon={Boxes}
+          action={<span className="rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground">{filteredItems.length}</span>}
+        >
+          <div className="flex flex-col gap-2 border-b bg-muted/30 p-3 lg:flex-row lg:items-center lg:justify-between">
+            <div className="no-scrollbar flex max-w-full items-center gap-1.5 overflow-x-auto">
+              <FilterChip active={itemFilter === "all"} onClick={() => { setItemFilter("all"); setItemPage(1); }}>
+                Все{items.length ? ` · ${items.length}` : ""}
+              </FilterChip>
+              <FilterChip active={itemFilter === "low"} onClick={() => { setItemFilter("low"); setItemPage(1); }}>
+                Ниже минимума{items.some((entry) => entry.quantity <= entry.minStock) ? ` · ${items.filter((entry) => entry.quantity <= entry.minStock).length}` : ""}
+              </FilterChip>
+              <FilterChip active={itemFilter === "empty"} onClick={() => { setItemFilter("empty"); setItemPage(1); }}>
+                Без остатка{items.some((entry) => entry.quantity <= 0) ? ` · ${items.filter((entry) => entry.quantity <= 0).length}` : ""}
+              </FilterChip>
             </div>
             <div className="flex flex-col gap-2 sm:flex-row">
               <div className="relative">
@@ -1449,149 +1627,163 @@ export function InventoryPage() {
                 {showArchived ? "Активные" : "Архив"}
               </Button>
             </div>
-          </CardHeader>
-          <CardContent className="p-0">
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[860px] text-sm">
-                <thead className="border-b bg-muted/30 text-left text-xs text-muted-foreground">
-                  <tr>
-                    <th className="px-4 py-3 font-medium">Позиция</th>
-                    <th className="px-4 py-3 font-medium">Категория</th>
-                    <th className="px-4 py-3 text-right font-medium">Остаток</th>
-                    <th className="px-4 py-3 text-right font-medium">Минимум</th>
-                    <th className="px-4 py-3 font-medium">Учёт</th>
-                    <th className="px-4 py-3 font-medium">Ближайший срок</th>
-                    <th className="px-4 py-3" />
-                  </tr>
-                </thead>
-                <tbody className="divide-y">
-                  {items.map((item) => (
-                    <tr key={item.id} className="align-top hover:bg-muted/20">
-                      <td className="px-4 py-3">
-                        <div className="font-medium">{item.name}</div>
-                        <div className="mt-0.5 text-xs text-muted-foreground">
-                          {item.code}
-                          {item.barcode ? ` · ${item.barcode}` : ""}
-                        </div>
-                      </td>
-                      <td className="px-4 py-3">{item.categoryName}</td>
-                      <td className={cn("px-4 py-3 text-right font-semibold tabular-nums", item.quantity <= item.minStock && "text-amber-700")}>
-                        {item.quantity.toLocaleString("ru-RU")} {item.storageUnitSymbol}
-                      </td>
-                      <td className="px-4 py-3 text-right tabular-nums">{item.minStock.toLocaleString("ru-RU")}</td>
-                      <td className="px-4 py-3 text-xs text-muted-foreground">
-                        {item.trackSerials ? "Серийный" : item.trackBatches ? "По партиям" : "Без партий"}
-                        {item.saleUnitSymbol !== item.storageUnitSymbol && (
-                          <span className="block">1 {item.saleUnitSymbol} = {item.saleToStorageFactor} {item.storageUnitSymbol}</span>
-                        )}
-                      </td>
-                      <td className="px-4 py-3">{date(item.nearestExpiry)}</td>
-                      <td className="px-4 py-3 text-right">
-                        {item.status === "active" && (
-                          <div className="flex justify-end gap-1">
-                            <Button variant="outline" size="sm" onClick={() => openPreview(item)}>
-                              <ListOrdered />
-                              Подбор партий
-                            </Button>
-                            {canManage && <>
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                onClick={() => {
-                                  setMinStockItem(item);
-                                  setMinStockValue(item.minStock);
-                                }}
-                              >
-                                Минимум
-                              </Button>
-                              <Button variant="outline" size="sm" onClick={() => openOpening(item)}>
-                                Начальный остаток
-                              </Button>
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                onClick={() =>
-                                  void run(
-                                    async () => {
-                                      await api(`/api/inventory/items/${item.id}/status`, json({ status: "deactivated" }, "PATCH"));
-                                    },
-                                    "Позиция деактивирована",
-                                  )
-                                }
-                              >
-                                Деактивировать
-                              </Button>
-                            </>}
-                          </div>
-                        )}
-                        {canManage && item.status === "deactivated" && (
+          </div>
+          <ColumnHead cols="md:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_100px_90px_minmax(0,1fr)_130px_auto]">
+            <span>Позиция</span>
+            <span>Категория</span>
+            <span className="text-right">Остаток</span>
+            <span className="text-right">Минимум</span>
+            <span>Учёт</span>
+            <span>Ближайший срок</span>
+            <span className="text-right">Действия</span>
+          </ColumnHead>
+          <div className="divide-y">
+            {pagedItems.map((item) => (
+              <div key={item.id} className="grid items-center gap-2 p-3 sm:p-4 md:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_100px_90px_minmax(0,1fr)_130px_auto] md:gap-3">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="truncate font-medium">{item.name}</span>
+                    {item.quantity <= item.minStock && <InventoryStatusBadge status="low" />}
+                    {item.status === "deactivated" && <InventoryStatusBadge status="deactivated" />}
+                  </div>
+                  <div className="text-xs text-muted-foreground">
+                    {item.code}
+                    {item.barcode ? ` · ${item.barcode}` : ""}
+                  </div>
+                </div>
+                <div className="text-xs text-muted-foreground">{item.categoryName}</div>
+                <span className={cn("font-semibold tabular-nums md:text-right", item.quantity <= item.minStock && "text-amber-700")}>
+                  {item.quantity.toLocaleString("ru-RU")} {item.storageUnitSymbol}
+                </span>
+                <span className="tabular-nums md:text-right">{item.minStock.toLocaleString("ru-RU")}</span>
+                <div className="text-xs text-muted-foreground">
+                  {item.trackSerials ? "Серийный" : item.trackBatches ? "По партиям" : "Без партий"}
+                  {item.saleUnitSymbol !== item.storageUnitSymbol && (
+                    <span className="block">1 {item.saleUnitSymbol} = {item.saleToStorageFactor} {item.storageUnitSymbol}</span>
+                  )}
+                </div>
+                <div className="text-xs text-muted-foreground">{date(item.nearestExpiry)}</div>
+                <div className="flex flex-wrap gap-1 md:justify-end">
+                  {item.status === "active" && (
+                    <>
+                      <Button variant="outline" size="sm" onClick={() => openPreview(item)}>
+                        <ListOrdered />
+                        Подбор партий
+                      </Button>
+                      {canManage && (
+                        <>
                           <Button
-                            variant="outline"
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => {
+                              setMinStockItem(item);
+                              setMinStockValue(item.minStock);
+                            }}
+                          >
+                            Минимум
+                          </Button>
+                          <Button variant="outline" size="sm" onClick={() => openOpening(item)}>
+                            Начальный остаток
+                          </Button>
+                          <Button
+                            variant="ghost"
                             size="sm"
                             onClick={() =>
                               void run(
                                 async () => {
-                                  await api(`/api/inventory/items/${item.id}/status`, json({ status: "active" }, "PATCH"));
+                                  await api(`/api/inventory/items/${item.id}/status`, json({ status: "deactivated" }, "PATCH"));
                                 },
-                                "Позиция восстановлена",
+                                "Позиция деактивирована",
                               )
                             }
                           >
-                            Восстановить
+                            Деактивировать
                           </Button>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            {!items.length && (
+                        </>
+                      )}
+                    </>
+                  )}
+                  {canManage && item.status === "deactivated" && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() =>
+                        void run(
+                          async () => {
+                            await api(`/api/inventory/items/${item.id}/status`, json({ status: "active" }, "PATCH"));
+                          },
+                          "Позиция восстановлена",
+                        )
+                      }
+                    >
+                      Восстановить
+                    </Button>
+                  )}
+                </div>
+              </div>
+            ))}
+            {!pagedItems.length && (
               <div className="flex min-h-52 flex-col items-center justify-center gap-2 p-8 text-center">
                 <Boxes className="size-8 text-muted-foreground/60" />
-                <p className="font-medium">{showArchived ? "Деактивированных позиций нет" : "Номенклатура пока пуста"}</p>
+                <p className="font-medium">
+                  {showArchived
+                    ? "Деактивированных позиций нет"
+                    : itemFilter !== "all" || query
+                      ? "Ничего не найдено по выбранным условиям"
+                      : "Номенклатура пока пуста"}
+                </p>
                 <p className="max-w-md text-sm text-muted-foreground">
                   {canManage ? "Создайте первую позицию, затем внесите начальный остаток или проведите поставку." : "Пользователь с правом управления складом ещё не добавил позиции."}
                 </p>
               </div>
             )}
-          </CardContent>
-        </Card>
+          </div>
+          <Pagination page={safeItemPage} pages={itemPages} total={filteredItems.length} pageSize={ITEM_PAGE_SIZE} onPage={setItemPage} />
+        </SectionCard>
       )}
 
       {tab === "reservations" && (
-        <Card>
-          <CardHeader className="gap-2 border-b sm:flex-row sm:items-center sm:justify-between">
-            <div>
-              <CardTitle className="text-base">Резервы по партиям</CardTitle>
-              <p className="mt-1 text-xs text-muted-foreground">
-                Активные резервы уменьшают доступность в FEFO/FIFO preview, но не меняют фактический ledger-остаток.
-              </p>
-            </div>
-            {canManage && (canUseAppointmentSource || canUseOrderSource) && (
-              <Button size="sm" onClick={openReservation}><Bookmark />Новый резерв</Button>
-            )}
-          </CardHeader>
-          <CardContent className="p-0">
-            <div className="divide-y">
-              {reservations.map((reservation) => (
-                <div key={reservation.id} className="space-y-3 p-4">
-                  <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-start">
-                    <div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <b>{reservation.sourceLabel}</b>
-                        <span className={cn(
-                          "rounded-full px-2 py-1 text-xs",
-                          reservation.status === "active" ? "bg-blue-100 text-blue-800" : "bg-muted text-muted-foreground",
-                        )}>
-                          {reservation.status === "active" ? "Активен" : "Освобождён"}
-                        </span>
-                      </div>
-                      <p className="mt-1 text-xs text-muted-foreground">
-                        {reservation.warehouseName} · {new Date(reservation.createdAt).toLocaleString("ru-RU")}
-                        {reservation.createdBy ? ` · ${reservation.createdBy}` : ""}
-                      </p>
-                    </div>
+        <SectionCard
+          title="Резервы по партиям"
+          icon={Bookmark}
+          action={<span className="rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground">{filteredReservations.length}</span>}
+        >
+          <div className="border-b bg-muted/30 px-4 py-2 text-xs text-muted-foreground">
+            Активные резервы уменьшают доступность в FEFO/FIFO preview, но не меняют фактический ledger-остаток.
+          </div>
+          <div className="no-scrollbar flex max-w-full items-center gap-1.5 overflow-x-auto border-b bg-muted/30 px-4 py-2">
+            <FilterChip active={reservationFilter === "all"} onClick={() => { setReservationFilter("all"); setReservationPage(1); }}>
+              Все{reservations.length ? ` · ${reservations.length}` : ""}
+            </FilterChip>
+            <FilterChip active={reservationFilter === "active"} onClick={() => { setReservationFilter("active"); setReservationPage(1); }}>
+              Активные{activeReservations ? ` · ${activeReservations}` : ""}
+            </FilterChip>
+            <FilterChip active={reservationFilter === "released"} onClick={() => { setReservationFilter("released"); setReservationPage(1); }}>
+              Освобождённые{reservations.length - activeReservations ? ` · ${reservations.length - activeReservations}` : ""}
+            </FilterChip>
+          </div>
+          <ColumnHead cols="md:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_110px_minmax(0,1fr)_auto]">
+            <span>Источник</span>
+            <span>Склад</span>
+            <span>Статус</span>
+            <span>Создано</span>
+            <span className="text-right">Действия</span>
+          </ColumnHead>
+          <div className="divide-y">
+            {pagedReservations.map((reservation) => (
+              <div key={reservation.id} className="space-y-3 p-3 sm:p-4">
+                <div className="grid gap-2 md:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_110px_minmax(0,1fr)_auto] md:items-start md:gap-3">
+                  <div className="min-w-0">
+                    <div className="truncate font-medium">{reservation.sourceLabel}</div>
+                    {reservation.note && <div className="text-xs text-muted-foreground">{reservation.note}</div>}
+                  </div>
+                  <div className="text-xs text-muted-foreground">{reservation.warehouseName}</div>
+                  <InventoryStatusBadge status={reservation.status === "active" ? "active" : "released"} />
+                  <div className="text-xs text-muted-foreground">
+                    {new Date(reservation.createdAt).toLocaleString("ru-RU")}
+                    {reservation.createdBy ? ` · ${reservation.createdBy}` : ""}
+                  </div>
+                  <div className="flex md:justify-end">
                     {canManage && reservation.status === "active" && (
                       <Button
                         variant="outline"
@@ -1606,325 +1798,375 @@ export function InventoryPage() {
                       </Button>
                     )}
                   </div>
-                  <div className="grid gap-2 lg:grid-cols-2">
-                    {reservation.lines.map((line) => (
-                      <div key={line.id} className="rounded-lg border p-3 text-sm">
-                        <div className="flex items-center justify-between gap-3">
-                          <b>{line.itemName}</b>
-                          <b className="tabular-nums">{line.requestedQuantity.toLocaleString("ru-RU")} {line.unit}</b>
-                        </div>
-                        <p className="mt-1 text-xs text-muted-foreground">
-                          {line.allocations.map((allocation) => (
-                            allocation.serialNumber
-                              ? `серия ${allocation.serialNumber}: ${allocation.quantity.toLocaleString("ru-RU")}`
-                              : `${allocation.batchNumber || "без номера"}: ${allocation.quantity.toLocaleString("ru-RU")}`
-                          )).join(" · ")}
-                        </p>
+                </div>
+                <div className="grid gap-2 lg:grid-cols-2">
+                  {reservation.lines.map((line) => (
+                    <div key={line.id} className="rounded-lg border p-3 text-sm">
+                      <div className="flex items-center justify-between gap-3">
+                        <b>{line.itemName}</b>
+                        <b className="tabular-nums">{line.requestedQuantity.toLocaleString("ru-RU")} {line.unit}</b>
                       </div>
-                    ))}
-                  </div>
-                  {reservation.note && <p className="text-sm text-muted-foreground">{reservation.note}</p>}
-                  {reservation.status === "released" && (
-                    <p className="text-xs text-muted-foreground">
-                      Освобождён{reservation.releasedBy ? ` · ${reservation.releasedBy}` : ""}
-                      {reservation.releaseReason ? ` · ${reservation.releaseReason}` : ""}
-                    </p>
-                  )}
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        {line.allocations.map((allocation) => (
+                          allocation.serialNumber
+                            ? `серия ${allocation.serialNumber}: ${allocation.quantity.toLocaleString("ru-RU")}`
+                            : `${allocation.batchNumber || "без номера"}: ${allocation.quantity.toLocaleString("ru-RU")}`
+                        )).join(" · ")}
+                      </p>
+                    </div>
+                  ))}
                 </div>
-              ))}
-              {!reservations.length && (
-                <div className="flex min-h-52 flex-col items-center justify-center gap-2 p-8 text-center">
-                  <Bookmark className="size-8 text-muted-foreground/60" />
-                  <p className="font-medium">Резервов пока нет</p>
-                  <p className="max-w-md text-sm text-muted-foreground">
-                    {canManage ? "Создайте резерв под предстоящий приём или заказ." : "Активные и освобождённые резервы появятся здесь."}
+                {reservation.status === "released" && (
+                  <p className="text-xs text-muted-foreground">
+                    Освобождён{reservation.releasedBy ? ` · ${reservation.releasedBy}` : ""}
+                    {reservation.releaseReason ? ` · ${reservation.releaseReason}` : ""}
                   </p>
-                </div>
-              )}
-            </div>
-          </CardContent>
-        </Card>
+                )}
+              </div>
+            ))}
+            {!pagedReservations.length && (
+              <div className="flex min-h-52 flex-col items-center justify-center gap-2 p-8 text-center">
+                <Bookmark className="size-8 text-muted-foreground/60" />
+                <p className="font-medium">Резервов пока нет</p>
+                <p className="max-w-md text-sm text-muted-foreground">
+                  {canManage ? "Создайте резерв под предстоящий приём или заказ." : "Активные и освобождённые резервы появятся здесь."}
+                </p>
+              </div>
+            )}
+          </div>
+          <Pagination page={safeReservationPage} pages={reservationPages} total={filteredReservations.length} pageSize={RESERVATION_PAGE_SIZE} onPage={setReservationPage} />
+        </SectionCard>
       )}
 
       {tab === "transfers" && (
-        <Card>
-          <CardHeader className="gap-2 border-b sm:flex-row sm:items-center sm:justify-between">
-            <div>
-              <CardTitle className="text-base">Перемещения между складами</CardTitle>
-              <p className="mt-1 text-xs text-muted-foreground">
-                Отправка списывает партии со склада-источника, приёмка ставит фактическое количество на склад назначения.
-              </p>
-            </div>
-            {canManage && (
-              <Button size="sm" onClick={openTransfer} disabled={options.warehouses.filter((entry) => entry.status === "active").length < 2}>
-                <ArrowRightLeft />
-                Новое перемещение
-              </Button>
-            )}
-          </CardHeader>
-          <CardContent className="p-0">
-            <div className="divide-y">
-              {transfers.map((transfer) => (
-                <div key={transfer.id} className="space-y-3 p-4">
-                  <div className="flex flex-col justify-between gap-3 lg:flex-row lg:items-start">
-                    <div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <b>{transfer.documentNumber}</b>
-                        <span className={cn(
-                          "rounded-full px-2 py-1 text-xs",
-                          transfer.status === "received" && !transfer.hasDiscrepancy && "bg-emerald-100 text-emerald-800",
-                          transfer.status === "received" && transfer.hasDiscrepancy && "bg-amber-100 text-amber-800",
-                          transfer.status === "shipped" && "bg-blue-100 text-blue-800",
-                          transfer.status === "draft" && "bg-muted text-foreground",
-                          transfer.status === "cancelled" && "bg-muted text-muted-foreground",
-                        )}>
-                          {transfer.status === "draft" ? "Черновик" : transfer.status === "shipped" ? "В пути" : transfer.status === "cancelled" ? "Отменён" : transfer.hasDiscrepancy ? "Принят с расхождением" : "Принят"}
-                        </span>
-                      </div>
-                      <p className="mt-1 text-sm">{transfer.fromWarehouseName} → {transfer.toWarehouseName}</p>
-                      <p className="mt-1 text-xs text-muted-foreground">
-                        {date(transfer.documentDate)} · создано {new Date(transfer.createdAt).toLocaleString("ru-RU")}
-                        {transfer.createdBy ? ` · ${transfer.createdBy}` : ""}
-                      </p>
+        <SectionCard
+          title="Перемещения между складами"
+          icon={ArrowRightLeft}
+          action={<span className="rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground">{filteredTransfers.length}</span>}
+        >
+          <div className="border-b bg-muted/30 px-4 py-2 text-xs text-muted-foreground">
+            Отправка списывает партии со склада-источника, приёмка ставит фактическое количество на склад назначения.
+          </div>
+          <div className="no-scrollbar flex max-w-full items-center gap-1.5 overflow-x-auto border-b bg-muted/30 px-4 py-2">
+            <FilterChip active={transferFilter === "all"} onClick={() => { setTransferFilter("all"); setTransferPage(1); }}>
+              Все{transfers.length ? ` · ${transfers.length}` : ""}
+            </FilterChip>
+            <FilterChip active={transferFilter === "draft"} onClick={() => { setTransferFilter("draft"); setTransferPage(1); }}>
+              Черновики{transfers.some((entry) => entry.status === "draft") ? ` · ${transfers.filter((entry) => entry.status === "draft").length}` : ""}
+            </FilterChip>
+            <FilterChip active={transferFilter === "shipped"} onClick={() => { setTransferFilter("shipped"); setTransferPage(1); }}>
+              В пути{inTransitTransfers ? ` · ${inTransitTransfers}` : ""}
+            </FilterChip>
+            <FilterChip active={transferFilter === "received"} onClick={() => { setTransferFilter("received"); setTransferPage(1); }}>
+              Принятые{transfers.some((entry) => entry.status === "received") ? ` · ${transfers.filter((entry) => entry.status === "received").length}` : ""}
+            </FilterChip>
+            <FilterChip active={transferFilter === "cancelled"} onClick={() => { setTransferFilter("cancelled"); setTransferPage(1); }}>
+              Отменённые{transfers.some((entry) => entry.status === "cancelled") ? ` · ${transfers.filter((entry) => entry.status === "cancelled").length}` : ""}
+            </FilterChip>
+          </div>
+          <ColumnHead cols="md:grid-cols-[minmax(0,1.1fr)_minmax(0,1.2fr)_130px_minmax(0,1fr)_auto]">
+            <span>№ документа</span>
+            <span>Маршрут</span>
+            <span>Статус</span>
+            <span>Дата</span>
+            <span className="text-right">Действия</span>
+          </ColumnHead>
+          <div className="divide-y">
+            {pagedTransfers.map((transfer) => (
+              <div key={transfer.id} className="space-y-3 p-3 sm:p-4">
+                <div className="grid gap-2 md:grid-cols-[minmax(0,1.1fr)_minmax(0,1.2fr)_130px_minmax(0,1fr)_auto] md:items-start md:gap-3">
+                  <div className="min-w-0">
+                    <div className="font-medium">{transfer.documentNumber}</div>
+                    <div className="text-xs text-muted-foreground">
+                      создано {new Date(transfer.createdAt).toLocaleString("ru-RU")}
+                      {transfer.createdBy ? ` · ${transfer.createdBy}` : ""}
                     </div>
+                    {transfer.note && <div className="mt-1 text-xs text-muted-foreground">{transfer.note}</div>}
+                  </div>
+                  <div className="text-sm">
+                    {transfer.fromWarehouseName} → {transfer.toWarehouseName}
+                  </div>
+                  <InventoryStatusBadge
+                    status={transfer.status === "received" && transfer.hasDiscrepancy ? "recount_requested" : transfer.status}
+                  >
+                    {transfer.status === "draft" ? "Черновик" : transfer.status === "shipped" ? "В пути" : transfer.status === "cancelled" ? "Отменён" : transfer.hasDiscrepancy ? "Принят с расхождением" : "Принят"}
+                  </InventoryStatusBadge>
+                  <div className="text-xs text-muted-foreground">
+                    {date(transfer.documentDate)}
+                    {transfer.shippedAt ? <span className="block">отправлено {date(transfer.shippedAt)}</span> : ""}
+                    {transfer.receivedAt ? <span className="block">принято {date(transfer.receivedAt)}</span> : ""}
+                  </div>
+                  <div className="flex flex-wrap gap-1 md:justify-end">
                     {canManage && (
-                      <div className="flex flex-wrap gap-2">
-                        {transfer.status === "draft" && <>
-                          <Button size="sm" onClick={() => setTransferToShip(transfer)}>
-                            Отправить
-                          </Button>
-                          <Button variant="outline" size="sm" onClick={() => {
-                            setTransferToCancel(transfer);
-                            setTransferCancelReason("");
-                          }}>
-                            Отменить
-                          </Button>
-                        </>}
+                      <>
+                        {transfer.status === "draft" && (
+                          <>
+                            <Button size="sm" onClick={() => setTransferToShip(transfer)}>
+                              Отправить
+                            </Button>
+                            <Button variant="outline" size="sm" onClick={() => {
+                              setTransferToCancel(transfer);
+                              setTransferCancelReason("");
+                            }}>
+                              Отменить
+                            </Button>
+                          </>
+                        )}
                         {transfer.status === "shipped" && (
                           <Button size="sm" onClick={() => openTransferReceipt(transfer)}>
                             <PackageCheck />
                             Принять
                           </Button>
                         )}
-                      </div>
+                      </>
                     )}
                   </div>
-                  <div className="grid gap-2 lg:grid-cols-2">
-                    {transfer.lines.map((line) => (
-                      <div key={line.id} className="rounded-lg border p-3 text-sm">
-                        <div className="flex items-center justify-between gap-3">
-                          <b>{line.itemName}</b>
-                          <b className="tabular-nums">{line.requestedQuantity.toLocaleString("ru-RU")} {line.unit}</b>
-                        </div>
-                        {line.allocations.length > 0 && (
-                          <div className="mt-2 space-y-1 text-xs text-muted-foreground">
-                            {line.allocations.map((allocation) => (
-                              <p key={allocation.id}>
-                                {allocation.serialNumber ? `серия ${allocation.serialNumber}` : allocation.batchNumber ? `партия ${allocation.batchNumber}` : "без номера"}
-                                {" · отправлено "}
-                                {allocation.shippedQuantity.toLocaleString("ru-RU")} {line.unit}
-                                {allocation.receivedQuantity !== null && (
-                                  <> · принято {allocation.receivedQuantity.toLocaleString("ru-RU")} {line.unit}
-                                    {allocation.varianceQuantity ? ` · расхождение ${allocation.varianceQuantity.toLocaleString("ru-RU")}` : ""}
-                                  </>
-                                )}
-                              </p>
-                            ))}
-                          </div>
-                        )}
+                </div>
+                <div className="grid gap-2 lg:grid-cols-2">
+                  {transfer.lines.map((line) => (
+                    <div key={line.id} className="rounded-lg border p-3 text-sm">
+                      <div className="flex items-center justify-between gap-3">
+                        <b>{line.itemName}</b>
+                        <b className="tabular-nums">{line.requestedQuantity.toLocaleString("ru-RU")} {line.unit}</b>
                       </div>
-                    ))}
-                  </div>
-                  {transfer.note && <p className="text-sm text-muted-foreground">{transfer.note}</p>}
-                  {transfer.discrepancyReason && (
-                    <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
-                      Причина расхождения: {transfer.discrepancyReason}
-                    </p>
-                  )}
-                  {transfer.cancelReason && <p className="text-xs text-muted-foreground">Причина отмены: {transfer.cancelReason}</p>}
+                      {line.allocations.length > 0 && (
+                        <div className="mt-2 space-y-1 text-xs text-muted-foreground">
+                          {line.allocations.map((allocation) => (
+                            <p key={allocation.id}>
+                              {allocation.serialNumber ? `серия ${allocation.serialNumber}` : allocation.batchNumber ? `партия ${allocation.batchNumber}` : "без номера"}
+                              {" · отправлено "}
+                              {allocation.shippedQuantity.toLocaleString("ru-RU")} {line.unit}
+                              {allocation.receivedQuantity !== null && (
+                                <> · принято {allocation.receivedQuantity.toLocaleString("ru-RU")} {line.unit}
+                                  {allocation.varianceQuantity ? ` · расхождение ${allocation.varianceQuantity.toLocaleString("ru-RU")}` : ""}
+                                </>
+                              )}
+                            </p>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  ))}
                 </div>
-              ))}
-              {!transfers.length && (
-                <div className="flex min-h-52 flex-col items-center justify-center gap-2 p-8 text-center">
-                  <ArrowRightLeft className="size-8 text-muted-foreground/60" />
-                  <p className="font-medium">Перемещений пока нет</p>
-                  <p className="max-w-md text-sm text-muted-foreground">
-                    {canManage
-                      ? options.warehouses.filter((entry) => entry.status === "active").length < 2
-                        ? "Для перемещения нужны минимум два активных склада."
-                        : "Создайте черновик, затем отдельно подтвердите отправку и приёмку."
-                      : "Отправленные и завершённые перемещения появятся здесь."}
+                {transfer.discrepancyReason && (
+                  <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+                    Причина расхождения: {transfer.discrepancyReason}
                   </p>
-                </div>
-              )}
-            </div>
-          </CardContent>
-        </Card>
+                )}
+                {transfer.cancelReason && <p className="text-xs text-muted-foreground">Причина отмены: {transfer.cancelReason}</p>}
+              </div>
+            ))}
+            {!pagedTransfers.length && (
+              <div className="flex min-h-52 flex-col items-center justify-center gap-2 p-8 text-center">
+                <ArrowRightLeft className="size-8 text-muted-foreground/60" />
+                <p className="font-medium">Перемещений пока нет</p>
+                <p className="max-w-md text-sm text-muted-foreground">
+                  {canManage
+                    ? options.warehouses.filter((entry) => entry.status === "active").length < 2
+                      ? "Для перемещения нужны минимум два активных склада."
+                      : "Создайте черновик, затем отдельно подтвердите отправку и приёмку."
+                    : "Отправленные и завершённые перемещения появятся здесь."}
+                </p>
+              </div>
+            )}
+          </div>
+          <Pagination page={safeTransferPage} pages={transferPages} total={filteredTransfers.length} pageSize={TRANSFER_PAGE_SIZE} onPage={setTransferPage} />
+        </SectionCard>
       )}
 
       {tab === "counts" && (
-        <Card>
-          <CardHeader className="gap-2 border-b sm:flex-row sm:items-center sm:justify-between">
-            <div>
-              <CardTitle className="text-base">Инвентаризации</CardTitle>
-              <p className="mt-1 text-xs text-muted-foreground">
-                Каждый подсчёт сохраняется отдельным раундом. Расхождение меняет ledger только после подтверждения.
-              </p>
-            </div>
-            {canManage && (
-              <Button size="sm" onClick={openCount} disabled={!items.some((entry) => entry.status === "active" && entry.quantity > 0)}>
-                <ClipboardCheck />
-                Новая инвентаризация
-              </Button>
-            )}
-          </CardHeader>
-          <CardContent className="p-0">
-            <div className="divide-y">
-              {counts.map((count) => (
-                <div key={count.id} className="space-y-3 p-4">
-                  <div className="flex flex-col justify-between gap-3 lg:flex-row lg:items-start">
-                    <div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <b>{count.documentNumber}</b>
-                        <span className={cn(
-                          "rounded-full px-2 py-1 text-xs",
-                          count.status === "approved" && "bg-emerald-100 text-emerald-800",
-                          count.status === "counted" && "bg-blue-100 text-blue-800",
-                          count.status === "recount_requested" && "bg-amber-100 text-amber-900",
-                          count.status === "draft" && "bg-muted text-foreground",
-                          count.status === "cancelled" && "bg-muted text-muted-foreground",
-                        )}>
-                          {count.status === "draft"
-                            ? "Черновик"
-                            : count.status === "counted"
-                              ? count.hasVariance ? "Ожидает approval · есть variance" : "Ожидает approval"
-                              : count.status === "recount_requested"
-                                ? "Нужен повторный пересчёт"
-                                : count.status === "approved"
-                                  ? count.hasVariance ? "Подтверждена с корректировкой" : "Подтверждена"
-                                  : "Отменена"}
-                        </span>
-                      </div>
-                      <p className="mt-1 text-sm">{count.warehouseName} · {date(count.documentDate)}</p>
-                      <p className="mt-1 text-xs text-muted-foreground">
-                        Создано {new Date(count.createdAt).toLocaleString("ru-RU")}
-                        {count.createdBy ? ` · ${count.createdBy}` : ""}
-                        {count.latestRoundNumber ? ` · раунд ${count.latestRoundNumber}` : ""}
-                      </p>
+        <SectionCard
+          title="Инвентаризации"
+          icon={ClipboardCheck}
+          action={<span className="rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground">{filteredCounts.length}</span>}
+        >
+          <div className="border-b bg-muted/30 px-4 py-2 text-xs text-muted-foreground">
+            Каждый подсчёт сохраняется отдельным раундом. Расхождение меняет ledger только после подтверждения.
+          </div>
+          <div className="no-scrollbar flex max-w-full items-center gap-1.5 overflow-x-auto border-b bg-muted/30 px-4 py-2">
+            <FilterChip active={countFilter === "all"} onClick={() => { setCountFilter("all"); setCountPage(1); }}>
+              Все{counts.length ? ` · ${counts.length}` : ""}
+            </FilterChip>
+            <FilterChip active={countFilter === "draft"} onClick={() => { setCountFilter("draft"); setCountPage(1); }}>
+              Черновики{counts.some((entry) => entry.status === "draft") ? ` · ${counts.filter((entry) => entry.status === "draft").length}` : ""}
+            </FilterChip>
+            <FilterChip active={countFilter === "counted"} onClick={() => { setCountFilter("counted"); setCountPage(1); }}>
+              Ожидают approval{counts.some((entry) => entry.status === "counted") ? ` · ${counts.filter((entry) => entry.status === "counted").length}` : ""}
+            </FilterChip>
+            <FilterChip active={countFilter === "recount_requested"} onClick={() => { setCountFilter("recount_requested"); setCountPage(1); }}>
+              На пересчёте{counts.some((entry) => entry.status === "recount_requested") ? ` · ${counts.filter((entry) => entry.status === "recount_requested").length}` : ""}
+            </FilterChip>
+            <FilterChip active={countFilter === "approved"} onClick={() => { setCountFilter("approved"); setCountPage(1); }}>
+              Подтверждённые{counts.some((entry) => entry.status === "approved") ? ` · ${counts.filter((entry) => entry.status === "approved").length}` : ""}
+            </FilterChip>
+            <FilterChip active={countFilter === "cancelled"} onClick={() => { setCountFilter("cancelled"); setCountPage(1); }}>
+              Отменённые{counts.some((entry) => entry.status === "cancelled") ? ` · ${counts.filter((entry) => entry.status === "cancelled").length}` : ""}
+            </FilterChip>
+          </div>
+          <ColumnHead cols="md:grid-cols-[minmax(0,1.1fr)_minmax(0,1.2fr)_140px_minmax(0,1fr)_auto]">
+            <span>№ документа</span>
+            <span>Склад</span>
+            <span>Статус</span>
+            <span>Дата</span>
+            <span className="text-right">Действия</span>
+          </ColumnHead>
+          <div className="divide-y">
+            {pagedCounts.map((count) => (
+              <div key={count.id} className="space-y-3 p-3 sm:p-4">
+                <div className="grid gap-2 md:grid-cols-[minmax(0,1.1fr)_minmax(0,1.2fr)_140px_minmax(0,1fr)_auto] md:items-start md:gap-3">
+                  <div className="min-w-0">
+                    <div className="font-medium">{count.documentNumber}</div>
+                    <div className="text-xs text-muted-foreground">
+                      создано {new Date(count.createdAt).toLocaleString("ru-RU")}
+                      {count.createdBy ? ` · ${count.createdBy}` : ""}
+                      {count.latestRoundNumber ? ` · раунд ${count.latestRoundNumber}` : ""}
                     </div>
-                    <div className="flex flex-wrap gap-2">
-                      {canManage && ["draft", "recount_requested"].includes(count.status) && (
-                        <Button size="sm" onClick={() => openCountSubmit(count)}>
-                          {count.status === "draft" ? "Внести подсчёт" : "Внести пересчёт"}
-                        </Button>
-                      )}
-                      {canManage && count.status === "draft" && (
-                        <Button variant="outline" size="sm" onClick={() => {
-                          setCountAction({ count, type: "cancel" });
+                    {count.note && <div className="mt-1 text-xs text-muted-foreground">{count.note}</div>}
+                  </div>
+                  <div className="text-sm">
+                    {count.warehouseName}
+                    <span className="block text-xs text-muted-foreground">{date(count.documentDate)}</span>
+                  </div>
+                  <InventoryStatusBadge status={count.status}>
+                    {count.status === "draft"
+                      ? "Черновик"
+                      : count.status === "counted"
+                        ? count.hasVariance ? "Ожидает approval · variance" : "Ожидает approval"
+                        : count.status === "recount_requested"
+                          ? "Нужен повторный пересчёт"
+                          : count.status === "approved"
+                            ? count.hasVariance ? "Подтверждена с корректировкой" : "Подтверждена"
+                            : "Отменена"}
+                  </InventoryStatusBadge>
+                  <div className="text-xs text-muted-foreground">
+                    {count.recountReason && count.status === "recount_requested" && (
+                      <span className="block">Причина пересчёта: {count.recountReason}</span>
+                    )}
+                    {count.approvalReason && <span className="block">Основание approval: {count.approvalReason}</span>}
+                    {count.cancelReason && <span className="block">Причина отмены: {count.cancelReason}</span>}
+                  </div>
+                  <div className="flex flex-wrap gap-1 md:justify-end">
+                    {canManage && ["draft", "recount_requested"].includes(count.status) && (
+                      <Button size="sm" onClick={() => openCountSubmit(count)}>
+                        {count.status === "draft" ? "Внести подсчёт" : "Внести пересчёт"}
+                      </Button>
+                    )}
+                    {canManage && count.status === "draft" && (
+                      <Button variant="outline" size="sm" onClick={() => {
+                        setCountAction({ count, type: "cancel" });
+                        setCountActionReason("");
+                      }}>
+                        Отменить
+                      </Button>
+                    )}
+                    {canApprove && count.status === "counted" && (
+                      <>
+                        <Button size="sm" onClick={() => {
+                          setCountAction({ count, type: "approve" });
                           setCountActionReason("");
                         }}>
-                          Отменить
+                          Подтвердить
                         </Button>
-                      )}
-                      {canApprove && count.status === "counted" && (
-                        <>
-                          <Button size="sm" onClick={() => {
-                            setCountAction({ count, type: "approve" });
-                            setCountActionReason("");
-                          }}>
-                            Подтвердить
-                          </Button>
-                          <Button variant="outline" size="sm" onClick={() => {
-                            setCountAction({ count, type: "recount" });
-                            setCountActionReason("");
-                          }}>
-                            Запросить пересчёт
-                          </Button>
-                        </>
-                      )}
-                    </div>
+                        <Button variant="outline" size="sm" onClick={() => {
+                          setCountAction({ count, type: "recount" });
+                          setCountActionReason("");
+                        }}>
+                          Запросить пересчёт
+                        </Button>
+                      </>
+                    )}
                   </div>
-                  <div className="grid gap-2 lg:grid-cols-2">
-                    {count.lines.map((line) => {
-                      const latest = latestCountRound(line, count);
-                      return (
-                        <div key={line.id} className="rounded-lg border p-3 text-sm">
-                          <div className="flex items-start justify-between gap-3">
-                            <div>
-                              <b>{line.itemName}</b>
-                              <p className="mt-1 text-xs text-muted-foreground">
-                                {line.serialNumber ? `Серия ${line.serialNumber}` : line.batchNumber ? `Партия ${line.batchNumber}` : "Без номера партии"}
-                                {line.expiresAt ? ` · до ${date(line.expiresAt)}` : ""}
+                </div>
+                <div className="grid gap-2 lg:grid-cols-2">
+                  {count.lines.map((line) => {
+                    const latest = latestCountRound(line, count);
+                    return (
+                      <div key={line.id} className="rounded-lg border p-3 text-sm">
+                        <div className="flex items-start justify-between gap-3">
+                          <div>
+                            <b>{line.itemName}</b>
+                            <p className="mt-1 text-xs text-muted-foreground">
+                              {line.serialNumber ? `Серия ${line.serialNumber}` : line.batchNumber ? `Партия ${line.batchNumber}` : "Без номера партии"}
+                              {line.expiresAt ? ` · до ${date(line.expiresAt)}` : ""}
+                            </p>
+                          </div>
+                          {latest && (
+                            <div className="text-right tabular-nums">
+                              <b>{latest.countedQuantity.toLocaleString("ru-RU")} {line.unit}</b>
+                              <p className={cn("text-xs", Math.abs(latest.varianceQuantity) > 0.0000001 ? "text-amber-700" : "text-muted-foreground")}>
+                                ожидалось {latest.expectedQuantity.toLocaleString("ru-RU")}
+                                {" · "}
+                                variance {latest.varianceQuantity > 0 ? "+" : ""}{latest.varianceQuantity.toLocaleString("ru-RU")}
                               </p>
                             </div>
-                            {latest && (
-                              <div className="text-right tabular-nums">
-                                <b>{latest.countedQuantity.toLocaleString("ru-RU")} {line.unit}</b>
-                                <p className={cn("text-xs", Math.abs(latest.varianceQuantity) > 0.0000001 ? "text-amber-700" : "text-muted-foreground")}>
-                                  ожидалось {latest.expectedQuantity.toLocaleString("ru-RU")}
-                                  {" · "}
-                                  variance {latest.varianceQuantity > 0 ? "+" : ""}{latest.varianceQuantity.toLocaleString("ru-RU")}
-                                </p>
-                              </div>
-                            )}
-                          </div>
+                          )}
                         </div>
-                      );
-                    })}
-                  </div>
-                  {count.note && <p className="text-sm text-muted-foreground">{count.note}</p>}
-                  {count.recountReason && count.status === "recount_requested" && (
-                    <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
-                      Причина пересчёта: {count.recountReason}
-                    </p>
-                  )}
-                  {count.approvalReason && <p className="text-xs text-muted-foreground">Основание approval: {count.approvalReason}</p>}
-                  {count.cancelReason && <p className="text-xs text-muted-foreground">Причина отмены: {count.cancelReason}</p>}
+                      </div>
+                    );
+                  })}
                 </div>
-              ))}
-              {!counts.length && (
-                <div className="flex min-h-52 flex-col items-center justify-center gap-2 p-8 text-center">
-                  <ClipboardCheck className="size-8 text-muted-foreground/60" />
-                  <p className="font-medium">Инвентаризаций пока нет</p>
-                  <p className="max-w-md text-sm text-muted-foreground">
-                    {canManage ? "Создайте документ по складу и выберите позиции для фактического подсчёта." : "Завершённые и ожидающие решения документы появятся здесь."}
-                  </p>
-                </div>
-              )}
-            </div>
-          </CardContent>
-        </Card>
+              </div>
+            ))}
+            {!pagedCounts.length && (
+              <div className="flex min-h-52 flex-col items-center justify-center gap-2 p-8 text-center">
+                <ClipboardCheck className="size-8 text-muted-foreground/60" />
+                <p className="font-medium">Инвентаризаций пока нет</p>
+                <p className="max-w-md text-sm text-muted-foreground">
+                  {canManage ? "Создайте документ по складу и выберите позиции для фактического подсчёта." : "Завершённые и ожидающие решения документы появятся здесь."}
+                </p>
+              </div>
+            )}
+          </div>
+          <Pagination page={safeCountPage} pages={countPages} total={filteredCounts.length} pageSize={COUNT_PAGE_SIZE} onPage={setCountPage} />
+        </SectionCard>
       )}
 
       {tab === "purchases" && (
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-base">Приходные документы</CardTitle>
-          </CardHeader>
-          <CardContent className="p-0">
-            <div className="divide-y">
-              {purchases.map((purchase) => (
-                <div key={purchase.id} className="grid gap-3 p-4 md:grid-cols-[1fr_1fr_140px_160px_auto] md:items-center">
-                  <div>
-                    <p className="font-medium">{purchase.documentNumber}</p>
-                    <p className="text-xs text-muted-foreground">{date(purchase.documentDate)} · {purchase.lineCount} поз.</p>
-                    {purchase.expectedAt && <p className="text-xs text-muted-foreground">Ожидается {date(purchase.expectedAt)}</p>}
-                  </div>
-                  <div>
-                    <p>{purchase.supplierName}</p>
-                    <p className="text-xs text-muted-foreground">{purchase.warehouseName}</p>
-                  </div>
-                  <span className={cn(
-                    "w-fit rounded-full px-2 py-1 text-xs",
-                    purchase.status === "posted" && "bg-emerald-100 text-emerald-800",
-                    purchase.status === "draft" && "bg-amber-100 text-amber-800",
-                    purchase.status === "cancelled" && "bg-muted text-muted-foreground",
-                  )}>
-                    {purchase.status === "posted" ? "Проведён" : purchase.status === "draft" ? "Черновик" : "Отменён"}
-                  </span>
-                  <b className="tabular-nums">{money(purchase.total)}</b>
+        <SectionCard
+          title="Приходные документы"
+          icon={PackagePlus}
+          action={<span className="rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground">{filteredPurchases.length}</span>}
+        >
+          <div className="no-scrollbar flex max-w-full items-center gap-1.5 overflow-x-auto border-b bg-muted/30 px-4 py-2">
+            <FilterChip active={purchaseFilter === "all"} onClick={() => { setPurchaseFilter("all"); setPurchasePage(1); }}>
+              Все{purchases.length ? ` · ${purchases.length}` : ""}
+            </FilterChip>
+            <FilterChip active={purchaseFilter === "draft"} onClick={() => { setPurchaseFilter("draft"); setPurchasePage(1); }}>
+              Черновики{purchases.some((entry) => entry.status === "draft") ? ` · ${purchases.filter((entry) => entry.status === "draft").length}` : ""}
+            </FilterChip>
+            <FilterChip active={purchaseFilter === "posted"} onClick={() => { setPurchaseFilter("posted"); setPurchasePage(1); }}>
+              Проведённые{purchases.some((entry) => entry.status === "posted") ? ` · ${purchases.filter((entry) => entry.status === "posted").length}` : ""}
+            </FilterChip>
+            <FilterChip active={purchaseFilter === "cancelled"} onClick={() => { setPurchaseFilter("cancelled"); setPurchasePage(1); }}>
+              Отменённые{purchases.some((entry) => entry.status === "cancelled") ? ` · ${purchases.filter((entry) => entry.status === "cancelled").length}` : ""}
+            </FilterChip>
+          </div>
+          <ColumnHead cols="md:grid-cols-[minmax(0,1.2fr)_minmax(0,1.2fr)_110px_140px_auto]">
+            <span>№ документа</span>
+            <span>Поставщик / склад</span>
+            <span>Статус</span>
+            <span className="text-right">Сумма</span>
+            <span className="text-right">Действия</span>
+          </ColumnHead>
+          <div className="divide-y">
+            {pagedPurchases.map((purchase) => (
+              <div key={purchase.id} className="grid gap-2 p-3 sm:p-4 md:grid-cols-[minmax(0,1.2fr)_minmax(0,1.2fr)_110px_140px_auto] md:items-center md:gap-3">
+                <div className="min-w-0">
+                  <p className="truncate font-medium">{purchase.documentNumber}</p>
+                  <p className="text-xs text-muted-foreground">{date(purchase.documentDate)} · {purchase.lineCount} поз.</p>
+                  {purchase.expectedAt && <p className="text-xs text-muted-foreground">Ожидается {date(purchase.expectedAt)}</p>}
+                </div>
+                <div className="min-w-0">
+                  <p className="truncate">{purchase.supplierName}</p>
+                  <p className="text-xs text-muted-foreground">{purchase.warehouseName}</p>
+                </div>
+                <InventoryStatusBadge status={purchase.status}>
+                  {purchase.status === "posted" ? "Проведён" : purchase.status === "draft" ? "Черновик" : "Отменён"}
+                </InventoryStatusBadge>
+                <b className="text-right tabular-nums">{money(purchase.total)}</b>
+                <div className="flex flex-wrap gap-1 md:justify-end">
                   {canManage && purchase.status === "draft" && (
-                    <div className="flex gap-1 md:justify-end">
+                    <>
                       <Button
                         size="sm"
                         onClick={() =>
@@ -1952,88 +2194,122 @@ export function InventoryPage() {
                       >
                         Отменить
                       </Button>
-                    </div>
+                    </>
                   )}
                 </div>
-              ))}
-              {!purchases.length && <div className="p-10 text-center text-sm text-muted-foreground">Поставок пока нет</div>}
-            </div>
-          </CardContent>
-        </Card>
+              </div>
+            ))}
+            {!pagedPurchases.length && (
+              <div className="flex min-h-52 flex-col items-center justify-center gap-2 p-8 text-center">
+                <PackagePlus className="size-8 text-muted-foreground/60" />
+                <p className="font-medium">Поставок пока нет</p>
+                <p className="max-w-md text-sm text-muted-foreground">
+                  {canManage ? "Создайте приходный документ, затем проведите его — появятся ledger-движения." : "Проведённые и черновые поставки появятся здесь."}
+                </p>
+              </div>
+            )}
+          </div>
+          <Pagination page={safePurchasePage} pages={purchasePages} total={filteredPurchases.length} pageSize={PURCHASE_PAGE_SIZE} onPage={setPurchasePage} />
+        </SectionCard>
       )}
 
       {tab === "movements" && (
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-base">Неизменяемый журнал движений</CardTitle>
-          </CardHeader>
-          <CardContent className="p-0">
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[900px] text-sm">
-                <thead className="border-b bg-muted/30 text-left text-xs text-muted-foreground">
-                  <tr>
-                    <th className="px-4 py-3 font-medium">Дата</th>
-                    <th className="px-4 py-3 font-medium">Позиция</th>
-                    <th className="px-4 py-3 font-medium">Склад / партия</th>
-                    <th className="px-4 py-3 text-right font-medium">Изменение</th>
-                    <th className="px-4 py-3 font-medium">Источник</th>
-                    <th className="px-4 py-3 font-medium">Автор</th>
-                    <th className="px-4 py-3" />
-                  </tr>
-                </thead>
-                <tbody className="divide-y">
-                  {movements.map((movement) => (
-                    <tr key={movement.id} className="align-top">
-                      <td className="px-4 py-3 whitespace-nowrap">{new Date(movement.createdAt).toLocaleString("ru-RU")}</td>
-                      <td className="px-4 py-3 font-medium">{movement.itemName}</td>
-                      <td className="px-4 py-3">
-                        {movement.warehouseName}
-                        <span className="block text-xs text-muted-foreground">
-                          {movement.serialNumber ? `серия ${movement.serialNumber}` : movement.batchNumber ? `партия ${movement.batchNumber}` : "без партии"}
-                          {movement.expiresAt ? ` · до ${date(movement.expiresAt)}` : ""}
-                        </span>
-                      </td>
-                      <td className={cn("px-4 py-3 text-right font-semibold tabular-nums", movement.quantityDelta > 0 ? "text-emerald-700" : "text-destructive")}>
-                        {movement.quantityDelta > 0 ? "+" : ""}{movement.quantityDelta.toLocaleString("ru-RU")} {movement.unit}
-                      </td>
-                      <td className="px-4 py-3 text-xs">
-                        {movement.sourceType === "inventory_count_approval"
-                          ? "Инвентаризация · variance"
-                          : movement.sourceType === "transfer_shipment"
-                          ? "Перемещение · отправка"
-                          : movement.sourceType === "transfer_receipt"
-                            ? "Перемещение · приёмка"
-                            : movement.movementType === "opening"
-                              ? "Начальный остаток"
-                              : movement.movementType === "receipt"
-                                ? "Поставка"
-                                : "Сторно"}
-                        {movement.note && <span className="block max-w-64 text-muted-foreground">{movement.note}</span>}
-                      </td>
-                      <td className="px-4 py-3">{movement.actorName || "Система"}</td>
-                      <td className="px-4 py-3 text-right">
-                        {canManage && movement.movementType !== "reversal" && !movement.sourceType.startsWith("transfer_") && (
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => {
-                              setReverseMovement(movement);
-                              setReverseReason("");
-                            }}
-                          >
-                            <RotateCcw />
-                            Сторно
-                          </Button>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            {!movements.length && <div className="p-10 text-center text-sm text-muted-foreground">Движений пока нет</div>}
-          </CardContent>
-        </Card>
+        <SectionCard
+          title="Неизменяемый журнал движений"
+          icon={History}
+          action={<span className="rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground">{movements.length}</span>}
+        >
+          <div className="border-b bg-muted/30 px-4 py-2 text-xs text-muted-foreground">
+            Ledger-записи не редактируются; ошибочное движение закрывается сторно с указанием причины.
+          </div>
+          <div className="no-scrollbar flex max-w-full items-center gap-1.5 overflow-x-auto border-b bg-muted/30 px-4 py-2">
+            <FilterChip active={movementFilter === "all"} onClick={() => setMovementFilter("all")}>
+              Все{movements.length ? ` · ${movements.length}` : ""}
+            </FilterChip>
+            <FilterChip active={movementFilter === "receipt"} onClick={() => setMovementFilter("receipt")}>
+              Поставки{movements.some((entry) => entry.movementType === "receipt") ? ` · ${movements.filter((entry) => entry.movementType === "receipt").length}` : ""}
+            </FilterChip>
+            <FilterChip active={movementFilter === "opening"} onClick={() => setMovementFilter("opening")}>
+              Начальные{movements.some((entry) => entry.movementType === "opening") ? ` · ${movements.filter((entry) => entry.movementType === "opening").length}` : ""}
+            </FilterChip>
+            <FilterChip active={movementFilter === "transfer"} onClick={() => setMovementFilter("transfer")}>
+              Перемещения{movements.some((entry) => entry.sourceType.startsWith("transfer_")) ? ` · ${movements.filter((entry) => entry.sourceType.startsWith("transfer_")).length}` : ""}
+            </FilterChip>
+            <FilterChip active={movementFilter === "count"} onClick={() => setMovementFilter("count")}>
+              Инвентаризация{movements.some((entry) => entry.sourceType === "inventory_count_approval") ? ` · ${movements.filter((entry) => entry.sourceType === "inventory_count_approval").length}` : ""}
+            </FilterChip>
+            <FilterChip active={movementFilter === "reversal"} onClick={() => setMovementFilter("reversal")}>
+              Сторно{movements.some((entry) => entry.movementType === "reversal") ? ` · ${movements.filter((entry) => entry.movementType === "reversal").length}` : ""}
+            </FilterChip>
+          </div>
+          <ColumnHead cols="md:grid-cols-[150px_minmax(0,1.2fr)_minmax(0,1.4fr)_110px_minmax(0,1.1fr)_120px_auto]">
+            <span>Дата</span>
+            <span>Позиция</span>
+            <span>Склад / партия</span>
+            <span className="text-right">Изменение</span>
+            <span>Источник</span>
+            <span>Автор</span>
+            <span className="text-right">Действия</span>
+          </ColumnHead>
+          <div className="divide-y">
+            {pagedMovements.map((movement) => (
+              <div key={movement.id} className="grid gap-2 p-3 sm:p-4 md:grid-cols-[150px_minmax(0,1.2fr)_minmax(0,1.4fr)_110px_minmax(0,1.1fr)_120px_auto] md:items-center md:gap-3">
+                <div className="text-xs whitespace-nowrap text-muted-foreground">{new Date(movement.createdAt).toLocaleString("ru-RU")}</div>
+                <div className="min-w-0 truncate font-medium">{movement.itemName}</div>
+                <div className="min-w-0 text-sm">
+                  {movement.warehouseName}
+                  <span className="block text-xs text-muted-foreground">
+                    {movement.serialNumber ? `серия ${movement.serialNumber}` : movement.batchNumber ? `партия ${movement.batchNumber}` : "без партии"}
+                    {movement.expiresAt ? ` · до ${date(movement.expiresAt)}` : ""}
+                  </span>
+                </div>
+                <div className={cn("text-right font-semibold tabular-nums", movement.quantityDelta > 0 ? "text-emerald-700" : "text-destructive")}>
+                  {movement.quantityDelta > 0 ? "+" : ""}{movement.quantityDelta.toLocaleString("ru-RU")} {movement.unit}
+                </div>
+                <div className="min-w-0 text-xs">
+                  {movement.sourceType === "inventory_count_approval"
+                    ? "Инвентаризация · variance"
+                    : movement.sourceType === "transfer_shipment"
+                    ? "Перемещение · отправка"
+                    : movement.sourceType === "transfer_receipt"
+                      ? "Перемещение · приёмка"
+                      : movement.movementType === "opening"
+                        ? "Начальный остаток"
+                        : movement.movementType === "receipt"
+                          ? "Поставка"
+                          : "Сторно"}
+                  {movement.note && <span className="block max-w-64 truncate text-muted-foreground">{movement.note}</span>}
+                </div>
+                <div className="min-w-0 truncate text-sm">{movement.actorName || "Система"}</div>
+                <div className="flex md:justify-end">
+                  {canManage && movement.movementType !== "reversal" && !movement.sourceType.startsWith("transfer_") && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => {
+                        setReverseMovement(movement);
+                        setReverseReason("");
+                      }}
+                    >
+                      <RotateCcw />
+                      Сторно
+                    </Button>
+                  )}
+                </div>
+              </div>
+            ))}
+            {!pagedMovements.length && (
+              <div className="flex min-h-52 flex-col items-center justify-center gap-2 p-8 text-center">
+                <History className="size-8 text-muted-foreground/60" />
+                <p className="font-medium">Движений пока нет</p>
+                <p className="max-w-md text-sm text-muted-foreground">
+                  Проведите поставку, начальный остаток или приёмку перемещения — каждая запись попадёт в этот неизменяемый журнал.
+                </p>
+              </div>
+            )}
+          </div>
+          <Pagination page={safeMovementPage} pages={movementPages} total={filteredMovements.length} pageSize={MOVEMENT_PAGE_SIZE} onPage={setMovementPage} />
+        </SectionCard>
       )}
 
       {tab === "directories" && (
@@ -3540,6 +3816,171 @@ export function InventoryPage() {
   );
 }
 
+function InventoryStatusBadge({
+  status,
+  children,
+}: {
+  status: string;
+  children?: React.ReactNode;
+}) {
+  const tone = inventoryStatusTone[status] || "border-zinc-200 bg-zinc-100 text-zinc-600";
+  return (
+    <span
+      className={cn(
+        "inline-flex w-fit shrink-0 items-center whitespace-nowrap rounded-full border px-2 py-0.5 text-xs font-medium",
+        tone,
+      )}
+    >
+      {children ?? inventoryStatusLabels[status] ?? status}
+    </span>
+  );
+}
+
+function SectionCard({
+  title,
+  icon: Icon,
+  action,
+  children,
+}: {
+  title: string;
+  icon?: React.ComponentType<{ className?: string }>;
+  action?: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="overflow-hidden rounded-xl border bg-card shadow-sm">
+      <div className="flex items-center justify-between gap-3 border-b px-4 py-2.5">
+        <h2 className="flex items-center gap-2 text-sm font-semibold">
+          {Icon && <Icon className="size-4 text-muted-foreground" />}
+          {title}
+        </h2>
+        {action}
+      </div>
+      {children}
+    </div>
+  );
+}
+
+function ColumnHead({
+  cols,
+  children,
+}: {
+  cols: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div
+      className={cn(
+        "hidden border-b bg-muted/30 px-4 py-2 text-xs font-medium text-muted-foreground md:grid md:gap-3",
+        cols,
+      )}
+    >
+      {children}
+    </div>
+  );
+}
+
+function FilterChip({
+  active,
+  onClick,
+  children,
+}: {
+  active: boolean;
+  onClick: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      className={cn(
+        "shrink-0 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-medium transition-colors",
+        active
+          ? "border-primary bg-primary text-primary-foreground"
+          : "border-border bg-card text-muted-foreground hover:bg-muted hover:text-foreground",
+      )}
+      onClick={onClick}
+    >
+      {children}
+    </button>
+  );
+}
+
+function EmptyState({ text }: { text: string }) {
+  return (
+    <div className="px-4 py-10 text-center text-sm text-muted-foreground">
+      {text}
+    </div>
+  );
+}
+
+function Pagination({
+  page,
+  pages,
+  total,
+  pageSize,
+  onPage,
+}: {
+  page: number;
+  pages: number;
+  total: number;
+  pageSize: number;
+  onPage: (page: number) => void;
+}) {
+  if (total <= pageSize) return null;
+  const from = (page - 1) * pageSize + 1;
+  const to = Math.min(page * pageSize, total);
+  return (
+    <div className="flex items-center justify-between gap-3 border-t px-4 py-2.5 text-sm text-muted-foreground">
+      <span className="tabular-nums">
+        {from}–{to} из {total}
+      </span>
+      <div className="flex items-center gap-1">
+        <Button size="sm" variant="outline" disabled={page <= 1} onClick={() => onPage(page - 1)}>
+          Назад
+        </Button>
+        <span className="px-1 text-xs tabular-nums">
+          стр. {page} из {pages}
+        </span>
+        <Button size="sm" variant="outline" disabled={page >= pages} onClick={() => onPage(page + 1)}>
+          Вперёд
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function KpiGrid({
+  items,
+}: {
+  items: Array<{
+    title: string;
+    value: string;
+    tone?: "danger" | "success" | "neutral";
+  }>;
+}) {
+  return (
+    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      {items.map((item) => (
+        <Card key={item.title}>
+          <CardContent className="p-4">
+            <div className="text-xs font-medium text-muted-foreground">
+              {item.title}
+            </div>
+            <div
+              className={cn(
+                "mt-1 text-2xl font-semibold tabular-nums",
+                item.tone === "danger" && "text-destructive",
+                item.tone === "success" && "text-emerald-600",
+              )}
+            >
+              {item.value}
+            </div>
+          </CardContent>
+        </Card>
+      ))}
+    </div>
+  );
+}
+
 function DirectoryCard({
   title,
   items,
@@ -3550,17 +3991,17 @@ function DirectoryCard({
   action?: () => void;
 }) {
   return (
-    <Card>
-      <CardHeader className="flex-row items-center justify-between">
-        <CardTitle className="text-base">{title}</CardTitle>
-        {action && <Button variant="outline" size="sm" onClick={action}><Plus />Добавить</Button>}
-      </CardHeader>
-      <CardContent className="space-y-2">
+    <SectionCard
+      title={title}
+      icon={Warehouse}
+      action={action && <Button variant="outline" size="sm" onClick={action}><Plus />Добавить</Button>}
+    >
+      <div className="divide-y">
         {items.map((item) => (
-          <div key={item.id} className="rounded-lg border p-3">
+          <div key={item.id} className="p-3 sm:p-4">
             <div className="flex items-center justify-between gap-3">
               <b className="text-sm">{item.title}</b>
-              {item.status !== "active" && <span className="rounded-full bg-muted px-2 py-1 text-xs text-muted-foreground">Деактивирован</span>}
+              {item.status !== "active" && <InventoryStatusBadge status="deactivated" />}
             </div>
             <p className="mt-1 text-xs text-muted-foreground">{item.secondary}</p>
             {item.control && <div className="mt-3 max-w-xs">{item.control}</div>}
@@ -3572,7 +4013,7 @@ function DirectoryCard({
             Пока пусто
           </div>
         )}
-      </CardContent>
-    </Card>
+      </div>
+    </SectionCard>
   );
 }

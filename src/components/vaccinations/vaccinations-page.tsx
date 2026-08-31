@@ -6,6 +6,7 @@ import {
   Plus,
   RefreshCw,
   Syringe,
+  Trash2,
 } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
@@ -41,19 +42,23 @@ const post = (body: unknown): RequestInit => ({
   headers: { "Content-Type": "application/json" },
   body: JSON.stringify(body),
 });
-const statusTone: Record<string, string> = {
-  active: "bg-emerald-50 text-emerald-700",
-  cancelled: "bg-muted text-muted-foreground",
+const statusMeta: Record<string, { label: string; tone: string }> = {
+  active: { label: "Активна", tone: "border-emerald-200 bg-emerald-50 text-emerald-800" },
+  cancelled: {
+    label: "Отменена",
+    tone: "border-zinc-200 bg-zinc-100 text-zinc-600",
+  },
 };
 function StatusBadge({ status }: { status: string }) {
+  const meta = statusMeta[status] || statusMeta.cancelled;
   return (
     <span
       className={cn(
-        "inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-xs font-medium",
-        statusTone[status] || "bg-muted text-muted-foreground",
+        "inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-xs font-medium",
+        meta.tone,
       )}
     >
-      {status === "cancelled" ? "Отменена" : "Активна"}
+      {meta.label}
     </span>
   );
 }
@@ -310,15 +315,18 @@ export function VaccinationsPage({navigate}:{navigate?:(path:string)=>void}) {
                           <div className="text-sm font-medium">
                             {formatClinicDateTime(item.administeredAt)}
                           </div>
-                          <div className="mt-1">
+                          <div className="mt-1 flex flex-wrap items-center gap-1.5">
                             <StatusBadge status={item.status} />
+                            {overdue && (
+                              <span className="inline-flex shrink-0 items-center rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-800">
+                                <AlertTriangle className="size-3" />
+                                Просрочена
+                              </span>
+                            )}
                           </div>
-                          {item.status === "cancelled" && (
-                            <div className="mt-1 text-xs text-destructive">
-                              Отменена
-                              {item.cancelledAt
-                                ? ` · ${formatClinicDateTime(item.cancelledAt)}`
-                                : ""}
+                          {item.status === "cancelled" && item.cancelledAt && (
+                            <div className="mt-1 text-xs text-muted-foreground">
+                              {formatClinicDateTime(item.cancelledAt)}
                             </div>
                           )}
                         </div>
@@ -348,36 +356,26 @@ export function VaccinationsPage({navigate}:{navigate?:(path:string)=>void}) {
                           <div className="truncate text-sm">
                             {item.doctorName || "Врач не указан"}
                           </div>
-                          {item.nextDueAt && item.status !== "cancelled" && (
-                            <div
-                              className={cn(
-                                "mt-1 flex items-center gap-1 text-xs",
-                                overdue
-                                  ? "font-medium text-amber-700"
-                                  : "text-muted-foreground",
-                              )}
-                            >
-                              {overdue && <AlertTriangle className="size-3 shrink-0" />}
-                              <span className="truncate">
-                                {overdue
-                                  ? `Просрочена · ${formatClinicDate(item.nextDueAt)}`
-                                  : `Следующая · ${formatClinicDate(item.nextDueAt)}`}
-                              </span>
+                          {item.nextDueAt && item.status !== "cancelled" && !overdue && (
+                            <div className="mt-1 text-xs text-muted-foreground">
+                              Следующая · {formatClinicDate(item.nextDueAt)}
                             </div>
                           )}
                         </div>
                       </div>
                       {canManage && item.status !== "cancelled" && (
                         <Button
-                          size="sm"
                           variant="ghost"
-                          className="h-8 shrink-0 px-2 text-xs text-destructive"
+                          size="sm"
+                          className="h-8 shrink-0 px-2 text-destructive"
+                          title="Отменить вакцинацию"
+                          aria-label="Отменить вакцинацию"
                           onClick={() => {
                             setCancelling(item);
                             setCancellationReason("");
                           }}
                         >
-                          Отменить
+                          <Trash2 />
                         </Button>
                       )}
                     </div>
@@ -671,7 +669,7 @@ export function VaccinationsPage({navigate}:{navigate?:(path:string)=>void}) {
             />
           </F>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setCancelling(null)}>Назад</Button>
+            <Button variant="outline" onClick={() => setCancelling(null)}>Отмена</Button>
             <Button
               variant="destructive"
               disabled={!cancellationReason.trim()}

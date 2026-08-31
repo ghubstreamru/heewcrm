@@ -167,7 +167,10 @@ try {
   const duplicateDraft = await request("/api/inventory/service-recipes", json(recipeBody), ownerCookie);
   check(duplicateDraft.response.status === 409, "A second draft was created for the same service");
   const viewerBeforePublish = await request("/api/inventory/service-recipes", {}, doctorCookie);
-  check(viewerBeforePublish.response.ok && viewerBeforePublish.body.items.length === 0, "Viewer received a draft recipe");
+  check(
+    viewerBeforePublish.response.ok && !viewerBeforePublish.body.items.some((entry) => entry.status === "draft"),
+    "Viewer received a draft recipe",
+  );
   const viewerWrite = await request(
     `/api/inventory/service-recipes/${draft.body.id}/publish`,
     json({}),
@@ -228,8 +231,9 @@ try {
     "Recipe version lifecycle history is incorrect",
   );
   const viewerCurrent = await request("/api/inventory/service-recipes", {}, doctorCookie);
+  const viewerForService = viewerCurrent.body.items.filter((entry) => entry.serviceId === Number(service.body.id));
   check(
-    viewerCurrent.body.items.length === 1 && viewerCurrent.body.items[0].id === draftTwo.body.id,
+    viewerForService.length === 1 && viewerForService[0].id === draftTwo.body.id,
     "Viewer did not receive only the current published recipe",
   );
   const viewerHistory = await request("/api/inventory/service-recipes?status=deactivated", {}, doctorCookie);

@@ -279,7 +279,7 @@ export function createCustomObjectService(db) {
   }
 
   async function objectByCode(clinicId, code, { includeInactive = false } = {}) {
-    const row = await db.get(`SELECT * FROM object_definitions WHERE clinic_id = ? AND code = ? AND definition_type = 'custom' ${includeInactive ? "" : "AND status = 'active'"}`, [clinicId, String(code || "").trim().toLowerCase()]);
+    const row = await db.get(`SELECT * FROM object_definitions WHERE clinic_id = ? AND code = ? ${includeInactive ? "" : "AND status = 'active'"}`, [clinicId, String(code || "").trim().toLowerCase()]);
     return mapObject(row);
   }
 
@@ -727,6 +727,13 @@ export function createCustomObjectService(db) {
       const field = await db.get("SELECT id FROM field_definitions WHERE clinic_id=? AND object_definition_id=? AND code=?", [clinicId, object.id, fieldCode]);
       await writeMetadataSecurityAudit(db, { context: auditContext, action: "update", entityType: "metadata_custom_field_behavior", entityId: field?.id || fieldCode, schemaVersion: await schemaVersion(db, clinicId), after: { objectId: object.id, fieldCode, isIndexed: behavior.isIndexed } });
       return behavior;
+    },
+
+    async dryRunFieldBehavior(clinicId, code, fieldCode, input, actor) {
+      const object = await objectByCode(requireClinicId(clinicId), code);
+      if (!object) return null;
+      if (!(await access(clinicId, object.id, actor)).manage) return { forbidden: true };
+      return behaviorService.dryRun(clinicId, object.id, String(fieldCode || "").trim().toLowerCase(), input || {});
     },
 
     async evaluateDraft(clinicId, code, input, actor) {

@@ -287,5 +287,81 @@ export function createCustomFieldBehaviorService(db) {
       }
       return { values, explanations };
     },
+
+    async dryRun(clinicId, objectId, fieldCode, input) {
+      const fieldRows = await definitions(clinicId, objectId);
+      const field = fieldRows.find((item) => item.code === fieldCode);
+      if (!field) throw new TypeError(`Поле ${fieldCode} не найдено`);
+
+      const environment = { fields: new Map(fieldRows.map((item) => [item.code, item.data_type])) };
+      const formulaExpression = input.formulaExpression || null;
+      if (!formulaExpression) {
+        return { valid: true, sampleCount: 0, results: [], message: "Формула не задана" };
+      }
+
+      // 1. Строгая AST валидация
+      let validation;
+      try {
+        validation = validateExpression(formulaExpression, environment, { expectedType: field.data_type });
+      } catch (err) {
+        return {
+          valid: false,
+          error: err.message,
+          expectedType: field.data_type,
+          sampleCount: 0,
+          results: [],
+        };
+      }
+
+      // 2. Получение до 5 реальных записей объекта для изолированного прогона
+      const sampleRecords = await db.all(
+        `SELECT id, created_at FROM custom_object_records WHERE clinic_id = ? AND object_definition_id = ? AND status = 'active' ORDER BY id DESC LIMIT 5`,
+        [clinicId, objectId]
+      );
+
+      const results = [];
+      for (const rec of sampleRecords) {
+        const valRows = await db.all(
+          `SELECT f.code, v.value_text, v.value_number, v.value_boolean, v.value_date, v.value_datetime
+           FROM custom_object_record_values v
+           JOIN field_definitions f ON f.id = v.field_definition_id AND f.clinic_id = v.clinic_id
+           WHERE v.clinic_id = ? AND v.record_id = ?`,
+          [clinicId, rec.id]
+        );
+        const recordFields = {};
+        for (const row of valRows) {
+          recordFields[row.code] = row.value_number ?? row.value_text ?? row.value_boolean ?? row.value_date ?? row.value_datetime ?? null;
+        }
+
+        try {
+          const evalResult = evaluateExpression(formulaExpression, {
+            fields: recordFields,
+            context: { currentBranchId: 1, currentUserId: '1', today: new Date().toISOString().slice(0, 10), now: new Date().toISOString() },
+          });
+          results.push({
+            recordId: rec.id,
+            inputSample: recordFields,
+            outputResult: evalResult,
+            success: true,
+          });
+        } catch (err) {
+          results.push({
+            recordId: rec.id,
+            inputSample: recordFields,
+            error: err.message,
+            success: false,
+          });
+        }
+      }
+
+      const hasFailures = results.some((r) => !r.success);
+      return {
+        valid: !hasFailures,
+        expectedType: field.data_type,
+        sampleCount: results.length,
+        dependencies: Array.from(validation.dependencies || []),
+        results,
+      };
+    },
   });
 }

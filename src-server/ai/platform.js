@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { withTransaction } from "../db/transactions.js";
+import { recordAiTokenUsage } from "../telemetry/metrics.js";
 
 const PROVIDERS = Object.freeze({
   openai: { label: "OpenAI", baseUrl: "https://api.openai.com/v1" },
@@ -367,6 +368,7 @@ export function createAiPlatform(db, { fetchImpl = fetch } = {}) {
         await tx.run("INSERT INTO ai_credit_ledger (id,clinic_id,run_id,entry_type,credits,idempotency_key) VALUES (?,?,?,?,?,?)", [crypto.randomUUID(),clinicId,runId,"release",-reserveCredits,`release:${runId}`]);
         await tx.run("INSERT INTO ai_credit_ledger (id,clinic_id,run_id,entry_type,credits,idempotency_key) VALUES (?,?,?,?,?,?)", [crypto.randomUUID(), clinicId, runId, "usage", result.credits, `usage:${runId}`]);
       });
+      recordAiTokenUsage({ clinicId, model: model.code || model.id, tokensUsed: result.inputTokens + result.outputTokens });
       return { runId, answer: result.output, sources: context.sources, model: { id: model.id, name: model.name }, usage: { inputTokens: result.inputTokens, outputTokens: result.outputTokens, credits: result.credits }, warnings: context.injectionDetected ? ["В CRM-контексте обнаружены похожие на инструкции данные; они обработаны как недоверенные."] : [] };
     } catch (error) { await db.run("UPDATE ai_runs SET status='failed',error_code=?,finished_at=CURRENT_TIMESTAMP WHERE id=?", [error.code || "ai_failed", runId]); await db.run("INSERT OR IGNORE INTO ai_credit_ledger (id,clinic_id,run_id,entry_type,credits,idempotency_key) VALUES (?,?,?,?,?,?)", [crypto.randomUUID(),clinicId,runId,"release",-reserveCredits,`release:${runId}`]); throw error; }
   }

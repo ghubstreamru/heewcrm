@@ -82,6 +82,67 @@ import {
 } from "./src-server/workflows/workflow-engine.js";
 import { workflowRecipeCatalog } from "./src-server/workflows/workflow-recipes.js";
 import { createAiPlatform, initializeAiPlatform } from "./src-server/ai/platform.js";
+import {
+  getPlatformOverview,
+  listClinics,
+  getClinicDetails,
+  updateClinic,
+  getSystemHealth,
+  listAuditLogs,
+  listWorkflowRuns,
+  retryWorkflowRun,
+  listImportJobs,
+  listWebhookDeliveries,
+  retryWebhookDelivery,
+  getClinicAiDetails,
+  updateClinicAiSettings,
+  topupClinicAiCredits,
+  sanitizeForeignKeysInDb,
+} from "./src-server/admin/admin-service.js";
+import {
+  getWorkersStatus,
+  runWorker,
+  runAllMaintenanceWorkers,
+  getWorkerRunsHistory,
+  startWorkerScheduler,
+} from "./src-server/admin/admin-worker.js";
+import {
+  recordHttpRequest,
+  renderPrometheusMetrics,
+  getMetricsSummary,
+} from "./src-server/telemetry/metrics.js";
+import {
+  logger,
+  subscribeToLogStream,
+  queryLogs,
+} from "./src-server/telemetry/logger.js";
+import {
+  evaluateSystemAlerts,
+  initializeAlertConfig,
+  saveAlertChannelsConfig,
+  sendTestAlert,
+} from "./src-server/telemetry/alerts.js";
+import {
+  initializeWeeekConfig,
+  getWeeekConfig,
+  saveWeeekConfig,
+  testWeeekConnection,
+  getWeeekProjects,
+  getWeeekBoardColumns,
+} from "./src-server/telemetry/weeek.js";
+import {
+  initializeIncidentTable,
+  registerIncident,
+  remediateIncident,
+  resolveRootCause,
+  acknowledgeIncident,
+  getIncidentDetails,
+  listIncidents,
+} from "./src-server/telemetry/incidents.js";
+import { getDomainTelemetry } from "./src-server/telemetry/domain-metrics.js";
+import {
+  initializeRedis,
+} from "./src-server/cache/redis.js";
 import { createCopilot, initializeCopilot } from "./src-server/ai/copilot.js";
 import { renderCopilotWiki } from "./src-server/ai/copilot-wiki.js";
 import { validateDomainCommand } from "./src-server/domain/domain-commands.js";
@@ -210,6 +271,11 @@ import {
   reverseSourceConsumptionsInTransaction,
 } from "./src-server/inventory/service-consumptions.js";
 import { registerProfileRoutes } from "./src-server/profile/profile.js";
+import {
+  initSsoDatabase,
+  createOidcService,
+} from "./src-server/sso/oidc-service.js";
+import { registerOidcRoutes } from "./src-server/sso/oidc-routes.js";
 
 const app = express();
 const PORT = Number(process.env.PORT || 5000);
@@ -228,8 +294,71 @@ const CLINICAL_MEDIA_DIR = path.resolve(
 const IMPORT_STAGING_DIR = path.resolve(
   process.env.IMPORT_STAGING_DIR || "storage/imports",
 );
+const DIST_DIR = path.resolve("dist");
 
 app.set("trust proxy", 1);
+app.use(express.static(DIST_DIR));
+
+// Global Telemetry & Request Tracing Middleware
+app.use((req, res, next) => {
+  req.correlationId = req.headers['x-correlation-id'] || crypto.randomUUID();
+  res.setHeader('X-Correlation-ID', req.correlationId);
+
+  const startHrTime = process.hrtime();
+
+  res.on('finish', () => {
+    const originalUrl = req.originalUrl || req.url || '';
+    if (
+      originalUrl.startsWith('/@') ||
+      originalUrl.startsWith('/src') ||
+      originalUrl.startsWith('/node_modules') ||
+      originalUrl === '/metrics'
+    ) {
+      return;
+    }
+
+    const elapsedHrTime = process.hrtime(startHrTime);
+    const durationSec = elapsedHrTime[0] + elapsedHrTime[1] / 1e9;
+    const durationMs = Math.round(durationSec * 1000);
+
+    const clinicId = req.session?.clinic_id || null;
+    const statusCode = res.statusCode;
+
+    recordHttpRequest({
+      method: req.method,
+      route: req.baseUrl ? `${req.baseUrl}${req.path}` : req.path,
+      statusCode,
+      durationSec,
+      clinicId,
+    });
+
+    const isError = statusCode >= 400;
+    const logData = {
+      service: 'crm-backend',
+      clinicId,
+      subdomain: req.session?.clinic_subdomain || null,
+      accountId: req.session?.account_id || null,
+      correlationId: req.correlationId,
+      durationMs,
+      http: {
+        method: req.method,
+        path: originalUrl,
+        status: statusCode,
+        ip: req.ip || req.headers['x-forwarded-for'] || req.socket?.remoteAddress,
+      },
+    };
+
+    if (statusCode >= 500) {
+      logger.error(`HTTP ${req.method} ${originalUrl} -> ${statusCode} (${durationMs}ms)`, logData);
+    } else if (isError) {
+      logger.warn(`HTTP ${req.method} ${originalUrl} -> ${statusCode} (${durationMs}ms)`, logData);
+    } else if (originalUrl.startsWith('/api/')) {
+      logger.info(`HTTP ${req.method} ${originalUrl} -> ${statusCode} (${durationMs}ms)`, logData);
+    }
+  });
+
+  next();
+});
 app.use(express.json({
   limit: "36mb",
   verify: (req, _res, buffer) => {
@@ -2495,7 +2624,8 @@ async function initDb() {
         key: "seo_keywords",
         value: "ветеринарная клиника, crm для ветклиники, Heew",
       },
-      { key: "favicon_emoji", value: "🐾" },
+      { key: "favicon_emoji", value: "" },
+      { key: "grafana_url", value: "https://grafana.heew.ru" },
       { key: "allow_owner_registration", value: "true" },
       { key: "maintenance_mode", value: "false" },
       {
@@ -2630,6 +2760,23 @@ async function initDb() {
     ]);
   });
   registerPublicApiRoutes({ app, customObjectService, publicApiService, requirePermission });
+  await initSsoDatabase(db);
+  const oidcService = createOidcService({
+    db,
+    getSessionFromRequest,
+    withEffectivePermissions,
+    getBaseUrl(req) {
+      if (process.env.SSO_ISSUER) return process.env.SSO_ISSUER;
+      const host = req?.headers?.["x-forwarded-host"] || req?.headers?.host || "crm.heew.ru";
+      const proto = req?.headers?.["x-forwarded-proto"] || (req?.secure ? "https" : "http");
+      return `${proto}://${host}`;
+    },
+  });
+  registerOidcRoutes({
+    app,
+    oidcService,
+    requireSuperAdmin: [requireSession, requireSuperAdmin],
+  });
   app.use(apiErrorHandler);
   importJobService.start();
   publicApiService.start();
@@ -3273,13 +3420,16 @@ app.get("/api/auth/session", async (req, res) => {
   }
 });
 
-app.post("/api/auth/logout", async (req, res) => {
+app.all(["/api/auth/logout", "/logout"], async (req, res) => {
   const token = readCookie(req, SESSION_COOKIE);
   if (token)
     await db.run("DELETE FROM sessions WHERE token_hash = ?", [
       hashSessionToken(token),
     ]);
   clearSessionCookie(res);
+  if (req.method === "GET") {
+    return res.redirect(req.query.return_to || "/login");
+  }
   res.json({ success: true });
 });
 
@@ -3527,6 +3677,15 @@ app.put("/api/custom-objects/:code/fields/:fieldCode/behavior", ...requireAnyPer
     if (!result) return res.status(404).json({ error: "Объект или поле не найдены" });
     if (result.forbidden) return res.status(403).json({ error: "Недостаточно прав" });
     res.json({ behavior: result });
+  } catch (error) { if (!customObjectError(res, error)) throw error; }
+});
+
+app.post("/api/custom-objects/:code/fields/:fieldCode/dry-run", ...requireAnyPermission("schema.manage", "objects.manage"), async (req, res) => {
+  try {
+    const result = await customObjectService.dryRunFieldBehavior(req.currentUser.clinic_id, req.params.code, req.params.fieldCode, req.body, customObjectActor(req));
+    if (!result) return res.status(404).json({ error: "Объект или поле не найдены" });
+    if (result.forbidden) return res.status(403).json({ error: "Недостаточно прав" });
+    res.json(result);
   } catch (error) { if (!customObjectError(res, error)) throw error; }
 });
 
@@ -14060,8 +14219,500 @@ app.get("/api/search", requireSession, async (req, res) => {
   }
 });
 
+// --- SUPER ADMIN PLATFORM CONTROL PLANE ---
+app.get("/api/admin/overview", requireSuperAdmin, async (_req, res, next) => {
+  try {
+    const overview = await getPlatformOverview(db);
+    res.json(overview);
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get("/api/admin/clinics", requireSuperAdmin, async (req, res, next) => {
+  try {
+    const { search, limit, offset } = req.query;
+    const result = await listClinics(db, {
+      search,
+      limit: limit ? Number(limit) : 50,
+      offset: offset ? Number(offset) : 0,
+    });
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get("/api/admin/clinics/:id", requireSuperAdmin, async (req, res, next) => {
+  try {
+    const clinic = await getClinicDetails(db, req.params.id);
+    if (!clinic) {
+      return res.status(404).json({ error: "Клиника не найдена" });
+    }
+    res.json(clinic);
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post("/api/admin/clinics", requireSuperAdmin, async (req, res, next) => {
+  const { subdomain, name, city, address, ownerName, ownerEmail, ownerPassword } = req.body;
+  const targetSubdomain = String(subdomain || "").trim().toLowerCase();
+  if (!targetSubdomain || !/^[a-z0-9-]+$/.test(targetSubdomain)) {
+    return res.status(400).json({ error: "Поддомен может содержать только строчные латинские буквы, цифры и дефис" });
+  }
+  const cleanName = String(name || "").trim();
+  if (!cleanName) {
+    return res.status(400).json({ error: "Укажите название клиники" });
+  }
+  const cleanOwnerEmail = normalizeIdentifier(ownerEmail || "");
+  if (!cleanOwnerEmail || !cleanOwnerEmail.includes("@")) {
+    return res.status(400).json({ error: "Укажите корректный email владельца" });
+  }
+  if (!ownerPassword || String(ownerPassword).length < 8) {
+    return res.status(400).json({ error: "Пароль владельца должен быть не менее 8 символов" });
+  }
+  const cleanOwnerName = String(ownerName || "").trim();
+  if (!cleanOwnerName) {
+    return res.status(400).json({ error: "Укажите имя владельца" });
+  }
+
+  try {
+    const existingClinic = await db.get("SELECT id FROM clinics WHERE LOWER(subdomain) = ?", [targetSubdomain]);
+    if (existingClinic) {
+      return res.status(400).json({ error: `Поддомен "${targetSubdomain}" уже занят` });
+    }
+
+    const existingAccount = await db.get("SELECT id FROM accounts WHERE LOWER(email) = ? OR LOWER(username) = ?", [cleanOwnerEmail, cleanOwnerEmail]);
+    if (existingAccount) {
+      return res.status(400).json({ error: `Email "${cleanOwnerEmail}" уже используется в системе` });
+    }
+
+    let createdClinicId;
+
+    await db.exec("BEGIN");
+    try {
+      const clinicResult = await db.run(
+        "INSERT INTO clinics (subdomain, name, city, address) VALUES (?, ?, ?, ?)",
+        [targetSubdomain, cleanName, String(city || "").trim(), String(address || "").trim()]
+      );
+      createdClinicId = clinicResult.lastID;
+      await installSystemObjectDefinitions(db, createdClinicId);
+      await installSystemFieldDefinitions(db, createdClinicId);
+      await installClientManagerRelation(db, createdClinicId);
+
+      const hashedPassword = await hashPassword(ownerPassword);
+      const accountResult = await db.run(
+        "INSERT INTO accounts (username, email, password_hash, name) VALUES (?, ?, ?, ?)",
+        [cleanOwnerEmail, cleanOwnerEmail, hashedPassword, cleanOwnerName]
+      );
+      await db.run(
+        "INSERT INTO memberships (account_id, clinic_id, username, role) VALUES (?, ?, ?, 'clinic_owner')",
+        [accountResult.lastID, createdClinicId, cleanOwnerEmail]
+      );
+      await db.exec("COMMIT");
+    } catch (err) {
+      await db.exec("ROLLBACK");
+      throw err;
+    }
+
+    await ensureClinicAccessRoles(createdClinicId);
+    await installSystemLayouts(db, createdClinicId);
+
+    const clinic = await getClinicDetails(db, createdClinicId);
+    res.status(201).json(clinic);
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.put("/api/admin/clinics/:id", requireSuperAdmin, async (req, res, next) => {
+  try {
+    const updated = await updateClinic(db, req.params.id, req.body);
+    if (!updated) {
+      return res.status(404).json({ error: "Клиника не найдена" });
+    }
+    res.json({ clinic: updated });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get("/api/admin/system/health", requireSuperAdmin, async (_req, res, next) => {
+  try {
+    const health = await getSystemHealth(db, { dbPath: process.env.DATABASE_PATH || './database.sqlite' });
+    res.json(health);
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post("/api/admin/system/sanitize-fk", requireSuperAdmin, async (_req, res, next) => {
+  try {
+    const result = await sanitizeForeignKeysInDb(db);
+    res.json({ success: true, ...result });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post("/api/admin/system/wal-checkpoint", requireSuperAdmin, async (_req, res, next) => {
+  try {
+    const info = await db.get("PRAGMA wal_checkpoint(TRUNCATE)");
+    res.json({ success: true, checkpoint: info || null });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// --- Маршруты управления платформенными воркерами (Worker Engine) ---
+app.get("/api/admin/workers", requireSuperAdmin, async (_req, res, next) => {
+  try {
+    const workers = getWorkersStatus();
+    res.json({ workers });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post("/api/admin/workers/:id/run", requireSuperAdmin, async (req, res, next) => {
+  try {
+    const result = await runWorker(req.params.id, db, { triggeredBy: 'manual' });
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post("/api/admin/workers/run-all", requireSuperAdmin, async (_req, res, next) => {
+  try {
+    const results = await runAllMaintenanceWorkers(db, { triggeredBy: 'manual' });
+    res.json({ success: true, results });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get("/api/admin/workers/history", requireSuperAdmin, async (req, res, next) => {
+  try {
+    const { limit, workerId } = req.query;
+    const history = await getWorkerRunsHistory(db, { limit, workerId });
+    res.json({ history });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// --- Prometheus Scrape Endpoint (/metrics) ---
+app.get("/metrics", async (req, res) => {
+  const token = process.env.HEEW_METRICS_TOKEN;
+  if (token) {
+    const auth = req.headers.authorization || "";
+    const expected = `Bearer ${token}`;
+    const provided = Buffer.from(auth);
+    const expectedBuf = Buffer.from(expected);
+    const ok =
+      provided.length === expectedBuf.length &&
+      crypto.timingSafeEqual(provided, expectedBuf);
+    if (!ok) {
+      return res.status(401).send("Unauthorized");
+    }
+  }
+  res.setHeader("Content-Type", "text/plain; version=0.0.4; charset=utf-8");
+  res.send(await renderPrometheusMetrics());
+});
+
+// --- Маршруты встроенной телеметрии (Observability, Loki Logs, Alerts) ---
+app.get("/api/admin/telemetry/metrics", requireSuperAdmin, async (_req, res) => {
+  res.json(await getMetricsSummary());
+});
+
+app.get("/api/admin/telemetry/domain-metrics", requireSuperAdmin, async (_req, res) => {
+  try {
+    const data = await getDomainTelemetry(db);
+    res.json(data);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get("/api/admin/telemetry/logs", requireSuperAdmin, async (req, res) => {
+  const { level, clinicId, search, limit, offset } = req.query;
+  const result = queryLogs({ level, clinicId, search, limit, offset });
+  res.json(result);
+});
+
+app.get("/api/admin/telemetry/logs/stream", requireSuperAdmin, async (req, res) => {
+  res.setHeader("Content-Type", "text/event-stream");
+  res.setHeader("Cache-Control", "no-cache");
+  res.setHeader("Connection", "keep-alive");
+  res.flushHeaders?.();
+
+  subscribeToLogStream(res);
+});
+
+app.get("/api/admin/telemetry/alerts", requireSuperAdmin, async (_req, res) => {
+  res.json(await evaluateSystemAlerts());
+});
+
+app.post("/api/admin/telemetry/alerts/config", requireSuperAdmin, async (req, res) => {
+  try {
+    const result = await saveAlertChannelsConfig(db, req.body || {});
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post("/api/admin/telemetry/alerts/test", requireSuperAdmin, async (req, res) => {
+  try {
+    const result = await sendTestAlert(req.body?.channel);
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// --- Маршруты интеграции с WEEEK (Задачи и Постмортемы) ---
+app.get("/api/admin/integrations/weeek/config", requireSuperAdmin, (req, res) => {
+  try {
+    res.json(getWeeekConfig());
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post("/api/admin/integrations/weeek/config", requireSuperAdmin, async (req, res) => {
+  try {
+    const config = await saveWeeekConfig(db, req.body || {});
+    res.json(config);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post("/api/admin/integrations/weeek/test", requireSuperAdmin, async (req, res) => {
+  try {
+    const result = await testWeeekConnection();
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get("/api/admin/integrations/weeek/projects", requireSuperAdmin, async (req, res) => {
+  try {
+    const projects = await getWeeekProjects();
+    res.json({ projects });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get("/api/admin/integrations/weeek/board-columns", requireSuperAdmin, async (req, res) => {
+  try {
+    const { boardId } = req.query;
+    const columns = await getWeeekBoardColumns(boardId);
+    res.json({ columns });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// --- Маршруты Центра Управления Инцидентами и Автохилингом ---
+app.get("/api/admin/incidents", requireSuperAdmin, async (req, res) => {
+  try {
+    const { limit, offset, severity, status, search } = req.query;
+    const data = await listIncidents(db, {
+      limit: limit ? Number(limit) : 50,
+      offset: offset ? Number(offset) : 0,
+      severity,
+      status,
+      search,
+    });
+    res.json(data);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get("/api/admin/incidents/:id", requireSuperAdmin, async (req, res) => {
+  try {
+    const data = await getIncidentDetails(db, req.params.id);
+    if (!data) return res.status(404).json({ error: "Инцидент не найден" });
+    res.json(data);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post("/api/admin/incidents/:id/acknowledge", requireSuperAdmin, async (req, res) => {
+  try {
+    const result = await acknowledgeIncident(db, {
+      incidentId: req.params.id,
+      userEmail: req.user?.email || "admin@heew.com",
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post("/api/admin/incidents/:id/remediate", requireSuperAdmin, async (req, res) => {
+  try {
+    const result = await remediateIncident(db, {
+      incidentId: req.params.id,
+      action: req.body?.action,
+      resolvedBy: req.user?.email || "admin@heew.com",
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post("/api/admin/incidents/:id/resolve-root-cause", requireSuperAdmin, async (req, res) => {
+  try {
+    const result = await resolveRootCause(db, {
+      incidentId: req.params.id,
+      resolvedBy: req.user?.email || "admin@heew.com",
+      postMortemNotes: req.body?.postMortemNotes,
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post("/api/admin/incidents/simulate", requireSuperAdmin, async (req, res) => {
+  try {
+    const result = await registerIncident(db, req.body || {});
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get("/api/admin/audit-logs", requireSuperAdmin, async (req, res, next) => {
+  try {
+    const { clinicId, action, entityType, search, limit, offset } = req.query;
+    const result = await listAuditLogs(db, {
+      clinicId,
+      action,
+      entityType,
+      search,
+      limit: limit ? Number(limit) : 50,
+      offset: offset ? Number(offset) : 0,
+    });
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get("/api/admin/jobs/workflows", requireSuperAdmin, async (req, res, next) => {
+  try {
+    const { clinicId, status, limit, offset } = req.query;
+    const result = await listWorkflowRuns(db, {
+      clinicId,
+      status,
+      limit: limit ? Number(limit) : 50,
+      offset: offset ? Number(offset) : 0,
+    });
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post("/api/admin/jobs/workflows/:id/retry", requireSuperAdmin, async (req, res, next) => {
+  try {
+    const updated = await retryWorkflowRun(db, req.params.id);
+    if (!updated) return res.status(404).json({ error: "Задача автоматизации не найдена" });
+    res.json({ success: true, run: updated });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get("/api/admin/jobs/imports", requireSuperAdmin, async (req, res, next) => {
+  try {
+    const { clinicId, status, limit, offset } = req.query;
+    const result = await listImportJobs(db, {
+      clinicId,
+      status,
+      limit: limit ? Number(limit) : 50,
+      offset: offset ? Number(offset) : 0,
+    });
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get("/api/admin/jobs/webhooks", requireSuperAdmin, async (req, res, next) => {
+  try {
+    const { clinicId, status, limit, offset } = req.query;
+    const result = await listWebhookDeliveries(db, {
+      clinicId,
+      status,
+      limit: limit ? Number(limit) : 50,
+      offset: offset ? Number(offset) : 0,
+    });
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post("/api/admin/jobs/webhooks/:id/retry", requireSuperAdmin, async (req, res, next) => {
+  try {
+    const updated = await retryWebhookDelivery(db, req.params.id);
+    if (!updated) return res.status(404).json({ error: "Доставка вебхука не найдена" });
+    res.json({ success: true, delivery: updated });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get("/api/admin/clinics/:id/ai", requireSuperAdmin, async (req, res, next) => {
+  try {
+    const details = await getClinicAiDetails(db, req.params.id);
+    if (!details) return res.status(404).json({ error: "Клиника не найдена" });
+    res.json(details);
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.put("/api/admin/clinics/:id/ai/settings", requireSuperAdmin, async (req, res, next) => {
+  try {
+    const updated = await updateClinicAiSettings(db, req.params.id, req.body, {
+      accountId: req.currentUser.account_id,
+      membershipId: req.currentUser.membership_id,
+    });
+    if (!updated) return res.status(404).json({ error: "Клиника не найдена" });
+    res.json(updated);
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post("/api/admin/clinics/:id/ai/credits/topup", requireSuperAdmin, async (req, res, next) => {
+  try {
+    const updated = await topupClinicAiCredits(db, req.params.id, req.body, {
+      accountId: req.currentUser.account_id,
+      membershipId: req.currentUser.membership_id,
+    });
+    if (!updated) return res.status(404).json({ error: "Клиника не найдена" });
+    res.json(updated);
+  } catch (err) {
+    next(err);
+  }
+});
+
 // 5. Получение списка пользователей (Только Супер Админ)
-app.get("/api/users", requireSuperAdmin, async (req, res) => {
+app.get(["/api/users", "/api/admin/users"], requireSuperAdmin, async (req, res) => {
   try {
     const users = await db.all(
       `SELECT
@@ -14081,7 +14732,7 @@ app.get("/api/users", requireSuperAdmin, async (req, res) => {
 });
 
 // 6. Создание пользователя администратором (Только Супер Админ)
-app.post("/api/users", requireSuperAdmin, async (req, res) => {
+app.post(["/api/users", "/api/admin/users"], requireSuperAdmin, async (req, res) => {
   const { username, subdomain, password, role, name, email } = req.body;
   const targetSubdomain = (subdomain || "").trim().toLowerCase();
 
@@ -14168,7 +14819,7 @@ app.post("/api/users", requireSuperAdmin, async (req, res) => {
 });
 
 // 7. Редактирование пользователя (Только Супер Админ)
-app.put("/api/users/:id", requireSuperAdmin, async (req, res) => {
+app.put(["/api/users/:id", "/api/admin/users/:id"], requireSuperAdmin, async (req, res) => {
   const { username, subdomain, password, role, name, email } = req.body;
   const { id } = req.params;
   const targetSubdomain = (subdomain || "").trim().toLowerCase();
@@ -14264,7 +14915,7 @@ app.put("/api/users/:id", requireSuperAdmin, async (req, res) => {
 });
 
 // 8. Удаление пользователя (Только Супер Админ)
-app.delete("/api/users/:id", requireSuperAdmin, async (req, res) => {
+app.delete(["/api/users/:id", "/api/admin/users/:id"], requireSuperAdmin, async (req, res) => {
   const { id } = req.params;
 
   try {
@@ -14297,7 +14948,7 @@ app.delete("/api/users/:id", requireSuperAdmin, async (req, res) => {
 });
 
 // 9. Бан пользователя (Только Супер Админ)
-app.post("/api/users/:id/ban", requireSuperAdmin, async (req, res) => {
+app.post(["/api/users/:id/ban", "/api/admin/users/:id/ban"], requireSuperAdmin, async (req, res) => {
   const { id } = req.params;
 
   try {
@@ -14367,6 +15018,49 @@ app.post("/api/auth/impersonate/:id", requireSuperAdmin, async (req, res) => {
   }
 });
 
+app.post("/api/auth/impersonate-clinic/:clinicId", requireSuperAdmin, async (req, res) => {
+  const { clinicId } = req.params;
+  try {
+    let ownerMembership = await db.get(
+      `SELECT m.id as membership_id FROM memberships m
+       WHERE m.clinic_id = ? AND m.is_banned = 0 AND m.role IN ('clinic_owner', 'doctor')
+       ORDER BY CASE WHEN m.role = 'clinic_owner' THEN 0 ELSE 1 END LIMIT 1`,
+      [clinicId]
+    );
+
+    if (!ownerMembership) {
+      // Fallback: любой активный сотрудник клиники
+      const anyStaff = await db.get(
+        `SELECT id as membership_id FROM memberships WHERE clinic_id = ? AND is_banned = 0 LIMIT 1`,
+        [clinicId]
+      );
+      if (!anyStaff) {
+        return res.status(404).json({ error: "В клинике нет активных сотрудников для входа" });
+      }
+      ownerMembership = anyStaff;
+    }
+
+    const targetUser = await getMembershipById(ownerMembership.membership_id);
+    if (!targetUser) return res.status(404).json({ error: "Пользователь не найден" });
+
+    await db.run(
+      `UPDATE sessions SET
+         impersonator_account_id = account_id,
+         impersonator_membership_id = membership_id,
+         account_id = ?, membership_id = ?
+       WHERE id = ?`,
+      [targetUser.account_id, targetUser.membership_id, req.session.session_id]
+    );
+
+    res.json({
+      impersonated: true,
+      user: toPublicUser(targetUser),
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.post("/api/auth/stop-impersonation", requireSession, async (req, res) => {
   if (
     !req.session.impersonator_account_id ||
@@ -14397,11 +15091,44 @@ app.post("/api/auth/stop-impersonation", requireSession, async (req, res) => {
 
 registerMangoRoutes({ app, getDb: () => db, requirePermission, clinicDayRange });
 
+app.use((req, res, next) => {
+  if (req.method !== "GET" || req.path.startsWith("/api/") || req.path.startsWith("/.well-known/")) {
+    return next();
+  }
+  const indexHtml = path.join(DIST_DIR, "index.html");
+  res.sendFile(indexHtml, (err) => {
+    if (err) next();
+  });
+});
+
 app.use(apiErrorHandler);
 
 // Инициализация БД и запуск сервера
 initDb()
   .then(() => {
+    // Инициализация Redis кэша и шины событий
+    try {
+      initializeRedis();
+    } catch (err) {
+      console.warn("Не удалось инициализировать Redis:", err.message);
+    }
+
+    // Инициализация конфигурации алертов и интеграции WEEEK из БД
+    try {
+      initializeAlertConfig(db);
+      initializeWeeekConfig(db);
+      initializeIncidentTable(db);
+    } catch (err) {
+      console.warn("Не удалось инициализировать алерты, WEEEK и инциденты:", err.message);
+    }
+
+    // Запуск фонового планировщика воркеров платформы
+    try {
+      startWorkerScheduler(db);
+    } catch (err) {
+      console.warn("Не удалось запустить планировщик воркеров:", err.message);
+    }
+
     app.listen(PORT, HOST, () => {
       console.log(`Сервер запущен на http://${HOST}:${PORT}`);
     });

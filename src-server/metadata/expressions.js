@@ -121,48 +121,53 @@ function decimal(value) {
 }
 
 export function evaluateExpression(expression, context = {}) {
-  function read(node) {
-    if (node.kind === "literal") return node.value;
-    if (node.kind === "field") return context.fields?.[node.code] ?? null;
-    if (node.kind === "targetField") return context.targetFields?.[node.code] ?? null;
-    if (node.kind === "context") return context.context?.[node.key] ?? null;
-    if (node.kind === "option") return context.option?.[node.key] ?? null;
-    if (node.kind === "op") {
-      const args = node.args.map(read);
-      switch (node.operator) {
-        case "and": return Boolean(args[0]) && Boolean(args[1]);
-        case "or": return Boolean(args[0]) || Boolean(args[1]);
-        case "not": return !args[0];
-        case "eq": return args[0] === args[1];
-        case "ne": return args[0] !== args[1];
-        case "gt": return args[0] > args[1];
-        case "gte": return args[0] >= args[1];
-        case "lt": return args[0] < args[1];
-        case "lte": return args[0] <= args[1];
-        case "add": return decimal(args[0]) === null || decimal(args[1]) === null ? null : decimal(args[0]) + decimal(args[1]);
-        case "subtract": return decimal(args[0]) === null || decimal(args[1]) === null ? null : decimal(args[0]) - decimal(args[1]);
-        case "multiply": return decimal(args[0]) === null || decimal(args[1]) === null ? null : decimal(args[0]) * decimal(args[1]);
-        case "divide": return decimal(args[0]) === null || decimal(args[1]) === null || decimal(args[1]) === 0 ? null : decimal(args[0]) / decimal(args[1]);
-        case "concat": return `${args[0] ?? ""}${args[1] ?? ""}`;
-        case "contains": return Array.isArray(args[0]) ? args[0].includes(args[1]) : String(args[0] ?? "").includes(String(args[1] ?? ""));
-        case "in": return Array.isArray(args[1]) && args[1].includes(args[0]);
-        case "is_empty": return args[0] === null || args[0] === "" || (Array.isArray(args[0]) && args[0].length === 0);
+  try {
+    function read(node) {
+      if (!node || typeof node !== "object") return null;
+      if (node.kind === "literal") return node.value;
+      if (node.kind === "field") return context.fields?.[node.code] ?? null;
+      if (node.kind === "targetField") return context.targetFields?.[node.code] ?? null;
+      if (node.kind === "context") return context.context?.[node.key] ?? null;
+      if (node.kind === "option") return context.option?.[node.key] ?? null;
+      if (node.kind === "op") {
+        const args = (Array.isArray(node.args) ? node.args : []).map(read);
+        switch (node.operator) {
+          case "and": return Boolean(args[0]) && Boolean(args[1]);
+          case "or": return Boolean(args[0]) || Boolean(args[1]);
+          case "not": return !args[0];
+          case "eq": return args[0] === args[1];
+          case "ne": return args[0] !== args[1];
+          case "gt": return args[0] > args[1];
+          case "gte": return args[0] >= args[1];
+          case "lt": return args[0] < args[1];
+          case "lte": return args[0] <= args[1];
+          case "add": return decimal(args[0]) === null || decimal(args[1]) === null ? null : decimal(args[0]) + decimal(args[1]);
+          case "subtract": return decimal(args[0]) === null || decimal(args[1]) === null ? null : decimal(args[0]) - decimal(args[1]);
+          case "multiply": return decimal(args[0]) === null || decimal(args[1]) === null ? null : decimal(args[0]) * decimal(args[1]);
+          case "divide": return decimal(args[0]) === null || decimal(args[1]) === null || decimal(args[1]) === 0 ? null : decimal(args[0]) / decimal(args[1]);
+          case "concat": return `${args[0] ?? ""}${args[1] ?? ""}`;
+          case "contains": return Array.isArray(args[0]) ? args[0].includes(args[1]) : String(args[0] ?? "").includes(String(args[1] ?? ""));
+          case "in": return Array.isArray(args[1]) && args[1].includes(args[0]);
+          case "is_empty": return args[0] === null || args[0] === "" || (Array.isArray(args[0]) && args[0].length === 0);
+        }
       }
-    }
-    if (node.kind === "call") {
-      const args = node.args.map(read);
-      switch (node.function) {
-        case "lower": return String(args[0] ?? "").toLocaleLowerCase("ru");
-        case "upper": return String(args[0] ?? "").toLocaleUpperCase("ru");
-        case "length": return Array.isArray(args[0]) ? args[0].length : [...String(args[0] ?? "")].length;
-        case "abs": return Math.abs(decimal(args[0]));
-        case "round": return Math.round(decimal(args[0]));
-        case "coalesce": return args.find((value) => value !== null && value !== "") ?? null;
+      if (node.kind === "call") {
+        const args = (Array.isArray(node.args) ? node.args : []).map(read);
+        switch (node.function) {
+          case "lower": return String(args[0] ?? "").toLocaleLowerCase("ru");
+          case "upper": return String(args[0] ?? "").toLocaleUpperCase("ru");
+          case "length": return Array.isArray(args[0]) ? args[0].length : [...String(args[0] ?? "")].length;
+          case "abs": return Math.abs(decimal(args[0]));
+          case "round": return Math.round(decimal(args[0]));
+          case "coalesce": return args.find((value) => value !== null && value !== "") ?? null;
+        }
       }
+      return null;
     }
+    return read(expression);
+  } catch {
     return null;
   }
-  return read(expression);
 }
 
 export function assertAcyclicFormulaGraph(formulas) {

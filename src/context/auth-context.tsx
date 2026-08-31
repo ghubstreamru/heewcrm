@@ -22,6 +22,7 @@ interface PlatformSettings {
   seo_description: string;
   seo_keywords: string;
   favicon_emoji: string;
+  grafana_url: string;
   allow_owner_registration: string;
   maintenance_mode: string;
   maintenance_message: string;
@@ -39,6 +40,7 @@ interface AuthContextType {
   selectWorkspace: (workspace: WorkspaceOption) => Promise<void>;
   logout: () => Promise<void>;
   impersonateUser: (targetUserId: number) => Promise<void>;
+  impersonateClinic: (clinicId: number) => Promise<boolean>;
   stopImpersonation: () => Promise<void>;
   refreshSettings: () => Promise<void>;
   refreshSession: () => Promise<void>;
@@ -229,6 +231,36 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
+  const impersonateClinic = async (clinicId: number): Promise<boolean> => {
+    if (!user || user.role !== 'super_admin') {
+      toast.error('Только Супер Админ может входить от имени клиники');
+      return false;
+    }
+
+    try {
+      const res = await fetch(`/api/auth/impersonate-clinic/${clinicId}`, {
+        method: 'POST',
+        credentials: 'same-origin'
+      });
+
+      const data = await res.json();
+
+      if (!res.ok) {
+        toast.error(data.error || 'Ошибка имперсонации клиники');
+        return false;
+      }
+
+      const adminToSave = originalAdminUser || user;
+      setOriginalAdminUser(adminToSave);
+      setUser(data.user);
+      toast.success(`[РЕЖИМ ПРОСМОТРА] Вход в клинику от имени: ${data.user.name}`);
+      return true;
+    } catch {
+      toast.error('Ошибка отправки запроса имперсонации клиники');
+      return false;
+    }
+  };
+
   // Возврат обратно к Супер Админу
   const stopImpersonation = async () => {
     if (!originalAdminUser) return;
@@ -261,6 +293,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         selectWorkspace,
         logout,
         impersonateUser,
+        impersonateClinic,
         stopImpersonation,
         refreshSettings,
         refreshSession,
