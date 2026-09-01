@@ -1,0 +1,8 @@
+User-agent: *
+Disallow: /backoffice
+Disallow: /backoffice2
+Disallow: /admin
+Disallow: /api/
+Disallow: /metrics
+Disallow: /telemetry
+Disallow: /login

@@ -170,7 +170,8 @@ export async function initSsoDatabase(db) {
   const defaultClients = [
     {
       client_id: "grafana-sso-client",
-      env: "GRAPHANA_SSO_CLIENT_SECRET",
+      env: "GRAFANA_SSO_CLIENT_SECRET",
+      altEnv: "GRAPHANA_SSO_CLIENT_SECRET",
       name: "Grafana Monitoring SSO",
       redirect_uris: [
         "https://grafana.heew.ru/login/generic_oauth",
@@ -208,7 +209,7 @@ export async function initSsoDatabase(db) {
 
   for (const client of defaultClients) {
     const existing = await db.get("SELECT id FROM oauth_clients WHERE client_id = ?", [client.client_id]);
-    const configuredSecret = process.env[client.env] || "";
+    const configuredSecret = process.env[client.env] || (client.altEnv ? process.env[client.altEnv] : "") || "";
     const secretHash = configuredSecret ? hashOidcToken(configuredSecret) : "";
     const isActive = configuredSecret ? 1 : 0;
     if (!existing) {
@@ -228,9 +229,10 @@ export async function initSsoDatabase(db) {
     } else if (configuredSecret) {
       await db.run(
         `UPDATE oauth_clients 
-         SET redirect_uris_json = ?, allowed_scopes_json = ?, is_trusted = ?, is_active = 1
+         SET client_secret_hash = ?, redirect_uris_json = ?, allowed_scopes_json = ?, is_trusted = ?, is_active = 1
          WHERE client_id = ?`,
         [
+          secretHash,
           JSON.stringify(client.redirect_uris),
           JSON.stringify(client.allowed_scopes),
           client.is_trusted,

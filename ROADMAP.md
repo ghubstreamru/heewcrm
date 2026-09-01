@@ -1,6 +1,6 @@
 # Дорожная карта Heew CRM
 
-Актуализировано: 2026-07-16.
+Актуализировано: 2026-09-01.
 
 ## Стратегия
 
@@ -1038,6 +1038,28 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
 - [ ] `R1.4` Подготовить пользовательскую и эксплуатационную документацию по фактически работающему продукту, включая onboarding, роли, backup/restore и интеграции.
 - [ ] `R1.5` До публичного запуска определить позиционирование, лендинг, тарифы, лимиты, договорные условия, биллинг и подключить проверяемую оплату с audit/refund lifecycle.
 - [ ] `R1.6` Только после `R1.1`–`R1.5` утвердить первый installable extension use case и разблокировать `10.1`; manifest, marketplace и SDK не входят в текущую разработку ядра.
+
+## Производственный переезд 2026-09-01
+
+Переезд production на новый сервер `89.125.51.197` (Ubuntu 24.04, 8 CPU, 11 GiB RAM) по явной задаче пользователя. Старый сервер и его данные не переносились: запущен полностью чистый сервер с нуля.
+
+- Выполнена первичная установка стека: Node.js 24.20.0 (Nodesource), npm 11.19.0, PM2 7.0.4 (systemd startup + `pm2 save`), nginx 1.24.0, certbot 2.9.0.
+- Код доставлен из приватного GitHub-репозитория `ghubstreamru/heewcrm` (commit `4394d1c`, совпадает с локальной HEAD), `npm ci` (533 packages), `npm run build` → bundle `index-BqIAXjV5.js`, native sqlite3 собран/загружен.
+- Backend работает через PM2 (`crm-backend`, `/opt/crm/server.js`, `--env-file=/opt/crm/.env`), слушает `127.0.0.1:5000`, логи в `/var/log/heew/`. `.env` создан на сервере со свежими случайными ключами `HEEW_WEBHOOK_ENCRYPTION_KEY`, `HEEW_WORKFLOW_ENCRYPTION_KEY`, `HEEW_AI_ENCRYPTION_KEY`, `HEEW_METRICS_TOKEN` и `HEEW_WORKFLOW_HTTP_ALLOWLIST` (unisender, mango); в Git не попадает.
+- nginx: server_name `heew.ru` + `www.heew.ru`, прокси на backend, `client_max_body_size 30m`, WebSocket headers. DNS переведён: `heew.ru` A → `89.125.51.197` (DNS only), `www`/`app`/`*` → `89.125.51.197`.
+- HTTPS: Let's Encrypt для `heew.ru` и `www.heew.ru` (`--nginx --redirect`), сертификат до 2026-11-30, автообновление certbot настроено.
+- Верифицировано: `https://heew.ru` 200, `https://www.heew.ru` 200, `http://heew.ru` 301, `/api/profile` аноним 401, `/metrics` аноним 401 (METRICS_TOKEN), bundle отдаётся, pm2 online (0 рестартов), nginx active.
+- Чистая база: после первичной верификации регистрации (E2E `register-owner` 201) тестовая клиника удалена и БД пересоздана с нуля. Итоговое состояние: `clinics 0`, `accounts 0`, `tables 259`, `allow_owner_registration=true`, `quick_check`-совместимая пустая схема.
+- Git credentials на сервере очищены (токен удалён из `.git/config`, shell history и временных файлов; рекомендуем отозвать использованный `ghp_` токен в GitHub). `/opt/crm/.deployed-commit` = `4394d1c`.
+- Super admin создан на production: account `admin@heew.com` (username `admin`) + membership `super_admin`, bcrypt-пароль сгенерирован на сервере и выдан пользователю один раз. Верифицировано live: `/api/auth/login` 200 (role `super_admin`, 149 permissions), `/api/admin/overview`, `/api/admin/system/health`, `/api/admin/clinics`, `/api/admin/telemetry/metrics`, `/api/admin/workers` — все 200, `quick_check ok`.
+- Мониторинг Grafana/Loki/Prometheus развёрнут на сервере: Docker 29.7.2 + Compose v5.5.0, стек в `/opt/heew-monitoring` (`docker-compose.monitoring.yml`, bind ports только на `127.0.0.1`). Prometheus v2.49.1 (target `127.0.0.1:5000/metrics` с `METRICS_TOKEN`, скрейп `up`), Loki 2.9.4 + promtail 2.9.4 (логи из `/var/log/heew/*.log`, job `heew-crm`), Grafana 10.3.3 (3 дашборда в папке «Heew CRM»: Golden Signals, Loki Logs, SQLite/Redis; datasources Prometheus+Loki). Все 4 контейнера `Up`, метрики и логи идут через Grafana proxy.
+- Grafana доступна по HTTPS `https://grafana.heew.ru` (nginx reverse-proxy → `127.0.0.1:3001`, admin `admin`, пароль в `/opt/heew-monitoring/.env`). Сertbot-сертификат расширен на 3 домена (`heew.ru`, `www.heew.ru`, `grafana.heew.ru`) в единый SAN до 2026-11-30; обнаруженный ранее статус «heew.ru остался только с grafana.heew.ru» исправлен перевыпуском.
+- Интеграции проверены на production через live API + локальные mock-приёмники (без записи реальных webhook в production):
+  - Loop.ru (SRE-алерты): `/api/admin/telemetry/alerts*` работают, критический алерт форматируется (`[CRITICAL]`/`[WARNING]`, red `#dc2626`, поля «Локализация/Первопричина/Действие SRE», кнопка Backoffice, Zero-Emoji), test-ping доходит до webhook, канал сбрасывается после проверки. Live-конфиг канала требует webhook-URL из Loop.ru (сейчас `loopConfigured=false`).
+  - WEEEK (эскалация инцидентов): `saveWeeekConfig`/`createPostMortemTask`/`createEmergencyIncidentTask`/`testWeeekConnection`/проекты/колонки — 100% на mock, задача постмортема в колонку 5, экстренная `[CRITICAL]` в колонку 4, дата `d.m.Y`, Zero-Emoji; API `GET /api/admin/integrations/weeek/config` и `/board-columns` отвечают 200 (без live-ключа configured=false, колонки `[]`). Live-интеграция требует API-ключ WEEEK.
+  - Автохилинг (SRE): полный жизненный цикл инцидента (`INC-2026-0901-001`) DETECTED→DISPATCHED_ALERTS→ACKNOWLEDGED→MITIGATED→RESOLVED + KPI на live; авто-сценарий (`INC-2026-0901-002`, SQLITE_BUSY → `wal_truncate`) дал `status=auto_healed`, timeline DETECTED→AUTO_HEAL_SUCCESS, `autoHealedCount=1`, `selfHealingRate=50%`, `MTTR_auto=15ms`. Оба тестовых инцидента удалены из БД (осталось 0).
+- Итог: pm2 `crm-backend online` (0 рестартов), Docker 4 контейнера Up, HTTPS `heew.ru` 200 / `grafana.heew.ru` 302, DB `accounts 1` (super_admin), `clinics 0`.
+- Направление-долг: первичный owner-аккаунт клиники создаётся через публичную регистрацию `/register` (или по желанию владельца); реальные webhook-URL Loop.ru и API-ключ WEEEK для live-доставки предоставляет пользователь.
 
 ## Ближайшая очередь без вариантов
 

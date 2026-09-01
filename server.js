@@ -299,6 +299,30 @@ const DIST_DIR = path.resolve("dist");
 app.set("trust proxy", 1);
 app.use(express.static(DIST_DIR));
 
+// Robots.txt to prevent indexing of administrative and SRE endpoints
+app.get("/robots.txt", (_req, res) => {
+  res.type("text/plain").send(
+    "User-agent: *\nDisallow: /backoffice\nDisallow: /backoffice2\nDisallow: /admin\nDisallow: /api/\nDisallow: /metrics\nDisallow: /telemetry\nDisallow: /login\n"
+  );
+});
+
+// Security & Crawling Prevention Headers Middleware
+app.use((req, res, next) => {
+  const path = (req.path || "").toLowerCase();
+  if (
+    path.startsWith("/backoffice") ||
+    path.startsWith("/admin") ||
+    path.startsWith("/api/admin") ||
+    path.startsWith("/api/oauth") ||
+    path.startsWith("/metrics") ||
+    path.startsWith("/telemetry") ||
+    path === "/login"
+  ) {
+    res.setHeader("X-Robots-Tag", "noindex, nofollow, noarchive");
+  }
+  next();
+});
+
 // Global Telemetry & Request Tracing Middleware
 app.use((req, res, next) => {
   req.correlationId = req.headers['x-correlation-id'] || crypto.randomUUID();
