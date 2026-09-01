@@ -866,6 +866,10 @@ function renderAccessDeniedPage({ user, clientName, returnTo }) {
         crmRoles.push(primaryRole);
       }
 
+      const isSuperAdmin = primaryRole === "super_admin" || crmRoles.includes("super_admin");
+      const isTechSupport = primaryRole === "tech_support" || crmRoles.includes("tech_support") || primaryRole === "sre" || crmRoles.includes("sre");
+      const grafanaRole = isSuperAdmin ? "Admin" : (isTechSupport ? "Editor" : "Viewer");
+
       return res.json({
         sub: String(account.id),
         name: account.name || "",
@@ -879,6 +883,8 @@ function renderAccessDeniedPage({ user, clientName, returnTo }) {
         role: primaryRole,
         crm_roles: crmRoles,
         permissions: effectivePermissions,
+        grafana_role: grafanaRole,
+        is_grafana_admin: isSuperAdmin,
       });
     },
 

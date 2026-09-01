@@ -492,23 +492,23 @@ export const TelemetryTab: React.FC = () => {
           <Card className="border-border/80 shadow-sm rounded-2xl p-5 space-y-3">
             <p className="text-xs font-bold text-foreground flex items-center gap-2">
               <Layers className="size-4 text-primary" />
-              Карта сервисов локального и продакшн стека:
+              Архитектура мониторинга и сервисов SRE:
             </p>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
               <div className="p-3 rounded-xl border bg-card space-y-1">
-                <p className="font-bold text-foreground">Grafana UI</p>
-                <p className="text-[11px] text-muted-foreground">Порт: <code>3002</code> (пароль задается переменной GRAFANA_ADMIN_PASSWORD)</p>
+                <p className="font-bold text-foreground">Grafana UI (SSO)</p>
+                <p className="text-[11px] text-muted-foreground">Дашборды метрик, логов и базы данных</p>
                 <p className="text-[10px] text-muted-foreground">URL: <a href={grafanaUrl} target="_blank" rel="noreferrer" className="text-primary underline font-bold">{grafanaUrl}</a></p>
               </div>
               <div className="p-3 rounded-xl border bg-card space-y-1">
                 <p className="font-bold text-foreground">Prometheus Server</p>
-                <p className="text-[11px] text-muted-foreground">Порт: <code>9090</code> (скрапит <code>:5000/metrics</code>)</p>
-                <p className="text-[10px] text-muted-foreground">URL: <a href="http://localhost:9090" target="_blank" rel="noreferrer" className="text-primary underline font-bold">http://localhost:9090</a></p>
+                <p className="text-[11px] text-muted-foreground">Сбор метрик на порту <code>9090</code> (скрапит <code>:5000/metrics</code>)</p>
+                <p className="text-[10px] text-muted-foreground">Контур: <span className="font-mono text-foreground font-semibold">127.0.0.1:9090 (Внутренний)</span></p>
               </div>
               <div className="p-3 rounded-xl border bg-card space-y-1">
                 <p className="font-bold text-foreground">Grafana Loki</p>
-                <p className="text-[11px] text-muted-foreground">Порт: <code>3100</code> (прием и хранение JSON логов)</p>
-                <p className="text-[10px] text-muted-foreground">URL: <a href="http://localhost:3100/ready" target="_blank" rel="noreferrer" className="text-primary underline font-bold">http://localhost:3100</a></p>
+                <p className="text-[11px] text-muted-foreground">Прием и хранение JSON-логов на порту <code>3100</code></p>
+                <p className="text-[10px] text-muted-foreground">Контур: <span className="font-mono text-foreground font-semibold">127.0.0.1:3100 (Внутренний)</span></p>
               </div>
             </div>
           </Card>
