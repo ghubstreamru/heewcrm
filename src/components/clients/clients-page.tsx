@@ -11,6 +11,10 @@ import type { DateRange } from "react-day-picker";
 import { toast } from "sonner";
 import {
   CalendarDays,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Copy,
   Download,
   Eye,
   Mail,
@@ -67,6 +71,7 @@ import {
 } from "@/components/clients/animal-type-data";
 import { useAuth } from "@/context/auth-context";
 import { formatClinicDate } from "@/lib/clinic-time";
+import { petAgeLabel } from "@/components/medical/clinical-pet-header";
 import { TaskCreateDialog } from "@/components/tasks/task-create-dialog";
 import { RecordContextSection, RecordFact, RecordWorkspace } from "@/components/ui/record-workspace";
 import { domainLabel } from "@/lib/domain-labels";
@@ -445,6 +450,50 @@ const clinicalPreview = (value: string) =>
     .replace(/&nbsp;/g, " ")
     .replace(/\s+/g, " ")
     .trim();
+
+const parseRecordDate = (value: string | null | undefined) => {
+  if (!value) return null;
+  const parsed = new Date(
+    /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(value)
+      ? `${value.replace(" ", "T")}Z`
+      : value,
+  );
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+};
+
+const formatClientAddress = (c: {
+  zip?: string;
+  country?: string;
+  region?: string;
+  city?: string;
+  district?: string;
+  address?: string;
+  building?: string;
+  apartment?: string;
+}) => {
+  const rawParts = [
+    c.zip,
+    c.country,
+    c.region,
+    c.city,
+    c.district,
+    c.address,
+    c.building,
+    c.apartment && `кв. ${c.apartment}`,
+  ].filter(Boolean) as string[];
+
+  const deduped: string[] = [];
+  for (const part of rawParts) {
+    const norm = part.trim().replace(/^г\.\s*/i, "").toLowerCase();
+    const prevNorm =
+      deduped.length > 0
+        ? deduped[deduped.length - 1].trim().replace(/^г\.\s*/i, "").toLowerCase()
+        : "";
+    if (norm && norm === prevNorm) continue;
+    deduped.push(part);
+  }
+  return deduped.join(", ");
+};
 async function api<T>(url: string, options?: RequestInit): Promise<T> {
   const response = await fetch(url, { credentials: "same-origin", ...options });
   const payload = await response.json();
@@ -3066,31 +3115,59 @@ function ClientDetails({
       {tab === "summary" && (
         <div className="grid gap-4 lg:grid-cols-2">
           <Panel title="Контактные данные">
-            <Info label="Мобильный" value={client.phone} />
+            {client.phone ? (
+              <Info label="Мобильный">
+                <PhoneValue
+                  phone={client.phone}
+                  isPreferred={client.preferredContact === "phone"}
+                  isMessenger={client.preferredContact === "messenger"}
+                />
+              </Info>
+            ) : null}
             <Info label="Домашний" value={client.homePhone} />
             <Info label="Рабочий" value={client.workPhone} />
-            <Info label="Email" value={client.email} />
+            {client.email ? (
+              <Info label="Email">
+                <EmailValue
+                  email={client.email}
+                  isPreferred={client.preferredContact === "email"}
+                />
+              </Info>
+            ) : null}
             <Info label="Доп. email" value={client.secondaryEmail} />
             <Info label="Дата рождения" value={client.birthDate ? formatDate(client.birthDate) : ""} />
-            <Info label="Предпочтительная связь" value={{phone:"Телефон",email:"Email",messenger:"Мессенджер",any:"Любой"}[client.preferredContact]} />
-            <Info label="Удобное время" value={client.preferredContactTime} />
             <Info
-              label="Адрес"
+              label="Канал связи"
+              value={
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="font-medium">
+                    {{
+                      phone: "Телефонный звонок",
+                      email: "Email (почта)",
+                      messenger: "Мессенджер (WhatsApp / Telegram)",
+                      any: "Любой удобный способ",
+                    }[client.preferredContact] || "Любой"}
+                  </span>
+                  {client.preferredContactTime ? (
+                    <span className="text-xs text-muted-foreground">
+                      · Удобно: {client.preferredContactTime}
+                    </span>
+                  ) : null}
+                </div>
+              }
+            />
+            <Info label="Адрес" value={formatClientAddress(client)} />
+            <Info label="Источник" value={client.source} />
+            <Info
+              label="Экстренный контакт"
               value={[
-                client.zip,
-                client.country,
-                client.region,
-                client.city,
-                client.district,
-                client.address,
-                client.building,
-                client.apartment && `кв. ${client.apartment}`,
+                client.emergencyContactName,
+                client.emergencyContactRelation,
+                client.emergencyContactPhone,
               ]
                 .filter(Boolean)
-                .join(", ")}
+                .join(" · ")}
             />
-            <Info label="Источник" value={client.source} />
-            <Info label="Экстренный контакт" value={[client.emergencyContactName,client.emergencyContactRelation,client.emergencyContactPhone].filter(Boolean).join(" · ")} />
           </Panel>
           <Panel title="Документы и статус">
             <Info
@@ -3114,14 +3191,14 @@ function ClientDetails({
                   : ""
               }
             />
-            <Info label="Скидка" value={`${client.discount || 0}%`} />
+            <Info label="Скидка" value={<span className="font-semibold">{client.discount || 0}%</span>} />
             <Info label="Номер журнала" value={client.journalNumber} />
             <Info label="Лабораторный №" value={client.labNumber} />
             <Info label="Карта лояльности" value={client.loyaltyCardNumber} />
             <Info label="Организация" value={[client.organizationName,client.organizationInn&&`ИНН ${client.organizationInn}`].filter(Boolean).join(" · ")} />
             <Info label="Согласия" value={[client.consentPersonalData&&"Персональные данные",client.consentMarketing&&"Сообщения"].filter(Boolean).join(", ")} />
             <Info label="Создан" value={formatDate(client.createdAt)} />
-            <Info label="Заметка" value={client.note} />
+            <Info label="Заметка" value={client.note ? <span className="text-xs text-muted-foreground whitespace-pre-wrap">{client.note}</span> : null} />
           </Panel>
           {customFields.length > 0 && (
             <Panel title="Поля клиники">
@@ -3131,6 +3208,69 @@ function ClientDetails({
               })}
             </Panel>
           )}
+
+          <div className="lg:col-span-2">
+            <Panel
+              title={`Питомцы клиента (${pets.length})`}
+              action={
+                canManage ? (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-8 gap-1 text-xs"
+                    onClick={() => {
+                      setEditingPet(null);
+                      setPetDialogOpen(true);
+                    }}
+                  >
+                    <Plus className="size-3.5" />
+                    Добавить
+                  </Button>
+                ) : undefined
+              }
+            >
+              {pets.length > 0 ? (
+                <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+                  {pets.map((pet) => (
+                    <div
+                      key={pet.id}
+                      onClick={() => onOpenPet(pet.id)}
+                      className="group flex cursor-pointer items-start gap-3 rounded-lg border p-3 transition hover:border-primary/40 hover:bg-muted/30"
+                    >
+                      <AnimalTypeIcon type={pet.type} className="size-10 shrink-0" iconClassName="size-5" />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-baseline justify-between gap-1">
+                          <span className="truncate text-sm font-semibold text-foreground group-hover:text-primary transition-colors">
+                            {pet.alias}
+                          </span>
+                          {pet.sex && (
+                            <span className="shrink-0 text-xs text-muted-foreground">
+                              {pet.sex === "male" ? "Самец" : pet.sex === "female" ? "Самка" : ""}
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-0.5 truncate text-xs text-muted-foreground">
+                          {animalTypeLabel(pet.type)}{pet.breed ? ` · ${pet.breed}` : ""}
+                        </p>
+                        <div className="mt-2 flex items-center justify-between text-xs">
+                          <span className="text-muted-foreground">
+                            {pet.birthday ? petAgeLabel(pet.birthday) : "Возраст не указан"}
+                          </span>
+                          <span className="font-medium text-primary text-[11px] group-hover:underline">
+                            Карта питомца →
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="rounded-lg border border-dashed p-4 text-center text-xs text-muted-foreground">
+                  У клиента пока нет зарегистрированных питомцев
+                </p>
+              )}
+            </Panel>
+          </div>
         </div>
       )}
       {tab === "admissions" && (
@@ -3192,18 +3332,9 @@ function ClientDetails({
       )}
       {tab === "medical" && (
         <Panel title="Медицинская карта">
-          <TimelineTable
-            headers={["Дата", "Питомец", "Жалобы", "Диагноз", "Врач", "Статус"]}
-            rows={medical.map((item) => [
-              formatDate(item.created_at),
-              item.petName,
-              clinicalPreview(item.complaint),
-              clinicalPreview(item.diagnosis),
-              item.doctor_name,
-              domainLabel("medicalStatus",item.status),
-            ])}
-            onRowClick={medical.map(item=>()=>onNavigate(`/medical-records/${item.id}`))}
-            empty="Медицинских записей пока нет"
+          <MedicalRecordsTable
+            records={medical}
+            onOpenRecord={(id) => onNavigate(`/medical-records/${id}`)}
           />
         </Panel>
       )}
@@ -3290,15 +3421,385 @@ function Panel({
 function Info({
   label,
   value,
+  children,
 }: {
   label: string;
-  value: string | null | undefined;
+  value?: React.ReactNode;
+  children?: React.ReactNode;
 }) {
-  if (value === null || value === undefined || value === "") return null;
+  const content = value ?? children;
+  if (content === null || content === undefined || content === "") return null;
   return (
-    <div className="grid grid-cols-[120px_1fr] gap-3 border-b py-2 text-sm last:border-0">
-      <span className="text-muted-foreground">{label}</span>
-      <span>{value}</span>
+    <div className="grid grid-cols-[160px_1fr] sm:grid-cols-[180px_1fr] gap-3 border-b py-2 text-sm last:border-0 items-baseline">
+      <span className="text-muted-foreground shrink-0">{label}</span>
+      <div className="min-w-0 text-foreground">{content}</div>
+    </div>
+  );
+}
+
+function PhoneValue({
+  phone,
+  isPreferred,
+  isMessenger,
+}: {
+  phone: string;
+  isPreferred: boolean;
+  isMessenger: boolean;
+}) {
+  const [copied, setCopied] = useState(false);
+
+  const copyNumber = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    navigator.clipboard.writeText(phone);
+    setCopied(true);
+    toast.success("Номер телефона скопирован");
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <a
+        href={`tel:${phone.replace(/[^\d+]/g, "")}`}
+        className="font-medium hover:text-primary hover:underline transition-colors"
+        title="Позвонить"
+      >
+        {phone}
+      </a>
+      <button
+        type="button"
+        onClick={copyNumber}
+        className="text-muted-foreground hover:text-foreground p-0.5 rounded transition-colors"
+        title="Скопировать номер"
+      >
+        {copied ? <Check className="size-3.5 text-emerald-600" /> : <Copy className="size-3.5" />}
+      </button>
+      {isPreferred && (
+        <span className="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-semibold text-primary">
+          Основной канал
+        </span>
+      )}
+      {isMessenger && (
+        <span className="rounded bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-400">
+          WhatsApp / СМС
+        </span>
+      )}
+    </div>
+  );
+}
+
+function EmailValue({
+  email,
+  isPreferred,
+}: {
+  email: string;
+  isPreferred: boolean;
+}) {
+  const [copied, setCopied] = useState(false);
+
+  const copyEmail = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    navigator.clipboard.writeText(email);
+    setCopied(true);
+    toast.success("Email скопирован");
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <a
+        href={`mailto:${email}`}
+        className="hover:text-primary hover:underline transition-colors"
+        title="Написать письмо"
+      >
+        {email}
+      </a>
+      <button
+        type="button"
+        onClick={copyEmail}
+        className="text-muted-foreground hover:text-foreground p-0.5 rounded transition-colors"
+        title="Скопировать email"
+      >
+        {copied ? <Check className="size-3.5 text-emerald-600" /> : <Copy className="size-3.5" />}
+      </button>
+      {isPreferred && (
+        <span className="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-semibold text-primary">
+          Основной канал
+        </span>
+      )}
+    </div>
+  );
+}
+
+interface ParsedDiagnosis {
+  primary: string;
+  comorbidities: string[];
+  differentials: string[];
+}
+
+function parseClinicalDiagnosis(raw: string): ParsedDiagnosis {
+  const clean = clinicalPreview(raw);
+  if (!clean) {
+    return { primary: "", comorbidities: [], differentials: [] };
+  }
+
+  const sectionPattern = /(основной(?:\s+диагноз)?|сопутствующ(?:ий|ие)(?:\s*\d+)?|дифференциальн(?:ый|ые)(?:\s*\d+)?)\s*:\s*/gi;
+  const matches: Array<{ name: string; index: number; matchLength: number }> = [];
+  let m: RegExpExecArray | null;
+  while ((m = sectionPattern.exec(clean)) !== null) {
+    matches.push({ name: m[1], index: m.index, matchLength: m[0].length });
+  }
+
+  if (matches.length > 0) {
+    let primary = "";
+    const comorbidities: string[] = [];
+    const differentials: string[] = [];
+
+    for (let i = 0; i < matches.length; i++) {
+      const current = matches[i];
+      const start = current.index + current.matchLength;
+      const end = i + 1 < matches.length ? matches[i + 1].index : clean.length;
+      const text = clean.slice(start, end).trim().replace(/[.;,]\s*$/, "");
+      if (!text) continue;
+
+      const lower = current.name.toLowerCase();
+      if (lower.includes("основн")) {
+        primary = text;
+      } else if (lower.includes("сопутств")) {
+        comorbidities.push(text);
+      } else if (lower.includes("дифференц")) {
+        differentials.push(text);
+      }
+    }
+
+    if (primary || comorbidities.length > 0 || differentials.length > 0) {
+      return { primary: primary || clean, comorbidities, differentials };
+    }
+  }
+
+  const lines = clean.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  if (lines.length > 1) {
+    return {
+      primary: lines[0],
+      comorbidities: lines.slice(1),
+      differentials: [],
+    };
+  }
+
+  return {
+    primary: clean,
+    comorbidities: [],
+    differentials: [],
+  };
+}
+
+function ClinicalDateCell({ dateStr }: { dateStr: string }) {
+  if (!dateStr) return <span className="text-muted-foreground">—</span>;
+  const parsed = parseRecordDate(dateStr) || parseDate(dateStr);
+  const dateText = formatDate(dateStr);
+  const timeText = parsed
+    ? new Intl.DateTimeFormat("ru-RU", { hour: "2-digit", minute: "2-digit" }).format(parsed)
+    : "";
+
+  return (
+    <div className="whitespace-nowrap">
+      <span className="block font-medium text-foreground text-xs leading-tight">{dateText}</span>
+      {timeText && timeText !== "00:00" ? (
+        <span className="block text-[11px] text-muted-foreground mt-0.5">{timeText}</span>
+      ) : null}
+    </div>
+  );
+}
+
+function ComplaintCell({ rawComplaint }: { rawComplaint: string }) {
+  const [expanded, setExpanded] = useState(false);
+  const text = clinicalPreview(rawComplaint);
+
+  if (!text) return <span className="text-muted-foreground">—</span>;
+
+  const isLong = text.length > 110;
+
+  return (
+    <div className="text-xs text-muted-foreground leading-relaxed max-w-[340px]">
+      <p className={cn(isLong && !expanded && "line-clamp-2")}>{text}</p>
+      {isLong && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            setExpanded(!expanded);
+          }}
+          className="mt-1 inline-flex items-center gap-0.5 text-[11px] font-medium text-primary hover:underline focus:outline-none"
+        >
+          {expanded ? (
+            <>
+              Свернуть жалобы <ChevronUp className="size-3" />
+            </>
+          ) : (
+            <>
+              Развернуть <ChevronDown className="size-3" />
+            </>
+          )}
+        </button>
+      )}
+    </div>
+  );
+}
+
+function DiagnosisCell({ rawDiagnosis }: { rawDiagnosis: string }) {
+  const [expanded, setExpanded] = useState(false);
+  const parsed = useMemo(() => parseClinicalDiagnosis(rawDiagnosis), [rawDiagnosis]);
+
+  if (!parsed.primary && !parsed.comorbidities.length && !parsed.differentials.length) {
+    return <span className="text-muted-foreground">—</span>;
+  }
+
+  const isLongPrimary = parsed.primary.length > 140;
+
+  return (
+    <div className="space-y-1.5 py-0.5 max-w-md">
+      <div>
+        <span
+          className={cn(
+            "block font-semibold text-foreground text-sm leading-snug",
+            isLongPrimary && !expanded && "line-clamp-2",
+          )}
+        >
+          {parsed.primary}
+        </span>
+        {isLongPrimary && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setExpanded(!expanded);
+            }}
+            className="mt-0.5 inline-flex items-center gap-0.5 text-[11px] font-medium text-primary hover:underline focus:outline-none"
+          >
+            {expanded ? "Свернуть" : "Развернуть полностью"}
+          </button>
+        )}
+      </div>
+
+      {parsed.comorbidities.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {parsed.comorbidities.slice(0, expanded ? undefined : 2).map((item, idx) => (
+            <span
+              key={idx}
+              className="inline-flex items-center gap-1 rounded border border-border/80 bg-muted/60 px-1.5 py-0.5 text-[11px] text-muted-foreground leading-tight"
+              title={item}
+            >
+              <span className="font-semibold text-foreground/80">Соп.:</span>
+              <span className="max-w-[280px] truncate">{item}</span>
+            </span>
+          ))}
+          {parsed.comorbidities.length > 2 && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setExpanded(!expanded);
+              }}
+              className="text-[11px] font-medium text-primary hover:underline"
+            >
+              {expanded ? "Свернуть" : `+${parsed.comorbidities.length - 2} еще`}
+            </button>
+          )}
+        </div>
+      )}
+
+      {parsed.differentials.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {parsed.differentials.map((item, idx) => (
+            <span
+              key={idx}
+              className="inline-flex items-center gap-1 rounded border border-dashed border-amber-500/40 bg-amber-500/5 px-1.5 py-0.5 text-[11px] text-muted-foreground leading-tight"
+            >
+              <span className="font-semibold text-amber-700 dark:text-amber-400">Дифф.:</span>
+              <span className="max-w-[280px] truncate">{item}</span>
+            </span>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function MedicalStatusBadge({ status }: { status: string }) {
+  const label = domainLabel("medicalStatus", status);
+  if (status === "completed") {
+    return (
+      <span className="inline-flex items-center rounded bg-emerald-500/10 px-2 py-0.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400 border border-emerald-500/20 whitespace-nowrap">
+        {label}
+      </span>
+    );
+  }
+  if (status === "draft") {
+    return (
+      <span className="inline-flex items-center rounded bg-amber-500/10 px-2 py-0.5 text-xs font-semibold text-amber-700 dark:text-amber-400 border border-amber-500/20 whitespace-nowrap">
+        {label}
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center rounded bg-muted px-2 py-0.5 text-xs font-semibold text-muted-foreground border border-border whitespace-nowrap">
+      {label}
+    </span>
+  );
+}
+
+function MedicalRecordsTable({
+  records,
+  onOpenRecord,
+}: {
+  records: MedicalRecord[];
+  onOpenRecord: (id: number) => void;
+}) {
+  if (!records.length) return <Empty text="Медицинских записей пока нет" />;
+
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full text-sm">
+        <thead>
+          <tr className="border-b text-left text-xs text-muted-foreground">
+            <th className="pb-2.5 pr-4 font-medium w-32 min-w-[120px] whitespace-nowrap">Дата</th>
+            <th className="pb-2.5 pr-4 font-medium w-28 min-w-[100px]">Питомец</th>
+            <th className="pb-2.5 pr-4 font-medium min-w-[200px] max-w-sm">Жалобы</th>
+            <th className="pb-2.5 pr-4 font-medium min-w-[280px]">Диагноз</th>
+            <th className="pb-2.5 pr-4 font-medium w-36 min-w-[120px]">Врач</th>
+            <th className="pb-2.5 pr-4 font-medium w-28 min-w-[100px] text-right">Статус</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-border/60">
+          {records.map((item) => (
+            <tr
+              key={item.id}
+              onClick={() => onOpenRecord(item.id)}
+              className="cursor-pointer hover:bg-muted/40 transition-colors group"
+            >
+              <td className="py-3.5 pr-4 align-top">
+                <ClinicalDateCell dateStr={item.created_at} />
+              </td>
+              <td className="py-3.5 pr-4 align-top">
+                <span className="font-semibold text-foreground group-hover:text-primary transition-colors">
+                  {item.petName}
+                </span>
+              </td>
+              <td className="py-3.5 pr-4 align-top">
+                <ComplaintCell rawComplaint={item.complaint} />
+              </td>
+              <td className="py-3.5 pr-4 align-top">
+                <DiagnosisCell rawDiagnosis={item.diagnosis} />
+              </td>
+              <td className="py-3.5 pr-4 align-top text-xs text-muted-foreground">
+                {item.doctor_name || "—"}
+              </td>
+              <td className="py-3.5 pr-4 align-top text-right">
+                <MedicalStatusBadge status={item.status} />
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
   );
 }
