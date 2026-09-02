@@ -9763,9 +9763,9 @@ async function getMedicalRecordForClinic(req, id) {
        app.status AS appointmentStatus, app.appointment_at AS appointmentAt
      FROM medical_records m JOIN pets p ON p.id = m.pet_id JOIN clients c ON c.id = m.client_id
      LEFT JOIN accounts a ON a.id = m.author_account_id
-     LEFT JOIN appointments app ON app.id = m.admission_id AND app.clinic_id = m.clinic_id
+     LEFT JOIN clinic_appointments app ON app.id = m.admission_id AND app.subdomain = ?
      WHERE m.id = ? AND m.clinic_id = ?`,
-    [Number(id), req.currentUser.clinic_id],
+    [req.currentUser.subdomain, Number(id), req.currentUser.clinic_id],
   );
 }
 
@@ -12137,13 +12137,13 @@ app.post(
     let appointmentCompleted = false;
     if (req.body.completeAppointment !== false && record.appointmentId) {
       const appointment = await db.get(
-        "SELECT * FROM appointments WHERE id = ? AND clinic_id = ?",
-        [record.appointmentId, req.currentUser.clinic_id],
+        "SELECT * FROM clinic_appointments WHERE id = ? AND subdomain = ?",
+        [record.appointmentId, req.currentUser.subdomain],
       );
       if (appointment && appointment.status !== "completed") {
         await db.run(
-          "UPDATE appointments SET status = 'completed', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND clinic_id = ?",
-          [appointment.id, req.currentUser.clinic_id],
+          "UPDATE clinic_appointments SET status = 'completed', completed_at = COALESCE(completed_at, CURRENT_TIMESTAMP), updated_at = CURRENT_TIMESTAMP WHERE id = ? AND subdomain = ?",
+          [appointment.id, req.currentUser.subdomain],
         );
         await reconcileFollowUpsForAppointment(db, {
           clinicId: req.currentUser.clinic_id,
