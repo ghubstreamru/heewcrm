@@ -70,9 +70,23 @@ function normalizeIntent(value,text){
   const base=fallbackIntent(text);
   if(!value||typeof value!=="object")return base;
   const allowed=["client","pet","appointment","medical_record","task","invoice","payment","vaccination","inventory","custom_record"];
-  const owner=value.owner&&typeof value.owner==="object"?{fullName:safeText(value.owner.fullName,200),phone:safeText(value.owner.phone,80),email:safeText(value.owner.email,200),city:safeText(value.owner.city,200),address:safeText(value.owner.address,500)}:base.owner;
-  const pet=value.pet&&typeof value.pet==="object"?{alias:safeText(value.pet.alias,160),species:["cat","dog","other"].includes(value.pet.species)?value.pet.species:"other",breed:safeText(value.pet.breed,160),sex:["male","female","unknown"].includes(value.pet.sex)?value.pet.sex:"unknown",birthday:safeText(value.pet.birthday,10),weight:value.pet.weight??null,color:safeText(value.pet.color,160),chipNumber:safeText(value.pet.chipNumber,160),note:safeText(value.pet.note,4000)}:base.pet;
-  const modelClinical=value.clinical&&typeof value.clinical==="object"?value.clinical:{};
+  const actions=Array.isArray(value.actions)?value.actions.slice(0,10).map((item)=>{
+    if(!item||typeof item!=="object")return null;
+    const type=safeText(item.type||item.code,80);
+    const source=item.values&&typeof item.values==="object"?item.values:item.params&&typeof item.params==="object"?item.params:{};
+    const values={};for(const[key,entry]of Object.entries(source)){const normalized=safeActionValue(entry);if(normalized!==null||entry===null)values[safeText(key,80)]=normalized;}
+    return{type,values};
+  }).filter(Boolean):[];
+  const clientAction=actions.find(item=>item.type==="client.create")?.values;
+  const petAction=actions.find(item=>item.type==="pet.create")?.values;
+  const medicalAction=actions.find(item=>item.type==="medical_draft.create")?.values;
+  const rawOwner=value.owner&&typeof value.owner==="object"?value.owner:clientAction?{fullName:clientAction.fullName,phone:clientAction.phone,email:clientAction.email,city:clientAction.city,address:clientAction.address}:null;
+  const owner=rawOwner?{fullName:safeText(rawOwner.fullName,200),phone:safeText(rawOwner.phone,80),email:safeText(rawOwner.email,200),city:safeText(rawOwner.city,200),address:safeText(rawOwner.address,500)}:base.owner;
+  const rawPet=value.pet&&typeof value.pet==="object"?value.pet:petAction?{alias:petAction.alias,species:petAction.species,breed:petAction.breed,sex:petAction.sex,birthday:petAction.birthday,weight:petAction.weight,color:petAction.color,chipNumber:petAction.chipNumber,note:petAction.note}:null;
+  const petSpecies=rawPet?.species?["cat","dog","other"].includes(String(rawPet.species).toLowerCase())?String(rawPet.species).toLowerCase():["собака","dog"].includes(String(rawPet.species).toLowerCase())?"dog":["кошка","кот","cat"].includes(String(rawPet.species).toLowerCase())?"cat":"other":"other";
+  const petSex=rawPet?.sex?["male","female","unknown"].includes(String(rawPet.sex).toLowerCase())?String(rawPet.sex).toLowerCase():["самец","кобель","кот"].includes(String(rawPet.sex).toLowerCase())?"male":["самка","сука","кошка"].includes(String(rawPet.sex).toLowerCase())?"female":"unknown":"unknown";
+  const pet=rawPet?{alias:safeText(rawPet.alias,160),species:petSpecies,breed:safeText(rawPet.breed,160),sex:petSex,birthday:safeText(rawPet.birthday,10),weight:rawPet.weight??null,color:safeText(rawPet.color,160),chipNumber:safeText(rawPet.chipNumber,160),note:safeText(rawPet.note,4000)}:base.pet;
+  const modelClinical=value.clinical&&typeof value.clinical==="object"?value.clinical:medicalAction?{complaint:medicalAction.complaint,findings:medicalAction.findings,plan:medicalAction.plan,diagnosis:medicalAction.diagnosis}:{};
   const clinical={
     complaint:safeText(base.clinical?.complaint||modelClinical.complaint,8000),
     findings:safeText(base.clinical?.findings||modelClinical.findings,12000),
@@ -80,14 +94,9 @@ function normalizeIntent(value,text){
     diagnosis:safeText(modelClinical.diagnosis,8000),
     facts:{...(modelClinical.facts&&typeof modelClinical.facts==="object"?modelClinical.facts:{}),...(base.clinical?.facts||{})},
   };
-  const structuredIntake=base.action==="create"&&base.owner&&base.pet&&base.clinical;
-  const actions=Array.isArray(value.actions)?value.actions.slice(0,10).map((item)=>{
-    if(!item||typeof item!=="object")return null;
-    const values={};for(const[key,entry]of Object.entries(item.values&&typeof item.values==="object"?item.values:{})){const normalized=safeActionValue(entry);if(normalized!==null||entry===null)values[safeText(key,80)]=normalized;}
-    return{type:safeText(item.type,80),values};
-  }).filter(Boolean):[];
+  const structuredIntake=(base.action==="create"&&base.owner&&base.pet&&base.clinical)||(Boolean(owner?.fullName&&pet?.alias)&&(Boolean(clinical.complaint||clinical.findings||clinical.plan)||actions.length>=2));
   const anamnesisHandled=actions.some(item=>item.type==="pet_anamnesis.update");const modelHasClinical=[modelClinical.complaint,modelClinical.findings,modelClinical.plan,modelClinical.diagnosis].some(Boolean);
-  return{action:structuredIntake?"create":["search","create","update","archive","restore","task","question"].includes(value.action)?value.action:base.action,entities:[...new Set([...(Array.isArray(value.entities)?value.entities:[]),...base.entities].filter(x=>allowed.includes(x)))],owner:structuredIntake?{...owner,...base.owner}:owner?.fullName?owner:base.owner,pet:structuredIntake?{...pet,...base.pet}:pet?.alias?pet:base.pet,clinical:anamnesisHandled&&!modelHasClinical?null:[clinical.complaint,clinical.findings,clinical.plan,clinical.diagnosis].some(Boolean)?clinical:base.clinical,actions,searchTerms:[...(Array.isArray(value.searchTerms)?value.searchTerms:[]),...base.searchTerms].map(x=>safeText(x,200)).filter(Boolean).slice(0,8),reply:safeText(value.reply,4000),planSteps:(Array.isArray(value.planSteps)?value.planSteps:[]).map(item=>safeText(item,300)).filter(Boolean).slice(0,8),questions:(Array.isArray(value.questions)?value.questions:base.questions||[]).map(item=>safeText(item,500)).filter(Boolean).slice(0,5)};
+  return{action:structuredIntake?"create":["search","create","update","archive","restore","task","question"].includes(value.action)?value.action:base.action,entities:[...new Set([...(Array.isArray(value.entities)?value.entities:[]),...base.entities,(owner?.fullName?"client":null),(pet?.alias?"pet":null),(modelHasClinical||actions.some(item=>item.type==="medical_draft.create")?"medical_record":null)].filter(x=>allowed.includes(x)))],owner:structuredIntake?{...owner,...base.owner}:owner?.fullName?owner:base.owner,pet:structuredIntake?{...pet,...base.pet}:pet?.alias?pet:base.pet,clinical:anamnesisHandled&&!modelHasClinical?null:[clinical.complaint,clinical.findings,clinical.plan,clinical.diagnosis].some(Boolean)?clinical:base.clinical,actions,searchTerms:[...(Array.isArray(value.searchTerms)?value.searchTerms:[]),...base.searchTerms].map(x=>safeText(x,200)).filter(Boolean).slice(0,8),reply:safeText(value.reply,4000),planSteps:(Array.isArray(value.planSteps)?value.planSteps:[]).map(item=>safeText(item,300)).filter(Boolean).slice(0,8),questions:(Array.isArray(value.questions)?value.questions:base.questions||[]).map(item=>safeText(item,500)).filter(Boolean).slice(0,5)};
 }
 function pageContext(route, actor) {
   const safeRoute = String(route || "/").split("?")[0].slice(0, 300);
@@ -264,13 +273,30 @@ export function createCopilot(db, { transcribeAudio = null, extractIntent = null
       if(!available.has(requested.type)||commands.some(item=>item.type===requested.type))continue;
       const values={...requested.values};
       const entity=targetEntity[requested.type];
-      if(entity){const matches=resolution.candidates.filter(item=>item.entity===entity&&item.confidence>=0.75).sort((a,b)=>b.confidence-a.confidence);const selected=matches.length===1||matches[0]?.confidence>=0.95&&matches[0].confidence-matches[1].confidence>=0.08?matches[0]:null;if(!selected)continue;delete values[targetKey[entity]];values[targetKey[entity]]=selected.id;}
+      if(entity){
+        const matches=resolution.candidates.filter(item=>item.entity===entity&&item.confidence>=0.75).sort((a,b)=>b.confidence-a.confidence);
+        const selected=matches.length===1||matches[0]?.confidence>=0.95&&matches[0].confidence-matches[1].confidence>=0.08?matches[0]:null;
+        if(!selected){
+          if(entity==="pet"&&petRef){
+            delete values.petId;
+            values.petRef=petRef;
+          }else if(entity==="client"&&ownerRef){
+            delete values.clientId;
+            values.clientRef=ownerRef;
+          }else{
+            continue;
+          }
+        }else{
+          delete values[targetKey[entity]];
+          values[targetKey[entity]]=selected.id;
+        }
+      }
       if(requested.type==="pet.transfer"){const ownerName=String(values.newOwnerName||"").toLocaleLowerCase("ru-RU");const owners=resolution.candidates.filter(item=>item.entity==="client"&&item.label.toLocaleLowerCase("ru-RU")===ownerName);delete values.newOwnerName;delete values.clientId;if(owners.length!==1)continue;values.clientId=owners[0].id;}
       if(requested.type==="pet.create"&&!values.clientId){if(client)values.clientId=client.id;else if(ownerRef)values.clientRef=ownerRef;else continue;}
       if(requested.type==="appointment.create"){if(!pet&&!petRef){intent.questions.push("Уточните питомца для записи на приём.");continue;}if(pet){values.clientId=pet.clientId;values.petId=pet.id;}else{values.clientRef=ownerRef;values.petRef=petRef;}const previous=pet?resolution.candidates.find(item=>item.entity==="appointment"&&item.petId===pet.id&&item.status==="completed"):null;if(previous){if(!values.branchId)values.branchId=previous.branchId;if(!values.doctorId)values.doctorId=previous.doctorId;if(!values.reasonId&&previous.reasonId)values.reasonId=previous.reasonId;if(!values.reason)values.reason=previous.appointmentReason||"Повторный приём";if(!values.durationMinutes)values.durationMinutes=previous.durationMinutes||30;values.repeatOfAppointmentId=previous.id;}const medical=pet?resolution.candidates.find(item=>item.entity==="medical_record"&&item.petId===pet.id&&item.summary):null;if(!values.notes&&medical)values.notes=medical.summary;if(!values.branchId||!values.doctorId){const defaults=await emergencyAppointmentDefaults(text,values,actor);if(defaults)Object.assign(values,defaults);}if(!values.reason)values.reason="Экстренный приём";if(!values.appointmentAt||!values.branchId||!values.doctorId){intent.questions.push("Выберите конкретное свободное время, врача и филиал.");continue;}const command=commandProposal(requested.type,values,resolution.sources);command.ref="appointment";commands.push(command);continue;}
       if(requested.type==="task.create"){if(!values.clientId&&(client||pet))values.clientId=client?.id||pet?.clientId;if(!values.petId&&pet)values.petId=pet.id;if(commands.some(item=>item.type==="appointment.create"))values.appointmentRef="appointment";}
-      if(requested.type==="medical_draft.create"){if(!pet)continue;values.clientId=pet.clientId;values.petId=pet.id;}
-      if(["vaccination.create","follow_up.create","message_draft.create"].includes(requested.type)){if(!pet){intent.questions.push("Уточните питомца для действия.");continue;}values.clientId=pet.clientId;values.petId=pet.id;}
+      if(requested.type==="medical_draft.create"){if(!pet&&!petRef)continue;if(pet){values.clientId=pet.clientId;values.petId=pet.id;}else{values.clientRef=ownerRef;values.petRef=petRef;}}
+      if(["vaccination.create","follow_up.create","message_draft.create"].includes(requested.type)){if(!pet&&!petRef){intent.questions.push("Уточните питомца для действия.");continue;}if(pet){values.clientId=pet.clientId;values.petId=pet.id;}else{values.clientRef=ownerRef;values.petRef=petRef;}}
       commands.push(commandProposal(requested.type,values,resolution.sources));
     }
     return commands;

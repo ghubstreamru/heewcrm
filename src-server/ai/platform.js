@@ -343,7 +343,24 @@ export function createAiPlatform(db, { fetchImpl = fetch } = {}) {
     const apiKey = decrypt(row.secret_encrypted, row.provider_id);
     let response;
     if (row.type === "anthropic") response = await fetchImpl(`${row.base_url}/v1/messages`, { method: "POST", headers: { "content-type": "application/json", "x-api-key": apiKey, "anthropic-version": "2023-06-01" }, body: JSON.stringify({ model: row.model_id, max_tokens: 2048, messages: messages.filter((m) => m.role !== "system"), system: messages.filter((m) => m.role === "system").map((m) => m.content).join("\n") }) });
-    else if (row.type === "google") { const systemInstruction=messages.filter((message)=>message.role==="system").map((message)=>message.content).join("\n\n");const contents=messages.filter((message)=>message.role!=="system").map((message)=>({role:message.role==="assistant"?"model":"user",parts:[{text:message.content}]}));response = await fetchImpl(`${row.base_url}/v1beta/models/${encodeURIComponent(row.model_id)}:generateContent?key=${encodeURIComponent(apiKey)}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({contents,...(systemInstruction?{systemInstruction:{parts:[{text:systemInstruction}]}}:{}),...(structuredOutput?{generationConfig:{responseMimeType:"application/json"}}:{})}) }); }
+    else if (row.type === "google") {
+      const systemInstruction=messages.filter((message)=>message.role==="system").map((message)=>message.content).join("\n\n");
+      const contents=messages.filter((message)=>message.role!=="system").map((message)=>({role:message.role==="assistant"?"model":"user",parts:[{text:message.content}]}));
+      const googleGenerationConfig={...(structuredOutput?{responseMimeType:"application/json",thinkingConfig:{thinkingBudget:0}}:{})};
+      response = await fetchImpl(`${row.base_url}/v1beta/models/${encodeURIComponent(row.model_id)}:generateContent?key=${encodeURIComponent(apiKey)}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({contents,...(systemInstruction?{systemInstruction:{parts:[{text:systemInstruction}]}}:{}),...(Object.keys(googleGenerationConfig).length?{generationConfig:googleGenerationConfig}:{})})
+      });
+      if (!response.ok && googleGenerationConfig.thinkingConfig && (response.status === 400 || response.status === 404)) {
+        delete googleGenerationConfig.thinkingConfig;
+        response = await fetchImpl(`${row.base_url}/v1beta/models/${encodeURIComponent(row.model_id)}:generateContent?key=${encodeURIComponent(apiKey)}`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({contents,...(systemInstruction?{systemInstruction:{parts:[{text:systemInstruction}]}}:{}),...(Object.keys(googleGenerationConfig).length?{generationConfig:googleGenerationConfig}:{})})
+        });
+      }
+    }
     else if (row.type === "openai") response = await fetchImpl(`${row.base_url}/responses`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` }, body: JSON.stringify({ model: row.model_id, input: messages.map((m) => ({ role: m.role, content: m.content })) }) });
     else response = await fetchImpl(`${row.base_url}/chat/completions`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` }, body: JSON.stringify({ model: row.model_id, messages }) });
     const payload = await response.json().catch(() => ({}));
