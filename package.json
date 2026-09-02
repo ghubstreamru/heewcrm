@@ -23,6 +23,7 @@
     "test:auth": "node scripts/auth-smoke.mjs",
     "test:sso": "node scripts/test-sso-oidc.mjs",
     "test:super-admin": "node scripts/super-admin-smoke.mjs",
+    "test:sandboxes": "node scripts/sandboxes-and-support-roles-smoke.mjs",
     "test:profile": "node scripts/profile-smoke.mjs",
     "test:clients": "node scripts/clients-smoke.mjs",
     "test:clients-metadata-write": "node scripts/clients-metadata-write-smoke.mjs",
@@ -77,6 +78,7 @@
   "dependencies": {
     "@base-ui/react": "^1.6.0",
     "@fontsource-variable/geist": "^5.2.9",
+    "@fontsource/inter": "^5.3.0",
     "@fontsource/noto-sans": "^5.3.0",
     "@tailwindcss/vite": "^4.3.2",
     "@tiptap/extension-image": "^3.27.3",
@@ -117,6 +119,7 @@
     "concurrently": "^10.0.3",
     "nodemon": "^3.1.14",
     "oxlint": "^1.71.0",
+    "ssh2": "^1.17.0",
     "typescript": "~6.0.2",
     "vite": "^8.1.1"
   }

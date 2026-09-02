@@ -42,14 +42,18 @@ import { useAuth } from '@/context/auth-context';
 
 export interface UserRecord {
   id: number;
+  account_id?: number;
   username: string;
   subdomain?: string;
   clinic_name?: string;
-  role: 'super_admin' | 'clinic_owner' | 'doctor' | 'client';
+  role: 'super_admin' | 'tech_support_l1' | 'tech_support_l2' | 'tech_support_l3' | 'clinic_owner' | 'doctor' | 'client';
   name: string;
   email?: string;
   phone?: string;
   is_banned: number;
+  is_sandbox?: number;
+  sandbox_clinic_id?: number;
+  sandbox_subdomain?: string;
   created_at: string;
 }
 
@@ -64,11 +68,11 @@ export const UsersManagementTab: React.FC<UsersManagementTabProps> = ({
   isCreateOpen,
   onCloseCreate,
 }) => {
-  const { user: currentAdmin } = useAuth();
+  const { user: currentAdmin, isSuperAdmin } = useAuth();
   const [users, setUsers] = useState<UserRecord[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [search, setSearch] = useState('');
-  const [roleFilter, setRoleFilter] = useState<'all' | 'super_admin' | 'clinic_owner' | 'doctor' | 'client'>('all');
+  const [roleFilter, setRoleFilter] = useState<'all' | 'super_admin' | 'support' | 'clinic_owner' | 'doctor' | 'client'>('all');
 
   // Диалоги
   const [isUserDialogOpen, setIsUserDialogOpen] = useState(false);
@@ -79,9 +83,10 @@ export const UsersManagementTab: React.FC<UsersManagementTabProps> = ({
     password: '',
     name: '',
     email: '',
-    role: 'client' as 'super_admin' | 'clinic_owner' | 'doctor' | 'client',
+    role: 'tech_support_l1' as UserRecord['role'],
   });
   const [isSaving, setIsSaving] = useState(false);
+  const [isSandboxActionLoading, setIsSandboxActionLoading] = useState<number | null>(null);
 
   useEffect(() => {
     if (isCreateOpen) {
@@ -118,7 +123,7 @@ export const UsersManagementTab: React.FC<UsersManagementTabProps> = ({
       password: '',
       name: '',
       email: '',
-      role: 'doctor',
+      role: 'tech_support_l1',
     });
     setIsUserDialogOpen(true);
   };
@@ -222,10 +227,61 @@ export const UsersManagementTab: React.FC<UsersManagementTabProps> = ({
     }
   };
 
+  const handleProvisionUserSandbox = async (targetUser: UserRecord) => {
+    if (!targetUser.account_id) return;
+    setIsSandboxActionLoading(targetUser.id);
+    try {
+      const res = await fetch('/api/admin/sandboxes/provision', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ targetAccountId: targetUser.account_id }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        toast.success(data.alreadyExists ? 'Песочница уже существует' : 'Песочница создана');
+        fetchUsers();
+      } else {
+        toast.error(data.error || 'Не удалось создать песочницу');
+      }
+    } catch {
+      toast.error('Ошибка сети при создании песочницы');
+    } finally {
+      setIsSandboxActionLoading(null);
+    }
+  };
+
+  const handleToggleUserSandbox = async (clinicId: number, targetUserId: number) => {
+    setIsSandboxActionLoading(targetUserId);
+    try {
+      const res = await fetch(`/api/admin/sandboxes/${clinicId}/toggle`, {
+        method: 'POST',
+        credentials: 'same-origin',
+      });
+      const data = await res.json();
+      if (res.ok) {
+        toast.success(data.message || 'Статус песочницы изменен');
+        fetchUsers();
+      } else {
+        toast.error(data.error || 'Не удалось изменить статус');
+      }
+    } catch {
+      toast.error('Ошибка сети');
+    } finally {
+      setIsSandboxActionLoading(null);
+    }
+  };
+
   const getRoleBadge = (role: string) => {
     switch (role) {
       case 'super_admin':
         return <span className="px-2.5 py-0.5 text-xs font-bold rounded-lg bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300">Супер Админ</span>;
+      case 'tech_support_l3':
+        return <span className="px-2.5 py-0.5 text-xs font-bold rounded-lg bg-indigo-100 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-300">Поддержка L3 (SRE)</span>;
+      case 'tech_support_l2':
+        return <span className="px-2.5 py-0.5 text-xs font-bold rounded-lg bg-cyan-100 text-cyan-800 dark:bg-cyan-950 dark:text-cyan-300">Поддержка L2</span>;
+      case 'tech_support_l1':
+        return <span className="px-2.5 py-0.5 text-xs font-bold rounded-lg bg-slate-200 text-slate-800 dark:bg-slate-800 dark:text-slate-300">Поддержка L1</span>;
       case 'clinic_owner':
         return <span className="px-2.5 py-0.5 text-xs font-bold rounded-lg bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300">Владелец</span>;
       case 'doctor':
@@ -237,8 +293,12 @@ export const UsersManagementTab: React.FC<UsersManagementTabProps> = ({
     }
   };
 
+  const isSupportRole = (role: string) => ['tech_support_l1', 'tech_support_l2', 'tech_support_l3'].includes(role);
+  const isPlatformRole = (role: string) => role === 'super_admin' || isSupportRole(role);
+
   const filteredUsers = users.filter((u) => {
-    if (roleFilter !== 'all' && u.role !== roleFilter) return false;
+    if (roleFilter === 'support' && !isSupportRole(u.role)) return false;
+    if (roleFilter !== 'all' && roleFilter !== 'support' && u.role !== roleFilter) return false;
     if (search.trim()) {
       const q = search.trim().toLowerCase();
       const matchName = u.name.toLowerCase().includes(q);
@@ -261,16 +321,18 @@ export const UsersManagementTab: React.FC<UsersManagementTabProps> = ({
                 Каталог пользователей платформы ({filteredUsers.length})
               </CardTitle>
               <CardDescription className="text-xs">
-                Управление аккаунтами всех ролей, блокировка доступа и вход от имени пользователя.
+                Управление аккаунтами всех уровней: суперадминистраторы, техподдержка (L1-L3), владельцы клиник, врачи и тестовые песочницы.
               </CardDescription>
             </div>
-            <Button
-              onClick={handleOpenCreateDialog}
-              className="bg-primary hover:bg-primary/95 text-primary-foreground font-semibold shadow-md active:scale-[0.98] flex items-center gap-2 h-10 rounded-lg px-4 shrink-0"
-            >
-              <Plus className="h-4 w-4" />
-              Создать пользователя
-            </Button>
+            {isSuperAdmin && (
+              <Button
+                onClick={handleOpenCreateDialog}
+                className="bg-primary hover:bg-primary/95 text-primary-foreground font-semibold shadow-md active:scale-[0.98] flex items-center gap-2 h-10 rounded-lg px-4 shrink-0"
+              >
+                <Plus className="h-4 w-4" />
+                Создать пользователя
+              </Button>
+            )}
           </div>
 
           {/* Фильтры и поиск */}
@@ -301,7 +363,15 @@ export const UsersManagementTab: React.FC<UsersManagementTabProps> = ({
                   roleFilter === 'super_admin' ? 'bg-background shadow-sm text-foreground' : 'text-muted-foreground hover:text-foreground'
                 }`}
               >
-                Админы
+                Супер Админы
+              </button>
+              <button
+                onClick={() => setRoleFilter('support')}
+                className={`px-3 py-1.5 rounded-lg font-semibold transition-colors shrink-0 ${
+                  roleFilter === 'support' ? 'bg-background shadow-sm text-foreground' : 'text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                Техподдержка L1-L3
               </button>
               <button
                 onClick={() => setRoleFilter('clinic_owner')}
@@ -347,7 +417,7 @@ export const UsersManagementTab: React.FC<UsersManagementTabProps> = ({
                   <TableRow>
                     <TableHead className="font-bold py-3.5 text-foreground">Имя / Контакты</TableHead>
                     <TableHead className="font-bold py-3.5 text-foreground">Логин</TableHead>
-                    <TableHead className="font-bold py-3.5 text-foreground">Клиника (Поддомен)</TableHead>
+                    <TableHead className="font-bold py-3.5 text-foreground">Кабинет / Песочница</TableHead>
                     <TableHead className="font-bold py-3.5 text-foreground">Роль</TableHead>
                     <TableHead className="font-bold py-3.5 text-foreground">Статус</TableHead>
                     <TableHead className="font-bold py-3.5 text-right text-foreground">Действия</TableHead>
@@ -374,11 +444,38 @@ export const UsersManagementTab: React.FC<UsersManagementTabProps> = ({
 
                       <TableCell className="text-xs py-3.5">
                         {u.subdomain ? (
-                          <span className="font-mono font-bold bg-muted px-2 py-0.5 rounded text-foreground">
-                            {u.subdomain}
-                          </span>
+                          <div className="space-y-1">
+                            <span className="font-mono font-bold bg-muted px-2 py-0.5 rounded text-foreground">
+                              {u.subdomain}
+                            </span>
+                            {u.is_sandbox === 1 && (
+                              <span className="block text-[10px] text-amber-600 dark:text-amber-400 font-semibold uppercase">
+                                [Песочница]
+                              </span>
+                            )}
+                          </div>
+                        ) : isPlatformRole(u.role) ? (
+                          <div className="space-y-1">
+                            <span className="text-muted-foreground font-semibold">Платформа</span>
+                            {u.sandbox_subdomain ? (
+                              <div className="flex items-center gap-1.5 text-[11px] text-emerald-600 dark:text-emerald-400 font-mono">
+                                <span>Песочница: {u.sandbox_subdomain}</span>
+                              </div>
+                            ) : (
+                              isSuperAdmin && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleProvisionUserSandbox(u)}
+                                  disabled={isSandboxActionLoading === u.id}
+                                  className="text-[10px] text-primary underline hover:text-primary/80 block font-medium"
+                                >
+                                  {isSandboxActionLoading === u.id ? 'Создаем...' : '+ Создать песочницу'}
+                                </button>
+                              )
+                            )}
+                          </div>
                         ) : (
-                          <span className="text-muted-foreground italic">Платформа</span>
+                          <span className="text-muted-foreground italic">—</span>
                         )}
                       </TableCell>
 
@@ -410,19 +507,35 @@ export const UsersManagementTab: React.FC<UsersManagementTabProps> = ({
                           </Button>
                         )}
 
-                        {/* Редактировать */}
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          onClick={() => handleOpenEditDialog(u)}
-                          className="h-8 font-semibold gap-1 inline-flex items-center active:scale-95"
-                        >
-                          <Edit className="h-3.5 w-3.5" />
-                          Ред.
-                        </Button>
+                        {/* Управление песочницей супер-админом */}
+                        {isSuperAdmin && isPlatformRole(u.role) && u.sandbox_clinic_id && (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            disabled={isSandboxActionLoading === u.id}
+                            onClick={() => handleToggleUserSandbox(u.sandbox_clinic_id!, u.id)}
+                            title="Включить / отключить тестовый кабинет"
+                            className="h-8 text-[11px] font-semibold gap-1 inline-flex items-center active:scale-95"
+                          >
+                            Песочница
+                          </Button>
+                        )}
 
-                        {/* Бан/Разбан */}
-                        {u.username !== currentAdmin?.username && (
+                        {/* Редактировать (только Супер Админ) */}
+                        {isSuperAdmin && (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => handleOpenEditDialog(u)}
+                            className="h-8 font-semibold gap-1 inline-flex items-center active:scale-95"
+                          >
+                            <Edit className="h-3.5 w-3.5" />
+                            Ред.
+                          </Button>
+                        )}
+
+                        {/* Бан/Разбан (только Супер Админ) */}
+                        {isSuperAdmin && u.username !== currentAdmin?.username && (
                           <>
                             <Button
                               variant="outline"
@@ -476,7 +589,7 @@ export const UsersManagementTab: React.FC<UsersManagementTabProps> = ({
               {editingUser ? 'Редактировать пользователя' : 'Создать нового пользователя'}
             </DialogTitle>
             <DialogDescription className="text-xs">
-              Заполните поля ниже. Логин должен быть уникальным в пределах выбранного поддомена.
+              Заполните поля ниже. Для платформенных сотрудников (Супер Админ, Техподдержка L1-L3) поддомен указывать не требуется.
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={handleSaveUser}>
@@ -504,7 +617,9 @@ export const UsersManagementTab: React.FC<UsersManagementTabProps> = ({
                 />
               </div>
               <div className="space-y-1">
-                <Label htmlFor="dialog_subdomain" className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Поддомен клиники (пусто для платформы)</Label>
+                <Label htmlFor="dialog_subdomain" className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                  Поддомен клиники {!['super_admin', 'tech_support_l1', 'tech_support_l2', 'tech_support_l3'].includes(userForm.role) ? '*' : '(не требуется для платформы)'}
+                </Label>
                 <Input
                   id="dialog_subdomain"
                   value={userForm.subdomain}
@@ -542,6 +657,9 @@ export const UsersManagementTab: React.FC<UsersManagementTabProps> = ({
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="super_admin">Супер Админ</SelectItem>
+                    <SelectItem value="tech_support_l3">Техподдержка L3 (Старший SRE)</SelectItem>
+                    <SelectItem value="tech_support_l2">Техподдержка L2 (Телеметрия/Очереди)</SelectItem>
+                    <SelectItem value="tech_support_l1">Техподдержка L1 (Базовый)</SelectItem>
                     <SelectItem value="clinic_owner">Владелец клиники</SelectItem>
                     <SelectItem value="doctor">Врач</SelectItem>
                     <SelectItem value="client">Клиент клиники</SelectItem>

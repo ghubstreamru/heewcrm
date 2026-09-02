@@ -4,7 +4,6 @@ import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { toast } from 'sonner';
 import {
-  BookOpen,
   Activity,
   AlertTriangle,
   Bot,
@@ -21,7 +20,6 @@ import {
   Stethoscope,
   Boxes,
   ShieldCheck,
-  ExternalLink,
   MessageSquare,
   PlayCircle,
   RotateCcw,
@@ -32,7 +30,6 @@ import {
   FileSpreadsheet,
   CheckSquare,
   AlertCircle,
-  Layers,
   FlaskConical,
   Bed,
   Scissors,
@@ -47,22 +44,30 @@ import {
   Sparkles,
   Info,
   Table,
+  Check,
+  ArrowLeft,
+  ArrowRight,
+  Filter,
 } from 'lucide-react';
 import { RUNBOOKS_DATA, type RunbookData } from './wiki-content';
-import { FUNCTIONAL_KB_DATA, type FunctionalGuideArticle } from './functional-kb';
+import { FUNCTIONAL_KB_DATA } from './functional-kb';
 
-interface WikiChapter {
+interface UnifiedArticle {
   id: string;
+  code: string;
+  type: 'functional' | 'runbook' | 'architecture';
+  number?: number | string;
   title: string;
-  category: 'architecture' | 'logs' | 'runbooks' | 'data' | 'clinical' | 'handover';
+  categoryGroup: 'clinical' | 'finances' | 'operations' | 'platform';
+  categoryLabel: string;
   level: 'l1' | 'l2' | 'l3';
   levelLabel: string;
-  categoryLabel: string;
   icon: React.ElementType;
   risk: 'low' | 'medium' | 'critical';
-  mtta: string;
+  mtta?: string;
   summary: string;
   keywords: string[];
+  roles?: string[];
   hasTrainer?: boolean;
 }
 
@@ -93,7 +98,6 @@ interface IncidentTrainerData {
   recommendedScript: string;
 }
 
-// Данные интерактивных тренажеров для ключевых инцидентов
 const TRAINERS_DATA: Record<string, IncidentTrainerData> = {
   'runbook-5xx': {
     title: 'Тренажер: Всплеск 500 ошибок и высокая задержка API (>1000мс)',
@@ -350,15 +354,13 @@ const TRAINERS_DATA: Record<string, IncidentTrainerData> = {
 };
 
 export const AdminWikiTab: React.FC = () => {
-  // Режим просмотра: 'functional' (База знаний по функционалу), 'runbooks' (Ранбуки и аварии), 'architecture' (Архитектура)
-  const [activeMainTab, setActiveMainTab] = useState<'functional' | 'runbooks' | 'architecture'>('functional');
-
-  const [activeChapterId, setActiveChapterId] = useState<string>('kb-reception');
+  const [selectedArticleId, setSelectedArticleId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [activeFilterTab, setActiveFilterTab] = useState<'all' | 'functional' | 'runbooks' | 'trainers' | 'architecture'>('all');
   const [selectedLevel, setSelectedLevel] = useState<string>('all');
   const [viewMode, setViewMode] = useState<'runbook' | 'trainer'>('runbook');
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
-  // Состояние интерактивных чек-листов (сохраняется в localStorage)
   const [checklists, setChecklists] = useState<Record<string, boolean[]>>(() => {
     try {
       const saved = localStorage.getItem('heew_wiki_checklists');
@@ -368,7 +370,6 @@ export const AdminWikiTab: React.FC = () => {
     }
   });
 
-  // Состояние активных тренажеров
   const [trainerStepIndex, setTrainerStepIndex] = useState<number>(0);
   const [selectedOption, setSelectedOption] = useState<number | null>(null);
   const [hasAppliedRemediation, setHasAppliedRemediation] = useState<boolean>(false);
@@ -378,7 +379,7 @@ export const AdminWikiTab: React.FC = () => {
     try {
       localStorage.setItem('heew_wiki_checklists', JSON.stringify(newChecklists));
     } catch {
-      // Игнорируем ошибки квоты storage
+      // ignore
     }
   };
 
@@ -395,1127 +396,1346 @@ export const AdminWikiTab: React.FC = () => {
     toast.info('Чек-лист сброшен');
   };
 
-  const copyToClipboard = (text: string, label: string) => {
+  const copyToClipboard = (text: string, label: string, key?: string) => {
     navigator.clipboard.writeText(text);
+    if (key) {
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey(null), 2000);
+    }
     toast.success(`Скопировано: ${label}`);
   };
 
-  const chapters: WikiChapter[] = useMemo(
-    () => [
-      // 1. АРХИТЕКТУРА И ОБЗОРНЫЕ СТАТЬИ
+  // =========================================================================
+  // ЕДИНАЯ СТРУКТУРИРОВАННАЯ БАЗА ЗНАНИЙ С ПОСЛЕДОВАТЕЛЬНОЙ НУМЕРАЦИЕЙ 1.1 ... 4.18
+  // =========================================================================
+  const allArticles: UnifiedArticle[] = useMemo(() => {
+    return [
+      // -----------------------------------------------------------------------
+      // РАЗДЕЛ 1: КЛИНИЧЕСКИЙ КОНТУР (1.1 - 1.14)
+      // -----------------------------------------------------------------------
       {
-        id: 'topology',
-        title: '01. Серверная Архитектура & Матрица Доступа',
-        category: 'architecture',
+        id: 'kb-clients-finances',
+        code: '1.1',
+        type: 'functional',
+        number: 3,
+        title: 'Клиенты, Владельцы & Профиль Семьи',
+        categoryGroup: 'clinical',
+        categoryLabel: 'Раздел 1: Клинический контур',
         level: 'l1',
-        levelLabel: 'L1 / L2 / L3',
-        categoryLabel: 'Архитектура',
-        icon: Server,
-        risk: 'medium',
-        mtta: 'Штатно',
-        summary: 'Сервисы платформы, контрольные панели, сетевые порты (:5000, :3002, :9090, :3100, :6379) и трехуровневая матрица полномочий L1/L2/L3.',
-        keywords: ['архитектура', 'порты', 'topology', 'caddy', 'pm2', 'сервисы', 'endpoints', 'control plane', 'rbac', 'уровни саппорта'],
-      },
-      {
-        id: 'loki-playbook',
-        title: '02. Диагностика по Логам в Grafana Loki: Руководство Оператора',
-        category: 'logs',
-        level: 'l2',
-        levelLabel: 'L2 Tech',
-        categoryLabel: 'Диагностика Логами',
-        icon: Terminal,
-        risk: 'medium',
-        mtta: '< 5 мин',
-        summary: 'Порядок работы с Grafana Explore, 5 рабочих LogQL-запросов, таблица типовых ошибок сервера и быстрые действия оператора.',
-        keywords: ['loki', 'logql', 'логи', 'correlation_id', 'clinic_id', 'расследование', 'trace', 'ошибки', 'запросы'],
-      },
-      {
-        id: 'shift-handover',
-        title: '03. Регламент Дежурства & Чек-Лист Сдачи Смены',
-        category: 'handover',
-        level: 'l1',
-        levelLabel: 'L1 / L2 / L3',
-        categoryLabel: 'Регламент Смены',
-        icon: CheckSquare,
+        levelLabel: 'L1 / L2',
+        icon: Users,
         risk: 'low',
-        mtta: 'По смене',
-        summary: 'Стандарт Zero-Emoji, 5 обязательных контрольных точек сдачи смены (Инциденты, Доска WEEEK, Grafana SLO, Очереди Redis, Handover-отчет).',
-        keywords: ['дежурство', 'сдача смены', 'чек-лист', 'handover', 'zero-emoji', 'loop.ru', 'weeek', 'slo'],
-      },
-
-      // 2. БОЕВЫЕ РАНБУКИ #1 - #23
-      {
-        id: 'runbook-5xx',
-        title: 'Runbook #1: Всплеск 5xx ошибок & Высокая задержка API (>1000мс)',
-        category: 'runbooks',
-        level: 'l3',
-        levelLabel: 'L3 SRE',
-        categoryLabel: 'Инфраструктура & SRE',
-        icon: AlertTriangle,
-        risk: 'critical',
-        mtta: '< 3 мин',
-        summary: 'Zero-Downtime Reload бэкенда (`pm2 reload crm-backend`), очистка сессий, сброс кэша Redis и регламент эскалации при авариях.',
-        keywords: ['500', '502', '503', 'авария', 'p95', 'p99', 'latency', 'heap', 'утечка памяти', 'pm2 reload', 'инцидент'],
-        hasTrainer: true,
+        summary: 'Карточка клиента, мульти-владение питомцами, балансы счетов, история коммуникаций и семейные профили.',
+        keywords: ['1.1', 'клиенты', 'владельцы', 'карточка клиента', 'профиль семьи', 'баланс'],
+        roles: ['Администратор', 'Врач', 'Колл-центр'],
       },
       {
-        id: 'runbook-sqlite-wal',
-        title: 'Runbook #2: Блокировки SQLite (SQLITE_BUSY) & Разрастание WAL (> 50 МБ)',
-        category: 'runbooks',
-        level: 'l3',
-        levelLabel: 'L3 SRE',
-        categoryLabel: 'Базы Данных & Хранение',
-        icon: HardDrive,
-        risk: 'critical',
-        mtta: '< 5 мин',
-        summary: 'Устранение ошибок SQLITE_BUSY, 1-Click WAL Checkpoint (TRUNCATE) через Backoffice и консоль сервера без остановки клиник.',
-        keywords: ['sqlite', 'wal', 'sqlite_busy', 'database is locked', 'checkpoint', 'truncate', 'размер бд', 'блокировки'],
-        hasTrainer: true,
+        id: 'kb-pets-anamnesis',
+        code: '1.2',
+        type: 'functional',
+        number: 4,
+        title: 'Питомцы, Паспорт & Клинический Анамнез',
+        categoryGroup: 'clinical',
+        categoryLabel: 'Раздел 1: Клинический контур',
+        level: 'l1',
+        levelLabel: 'L1 / L2',
+        icon: Sparkles,
+        risk: 'low',
+        summary: 'Электронный паспорт животного, микрочипы, аллергии, хронические риски, вакцинальный статус и история смены владельца.',
+        keywords: ['1.2', 'питомцы', 'паспорт', 'чип', 'аллергии', 'анамнез', 'пациент'],
+        roles: ['Врач', 'Ассистент', 'Администратор'],
       },
       {
-        id: 'runbook-fk-violations',
-        title: 'Runbook #3: Нарушение ссылочной целостности Foreign Keys & Битые связи',
-        category: 'runbooks',
-        level: 'l3',
-        levelLabel: 'L3 SRE',
-        categoryLabel: 'Базы Данных & Хранение',
+        id: 'kb-medical-records-soap',
+        code: '1.3',
+        type: 'functional',
+        number: 5,
+        title: 'Электронные Медкарты (SOAP) & Версионирование',
+        categoryGroup: 'clinical',
+        categoryLabel: 'Раздел 1: Клинический контур',
+        level: 'l1',
+        levelLabel: 'L1 / L2',
+        icon: Stethoscope,
+        risk: 'low',
+        summary: 'Клинический редактор Tiptap, стандартизированный протокол SOAP, защита от фальсификаций и дополнения (Addenda).',
+        keywords: ['1.3', 'soap', 'медкарта', 'протокол', 'тирпап', 'tiptap', 'addendum', 'подпись'],
+        roles: ['Врач', 'Главврач'],
+      },
+      {
+        id: 'kb-clinical-episodes-plans',
+        code: '1.4',
+        type: 'functional',
+        number: 6,
+        title: 'Клинические Эпизоды & Планы Лечения',
+        categoryGroup: 'clinical',
+        categoryLabel: 'Раздел 1: Клинический контур',
+        level: 'l1',
+        levelLabel: 'L1 / L2',
         icon: Activity,
-        risk: 'critical',
-        mtta: '< 10 мин',
-        summary: 'Диагностика и 1-Click санация битых связей (Safe FK Repair) в картах пациентов и приемах без потери клинической истории.',
-        keywords: ['foreign key', 'целостность', 'санация', 'битые связи', 'сироты', 'пациенты', 'медкарта', 'fk repair'],
+        risk: 'low',
+        summary: 'Объединение серии приемов, анализов и процедур в единый курс лечения (эпизод) с контролем динамики выздоровления.',
+        keywords: ['1.4', 'эпизоды', 'план лечения', 'курс', 'динамика', 'хроника'],
+        roles: ['Врач', 'Главврач'],
       },
       {
-        id: 'runbook-integrations-dlq',
-        title: 'Runbook #4: Сбои Телефонии (Mango/Asterisk), Вебхуков & Очередь DLQ',
-        category: 'runbooks',
-        level: 'l2',
-        levelLabel: 'L2 Tech',
-        categoryLabel: 'Интеграции & Телефония',
-        icon: Phone,
-        risk: 'medium',
-        mtta: '< 15 мин',
-        summary: 'Восстановление интеграций с АТС Mango Office, повтор сбойных вебхуков из Dead Letter Queue (Retry All DLQ) с сохранением таймстампов.',
-        keywords: ['телефония', 'mango', 'asterisk', 'вебхуки', 'dlq', 'dead letter queue', 'повтор', 'интеграции', 'доставка'],
-        hasTrainer: true,
-      },
-      {
-        id: 'runbook-security-isolation',
-        title: 'Runbook #5: Экстренная изоляция клиники & Расследования безопасности',
-        category: 'runbooks',
-        level: 'l3',
-        levelLabel: 'L3 SRE',
-        categoryLabel: 'Безопасность & Доступ',
-        icon: Lock,
-        risk: 'critical',
-        mtta: '< 3 мин',
-        summary: 'Блокировка скомпрометированных сотрудников, экстренная инвалидация всех сессий (Force Logout) и экспорт журнала аудита.',
-        keywords: ['безопасность', 'аудит', 'изоляция', 'взлом', 'утечка', 'имперсонация', 'блокировка', 'токены', 'сессии'],
-      },
-      {
-        id: 'runbook-ai-quotas',
-        title: 'Runbook #6: Исчерпание AI-квот & Сбои LLM-копилота',
-        category: 'runbooks',
+        id: 'kb-vaccinations-calendar',
+        code: '1.5',
+        type: 'functional',
+        number: 11,
+        title: 'Вакцинация & Календарь Профилактики',
+        categoryGroup: 'clinical',
+        categoryLabel: 'Раздел 1: Клинический контур',
         level: 'l1',
-        levelLabel: 'L1 Support',
-        categoryLabel: 'AI & Копилот',
-        icon: Bot,
-        risk: 'medium',
-        mtta: '< 10 мин',
-        summary: 'Аудит баланса ai_credits_balance, выдача разового AI-гранта клинике (до 5000 кредитов) без перезагрузки бэкенда.',
-        keywords: ['ai', 'копилот', 'токены', 'квота', 'ai_credit_ledger', 'грант', 'таймаут', 'claude', 'gpt'],
+        levelLabel: 'L1 / L2',
+        icon: Sparkles,
+        risk: 'low',
+        summary: 'Регистрация вакцин (бешенство, комплексные, лептоспироз), партий и серий препаратов, автоматический расчет даты ревакцинации.',
+        keywords: ['1.5', 'вакцинация', 'бешенство', 'серии', 'партии', 'календарь', 'прививки'],
+        roles: ['Врач', 'Ассистент', 'Администратор'],
       },
       {
-        id: 'runbook-nocode-killswitch',
-        title: 'Runbook #7: Сбои No-Code Схемы & AST-Песочница (Kill-Switch)',
-        category: 'runbooks',
-        level: 'l2',
-        levelLabel: 'L2 Tech',
-        categoryLabel: 'No-Code & Схема',
-        icon: Flag,
-        risk: 'critical',
-        mtta: '< 2 мин',
-        summary: 'Мгновенный откат No-Code ядра (Kill-Switch), тестирование проблемных выражений в Dry-Run Sandbox и устранение AST_SYNTAX_ERROR.',
-        keywords: ['feature flags', 'no-code', 'kill switch', 'ast', 'формулы', 'откат', 'метаданные', 'песочница', 'dry-run'],
-      },
-      {
-        id: 'runbook-redis-queues',
-        title: 'Runbook #8: Redis, Очереди & Управление Зависшими Блокировками',
-        category: 'runbooks',
-        level: 'l2',
-        levelLabel: 'L2 Tech',
-        categoryLabel: 'Базы Данных & Хранение',
-        icon: HardDrive,
-        risk: 'medium',
-        mtta: '< 10 мин',
-        summary: 'Поиск и снятие залипших ключей блокировки записи на прием lock:appointment:* в Redis через redis-cli без перезагрузки сервиса.',
-        keywords: ['redis', 'очереди', 'llen', 'scard', 'zcard', 'блокировки', 'redlock', 'hit ratio', 'eviction', 'кэш'],
-      },
-      {
-        id: 'runbook-billing-cash',
-        title: 'Runbook #9: Кассовый Замок (Redis Mutex) & Ошибки 54-ФЗ',
-        category: 'runbooks',
+        id: 'kb-laboratory-specimens',
+        code: '1.6',
+        type: 'functional',
+        number: 8,
+        title: 'Лабораторный Контур & Забор Проб',
+        categoryGroup: 'clinical',
+        categoryLabel: 'Раздел 1: Клинический контур',
         level: 'l1',
-        levelLabel: 'L1 Helpdesk',
-        categoryLabel: 'Финансы & Касса',
-        icon: Receipt,
-        risk: 'critical',
-        mtta: '< 3 мин',
-        summary: 'Снятие зависшего кассового замка lock:cash_shift:*, диагностика ошибок ККТ (Атол/Штрих-М), смена > 24ч, исключение задвоения оплаты.',
-        keywords: ['касса', 'счет', 'чек', 'фискализация', '54-фз', 'ккт', 'атол', 'штрих-м', 'сбп', 'mutex', 'рецепты услуг'],
-        hasTrainer: true,
+        levelLabel: 'L1 / L2',
+        icon: FlaskConical,
+        risk: 'low',
+        summary: 'Журнал лабораторных исследований, печать штрихкодов 50 мм, видовые нормы референсов, Panic Alerts и верификация анализов.',
+        keywords: ['1.6', 'лаборатория', 'биохимия', 'оак', 'штрихкоды', 'пробирки', 'panic alerts'],
+        roles: ['Лаборант', 'Врач'],
+      },
+      {
+        id: 'kb-surgery-anesthesia',
+        code: '1.7',
+        type: 'functional',
+        number: 9,
+        title: 'Хирургический Блок & Анестезия',
+        categoryGroup: 'clinical',
+        categoryLabel: 'Раздел 1: Клинический контур',
+        level: 'l1',
+        levelLabel: 'L1 / L2',
+        icon: Scissors,
+        risk: 'low',
+        summary: 'Предоперационный чеклист безопасности, мониторинг витальных функций наркоза, учет партий остеосинтеза и протокол выписки.',
+        keywords: ['1.7', 'хирургия', 'наркоз', 'анестезиология', 'импланты', 'операции'],
+        roles: ['Хирург', 'Анестезиолог', 'Ассистент'],
+      },
+      {
+        id: 'kb-inpatient-hospital',
+        code: '1.8',
+        type: 'functional',
+        number: 10,
+        title: 'Стационар (ОРИТ) & Лист Назначений',
+        categoryGroup: 'clinical',
+        categoryLabel: 'Раздел 1: Клинический контур',
+        level: 'l1',
+        levelLabel: 'L1 / L2',
+        icon: Bed,
+        risk: 'low',
+        summary: 'Карта боксов и палат, суточный лист процедур по часам, мониторинг витальных функций, сдача смены и автоматическая тарификация.',
+        keywords: ['1.8', 'стационар', 'орит', 'боксы', 'лист назначений', 'госпитализация', 'палаты'],
+        roles: ['Врач ОРИТ', 'Ассистент стационара'],
+      },
+      {
+        id: 'kb-encounter-orders',
+        code: '1.9',
+        type: 'functional',
+        number: 7,
+        title: 'Заказ-Наряды & Услуги Приема',
+        categoryGroup: 'clinical',
+        categoryLabel: 'Раздел 1: Клинический контур',
+        level: 'l1',
+        levelLabel: 'L1 / L2',
+        icon: FileText,
+        risk: 'low',
+        summary: 'Привязка номенклатуры услуг, расходных материалов и медикаментов к приему врача с автоматическим расчетом стоимости.',
+        keywords: ['1.9', 'заказ-наряд', 'услуги', 'номенклатура', 'прием врача', 'расходники'],
+        roles: ['Администратор', 'Врач', 'Бухгалтер'],
       },
       {
         id: 'runbook-clinical-emr',
-        title: 'Runbook #10: Электронная Медкарта (SOAP) & Перенос Владельца Питомца',
-        category: 'clinical',
+        code: '1.10',
+        type: 'runbook',
+        number: 'RB-10',
+        title: 'Регламент: Медкарты SOAP & Перенос Владельца Питомца',
+        categoryGroup: 'clinical',
+        categoryLabel: 'Раздел 1: Клинический контур',
         level: 'l1',
         levelLabel: 'L1 Support',
-        categoryLabel: 'Клинический Контур',
         icon: Stethoscope,
         risk: 'medium',
         mtta: '< 15 мин',
-        summary: 'Официальные ревизии (Addendum) подписанных протоколов SOAP, смена владельца с сохранением клинической истории и pet_owner_history.',
-        keywords: ['медкарта', 'soap', 'пациент', 'питомец', 'перенос владельца', 'ревизии', 'вакцинации', 'электронная подпись'],
-      },
-      {
-        id: 'runbook-sre-lifecycle',
-        title: 'Runbook #11: SRE Инциденты, Двухфазное Устранение, Loop & WEEEK',
-        category: 'runbooks',
-        level: 'l3',
-        levelLabel: 'L3 SRE',
-        categoryLabel: 'Инфраструктура & SRE',
-        icon: ShieldCheck,
-        risk: 'critical',
-        mtta: '< 3 мин',
-        summary: 'Шестифазный цикл INC-номеров, Acknowledge (< 1 мин), Фаза 1 (Targeted Mitigation), Фаза 2 (Root Fix) и синхронизация задач в WEEEK.',
-        keywords: ['sre', 'инциденты', 'decision matrix', 'mtta', 'mttr', 'loop', 'ntfy', 'weeek', 'постмортем', 'автохилинг'],
-      },
-      {
-        id: 'runbook-inventory-fifo',
-        title: 'Runbook #12: Складской Учет, Партии FIFO & Списание Расходников',
-        category: 'data',
-        level: 'l1',
-        levelLabel: 'L1 Support',
-        categoryLabel: 'Склад & Учет',
-        icon: Boxes,
-        risk: 'medium',
-        mtta: '< 15 мин',
-        summary: 'Устранение ошибок INSUFFICIENT_STOCK, партионный учет FIFO, перемещения между филиалами и списание расходных материалов по чекам.',
-        keywords: ['склад', 'fifo', 'партии', 'инвентаризация', 'остатки', 'списания', 'транзакции', 'номенклатура'],
-      },
-      {
-        id: 'runbook-data-migrations',
-        title: 'Runbook #13: Миграции Данных & Импорт (Excel, CSV, Vetmanager)',
-        category: 'data',
-        level: 'l2',
-        levelLabel: 'L2 Tech',
-        categoryLabel: 'Управление Данными',
-        icon: FileSpreadsheet,
-        risk: 'medium',
-        mtta: '< 20 мин',
-        summary: 'Безопасный откат ошибочных партий импорта (Rollback Batch #id) без повреждения существующих клинических карт и счетов.',
-        keywords: ['миграции', 'импорт', 'excel', 'csv', 'vetmanager', 'rollback', 'пакеты', 'откат'],
+        summary: 'Официальные ревизии (Addendum) подписанных карт SOAP, смена владельца с сохранением истории.',
+        keywords: ['1.10', 'медкарта', 'soap', 'пациент', 'перенос владельца', 'ревизии', 'подпись'],
       },
       {
         id: 'runbook-lab-specimen',
-        title: 'Runbook #14: Лабораторный Контур, 50-мм Штрихкодирование & Критические Анализы',
-        category: 'clinical',
+        code: '1.11',
+        type: 'runbook',
+        number: 'RB-14',
+        title: 'Регламент: Лабораторный Контур, Штрихкоды 50 мм & Panic Alerts',
+        categoryGroup: 'clinical',
+        categoryLabel: 'Раздел 1: Клинический контур',
         level: 'l2',
         levelLabel: 'L2 Tech',
-        categoryLabel: 'Клинический Контур',
         icon: FlaskConical,
         risk: 'critical',
         mtta: '< 5 мин',
-        summary: 'Диагностика сбоев печати термоэтикеток проб (50 мм), обработка Panic Alerts критических показателей крови и отзыв анализов.',
-        keywords: ['лаборатория', 'анализы', 'штрихкод', 'этикетки', 'термопечать', 'panic alert', 'калий', 'верификация'],
+        summary: 'Печать термоэтикеток 50 мм, обработка Panic Alerts критических показателей крови.',
+        keywords: ['1.11', 'лаборатория', 'анализы', 'штрихкод', 'этикетки', 'panic alert', 'калий'],
         hasTrainer: true,
       },
       {
         id: 'runbook-inpatient-census',
-        title: 'Runbook #15: Стационар (ОРИТ), Лист Назначений & Конфликт Боксов',
-        category: 'clinical',
+        code: '1.12',
+        type: 'runbook',
+        number: 'RB-15',
+        title: 'Регламент: Стационар (ОРИТ), Лист Назначений & Конфликт Боксов',
+        categoryGroup: 'clinical',
+        categoryLabel: 'Раздел 1: Клинический контур',
         level: 'l1',
         levelLabel: 'L1 Helpdesk',
-        categoryLabel: 'Клинический Контур',
         icon: Bed,
         risk: 'medium',
         mtta: '< 10 мин',
-        summary: 'Разрешение коллизий занятости боксов, почасовой лист процедур, передача смен ординаторов и тарификация пребывания.',
-        keywords: ['стационар', 'орит', 'боксы', 'палаты', 'госпитализация', 'лист назначений', 'выписка', 'тарификация'],
+        summary: 'Разрешение коллизий занятости боксов, почасовой лист процедур, передача смен.',
+        keywords: ['1.12', 'стационар', 'орит', 'боксы', 'палаты', 'госпитализация', 'выписка'],
       },
       {
         id: 'runbook-surgery-anesthesia',
-        title: 'Runbook #16: Хирургический Протокол, Мониторинг Анестезии & Учет Имплантов',
-        category: 'clinical',
+        code: '1.13',
+        type: 'runbook',
+        number: 'RB-16',
+        title: 'Регламент: Хирургический Протокол, Анестезия & Учет Имплантов',
+        categoryGroup: 'clinical',
+        categoryLabel: 'Раздел 1: Клинический контур',
         level: 'l2',
         levelLabel: 'L2 Tech',
-        categoryLabel: 'Клинический Контур',
         icon: Scissors,
         risk: 'medium',
         mtta: '< 15 мин',
-        summary: 'Ведение протокола операции, интраоперационный мониторинг витальных функций, фиксация партий имплантов и экстренная отмена.',
-        keywords: ['хирургия', 'операция', 'анестезия', 'мониторинг', 'импланты', 'пластины', 'протокол'],
-      },
-      {
-        id: 'runbook-workflows-loop',
-        title: 'Runbook #17: Движок Автоматизаций Workflows, Зацикливание & HTTP Webhooks',
-        category: 'runbooks',
-        level: 'l2',
-        levelLabel: 'L2 Tech',
-        categoryLabel: 'Автоматизации & Workflows',
-        icon: GitBranch,
-        risk: 'critical',
-        mtta: '< 3 мин',
-        summary: 'Детекция бесконечных циклов в автоматизациях, защита от шторма событий (Loop Protection), отладка шагов и HTTP-нод.',
-        keywords: ['workflows', 'автоматизации', 'триггеры', 'зацикливание', 'loop protection', 'шторм', 'вебхуки'],
-        hasTrainer: true,
-      },
-      {
-        id: 'runbook-public-api',
-        title: 'Runbook #18: Публичный REST API, Rate Limiting & Управление Токенами',
-        category: 'runbooks',
-        level: 'l2',
-        levelLabel: 'L2 Tech',
-        categoryLabel: 'Интеграции & API',
-        icon: KeyRound,
-        risk: 'medium',
-        mtta: '< 10 мин',
-        summary: 'Диагностика ошибок 429 Too Many Requests, ротация API-ключей виджетов онлайн-записи и проверка скоупов доступа.',
-        keywords: ['api', 'rest api', 'rate limiting', '429', 'токены', 'онлайн-запись', 'виджеты', 'scopes'],
-      },
-      {
-        id: 'runbook-unisender-sms',
-        title: 'Runbook #19: Коммуникационный Хаб UniSender, Альфа-Имена & Доставка SMS',
-        category: 'runbooks',
-        level: 'l1',
-        levelLabel: 'L1 Helpdesk',
-        categoryLabel: 'Коммуникации & SMS',
-        icon: Mail,
-        risk: 'medium',
-        mtta: '< 15 мин',
-        summary: 'Регламент устранения проблем с модерацией буквенных имен отправителя, исчерпанием баланса SMS и задержками напоминаний.',
-        keywords: ['unisender', 'sms', 'рассылки', 'напоминания', 'альфа-имя', 'баланс', 'доставка'],
-      },
-      {
-        id: 'runbook-disaster-recovery',
-        title: 'Runbook #20: Аварийное Восстановление БД (Disaster Recovery & Hot Backup)',
-        category: 'data',
-        level: 'l3',
-        levelLabel: 'L3 SRE',
-        categoryLabel: 'Базы Данных & Хранение',
-        icon: Database,
-        risk: 'critical',
-        mtta: '< 5 мин',
-        summary: 'Пошаговый регламент восстановления базы данных из горячего снимка .sqlite.bak, проверка целостности PRAGMA и защита от потери данных.',
-        keywords: ['disaster recovery', 'бэкап', 'восстановление', 'sqlite.bak', 'integrity check', 'авария', 'rpo', 'rto'],
-        hasTrainer: true,
-      },
-      {
-        id: 'runbook-schedule-capacity',
-        title: 'Runbook #21: Расписание Клиники, Матрица 4 Недель & Конфликты Ресурсов',
-        category: 'clinical',
-        level: 'l1',
-        levelLabel: 'L1 Helpdesk',
-        categoryLabel: 'Клинический Контур',
-        icon: CalendarDays,
-        risk: 'medium',
-        mtta: '< 10 мин',
-        summary: 'Устранение наложений смен врачей, бронирование кабинетов/УЗИ, контроль прав на запись вне графика и циклические шаблоны 2/2.',
-        keywords: ['расписание', 'графики смен', 'матрица', 'узи', 'кабинеты', 'ресурсы', 'запись вне графика', 'override'],
-      },
-      {
-        id: 'runbook-payroll-engine',
-        title: 'Runbook #22: Расчет Заработной Платы, Процентные Ставки & Сторнирования',
-        category: 'data',
-        level: 'l2',
-        levelLabel: 'L2 Tech',
-        categoryLabel: 'Финансы & Касса',
-        icon: WalletCards,
-        risk: 'medium',
-        mtta: '< 15 мин',
-        summary: 'Аудит начислений врачам, расчет комиссий от услуг и аптеки, автоматический пересчет при возвратах чеков и закрытие периода.',
-        keywords: ['зарплата', 'payroll', 'комиссии', 'проценты', 'сторнирование', 'возврат', 'ведомость'],
+        summary: 'Интраоперационный мониторинг витальных функций, фиксация партий имплантов и отмена.',
+        keywords: ['1.13', 'хирургия', 'операция', 'анестезия', 'мониторинг', 'импланты'],
       },
       {
         id: 'runbook-doc-templates',
-        title: 'Runbook #23: Генератор Печатных Форм DOCX/PDF & Цифровые Подписи Согласий',
-        category: 'clinical',
+        code: '1.14',
+        type: 'runbook',
+        number: 'RB-23',
+        title: 'Регламент: Генератор DOCX/PDF & Цифровые Подписи Согласий',
+        categoryGroup: 'clinical',
+        categoryLabel: 'Раздел 1: Клинический контур',
         level: 'l1',
         levelLabel: 'L1 Helpdesk',
-        categoryLabel: 'Документооборот',
         icon: FileText,
         risk: 'low',
         mtta: '< 15 мин',
-        summary: 'Исправление синтаксических ошибок в Word-шаблонах (Docxtemplater), рендеринг согласий на эвтаназию/операцию и электронные подписи.',
-        keywords: ['печать', 'docx', 'pdf', 'шаблоны', 'согласия', 'электронная подпись', 'docxtemplater', 'брендинг'],
+        summary: 'Исправление синтаксических ошибок в Word-шаблонах (Docxtemplater) и согласия с подписью.',
+        keywords: ['1.14', 'печать', 'docx', 'pdf', 'шаблоны', 'согласия', 'электронная подпись'],
       },
-    ],
-    []
-  );
 
-  // Фильтрация статей функциональной базы знаний
-  const filteredFunctionalArticles = useMemo(() => {
-    return FUNCTIONAL_KB_DATA.filter((art) => {
+      // -----------------------------------------------------------------------
+      // РАЗДЕЛ 2: ФИНАНСЫ, КАССА 54-ФЗ & СКЛАД (2.1 - 2.8)
+      // -----------------------------------------------------------------------
+      {
+        id: 'kb-billing-fiscalization',
+        code: '2.1',
+        type: 'functional',
+        number: 13,
+        title: 'Касса, Счета & Фискализация 54-ФЗ',
+        categoryGroup: 'finances',
+        categoryLabel: 'Раздел 2: Финансы & Склад',
+        level: 'l1',
+        levelLabel: 'L1 / L2',
+        icon: Receipt,
+        risk: 'low',
+        summary: 'Формирование счетов из приемов и стационара, смешанная оплата (карта/нал/депозит), авансовые депозиты, X/Z-отчеты и интеграция с ККТ (Атол, Штрих-М).',
+        keywords: ['2.1', 'счета', 'оплата', 'чеки', 'авансы', 'депозиты', 'возвраты', '54-фз', 'касса'],
+        roles: ['Кассир', 'Администратор', 'Бухгалтер'],
+      },
+      {
+        id: 'kb-inventory-fifo',
+        code: '2.2',
+        type: 'functional',
+        number: 12,
+        title: 'Складской Учет & Партии FIFO',
+        categoryGroup: 'finances',
+        categoryLabel: 'Раздел 2: Финансы & Склад',
+        level: 'l1',
+        levelLabel: 'L1 / L2',
+        icon: Boxes,
+        risk: 'low',
+        summary: 'Партионный учет медикаментов, себестоимость методом FIFO, контроль сроков годности, оприходование накладных и инвентаризация.',
+        keywords: ['2.2', 'склад', 'партии', 'fifo', 'сроки годности', 'инвентаризация', 'остатки'],
+        roles: ['Завскладом', 'Врач', 'Бухгалтер'],
+      },
+      {
+        id: 'kb-payroll-commissions',
+        code: '2.3',
+        type: 'functional',
+        number: 17,
+        title: 'Расчет Заработной Платы & Мотивация',
+        categoryGroup: 'finances',
+        categoryLabel: 'Раздел 2: Финансы & Склад',
+        level: 'l1',
+        levelLabel: 'L1 / L2',
+        icon: WalletCards,
+        risk: 'low',
+        summary: 'Модуль начисления мотивации: оклады, почасовые смены, индивидуальные проценты от выполненных услуг и продаж ветаптеки.',
+        keywords: ['2.3', 'зарплата', 'payroll', 'мотивация', 'проценты', 'смены', 'комиссии'],
+        roles: ['Управляющий', 'Бухгалтер'],
+      },
+      {
+        id: 'runbook-billing-cash',
+        code: '2.4',
+        type: 'runbook',
+        number: 'RB-9',
+        title: 'Регламент: Кассовый Замок (Redis Mutex) & Ошибки 54-ФЗ',
+        categoryGroup: 'finances',
+        categoryLabel: 'Раздел 2: Финансы & Склад',
+        level: 'l1',
+        levelLabel: 'L1 Helpdesk',
+        icon: Receipt,
+        risk: 'critical',
+        mtta: '< 3 мин',
+        summary: 'Снятие зависшего кассового замка lock:cash_shift:*, диагностика ККТ Атол/Штрих-М.',
+        keywords: ['2.4', 'касса', 'счет', 'чек', 'фискализация', '54-фз', 'ккт', 'атол', 'штрих-м'],
+        hasTrainer: true,
+      },
+      {
+        id: 'runbook-inventory-fifo',
+        code: '2.5',
+        type: 'runbook',
+        number: 'RB-12',
+        title: 'Регламент: Складской Учет, Партии FIFO & Дефицит Остатков',
+        categoryGroup: 'finances',
+        categoryLabel: 'Раздел 2: Финансы & Склад',
+        level: 'l1',
+        levelLabel: 'L1 Support',
+        icon: Boxes,
+        risk: 'medium',
+        mtta: '< 15 мин',
+        summary: 'Устранение ошибок INSUFFICIENT_STOCK, партионный учет FIFO и перемещения по филиалам.',
+        keywords: ['2.5', 'склад', 'fifo', 'партии', 'инвентаризация', 'остатки', 'списания'],
+      },
+      {
+        id: 'runbook-payroll-engine',
+        code: '2.6',
+        type: 'runbook',
+        number: 'RB-22',
+        title: 'Регламент: Расчет Заработной Платы & Сторнирования',
+        categoryGroup: 'finances',
+        categoryLabel: 'Раздел 2: Финансы & Склад',
+        level: 'l2',
+        levelLabel: 'L2 Tech',
+        icon: WalletCards,
+        risk: 'medium',
+        mtta: '< 15 мин',
+        summary: 'Аудит начислений врачам, комиссии от услуг/аптеки, пересчет при возвратах чеков.',
+        keywords: ['2.6', 'зарплата', 'payroll', 'комиссии', 'проценты', 'сторнирование', 'возврат'],
+      },
+
+      // -----------------------------------------------------------------------
+      // РАЗДЕЛ 3: ОПЕРАЦИИ, РАСПИСАНИЕ & КОММУНИКАЦИИ (3.1 - 3.9)
+      // -----------------------------------------------------------------------
+      {
+        id: 'kb-reception',
+        code: '3.1',
+        type: 'functional',
+        number: 1,
+        title: 'Регистратура & Экспресс-Прием',
+        categoryGroup: 'operations',
+        categoryLabel: 'Раздел 3: Операции & Коммуникации',
+        level: 'l1',
+        levelLabel: 'L1 / L2',
+        icon: Users,
+        risk: 'low',
+        summary: 'Интерфейс быстрой регистрации первичных клиентов, поиска повторных посетителей, оформления живой очереди и запуска приема без предварительной записи.',
+        keywords: ['3.1', 'регистратура', 'экспресс прием', 'живая очередь', 'первичный клиент'],
+        roles: ['Администратор', 'Регистратор', 'Врач'],
+      },
+      {
+        id: 'kb-appointments-schedules',
+        code: '3.2',
+        type: 'functional',
+        number: 2,
+        title: 'Расписание Клиники & Матрица 4 Недель',
+        categoryGroup: 'operations',
+        categoryLabel: 'Раздел 3: Операции & Коммуникации',
+        level: 'l1',
+        levelLabel: 'L1 / L2',
+        icon: CalendarDays,
+        risk: 'low',
+        summary: 'Сетка рабочих смен врачей, кабинетов и ресурсов (УЗИ/Рентген), 4-недельная матрица шаблонов, блокировка перерывов и запись на приемы.',
+        keywords: ['3.2', 'расписание', 'график смен', 'кабинеты', 'ресурсы', 'слоты', 'запись'],
+        roles: ['Администратор', 'Главврач', 'Управляющий'],
+      },
+      {
+        id: 'kb-tasks-workqueue',
+        code: '3.3',
+        type: 'functional',
+        number: 14,
+        title: 'Задачи & Очередь Поручений',
+        categoryGroup: 'operations',
+        categoryLabel: 'Раздел 3: Операции & Коммуникации',
+        level: 'l1',
+        levelLabel: 'L1 / L2',
+        icon: CheckSquare,
+        risk: 'low',
+        summary: 'Канбан-доска поручений внутри клиники: обзвон клиентов, заказ препаратов, подготовка операционной и контроль дедлайнов.',
+        keywords: ['3.3', 'задачи', 'канбан', 'поручения', 'чек-лист', 'дедлайны'],
+        roles: ['Администратор', 'Врач', 'Управляющий'],
+      },
+      {
+        id: 'kb-telephony-calls',
+        code: '3.4',
+        type: 'functional',
+        number: 15,
+        title: 'Телефония & Журнал Звонков',
+        categoryGroup: 'operations',
+        categoryLabel: 'Раздел 3: Операции & Коммуникации',
+        level: 'l1',
+        levelLabel: 'L1 / L2',
+        icon: Phone,
+        risk: 'low',
+        summary: 'Интеграция с Mango Office и Asterisk, всплывающая карточка клиента при входящем звонке, запись разговоров и click-to-call из карточки.',
+        keywords: ['3.4', 'телефония', 'mango', 'asterisk', 'всплывающая карточка', 'звонки'],
+        roles: ['Администратор', 'Колл-центр'],
+      },
+      {
+        id: 'kb-engagement-retention',
+        code: '3.5',
+        type: 'functional',
+        number: 16,
+        title: 'Клиентские Коммуникации & UniSender',
+        categoryGroup: 'operations',
+        categoryLabel: 'Раздел 3: Операции & Коммуникации',
+        level: 'l1',
+        levelLabel: 'L1 / L2',
+        icon: Mail,
+        risk: 'low',
+        summary: 'Отправка сервисных SMS перед визитом за 24ч и 2ч, напоминания о вакцинации и готовности анализов через шлюз UniSender.',
+        keywords: ['3.5', 'sms', 'unisender', 'напоминания', 'уведомления', 'вакцинация'],
+        roles: ['Администратор', 'Маркетолог'],
+      },
+      {
+        id: 'runbook-schedule-capacity',
+        code: '3.6',
+        type: 'runbook',
+        number: 'RB-21',
+        title: 'Регламент: Расписание Клиники & Конфликты Ресурсов',
+        categoryGroup: 'operations',
+        categoryLabel: 'Раздел 3: Операции & Коммуникации',
+        level: 'l1',
+        levelLabel: 'L1 Helpdesk',
+        icon: CalendarDays,
+        risk: 'medium',
+        mtta: '< 10 мин',
+        summary: 'Устранение наложений смен врачей, бронирование кабинетов/УЗИ, запись вне графика.',
+        keywords: ['3.6', 'расписание', 'графики смен', 'матрица', 'кабинеты', 'ресурсы', 'override'],
+      },
+      {
+        id: 'runbook-integrations-dlq',
+        code: '3.7',
+        type: 'runbook',
+        number: 'RB-4',
+        title: 'Регламент: Сбои Телефонии (Mango/Asterisk) & Очередь DLQ',
+        categoryGroup: 'operations',
+        categoryLabel: 'Раздел 3: Операции & Коммуникации',
+        level: 'l2',
+        levelLabel: 'L2 Tech',
+        icon: Phone,
+        risk: 'medium',
+        mtta: '< 15 мин',
+        summary: 'Восстановление связи с АТС Mango Office, повтор событий из Dead Letter Queue (Retry All DLQ).',
+        keywords: ['3.7', 'телефония', 'mango', 'asterisk', 'вебхуки', 'dlq', 'dead letter queue'],
+        hasTrainer: true,
+      },
+      {
+        id: 'runbook-unisender-sms',
+        code: '3.8',
+        type: 'runbook',
+        number: 'RB-19',
+        title: 'Регламент: Коммуникационный Хаб UniSender & Доставка SMS',
+        categoryGroup: 'operations',
+        categoryLabel: 'Раздел 3: Операции & Коммуникации',
+        level: 'l1',
+        levelLabel: 'L1 Helpdesk',
+        icon: Mail,
+        risk: 'medium',
+        mtta: '< 15 мин',
+        summary: 'Устранение задержек напоминаний, модерация альфа-имен отправителя, баланс SMS.',
+        keywords: ['3.8', 'unisender', 'sms', 'рассылки', 'напоминания', 'альфа-имя', 'баланс'],
+      },
+      {
+        id: 'runbook-public-api',
+        code: '3.9',
+        type: 'runbook',
+        number: 'RB-18',
+        title: 'Регламент: Публичный REST API, Rate Limiting & Токены',
+        categoryGroup: 'operations',
+        categoryLabel: 'Раздел 3: Операции & Коммуникации',
+        level: 'l2',
+        levelLabel: 'L2 Tech',
+        icon: KeyRound,
+        risk: 'medium',
+        mtta: '< 10 мин',
+        summary: 'Диагностика ошибок 429 Too Many Requests, ротация API-ключей виджетов онлайн-записи.',
+        keywords: ['3.9', 'api', 'rest api', 'rate limiting', '429', 'токены', 'онлайн-запись'],
+      },
+
+      // -----------------------------------------------------------------------
+      // РАЗДЕЛ 4: ПЛАТФОРМА, SRE, БЕЗОПАСНОСТЬ & БД (4.1 - 4.15)
+      // -----------------------------------------------------------------------
+      {
+        id: 'topology',
+        code: '4.1',
+        type: 'architecture',
+        number: 'SRE-1',
+        title: 'Серверная Архитектура, Порты & Матрица Доступа',
+        categoryGroup: 'platform',
+        categoryLabel: 'Раздел 4: Платформа & SRE',
+        level: 'l1',
+        levelLabel: 'L1 / L2 / L3',
+        icon: Server,
+        risk: 'medium',
+        mtta: 'Штатно',
+        summary: 'Топология сервисов (:5000, :3002, :9090, :3100), RBAC/PBAC матрица прав и разграничение L1/L2/L3.',
+        keywords: ['4.1', 'архитектура', 'порты', 'topology', 'caddy', 'pm2', 'rbac', 'уровни саппорта'],
+      },
+      {
+        id: 'loki-playbook',
+        code: '4.2',
+        type: 'architecture',
+        number: 'SRE-2',
+        title: 'Диагностика по Логам в Grafana Loki: Руководство Оператора',
+        categoryGroup: 'platform',
+        categoryLabel: 'Раздел 4: Платформа & SRE',
+        level: 'l2',
+        levelLabel: 'L2 Tech',
+        icon: Terminal,
+        risk: 'medium',
+        mtta: '< 5 мин',
+        summary: 'Синтаксис LogQL, корреляция запросов через correlation_id и типовые фильтры ошибок.',
+        keywords: ['4.2', 'loki', 'logql', 'логи', 'correlation_id', 'clinic_id', 'расследование', 'trace'],
+      },
+      {
+        id: 'shift-handover',
+        code: '4.3',
+        type: 'architecture',
+        number: 'SRE-3',
+        title: 'Регламент Дежурства & Чек-Лист Сдачи Смены',
+        categoryGroup: 'platform',
+        categoryLabel: 'Раздел 4: Платформа & SRE',
+        level: 'l1',
+        levelLabel: 'L1 / L2 / L3',
+        icon: CheckSquare,
+        risk: 'low',
+        mtta: 'По смене',
+        summary: 'Стандарт Zero-Emoji, 5 обязательных контрольных точек дежурства и интеграция с доской WEEEK.',
+        keywords: ['4.3', 'дежурство', 'сдача смены', 'чек-лист', 'handover', 'zero-emoji', 'weeek'],
+      },
+      {
+        id: 'kb-nocode-engine',
+        code: '4.4',
+        type: 'functional',
+        number: 18,
+        title: 'No-Code Конструктор: Объекты, Поля, Представления & Workflows',
+        categoryGroup: 'platform',
+        categoryLabel: 'Раздел 4: Платформа & SRE',
+        level: 'l2',
+        levelLabel: 'L2 Tech',
+        icon: Flag,
+        risk: 'low',
+        summary: 'Конструктор пользовательских объектов, полей и связей, AST-парсер формул без eval, аудит версионирования схемы.',
+        keywords: ['4.4', 'no-code', 'схема', 'метаданные', 'формулы', 'ast', 'кастомные поля', 'workflows'],
+        roles: ['Суперадмин', 'Инженер'],
+      },
+      {
+        id: 'runbook-sre-lifecycle',
+        code: '4.5',
+        type: 'runbook',
+        number: 'RB-11',
+        title: 'Регламент: SRE Инциденты, Двухфазное Устранение, Loop & WEEEK',
+        categoryGroup: 'platform',
+        categoryLabel: 'Раздел 4: Платформа & SRE',
+        level: 'l3',
+        levelLabel: 'L3 SRE',
+        icon: ShieldCheck,
+        risk: 'critical',
+        mtta: '< 3 мин',
+        summary: 'Шестифазный цикл инцидентов INC, Acknowledge (< 1 мин), Фаза 1 Mitigation, Фаза 2 Root Fix.',
+        keywords: ['4.5', 'sre', 'инциденты', 'mtta', 'mttr', 'loop', 'ntfy', 'weeek', 'постмортем'],
+      },
+      {
+        id: 'runbook-5xx',
+        code: '4.6',
+        type: 'runbook',
+        number: 'RB-1',
+        title: 'Регламент: Всплеск 5xx ошибок & Высокая задержка API (>1000мс)',
+        categoryGroup: 'platform',
+        categoryLabel: 'Раздел 4: Платформа & SRE',
+        level: 'l3',
+        levelLabel: 'L3 SRE',
+        icon: AlertTriangle,
+        risk: 'critical',
+        mtta: '< 3 мин',
+        summary: 'Zero-Downtime Reload бэкенда (`pm2 reload crm-backend`), сброс V8 Heap и очистка сессий.',
+        keywords: ['4.6', '500', '502', '503', 'авария', 'p95', 'latency', 'heap', 'pm2 reload'],
+        hasTrainer: true,
+      },
+      {
+        id: 'runbook-sqlite-wal',
+        code: '4.7',
+        type: 'runbook',
+        number: 'RB-2',
+        title: 'Регламент: Блокировки SQLite (SQLITE_BUSY) & Разрастание WAL (> 50 МБ)',
+        categoryGroup: 'platform',
+        categoryLabel: 'Раздел 4: Платформа & SRE',
+        level: 'l3',
+        levelLabel: 'L3 SRE',
+        icon: HardDrive,
+        risk: 'critical',
+        mtta: '< 5 мин',
+        summary: 'Устранение ошибок SQLITE_BUSY, 1-Click WAL Checkpoint (TRUNCATE) без остановки клиник.',
+        keywords: ['4.7', 'sqlite', 'wal', 'sqlite_busy', 'database is locked', 'checkpoint', 'truncate'],
+        hasTrainer: true,
+      },
+      {
+        id: 'runbook-fk-violations',
+        code: '4.8',
+        type: 'runbook',
+        number: 'RB-3',
+        title: 'Регламент: Нарушение Foreign Keys & Битые связи',
+        categoryGroup: 'platform',
+        categoryLabel: 'Раздел 4: Платформа & SRE',
+        level: 'l3',
+        levelLabel: 'L3 SRE',
+        icon: Activity,
+        risk: 'critical',
+        mtta: '< 10 мин',
+        summary: 'Диагностика и 1-Click санация битых связей (Safe FK Repair) в медицинских картах.',
+        keywords: ['4.8', 'foreign key', 'целостность', 'санация', 'битые связи', 'сироты', 'пациенты'],
+      },
+      {
+        id: 'runbook-security-isolation',
+        code: '4.9',
+        type: 'runbook',
+        number: 'RB-5',
+        title: 'Регламент: Экстренная изоляция клиники & Расследования безопасности',
+        categoryGroup: 'platform',
+        categoryLabel: 'Раздел 4: Платформа & SRE',
+        level: 'l3',
+        levelLabel: 'L3 SRE',
+        icon: Lock,
+        risk: 'critical',
+        mtta: '< 3 мин',
+        summary: 'Блокировка скомпрометированных аккаунтов, сброс сессий (Force Logout) и экспорт аудита.',
+        keywords: ['4.9', 'безопасность', 'аудит', 'изоляция', 'взлом', 'утечка', 'имперсонация'],
+      },
+      {
+        id: 'runbook-ai-quotas',
+        code: '4.10',
+        type: 'runbook',
+        number: 'RB-6',
+        title: 'Регламент: Исчерпание AI-квот & Сбои LLM-копилота',
+        categoryGroup: 'platform',
+        categoryLabel: 'Раздел 4: Платформа & SRE',
+        level: 'l1',
+        levelLabel: 'L1 Support',
+        icon: Bot,
+        risk: 'medium',
+        mtta: '< 10 мин',
+        summary: 'Аудит ai_credits_balance, выдача разового гранта клинике (до 5000 кредитов).',
+        keywords: ['4.10', 'ai', 'копилот', 'токены', 'квота', 'грант', 'claude', 'gpt'],
+      },
+      {
+        id: 'runbook-nocode-killswitch',
+        code: '4.11',
+        type: 'runbook',
+        number: 'RB-7',
+        title: 'Регламент: Сбои No-Code Схемы & AST-Песочница (Kill-Switch)',
+        categoryGroup: 'platform',
+        categoryLabel: 'Раздел 4: Платформа & SRE',
+        level: 'l2',
+        levelLabel: 'L2 Tech',
+        icon: Flag,
+        risk: 'critical',
+        mtta: '< 2 мин',
+        summary: 'Мгновенный откат No-Code ядра (Kill-Switch) и тестирование выражений в Dry-Run Sandbox.',
+        keywords: ['4.11', 'feature flags', 'no-code', 'kill switch', 'ast', 'формулы', 'откат'],
+      },
+      {
+        id: 'runbook-redis-queues',
+        code: '4.12',
+        type: 'runbook',
+        number: 'RB-8',
+        title: 'Регламент: Redis, Очереди & Управление Блокировками',
+        categoryGroup: 'platform',
+        categoryLabel: 'Раздел 4: Платформа & SRE',
+        level: 'l2',
+        levelLabel: 'L2 Tech',
+        icon: HardDrive,
+        risk: 'medium',
+        mtta: '< 10 мин',
+        summary: 'Поиск и снятие залипших ключей lock:appointment:* в Redis без перезагрузки бэкенда.',
+        keywords: ['4.12', 'redis', 'очереди', 'llen', 'блокировки', 'redlock', 'кэш'],
+      },
+      {
+        id: 'runbook-data-migrations',
+        code: '4.13',
+        type: 'runbook',
+        number: 'RB-13',
+        title: 'Регламент: Миграции Данных & Импорт (Excel, CSV, Vetmanager)',
+        categoryGroup: 'platform',
+        categoryLabel: 'Раздел 4: Платформа & SRE',
+        level: 'l2',
+        levelLabel: 'L2 Tech',
+        icon: FileSpreadsheet,
+        risk: 'medium',
+        mtta: '< 20 мин',
+        summary: 'Безопасный откат ошибочных партий импорта (Rollback Batch #id) без потери карт.',
+        keywords: ['4.13', 'миграции', 'импорт', 'excel', 'csv', 'vetmanager', 'rollback'],
+      },
+      {
+        id: 'runbook-workflows-loop',
+        code: '4.14',
+        type: 'runbook',
+        number: 'RB-17',
+        title: 'Регламент: Движок Автоматизаций Workflows & Зацикливание',
+        categoryGroup: 'platform',
+        categoryLabel: 'Раздел 4: Платформа & SRE',
+        level: 'l2',
+        levelLabel: 'L2 Tech',
+        icon: GitBranch,
+        risk: 'critical',
+        mtta: '< 3 мин',
+        summary: 'Детекция бесконечных циклов в автоматизациях, защита от шторма событий (Loop Protection).',
+        keywords: ['4.14', 'workflows', 'автоматизации', 'триггеры', 'зацикливание', 'loop protection'],
+        hasTrainer: true,
+      },
+      {
+        id: 'runbook-disaster-recovery',
+        code: '4.15',
+        type: 'runbook',
+        number: 'RB-20',
+        title: 'Регламент: Аварийное Восстановление БД (DR & Hot Backup)',
+        categoryGroup: 'platform',
+        categoryLabel: 'Раздел 4: Платформа & SRE',
+        level: 'l3',
+        levelLabel: 'L3 SRE',
+        icon: Database,
+        risk: 'critical',
+        mtta: '< 5 мин',
+        summary: 'Восстановление базы данных из горячего снимка .sqlite.bak, integrity check.',
+        keywords: ['4.15', 'disaster recovery', 'бэкап', 'восстановление', 'sqlite.bak', 'integrity check'],
+        hasTrainer: true,
+      },
+    ];
+  }, []);
+
+  const filteredArticles = useMemo(() => {
+    return allArticles.filter((art) => {
       const matchesSearch =
         searchQuery.trim() === '' ||
+        art.code.toLowerCase().includes(searchQuery.toLowerCase()) ||
         art.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
         art.summary.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        art.roles.some((r) => r.toLowerCase().includes(searchQuery.toLowerCase())) ||
-        art.businessRules.some((b) => b.rule.toLowerCase().includes(searchQuery.toLowerCase())) ||
-        art.faq.some((f) => f.question.toLowerCase().includes(searchQuery.toLowerCase()));
+        art.keywords.some((k) => k.toLowerCase().includes(searchQuery.toLowerCase()));
 
-      return matchesSearch;
+      const matchesType =
+        activeFilterTab === 'all' ||
+        (activeFilterTab === 'functional' && art.type === 'functional') ||
+        (activeFilterTab === 'runbooks' && art.type === 'runbook') ||
+        (activeFilterTab === 'trainers' && art.hasTrainer) ||
+        (activeFilterTab === 'architecture' && art.type === 'architecture');
+
+      const matchesLevel = selectedLevel === 'all' || art.level === selectedLevel;
+
+      return matchesSearch && matchesType && matchesLevel;
     });
-  }, [searchQuery]);
+  }, [allArticles, searchQuery, activeFilterTab, selectedLevel]);
 
-  // Фильтрация ранбуков
-  const filteredChapters = useMemo(() => {
-    return chapters.filter((c) => {
-      const matchesSearch =
-        searchQuery.trim() === '' ||
-        c.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        c.summary.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        c.keywords.some((k) => k.toLowerCase().includes(searchQuery.toLowerCase()));
+  const groupedArticles = useMemo(() => {
+    const groups: Record<'clinical' | 'finances' | 'operations' | 'platform', UnifiedArticle[]> = {
+      clinical: [],
+      finances: [],
+      operations: [],
+      platform: [],
+    };
 
-      const matchesLevel =
-        selectedLevel === 'all' ||
-        (selectedLevel === 'trainers' && c.hasTrainer) ||
-        c.level === selectedLevel;
+    for (const art of filteredArticles) {
+      if (art.categoryGroup in groups) {
+        groups[art.categoryGroup].push(art);
+      } else {
+        groups.platform.push(art);
+      }
+    }
 
-      return matchesSearch && matchesLevel;
-    });
-  }, [chapters, searchQuery, selectedLevel]);
+    return groups;
+  }, [filteredArticles]);
 
-  const activeFunctionalArticle: FunctionalGuideArticle = useMemo(() => {
-    return (
-      FUNCTIONAL_KB_DATA.find((a) => a.id === activeChapterId) ||
-      FUNCTIONAL_KB_DATA[0]
-    );
-  }, [activeChapterId]);
+  const activeArticle = useMemo(() => {
+    if (!selectedArticleId) return null;
+    return allArticles.find((a) => a.id === selectedArticleId) || null;
+  }, [allArticles, selectedArticleId]);
 
-  const activeChapter = useMemo(() => {
-    return chapters.find((c) => c.id === activeChapterId) || chapters[0];
-  }, [chapters, activeChapterId]);
+  const activeFunctionalData = useMemo(() => {
+    if (!selectedArticleId) return null;
+    return FUNCTIONAL_KB_DATA.find((f) => f.id === selectedArticleId) || null;
+  }, [selectedArticleId]);
 
-  const currentRunbook: RunbookData | null = useMemo(() => {
-    return RUNBOOKS_DATA[activeChapter.id] || null;
-  }, [activeChapter.id]);
+  const activeRunbookData: RunbookData | null = useMemo(() => {
+    if (!selectedArticleId) return null;
+    return RUNBOOKS_DATA[selectedArticleId] || null;
+  }, [selectedArticleId]);
 
-  const currentTrainer = useMemo(() => {
-    return TRAINERS_DATA[activeChapter.id] || null;
-  }, [activeChapter.id]);
+  const activeTrainerData: IncidentTrainerData | null = useMemo(() => {
+    if (!selectedArticleId) return null;
+    return TRAINERS_DATA[selectedArticleId] || null;
+  }, [selectedArticleId]);
 
-  // Сброс состояния тренажера при переключении статей
   useEffect(() => {
     setTrainerStepIndex(0);
     setSelectedOption(null);
     setHasAppliedRemediation(false);
-  }, [activeChapterId]);
+    setViewMode('runbook');
+  }, [selectedArticleId]);
+
+  const { prevArticle, nextArticle } = useMemo(() => {
+    if (!selectedArticleId) return { prevArticle: null, nextArticle: null };
+    const currentIndex = allArticles.findIndex((a) => a.id === selectedArticleId);
+    return {
+      prevArticle: currentIndex > 0 ? allArticles[currentIndex - 1] : null,
+      nextArticle: currentIndex < allArticles.length - 1 ? allArticles[currentIndex + 1] : null,
+    };
+  }, [allArticles, selectedArticleId]);
 
   return (
-    <div className="space-y-6 animate-fade-in pb-16 max-w-[1600px] mx-auto">
-      {/* 1. Верхний информационный блок и глобальный поиск */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-card/60 backdrop-blur-xl border border-border/80 p-5 rounded-2xl shadow-sm">
-        <div className="flex items-center gap-3">
-          <div className="p-3 bg-primary/10 rounded-xl text-primary border border-primary/20">
-            <BookOpen className="size-6" />
-          </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <h1 className="text-lg font-black text-foreground">
-                Инженерная & Продуктовая База Знаний Heew CRM
-              </h1>
-              <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-primary/10 text-primary border border-primary/20">
-                18 Доменов • 23 Ранбука • Zero-Emoji Standard
-              </span>
+    <div className="space-y-6 font-sans text-foreground animate-fade-in pb-16 max-w-[1720px] mx-auto">
+      {/* ========================================================================= */}
+      {/* 1. ГЛАВНЫЙ ЭКРАН ПОРТАЛА (HUB OVERVIEW VIEW)                               */}
+      {/* ========================================================================= */}
+      {!selectedArticleId ? (
+        <div className="space-y-6">
+          {/* 1.1. Главный баннер портала & Полноразмерный поиск */}
+          <div className="bg-card border border-border/80 p-6 sm:p-7 rounded-xl shadow-xs space-y-5">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+              <div className="space-y-1.5 max-w-2xl">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="px-2 py-0.5 rounded text-[10px] font-mono font-semibold bg-muted text-muted-foreground border border-border/80">
+                    [ZERO-EMOJI STANDARD]
+                  </span>
+                  <span className="px-2 py-0.5 rounded text-[10px] font-mono font-semibold bg-muted text-foreground border border-border/80">
+                    HEEW KNOWLEDGE BASE & OPERATIONS CENTER
+                  </span>
+                </div>
+                <h1 className="text-2xl font-bold tracking-tight text-foreground">
+                  База Знаний & Инженерный Центр
+                </h1>
+                <p className="text-xs text-muted-foreground leading-relaxed">
+                  Единый пошаговый справочник 44 статей: 18 функциональных модулей CRM, 23 аварийных регламента с интерактивными тренажерами и регламент смены инженеров L1/L2/L3.
+                </p>
+              </div>
+
+              {/* Метрики готовности платформы */}
+              <div className="flex items-center gap-2.5 shrink-0">
+                <div className="p-3.5 rounded-lg bg-muted/30 border border-border/70 text-center min-w-[90px]">
+                  <span className="text-xl font-bold text-foreground font-mono">18</span>
+                  <span className="block text-[10px] font-medium uppercase tracking-wider text-muted-foreground mt-0.5">
+                    Модулей CRM
+                  </span>
+                </div>
+                <div className="p-3.5 rounded-lg bg-muted/30 border border-border/70 text-center min-w-[90px]">
+                  <span className="text-xl font-bold text-foreground font-mono">23</span>
+                  <span className="block text-[10px] font-medium uppercase tracking-wider text-muted-foreground mt-0.5">
+                    Ранбука
+                  </span>
+                </div>
+                <div className="p-3.5 rounded-lg bg-muted/30 border border-border/70 text-center min-w-[90px]">
+                  <span className="text-xl font-bold text-foreground font-mono">7</span>
+                  <span className="block text-[10px] font-medium uppercase tracking-wider text-muted-foreground mt-0.5">
+                    Тренажеров
+                  </span>
+                </div>
+              </div>
             </div>
-            <p className="text-xs text-muted-foreground mt-0.5">
-              Единый операционный портал службы поддержки L1/L2/L3: руководство по функционалу клиники, бизнес-инварианты, диагностика по Loki и ликвидация аварий.
-            </p>
-          </div>
-        </div>
 
-        {/* Быстрый поиск */}
-        <div className="relative w-full md:w-80">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-muted-foreground" />
-          <Input
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Поиск по функции, роли, ошибке или API..."
-            className="pl-9 bg-background/50 h-10 text-xs rounded-xl"
-          />
-        </div>
-      </div>
+            {/* Omni-Search Поисковая строка во всю ширину */}
+            <div className="relative">
+              <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 size-4 text-muted-foreground" />
+              <Input
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Omni-Search: введите номер статьи (1.3, 2.1, 4.6), функцию, код ошибки (500, SQLITE_BUSY, 429) или симптом..."
+                className="pl-10 pr-4 bg-background h-11 text-xs rounded-lg border-border/80 focus:border-foreground"
+              />
+              {searchQuery && (
+                <button
+                  onClick={() => setSearchQuery('')}
+                  className="absolute right-3.5 top-1/2 -translate-y-1/2 text-xs text-muted-foreground hover:text-foreground font-mono"
+                >
+                  Очистить
+                </button>
+              )}
+            </div>
 
-      {/* 2. Верхний переключатель глобальных режимов */}
-      <div className="flex flex-wrap items-center gap-2 p-1.5 bg-muted/40 border border-border/70 rounded-2xl">
-        <button
-          onClick={() => {
-            setActiveMainTab('functional');
-            setActiveChapterId('kb-reception');
-          }}
-          className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all ${
-            activeMainTab === 'functional'
-              ? 'bg-card text-foreground shadow-sm border border-border/80 text-primary'
-              : 'text-muted-foreground hover:text-foreground'
-          }`}
-        >
-          <Sparkles className="size-4" />
-          <span>Функционал CRM (База Знаний для саппорта)</span>
-          <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-primary/10 text-primary">
-            {FUNCTIONAL_KB_DATA.length} модулей
-          </span>
-        </button>
+            {/* Фильтры по категориям и уровням */}
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-border/60">
+              <div className="flex flex-wrap items-center gap-1.5 p-1 bg-muted/30 border border-border/70 rounded-lg">
+                <button
+                  onClick={() => setActiveFilterTab('all')}
+                  className={`px-3 py-1 rounded-md text-xs font-semibold transition-all ${
+                    activeFilterTab === 'all'
+                      ? 'bg-card text-foreground shadow-xs border border-border/80'
+                      : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  Все разделы ({allArticles.length})
+                </button>
+                <button
+                  onClick={() => setActiveFilterTab('functional')}
+                  className={`px-3 py-1 rounded-md text-xs font-semibold transition-all flex items-center gap-1.5 ${
+                    activeFilterTab === 'functional'
+                      ? 'bg-card text-foreground shadow-xs border border-border/80'
+                      : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  <Sparkles className="size-3" />
+                  Функционал CRM (18)
+                </button>
+                <button
+                  onClick={() => setActiveFilterTab('runbooks')}
+                  className={`px-3 py-1 rounded-md text-xs font-semibold transition-all flex items-center gap-1.5 ${
+                    activeFilterTab === 'runbooks'
+                      ? 'bg-card text-foreground shadow-xs border border-border/80'
+                      : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  <AlertTriangle className="size-3" />
+                  Аварии & Ранбуки (23)
+                </button>
+                <button
+                  onClick={() => setActiveFilterTab('trainers')}
+                  className={`px-3 py-1 rounded-md text-xs font-semibold transition-all flex items-center gap-1.5 ${
+                    activeFilterTab === 'trainers'
+                      ? 'bg-card text-foreground shadow-xs border border-border/80'
+                      : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  <PlayCircle className="size-3" />
+                  Тренажеры (7)
+                </button>
+                <button
+                  onClick={() => setActiveFilterTab('architecture')}
+                  className={`px-3 py-1 rounded-md text-xs font-semibold transition-all flex items-center gap-1.5 ${
+                    activeFilterTab === 'architecture'
+                      ? 'bg-card text-foreground shadow-xs border border-border/80'
+                      : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  <Server className="size-3" />
+                  Архитектура & SRE (3)
+                </button>
+              </div>
 
-        <button
-          onClick={() => {
-            setActiveMainTab('runbooks');
-            setActiveChapterId('runbook-5xx');
-          }}
-          className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all ${
-            activeMainTab === 'runbooks'
-              ? 'bg-card text-foreground shadow-sm border border-border/80 text-rose-500'
-              : 'text-muted-foreground hover:text-foreground'
-          }`}
-        >
-          <AlertTriangle className="size-4" />
-          <span>Аварии & Ранбуки (Incident Response)</span>
-          <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-rose-500/10 text-rose-500">
-            23 ранбука
-          </span>
-        </button>
-
-        <button
-          onClick={() => {
-            setActiveMainTab('architecture');
-            setActiveChapterId('topology');
-          }}
-          className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all ${
-            activeMainTab === 'architecture'
-              ? 'bg-card text-foreground shadow-sm border border-border/80 text-foreground'
-              : 'text-muted-foreground hover:text-foreground'
-          }`}
-        >
-          <Server className="size-4" />
-          <span>Архитектура, Логи Loki & Сдача Смены</span>
-        </button>
-      </div>
-
-      {/* 3. Двухколоночный лейаут */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Левая колонка: Каталог статей выбранного режима (4 из 12 колонок) */}
-        <div className="lg:col-span-4 space-y-3">
-          {/* Режим 1: Каталог модулей функциональной базы знаний */}
-          {activeMainTab === 'functional' && (
-            <div className="space-y-2 max-h-[calc(100vh-250px)] overflow-y-auto pr-1">
-              {filteredFunctionalArticles.map((article) => {
-                const isActive = activeChapterId === article.id;
-                return (
+              {/* Уровни саппорта */}
+              <div className="flex items-center gap-1 text-xs">
+                <span className="text-muted-foreground font-semibold mr-1 flex items-center gap-1">
+                  <Filter className="size-3" /> Уровень:
+                </span>
+                {['all', 'l1', 'l2', 'l3'].map((lvl) => (
                   <button
-                    key={article.id}
-                    onClick={() => setActiveChapterId(article.id)}
-                    className={`w-full text-left p-3.5 rounded-xl border transition-all flex items-start gap-3 relative overflow-hidden ${
-                      isActive
-                        ? 'bg-card border-primary shadow-md ring-1 ring-primary/20'
-                        : 'bg-card/60 hover:bg-card border-border/70 hover:border-border'
+                    key={lvl}
+                    onClick={() => setSelectedLevel(lvl)}
+                    className={`px-2 py-0.5 rounded font-mono text-xs transition-colors ${
+                      selectedLevel === lvl
+                        ? 'bg-foreground text-background font-bold'
+                        : 'text-muted-foreground hover:text-foreground'
                     }`}
                   >
-                    <div
-                      className={`p-2 rounded-lg shrink-0 mt-0.5 ${
-                        isActive ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground'
-                      }`}
-                    >
-                      <Sparkles className="size-4" />
-                    </div>
+                    {lvl.toUpperCase()}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
 
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center justify-between gap-1 mb-1">
-                        <span className="text-[9px] font-mono font-bold uppercase px-1.5 py-0.5 rounded bg-muted text-muted-foreground border border-border/60">
-                          {article.categoryLabel}
+          {/* 1.2. Быстрый доступ к критическим авариям (Emergency Triage) */}
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between px-1">
+              <h2 className="text-xs font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-2">
+                <AlertCircle className="size-3.5 text-muted-foreground" />
+                Критические ранбуки экстренного реагирования (MTTA &lt; 3-5 мин)
+              </h2>
+              <span className="text-[10px] font-mono text-muted-foreground">[EMERGENCY_TRIAGE]</span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              {[
+                { id: 'runbook-5xx', code: '4.6', title: '5xx Ошибки & Всплеск Latency', icon: AlertTriangle, mtta: '< 3 мин', tag: '[L3 SRE]' },
+                { id: 'runbook-billing-cash', code: '2.4', title: 'Кассовый Замок 54-ФЗ (Redis Mutex)', icon: Receipt, mtta: '< 3 мин', tag: '[L1 HELPDESK]' },
+                { id: 'runbook-sqlite-wal', code: '4.7', title: 'Блокировка SQLite (SQLITE_BUSY)', icon: HardDrive, mtta: '< 5 мин', tag: '[L3 SRE]' },
+                { id: 'runbook-disaster-recovery', code: '4.15', title: 'Аварийное восстановление БД (DR)', icon: Database, mtta: '< 5 мин', tag: '[L3 SRE]' },
+              ].map((item) => {
+                const Icon = item.icon;
+                return (
+                  <button
+                    key={item.id}
+                    onClick={() => setSelectedArticleId(item.id)}
+                    className="p-3.5 rounded-lg border border-border/80 bg-card hover:bg-muted/30 hover:border-foreground/40 transition-all text-left space-y-2 group shadow-xs"
+                  >
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-1.5">
+                        <span className="px-1.5 py-0.2 rounded text-[10px] font-mono font-bold bg-muted text-foreground border border-border/60">
+                          {item.code}
                         </span>
-                        <span className="text-[9px] font-mono text-muted-foreground">
-                          #{article.number}
+                        <span className="px-1.5 py-0.2 rounded text-[10px] font-mono font-semibold bg-muted text-muted-foreground border border-border/60">
+                          {item.tag}
                         </span>
                       </div>
-
-                      <h3
-                        className={`text-xs font-bold truncate ${
-                          isActive ? 'text-primary' : 'text-foreground'
-                        }`}
-                      >
-                        {article.title}
-                      </h3>
-                      <p className="text-[11px] text-muted-foreground line-clamp-2 mt-0.5">
-                        {article.summary}
-                      </p>
-
-                      <div className="flex flex-wrap gap-1 mt-2">
-                        {article.roles.map((r, idx) => (
-                          <span
-                            key={idx}
-                            className="text-[9px] px-1.5 py-0.2 rounded bg-muted/50 text-muted-foreground font-mono"
-                          >
-                            {r}
-                          </span>
-                        ))}
-                      </div>
+                      <span className="text-[10px] font-mono text-muted-foreground">{item.mtta}</span>
                     </div>
+                    <h3 className="text-xs font-semibold text-foreground group-hover:text-primary transition-colors flex items-center gap-2">
+                      <Icon className="size-3.5 text-muted-foreground shrink-0" />
+                      {item.title}
+                    </h3>
                   </button>
                 );
               })}
             </div>
-          )}
+          </div>
 
-          {/* Режим 2 & 3: Каталог ранбуков и архитектурных статей */}
-          {(activeMainTab === 'runbooks' || activeMainTab === 'architecture') && (
-            <div className="space-y-3">
-              {/* Фильтры уровней саппорта */}
-              {activeMainTab === 'runbooks' && (
-                <div className="flex flex-wrap gap-1.5 p-1.5 bg-muted/30 border border-border/60 rounded-xl">
+          {/* 1.3. Тематические домены (Пронумерованные разделы 1, 2, 3, 4) */}
+          <div className="space-y-7 pt-2">
+            {[
+              {
+                key: 'clinical' as const,
+                sectionNumber: 'Раздел 1',
+                title: 'Клинический Контур (Пациенты, Медкарты SOAP, Стационар & Лаборатория)',
+                range: '1.1 — 1.14',
+                icon: Stethoscope,
+              },
+              {
+                key: 'finances' as const,
+                sectionNumber: 'Раздел 2',
+                title: 'Финансы, Касса 54-ФЗ, Склад FIFO & Зарплатный Контур',
+                range: '2.1 — 2.6',
+                icon: Receipt,
+              },
+              {
+                key: 'operations' as const,
+                sectionNumber: 'Раздел 3',
+                title: 'Операционные Процессы, Расписание, Телефония & Коммуникации',
+                range: '3.1 — 3.9',
+                icon: Phone,
+              },
+              {
+                key: 'platform' as const,
+                sectionNumber: 'Раздел 4',
+                title: 'Платформа, Базы Данных SQLite, SRE, Безопасность & Инфраструктура',
+                range: '4.1 — 4.15',
+                icon: Server,
+              },
+            ].map((section) => {
+              const articles = groupedArticles[section.key];
+              if (articles.length === 0) return null;
+              const SectionIcon = section.icon;
+
+              return (
+                <div key={section.key} className="space-y-3.5">
+                  <div className="flex items-center justify-between pb-2 border-b border-border/60">
+                    <div className="flex items-center gap-2.5">
+                      <span className="px-2 py-0.5 rounded text-[11px] font-mono font-bold bg-muted text-foreground border border-border/80">
+                        {section.sectionNumber}
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <SectionIcon className="size-4 text-muted-foreground" />
+                        <h2 className="text-sm font-bold text-foreground">
+                          {section.title}
+                        </h2>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 text-xs font-mono text-muted-foreground">
+                      <span className="hidden sm:inline">[{section.range}]</span>
+                      <span>{articles.length} статей</span>
+                    </div>
+                  </div>
+
+                  {/* Сетка строгих карточек */}
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
+                    {articles.map((art) => {
+                      const Icon = art.icon;
+                      return (
+                        <button
+                          key={art.id}
+                          onClick={() => setSelectedArticleId(art.id)}
+                          className="p-4 rounded-lg border border-border/80 bg-card hover:bg-muted/20 hover:border-foreground/30 transition-all text-left flex flex-col justify-between group space-y-3 shadow-xs"
+                        >
+                          <div className="space-y-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5">
+                                <span className="text-[10px] font-mono font-bold px-1.5 py-0.2 rounded bg-muted text-foreground border border-border/70">
+                                  {art.code}
+                                </span>
+                                <span className="text-[10px] font-mono font-semibold uppercase px-1.5 py-0.2 rounded bg-muted text-muted-foreground border border-border/60">
+                                  {art.type === 'functional' ? 'Гайд' : art.type === 'architecture' ? 'SRE' : 'Ранбук'}
+                                </span>
+                              </div>
+
+                              {art.hasTrainer && (
+                                <span className="text-[10px] font-mono font-semibold px-1.5 py-0.2 rounded bg-muted text-foreground border border-border/60 flex items-center gap-1">
+                                  <PlayCircle className="size-2.5" />
+                                  Тренажер
+                                </span>
+                              )}
+                            </div>
+
+                            <h3 className="text-xs font-semibold text-foreground group-hover:text-primary transition-colors line-clamp-2 leading-snug flex items-start gap-1.5">
+                              <Icon className="size-3.5 text-muted-foreground shrink-0 mt-0.5" />
+                              <span>{art.title}</span>
+                            </h3>
+
+                            <p className="text-[11px] text-muted-foreground line-clamp-2 leading-relaxed">
+                              {art.summary}
+                            </p>
+                          </div>
+
+                          <div className="flex items-center justify-between pt-2.5 border-t border-border/50 text-[10px] text-muted-foreground font-mono">
+                            <span>{art.levelLabel}</span>
+                            <span className="text-foreground font-semibold group-hover:underline flex items-center gap-1">
+                              Открыть <ChevronRight className="size-2.5" />
+                            </span>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ) : (
+        /* ========================================================================= */
+        /* 2. ПОЛНОРАЗМЕРНЫЙ ЧИТАЛЬНЫЙ ЗАЛ (FULL-WIDTH READER & SIMULATOR)           */
+        /* ========================================================================= */
+        <div className="space-y-5 animate-fade-in">
+          {/* 2.1. Панель навигации верхнего уровня: Назад + Хлебные крошки + Быстрые действия */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-lg bg-card border border-border/80 shadow-xs">
+            <div className="flex items-center gap-2.5">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setSelectedArticleId(null)}
+                className="rounded-md font-semibold text-xs h-8"
+              >
+                <ArrowLeft className="size-3.5 mr-1.5" />
+                Назад в каталог
+              </Button>
+
+              <div className="text-xs text-muted-foreground hidden sm:flex items-center gap-1.5 font-mono">
+                <span>База Знаний</span>
+                <ChevronRight className="size-3" />
+                <span className="font-semibold text-foreground">{activeArticle?.categoryLabel}</span>
+                <ChevronRight className="size-3" />
+                <span className="font-bold text-foreground">[{activeArticle?.code}]</span>
+                <span className="font-semibold text-primary truncate max-w-xs">{activeArticle?.title}</span>
+              </div>
+            </div>
+
+            {/* Быстрые действия в шапке статьи */}
+            <div className="flex items-center gap-2 shrink-0">
+              {/* Переключатель Регламент / Тренажер */}
+              {activeArticle?.hasTrainer && (
+                <div className="flex items-center gap-1 p-0.5 bg-muted/40 border border-border/60 rounded-md">
                   <button
-                    onClick={() => setSelectedLevel('all')}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
-                      selectedLevel === 'all'
-                        ? 'bg-card text-foreground shadow-sm border border-border/80'
+                    onClick={() => setViewMode('runbook')}
+                    className={`px-2.5 py-1 rounded text-xs font-semibold transition-all ${
+                      viewMode === 'runbook'
+                        ? 'bg-card text-foreground shadow-xs border border-border/80'
                         : 'text-muted-foreground hover:text-foreground'
                     }`}
                   >
-                    Все ({chapters.filter((c) => c.category === 'runbooks' || c.category === 'clinical' || c.category === 'data').length})
+                    Регламент
                   </button>
                   <button
-                    onClick={() => setSelectedLevel('l1')}
-                    className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-colors ${
-                      selectedLevel === 'l1'
-                        ? 'bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20'
-                        : 'text-muted-foreground hover:text-foreground'
-                    }`}
-                  >
-                    L1 Helpdesk
-                  </button>
-                  <button
-                    onClick={() => setSelectedLevel('l2')}
-                    className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-colors ${
-                      selectedLevel === 'l2'
-                        ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20'
-                        : 'text-muted-foreground hover:text-foreground'
-                    }`}
-                  >
-                    L2 Tech
-                  </button>
-                  <button
-                    onClick={() => setSelectedLevel('l3')}
-                    className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-colors ${
-                      selectedLevel === 'l3'
-                        ? 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20'
-                        : 'text-muted-foreground hover:text-foreground'
-                    }`}
-                  >
-                    L3 SRE
-                  </button>
-                  <button
-                    onClick={() => setSelectedLevel('trainers')}
-                    className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-colors flex items-center gap-1 ${
-                      selectedLevel === 'trainers'
-                        ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20'
+                    data-testid="trainer-toggle-btn"
+                    onClick={() => setViewMode('trainer')}
+                    className={`px-2.5 py-1 rounded text-xs font-semibold transition-all flex items-center gap-1 ${
+                      viewMode === 'trainer'
+                        ? 'bg-foreground text-background shadow-xs'
                         : 'text-muted-foreground hover:text-foreground'
                     }`}
                   >
                     <PlayCircle className="size-3" />
-                    Тренажеры ({chapters.filter((c) => c.hasTrainer).length})
+                    Тренажер
                   </button>
                 </div>
               )}
 
-              {/* Список статей */}
-              <div className="space-y-2 max-h-[calc(100vh-250px)] overflow-y-auto pr-1">
-                {filteredChapters
-                  .filter((c) =>
-                    activeMainTab === 'architecture'
-                      ? c.category === 'architecture' || c.category === 'logs' || c.category === 'handover'
-                      : c.category !== 'architecture' && c.category !== 'logs' && c.category !== 'handover'
-                  )
-                  .map((chapter) => {
-                    const Icon = chapter.icon;
-                    const isActive = activeChapterId === chapter.id;
-                    const completedSteps = (checklists[chapter.id] || []).filter(Boolean).length;
+              {/* 1-Click Скопировать готовый скрипт клиенту */}
+              <Button
+                onClick={() => copyToClipboard(
+                  activeRunbookData?.clientScript || 'Здравствуйте! Обращение принято в работу. Мы проводим проверку данных.',
+                  'Скрипт ответа клиенту',
+                  'header-script'
+                )}
+                className="text-xs font-semibold h-8 rounded-md"
+              >
+                {copiedKey === 'header-script' ? (
+                  <span className="flex items-center gap-1"><Check className="size-3.5" /> Скопировано</span>
+                ) : (
+                  <span className="flex items-center gap-1"><MessageSquare className="size-3" /> Скопировать скрипт</span>
+                )}
+              </Button>
+            </div>
+          </div>
 
-                    return (
-                      <button
-                        key={chapter.id}
-                        data-chapter-id={chapter.id}
-                        onClick={() => {
-                          setActiveChapterId(chapter.id);
-                          setViewMode('runbook');
-                        }}
-                        className={`w-full text-left p-3.5 rounded-xl border transition-all flex items-start gap-3 relative overflow-hidden ${
-                          isActive
-                            ? 'bg-card border-primary shadow-md ring-1 ring-primary/20'
-                            : 'bg-card/60 hover:bg-card border-border/70 hover:border-border'
-                        }`}
-                      >
-                        <div
-                          className={`p-2 rounded-lg shrink-0 mt-0.5 ${
-                            isActive ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground'
-                          }`}
-                        >
-                          <Icon className="size-4" />
-                        </div>
+          {/* 2.2. Полноразмерный контент статьи */}
+          <div className="space-y-5">
+            {/* ТРЕНАЖЕР СИМУЛЯТОРА */}
+            {viewMode === 'trainer' && activeTrainerData ? (
+              <Card className="border-border/80 bg-card rounded-xl p-6 sm:p-7 space-y-5 animate-fade-in shadow-xs">
+                <div className="p-4 rounded-lg border border-border/80 bg-muted/20 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="px-2 py-0.5 rounded text-[10px] font-mono font-semibold bg-muted text-foreground border border-border/60">
+                      [ИНТЕРАКТИВНЫЙ_ТРЕНАЖЕР_ИНЦИДЕНТА]
+                    </span>
+                    <span className="text-xs font-mono text-muted-foreground flex items-center gap-1">
+                      <Clock className="size-3" />
+                      SLA MTTR: {activeTrainerData.slaMinutes} мин
+                    </span>
+                  </div>
 
-                        <div className="flex-1 min-w-0">
-                          <div className="flex items-center justify-between gap-1 mb-1">
-                            <span
-                              className={`text-[9px] font-mono font-bold uppercase px-1.5 py-0.5 rounded ${
-                                chapter.level === 'l1'
-                                  ? 'bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20'
-                                  : chapter.level === 'l2'
-                                  ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20'
-                                  : 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20'
-                              }`}
-                            >
-                              {chapter.levelLabel}
-                            </span>
-                            {chapter.hasTrainer && (
-                              <span className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 flex items-center gap-0.5">
-                                <PlayCircle className="size-2.5" />
-                                Тренажер
-                              </span>
-                            )}
-                          </div>
+                  <h2 className="text-base font-bold text-foreground">{activeTrainerData.title}</h2>
+                  <p className="text-xs text-muted-foreground leading-relaxed">{activeTrainerData.scenario}</p>
 
-                          <h3
-                            className={`text-xs font-bold truncate ${
-                              isActive ? 'text-primary' : 'text-foreground'
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 text-xs font-mono bg-background p-3 rounded-md border border-border/60">
+                    <div>
+                      <span className="text-muted-foreground">Клиника:</span>{' '}
+                      <span className="font-semibold text-foreground">{activeTrainerData.clientContext.clinic}</span>
+                    </div>
+                    <div>
+                      <span className="text-muted-foreground">Филиал:</span>{' '}
+                      <span className="font-semibold text-foreground">{activeTrainerData.clientContext.branch}</span>
+                    </div>
+                    <div>
+                      <span className="text-muted-foreground">Заявитель:</span>{' '}
+                      <span className="font-semibold text-foreground">{activeTrainerData.clientContext.user}</span>
+                    </div>
+                    <div>
+                      <span className="text-muted-foreground">Симптом:</span>{' '}
+                      <span className="font-semibold text-foreground">{activeTrainerData.clientContext.symptom}</span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Окно логов */}
+                <div className="space-y-1.5">
+                  <span className="text-xs font-bold text-muted-foreground flex items-center gap-1.5 uppercase tracking-wider font-mono">
+                    <Terminal className="size-3.5" />
+                    Снимок логов инцидента (Grafana Loki Sandbox)
+                  </span>
+                  <pre className="p-3.5 rounded-lg bg-slate-950 text-slate-100 border border-slate-800 font-mono text-xs overflow-x-auto leading-relaxed">
+                    {activeTrainerData.mockLog}
+                  </pre>
+                </div>
+
+                {/* Шаг тренажера */}
+                {activeTrainerData.steps[trainerStepIndex] && (
+                  <div className="space-y-3 p-5 rounded-lg border border-border/80 bg-muted/20">
+                    <h3 className="text-xs font-bold text-foreground flex items-center gap-1.5">
+                      <HelpCircle className="size-3.5" />
+                      {activeTrainerData.steps[trainerStepIndex].question}
+                    </h3>
+
+                    <div className="space-y-2 pt-1">
+                      {activeTrainerData.steps[trainerStepIndex].options.map((option, optIdx) => {
+                        const isSelected = selectedOption === optIdx;
+                        return (
+                          <button
+                            key={optIdx}
+                            onClick={() => setSelectedOption(optIdx)}
+                            className={`w-full text-left p-3 rounded-md border text-xs transition-all ${
+                              isSelected
+                                ? option.isCorrect
+                                  ? 'bg-muted border-foreground text-foreground font-semibold'
+                                  : 'bg-muted border-border text-muted-foreground'
+                                : 'bg-background hover:bg-muted/40 border-border/70 text-muted-foreground'
                             }`}
                           >
-                            {chapter.title}
-                          </h3>
-                          <p className="text-[11px] text-muted-foreground line-clamp-2 mt-0.5">
-                            {chapter.summary}
-                          </p>
-
-                          {completedSteps > 0 && (
-                            <div className="flex items-center gap-1 mt-2 text-[10px] text-emerald-600 dark:text-emerald-400 font-mono">
-                              <CheckCircle2 className="size-3" />
-                              <span>Чек-лист: {completedSteps} шагов выполнено</span>
+                            <div className="flex items-start justify-between gap-3">
+                              <span>{option.text}</span>
+                              {isSelected && (
+                                <span className="text-[10px] font-mono px-1.5 py-0.2 rounded shrink-0 bg-muted text-foreground border border-border/60">
+                                  {option.isCorrect ? '[ПРАВИЛЬНО]' : '[НЕВЕРНО]'}
+                                </span>
+                              )}
                             </div>
-                          )}
-                        </div>
-                      </button>
-                    );
-                  })}
-              </div>
-            </div>
-          )}
-        </div>
 
-        {/* Правая колонка: Содержимое выбранного раздела (8 из 12 колонок) */}
-        <div className="lg:col-span-8 space-y-5">
-          {/* КОНТЕНТ 1: ФУНКЦИОНАЛЬНАЯ СТАТЬЯ БАЗЫ ЗНАНИЙ */}
-          {activeMainTab === 'functional' && activeFunctionalArticle && (
-            <Card className="border-border/80 shadow-sm bg-card rounded-2xl overflow-hidden animate-fade-in">
-              <CardHeader className="border-b border-border/60 pb-4 bg-muted/10">
-                <div className="space-y-1.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-primary/10 text-primary border border-primary/20">
-                      {activeFunctionalArticle.categoryLabel}
-                    </span>
-                    <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-muted text-muted-foreground border border-border/60">
-                      Модуль #{activeFunctionalArticle.number}
-                    </span>
-                    <div className="flex items-center gap-1 text-[11px] text-muted-foreground ml-auto">
-                      <Users className="size-3.5 text-primary" />
-                      <span>Роли: {activeFunctionalArticle.roles.join(', ')}</span>
-                    </div>
-                  </div>
-                  <CardTitle className="text-base sm:text-lg font-black text-foreground pt-1 flex items-center gap-2">
-                    <Sparkles className="size-5 text-primary" />
-                    {activeFunctionalArticle.title}
-                  </CardTitle>
-                  <p className="text-xs text-muted-foreground leading-relaxed">
-                    {activeFunctionalArticle.summary}
-                  </p>
-                </div>
-              </CardHeader>
-
-              <CardContent className="p-6 space-y-6 text-xs text-foreground">
-                {/* 1. Пользовательские сценарии (User Journeys) */}
-                <div className="space-y-3">
-                  <h3 className="text-xs font-bold uppercase tracking-wider text-foreground flex items-center gap-2">
-                    <Compass className="size-4 text-primary" />
-                    1. Пользовательские сценарии (User Journeys)
-                  </h3>
-                  <div className="space-y-3">
-                    {activeFunctionalArticle.userJourneys.map((journey, jIdx) => (
-                      <div key={jIdx} className="p-4 rounded-xl border border-border/80 bg-muted/20 space-y-2.5">
-                        <div className="flex items-center gap-2">
-                          <span className="size-5 rounded-full bg-primary/20 text-primary flex items-center justify-center font-mono font-bold text-[10px]">
-                            {jIdx + 1}
-                          </span>
-                          <h4 className="text-xs font-bold text-foreground">{journey.title}</h4>
-                        </div>
-                        <p className="text-[11px] text-muted-foreground">{journey.description}</p>
-                        <ol className="space-y-1.5 pl-6 list-decimal text-[11px] text-foreground leading-relaxed">
-                          {journey.steps.map((step, sIdx) => (
-                            <li key={sIdx}>{step}</li>
-                          ))}
-                        </ol>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-
-                {/* 2. Бизнес-логика, правила и инварианты */}
-                <div className="space-y-3">
-                  <h3 className="text-xs font-bold uppercase tracking-wider text-foreground flex items-center gap-2">
-                    <ShieldCheck className="size-4 text-primary" />
-                    2. Бизнес-правила & Защищенные инварианты
-                  </h3>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                    {activeFunctionalArticle.businessRules.map((br, bIdx) => (
-                      <div key={bIdx} className="p-3.5 rounded-xl border border-border/80 bg-card space-y-1">
-                        <span className="font-bold text-xs text-foreground flex items-center gap-1.5">
-                          <Info className="size-3.5 text-primary" />
-                          {br.rule}
-                        </span>
-                        <p className="text-[11px] text-muted-foreground leading-relaxed">
-                          {br.details}
-                        </p>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-
-                {/* 3. Жизненный цикл и статусы */}
-                {activeFunctionalArticle.statusLifecycle && (
-                  <div className="space-y-2.5 p-4 rounded-xl border border-border/80 bg-muted/10">
-                    <h3 className="text-xs font-bold uppercase tracking-wider text-foreground flex items-center gap-2">
-                      <Activity className="size-4 text-primary" />
-                      3. Жизненный цикл & Статусные переходы
-                    </h3>
-                    <div className="p-3 rounded-lg bg-slate-950 text-emerald-400 font-mono text-xs border border-border/60 flex items-center justify-between">
-                      <code>{activeFunctionalArticle.statusLifecycle.diagram}</code>
-                    </div>
-                    <p className="text-[11px] text-muted-foreground">
-                      {activeFunctionalArticle.statusLifecycle.description}
-                    </p>
-                  </div>
-                )}
-
-                {/* 4. Права доступа, БД и API */}
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {/* Требуемые права */}
-                  <div className="p-4 rounded-xl border border-border/80 bg-card space-y-2.5">
-                    <h4 className="text-xs font-bold text-foreground flex items-center gap-2">
-                      <Lock className="size-3.5 text-primary" />
-                      Требуемые права доступа (Permissions)
-                    </h4>
-                    <div className="space-y-1.5">
-                      {activeFunctionalArticle.permissions.map((perm, pIdx) => (
-                        <div key={pIdx} className="text-[11px] flex items-start gap-2">
-                          <code className="px-1.5 py-0.5 rounded bg-muted text-primary font-mono text-[10px] shrink-0">
-                            {perm.code}
-                          </code>
-                          <span className="text-muted-foreground">{perm.description}</span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Таблицы БД и эндпоинты */}
-                  <div className="p-4 rounded-xl border border-border/80 bg-card space-y-2.5">
-                    <h4 className="text-xs font-bold text-foreground flex items-center gap-2">
-                      <Table className="size-3.5 text-primary" />
-                      Таблицы базы данных & API
-                    </h4>
-                    <div className="space-y-1.5 text-[11px]">
-                      {activeFunctionalArticle.dbTables.map((t, tIdx) => (
-                        <div key={tIdx} className="flex items-center justify-between">
-                          <code className="font-mono text-emerald-600 dark:text-emerald-400">{t.table}</code>
-                          <span className="text-muted-foreground text-[10px]">{t.description}</span>
-                        </div>
-                      ))}
-                      <div className="pt-2 border-t border-border/60 space-y-1">
-                        {activeFunctionalArticle.apiEndpoints.map((ep, epIdx) => (
-                          <div key={epIdx} className="flex items-center gap-1.5 font-mono text-[10px]">
-                            <span className="text-primary font-bold">{ep.method}</span>
-                            <span className="text-foreground">{ep.path}</span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                {/* 5. Частые вопросы техподдержки (FAQ) */}
-                <div className="space-y-3">
-                  <h3 className="text-xs font-bold uppercase tracking-wider text-foreground flex items-center gap-2">
-                    <HelpCircle className="size-4 text-primary" />
-                    5. Частые вопросы клиник & Ответы саппорта (FAQ)
-                  </h3>
-                  <div className="space-y-2.5">
-                    {activeFunctionalArticle.faq.map((item, fIdx) => (
-                      <div key={fIdx} className="p-3.5 rounded-xl border border-border/80 bg-muted/20 space-y-1.5">
-                        <p className="font-bold text-xs text-foreground">
-                          В: {item.question}
-                        </p>
-                        <p className="text-[11px] text-muted-foreground leading-relaxed pl-3 border-l-2 border-primary/40">
-                          О: {item.answer}
-                        </p>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              </CardContent>
-            </Card>
-          )}
-
-          {/* КОНТЕНТ 2 & 3: РАНБУКИ, АРХИТЕКТУРА И ТРЕНАЖЕРЫ */}
-          {activeMainTab !== 'functional' && (
-            <Card className="border-border/80 shadow-sm bg-card rounded-2xl overflow-hidden">
-              <CardHeader className="border-b border-border/60 pb-4 bg-muted/10">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span
-                        className={`text-[10px] font-mono font-bold uppercase px-2 py-0.5 rounded ${
-                          activeChapter.level === 'l1'
-                            ? 'bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20'
-                            : activeChapter.level === 'l2'
-                            ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20'
-                            : 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20'
-                        }`}
-                      >
-                        {activeChapter.levelLabel}
-                      </span>
-                      <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-muted text-muted-foreground border border-border/60">
-                        Норматив MTTA: {activeChapter.mtta}
-                      </span>
-                      <span
-                        className={`text-[10px] font-mono font-bold uppercase px-2 py-0.5 rounded ${
-                          activeChapter.risk === 'critical'
-                            ? 'bg-rose-500/10 text-rose-600 border border-rose-500/20'
-                            : activeChapter.risk === 'medium'
-                            ? 'bg-amber-500/10 text-amber-600 border border-amber-500/20'
-                            : 'bg-blue-500/10 text-blue-600 border border-blue-500/20'
-                        }`}
-                      >
-                        Риск: {activeChapter.risk}
-                      </span>
-                    </div>
-                    <CardTitle className="text-base sm:text-lg font-black text-foreground pt-1">
-                      {activeChapter.title}
-                    </CardTitle>
-                  </div>
-
-                  {/* Переключатель режима (Регламент / Тренажер) */}
-                  {activeChapter.hasTrainer && (
-                    <div className="flex items-center gap-1 p-1 bg-muted/40 border border-border/60 rounded-xl shrink-0 self-start">
-                      <button
-                        onClick={() => setViewMode('runbook')}
-                        className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
-                          viewMode === 'runbook'
-                            ? 'bg-card text-foreground shadow-sm border border-border/80'
-                            : 'text-muted-foreground hover:text-foreground'
-                        }`}
-                      >
-                        Регламент
-                      </button>
-                      <button
-                        onClick={() => setViewMode('trainer')}
-                        className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
-                          viewMode === 'trainer'
-                            ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 shadow-sm border border-emerald-500/30'
-                            : 'text-muted-foreground hover:text-foreground'
-                        }`}
-                      >
-                        <PlayCircle className="size-3.5" />
-                        Интерактивный Тренажер
-                      </button>
-                    </div>
-                  )}
-                </div>
-              </CardHeader>
-
-              <CardContent className="p-6 space-y-6">
-                {/* РЕЖИМ 1: ИНТЕРАКТИВНЫЙ ТРЕНАЖЕР */}
-                {viewMode === 'trainer' && currentTrainer ? (
-                  <div className="space-y-6 animate-fade-in">
-                    <div className="p-4 rounded-xl border border-emerald-500/30 bg-emerald-500/5 space-y-3">
-                      <div className="flex items-center justify-between">
-                        <div className="flex items-center gap-2">
-                          <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-emerald-500/20 text-emerald-600 dark:text-emerald-400">
-                            [РЕЖИМ_ОБУЧЕНИЯ]
-                          </span>
-                          <h4 className="text-xs font-bold text-foreground">{currentTrainer.title}</h4>
-                        </div>
-                        <span className="text-[11px] font-mono text-muted-foreground flex items-center gap-1">
-                          <Clock className="size-3" />
-                          SLA Регламент: {currentTrainer.slaMinutes} минут
-                        </span>
-                      </div>
-
-                      <p className="text-xs text-muted-foreground leading-relaxed">
-                        {currentTrainer.scenario}
-                      </p>
-
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 text-[11px] font-mono bg-background/50 p-2.5 rounded-lg border border-border/60">
-                        <div>
-                          <span className="text-muted-foreground">Клиника:</span>{' '}
-                          <span className="font-bold text-foreground">{currentTrainer.clientContext.clinic}</span>
-                        </div>
-                        <div>
-                          <span className="text-muted-foreground">Филиал:</span>{' '}
-                          <span className="font-bold text-foreground">{currentTrainer.clientContext.branch}</span>
-                        </div>
-                        <div>
-                          <span className="text-muted-foreground">Заявитель:</span>{' '}
-                          <span className="font-bold text-foreground">{currentTrainer.clientContext.user}</span>
-                        </div>
-                        <div>
-                          <span className="text-muted-foreground">Симптом:</span>{' '}
-                          <span className="font-bold text-rose-500">{currentTrainer.clientContext.symptom}</span>
-                        </div>
-                      </div>
+                            {isSelected && (
+                              <p className="text-xs mt-2 pt-2 border-t border-border/40 text-muted-foreground font-normal">
+                                {option.explanation}
+                              </p>
+                            )}
+                          </button>
+                        );
+                      })}
                     </div>
 
-                    {/* Окно вывода логов симуляции */}
-                    <div className="space-y-1.5">
-                      <div className="flex items-center justify-between text-xs font-bold text-muted-foreground">
-                        <span className="flex items-center gap-1.5">
-                          <Terminal className="size-3.5 text-primary" />
-                          Снимок логов инцидента (Grafana Loki Sandbox)
-                        </span>
-                      </div>
-                      <pre className="p-3.5 rounded-xl bg-slate-950 text-slate-100 border border-border/80 font-mono text-[11px] overflow-x-auto leading-relaxed">
-                        {currentTrainer.mockLog}
-                      </pre>
-                    </div>
-
-                    {/* Вопрос тренажера */}
-                    {currentTrainer.steps[trainerStepIndex] && (
-                      <div className="space-y-3 p-4 rounded-xl border border-border/80 bg-muted/20">
-                        <h4 className="text-xs font-bold text-foreground flex items-center gap-2">
-                          <HelpCircle className="size-4 text-primary" />
-                          {currentTrainer.steps[trainerStepIndex].question}
-                        </h4>
-
-                        <div className="space-y-2 pt-1">
-                          {currentTrainer.steps[trainerStepIndex].options.map((option, optIdx) => {
-                            const isSelected = selectedOption === optIdx;
-                            return (
-                              <button
-                                key={optIdx}
-                                onClick={() => setSelectedOption(optIdx)}
-                                className={`w-full text-left p-3 rounded-lg border text-xs transition-all ${
-                                  isSelected
-                                    ? option.isCorrect
-                                      ? 'bg-emerald-500/10 border-emerald-500 text-foreground font-bold'
-                                      : 'bg-rose-500/10 border-rose-500 text-foreground'
-                                    : 'bg-background hover:bg-muted/40 border-border/70 text-muted-foreground'
-                                }`}
-                              >
-                                <div className="flex items-start justify-between gap-2">
-                                  <span>{option.text}</span>
-                                  {isSelected && (
-                                    <span
-                                      className={`text-[10px] font-mono px-1.5 py-0.5 rounded shrink-0 ${
-                                        option.isCorrect
-                                          ? 'bg-emerald-500/20 text-emerald-600'
-                                          : 'bg-rose-500/20 text-rose-600'
-                                      }`}
-                                    >
-                                      {option.isCorrect ? '[ПРАВИЛЬНО]' : '[НЕВЕРНО]'}
-                                    </span>
-                                  )}
-                                </div>
-
-                                {isSelected && (
-                                  <p className="text-[11px] mt-2 pt-2 border-t border-border/40 text-muted-foreground font-normal">
-                                    {option.explanation}
-                                  </p>
-                                )}
-                              </button>
-                            );
-                          })}
-                        </div>
-
-                        {/* Кнопка следующего шага */}
-                        {selectedOption !== null && (
-                          <div className="flex justify-end pt-2">
-                            {trainerStepIndex < currentTrainer.steps.length - 1 ? (
+                    {selectedOption !== null && (
+                      <div className="flex justify-end pt-1">
+                        {trainerStepIndex < activeTrainerData.steps.length - 1 ? (
+                          <Button
+                            size="sm"
+                            onClick={() => {
+                              setTrainerStepIndex((prev) => prev + 1);
+                              setSelectedOption(null);
+                            }}
+                            className="text-xs font-semibold rounded-md"
+                          >
+                            Следующий вопрос
+                            <ChevronRight className="size-3 ml-1" />
+                          </Button>
+                        ) : (
+                          <div className="w-full space-y-3">
+                            <div className="p-3.5 rounded-lg bg-card border border-border/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                              <div className="space-y-0.5">
+                                <span className="text-xs font-bold text-foreground">
+                                  Практическое исправление:
+                                </span>
+                                <p className="text-xs text-muted-foreground">
+                                  {activeTrainerData.remediationAction}
+                                </p>
+                              </div>
                               <Button
                                 size="sm"
+                                disabled={hasAppliedRemediation}
                                 onClick={() => {
-                                  setTrainerStepIndex((prev) => prev + 1);
-                                  setSelectedOption(null);
+                                  setHasAppliedRemediation(true);
+                                  toast.success(activeTrainerData.remediationSuccessMsg);
                                 }}
-                                className="text-xs font-bold"
+                                className="text-xs font-semibold rounded-md shrink-0"
                               >
-                                Следующий вопрос
-                                <ChevronRight className="size-3.5 ml-1" />
+                                {hasAppliedRemediation ? 'Исправление применено' : 'Применить (Симуляция)'}
                               </Button>
-                            ) : (
-                              <div className="w-full space-y-3">
-                                <div className="p-3.5 rounded-xl bg-card border border-primary/30 flex items-center justify-between">
-                                  <div className="space-y-0.5">
-                                    <span className="text-xs font-bold text-foreground">
-                                      Практическое исправление:
-                                    </span>
-                                    <p className="text-[11px] text-muted-foreground">
-                                      {currentTrainer.remediationAction}
-                                    </p>
-                                  </div>
-                                  <Button
-                                    size="sm"
-                                    disabled={hasAppliedRemediation}
-                                    onClick={() => {
-                                      setHasAppliedRemediation(true);
-                                      toast.success(currentTrainer.remediationSuccessMsg);
-                                    }}
-                                    className="text-xs font-bold"
-                                  >
-                                    {hasAppliedRemediation ? 'Исправление применено' : 'Применить (Симуляция)'}
-                                  </Button>
-                                </div>
+                            </div>
 
-                                {hasAppliedRemediation && (
-                                  <div className="p-4 rounded-xl border border-emerald-500/30 bg-emerald-500/10 space-y-3">
-                                    <div className="flex items-center gap-2 text-emerald-600 dark:text-emerald-400 font-bold text-xs">
-                                      <CheckCircle2 className="size-4" />
-                                      <span>[ТРЕНИРОВКА_ЗАВЕРШЕНА] Инцидент успешно ликвидирован!</span>
-                                    </div>
-                                    <p className="text-xs text-muted-foreground">
-                                      Рекомендуемый скрипт ответа заявителю:
-                                    </p>
-                                    <div className="p-3 rounded-lg bg-background border border-border/80 text-xs text-foreground">
-                                      {currentTrainer.recommendedScript}
-                                    </div>
-                                    <div className="flex justify-between items-center pt-1">
-                                      <Button
-                                        size="sm"
-                                        variant="outline"
-                                        onClick={() => {
-                                          setTrainerStepIndex(0);
-                                          setSelectedOption(null);
-                                          setHasAppliedRemediation(false);
-                                        }}
-                                        className="text-xs font-bold"
-                                      >
-                                        <RotateCcw className="size-3.5 mr-1" />
-                                        Пройти заново
-                                      </Button>
-                                      <Button
-                                        size="sm"
-                                        onClick={() => copyToClipboard(currentTrainer.recommendedScript, 'Скрипт клиенту')}
-                                        className="text-xs font-bold"
-                                      >
-                                        <Copy className="size-3.5 mr-1" />
-                                        Скопировать скрипт клиенту
-                                      </Button>
-                                    </div>
-                                  </div>
-                                )}
+                            {hasAppliedRemediation && (
+                              <div className="p-4 rounded-lg border border-border/80 bg-muted/20 space-y-1.5 text-xs">
+                                <div className="flex items-center gap-1.5 font-bold text-xs">
+                                  <CheckCircle2 className="size-4" />
+                                  <span>[СИМУЛЯЦИЯ_УСПЕШНО_ЗАВЕРШЕНА] Инцидент устранен</span>
+                                </div>
+                                <p className="text-muted-foreground leading-relaxed">
+                                  {activeTrainerData.recommendedScript}
+                                </p>
                               </div>
                             )}
                           </div>
@@ -1523,438 +1743,348 @@ export const AdminWikiTab: React.FC = () => {
                       </div>
                     )}
                   </div>
-                ) : (
-                  /* РЕЖИМ 2: ПОЛНЫЙ БОЕВОЙ РЕГЛАМЕНТ ПО ГЛАВАМ */
-                  <div className="space-y-6 animate-fade-in text-xs leading-relaxed text-foreground">
-                    {/* РАЗДЕЛ: СЕРВЕРНАЯ АРХИТЕКТУРА И МАТРИЦА ДОСТУПА */}
-                    {activeChapter.id === 'topology' && (
-                      <div className="space-y-6">
-                        <div>
-                          <h3 className="text-sm font-black text-foreground mb-3 flex items-center gap-2">
-                            <Server className="size-4 text-primary" />
-                            1.1. Сервисы платформы и контрольные панели
-                          </h3>
-                          <div className="overflow-x-auto rounded-xl border border-border/70 bg-card">
-                            <table className="w-full text-left border-collapse text-xs">
-                              <thead className="bg-muted/50 font-mono text-[11px] text-muted-foreground border-b border-border/70">
-                                <tr>
-                                  <th className="p-3">Сервис</th>
-                                  <th className="p-3">Точка входа / Интерфейс</th>
-                                  <th className="p-3">Назначение для техподдержки</th>
-                                  <th className="p-3">Контрольные индикаторы</th>
-                                </tr>
-                              </thead>
-                              <tbody className="divide-y divide-border/60">
-                                <tr className="hover:bg-muted/20">
-                                  <td className="p-3 font-bold text-foreground">Backoffice Super Admin</td>
-                                  <td className="p-3 font-mono text-primary font-bold">https://crm.heew.ru/backoffice2</td>
-                                  <td className="p-3 text-muted-foreground">Панель оператора: клиники, инциденты, здоровье БД, воркеры, аудит</td>
-                                  <td className="p-3 font-mono text-emerald-600 dark:text-emerald-400 font-bold">Активные инциденты, статус БД, очереди DLQ</td>
-                                </tr>
-                                <tr className="hover:bg-muted/20">
-                                  <td className="p-3 font-bold text-foreground">Grafana Monitoring</td>
-                                  <td className="p-3 font-mono text-primary font-bold">https://grafana.heew.ru (или :3002)</td>
-                                  <td className="p-3 text-muted-foreground">Единое окно метрик: Golden Signals, задержки API, дашборды, Loki</td>
-                                  <td className="p-3 font-mono text-emerald-600 dark:text-emerald-400 font-bold">5xx Error Rate, P95/P99 Latency, CPU, RAM</td>
-                                </tr>
-                                <tr className="hover:bg-muted/20">
-                                  <td className="p-3 font-bold text-foreground">Loki Log Engine</td>
-                                  <td className="p-3 font-mono text-primary font-bold">Вкладка Explore в Grafana</td>
-                                  <td className="p-3 text-muted-foreground">Полнотекстовый поиск и фильтрация JSON-логов по клиникам и трассировкам</td>
-                                  <td className="p-3 font-mono text-emerald-600 dark:text-emerald-400 font-bold">Стек-трейсы, Correlation ID, ошибки ККТ</td>
-                                </tr>
-                                <tr className="hover:bg-muted/20">
-                                  <td className="p-3 font-bold text-foreground">Prometheus TSDB</td>
-                                  <td className="p-3 font-mono text-primary font-bold">https://prometheus.heew.ru (VPN/Internal)</td>
-                                  <td className="p-3 text-muted-foreground">Сбор метрик с сервера (/metrics) с интервалом 10 секунд</td>
-                                  <td className="p-3 font-mono text-emerald-600 dark:text-emerald-400 font-bold">Доступность скрапера, системные счетчики</td>
-                                </tr>
-                                <tr className="hover:bg-muted/20">
-                                  <td className="p-3 font-bold text-foreground">Redis Server</td>
-                                  <td className="p-3 font-mono text-primary font-bold">Внутренний порт :6379 (защищен паролем)</td>
-                                  <td className="p-3 text-muted-foreground">L1 кэш, очереди исходящих вебхуков, распределенные замки касс</td>
-                                  <td className="p-3 font-mono text-emerald-600 dark:text-emerald-400 font-bold">Ключи lock:*, размер очереди queue:webhooks_dlq</td>
-                                </tr>
-                                <tr className="hover:bg-muted/20">
-                                  <td className="p-3 font-bold text-foreground">Node.js API Cluster</td>
-                                  <td className="p-3 font-mono text-primary font-bold">https://crm.heew.ru/api</td>
-                                  <td className="p-3 text-muted-foreground">Боевое ядро бэкенда под управлением супервизора процессов PM2</td>
-                                  <td className="p-3 font-mono text-emerald-600 dark:text-emerald-400 font-bold">Статус процессов online, время аптайма</td>
-                                </tr>
-                              </tbody>
-                            </table>
-                          </div>
-                        </div>
-
-                        <div className="space-y-3">
-                          <h3 className="text-sm font-black text-foreground mb-3 flex items-center gap-2">
-                            <Layers className="size-4 text-primary" />
-                            1.2. Матрица уровней доступа и полномочий саппорта
-                          </h3>
-
-                          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                            <div className="p-4 rounded-xl border border-blue-500/30 bg-blue-500/5 space-y-2">
-                              <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-blue-500/20 text-blue-600 dark:text-blue-400">
-                                L1 SUPPORT (Первая линия)
-                              </span>
-                              <p className="text-xs text-foreground font-bold">Операторы обращений и чата поддержки</p>
-                              <ul className="text-[11px] text-muted-foreground space-y-1.5 list-disc list-inside">
-                                <li>Прием обращений от клиник, первичный сбор симптомов (клиника / чек / баг).</li>
-                                <li>Поиск и фильтрация логов в Grafana Loki по ID клиники (clinic_id).</li>
-                                <li>Консультация по штатному функционалу Heew CRM и типовым сценариям.</li>
-                                <li>Проверка статусов отправки SMS-сообщений и доставок вебхуков.</li>
-                                <li className="text-rose-500 font-bold">Запрещено: мутировать базу данных, применять Kill-Switch, менять тарифы.</li>
-                              </ul>
-                            </div>
-
-                            <div className="p-4 rounded-xl border border-amber-500/30 bg-amber-500/5 space-y-2">
-                              <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-500/20 text-amber-600 dark:text-amber-400">
-                                L2 SUPPORT (Вторая линия)
-                              </span>
-                              <p className="text-xs text-foreground font-bold">Инженеры технической поддержки</p>
-                              <ul className="text-[11px] text-muted-foreground space-y-1.5 list-disc list-inside">
-                                <li>Вход в аккаунт клиники через Режим Имперсонации для воспроизведения бага.</li>
-                                <li>Начисление аварийных пакетов AI-кредитов при исчерпании квот (до 5000).</li>
-                                <li>Сброс зависших кассовых мьютексов (Redis Lock) при блокировках смен.</li>
-                                <li>Запуск безопасного сброса журнала WAL (TRUNCATE Checkpoint) базы данных.</li>
-                                <li>Запуск повторной доставки сбойных вебхуков из Dead Letter Queue (DLQ).</li>
-                              </ul>
-                            </div>
-
-                            <div className="p-4 rounded-xl border border-rose-500/30 bg-rose-500/5 space-y-2">
-                              <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-rose-500/20 text-rose-600 dark:text-rose-400">
-                                L3 / ON-CALL SRE (Дежурный инженер)
-                              </span>
-                              <p className="text-xs text-foreground font-bold">Разработчик платформы / SRE</p>
-                              <ul className="text-[11px] text-muted-foreground space-y-1.5 list-disc list-inside">
-                                <li>Круглосуточное реагирование на алерты [CRITICAL] в Loop.ru и Ntfy.</li>
-                                <li>Мгновенное применение Фазы 1 (Targeted Mitigation / Kill-Switch).</li>
-                                <li>Управление процессами на сервере через PM2 (`pm2 reload crm-backend`).</li>
-                                <li>Выполнение безопасной санации битых внешних ключей (1-Click Safe FK).</li>
-                                <li>Экстренная блокировка учетных записей и изоляция скомпрометированных баз.</li>
-                                <li>Создание задач постмортема в таск-трекере WEEEK (Колонка 5).</li>
-                              </ul>
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-                    )}
-
-                    {/* РАЗДЕЛ: ДИАГНОСТИКА ПО ЛОГАМ В GRAFANA LOKI */}
-                    {activeChapter.id === 'loki-playbook' && (
-                      <div className="space-y-6">
-                        <div className="p-4 rounded-xl border border-border/80 bg-muted/20 space-y-2.5">
-                          <h3 className="text-sm font-black text-foreground flex items-center gap-2">
-                            <Terminal className="size-4 text-primary" />
-                            2.1. Порядок работы с консолью Grafana Explore
-                          </h3>
-                          <ol className="text-xs text-muted-foreground space-y-1.5 list-decimal list-inside leading-relaxed">
-                            <li>Авторизоваться в Grafana по адресу <a href="https://grafana.heew.ru" target="_blank" rel="noreferrer" className="text-primary font-mono underline font-bold">https://grafana.heew.ru</a> через кнопку Heew CRM SSO.</li>
-                            <li>В левом боковом меню перейти в раздел <strong>«Explore»</strong> (иконка компаса).</li>
-                            <li>В верхнем выпадающем списке выбора источника (Data Source) выбрать <strong>«Loki»</strong>.</li>
-                            <li>Выставить временной интервал:
-                              <span className="block pl-4 text-[11px] text-foreground font-mono mt-0.5">• Обращение прямо сейчас: «Last 15 minutes» или «Last 30 minutes».</span>
-                              <span className="block pl-4 text-[11px] text-foreground font-mono">• Клиент указывает точное время: «Custom time range» (время инцидента ±15 минут).</span>
-                            </li>
-                            <li>Вставить соответствующий LogQL-запрос в поле редактора и нажать <strong>«Run query»</strong> (Shift + Enter).</li>
-                            <li>Для наблюдения за входящими логами в реальном времени нажать кнопку <strong>«Live»</strong>.</li>
-                          </ol>
-                        </div>
-
-                        <div className="space-y-4">
-                          <h3 className="text-sm font-black text-foreground">
-                            2.2. Разбор рабочих LogQL-запросов и действия оператора
-                          </h3>
-
-                          {/* ЗАПРОС 1 */}
-                          <div className="p-4 rounded-xl border border-border/80 bg-card space-y-3">
-                            <div className="flex items-center justify-between">
-                              <span className="text-xs font-bold text-foreground">ЗАПРОС 1: Поиск всех серверных ошибок (HTTP 5xx) и исключений</span>
-                              <button
-                                onClick={() => copyToClipboard('{app="heew-crm"} |~ "status=5.." or {app="heew-crm"} |= "FATAL"', 'LogQL 5xx')}
-                                className="text-primary hover:underline flex items-center gap-1 text-[11px] font-bold"
-                              >
-                                <Copy className="size-3" /> Копировать LogQL
-                              </button>
-                            </div>
-                            <pre className="p-3 rounded-lg bg-slate-950 text-emerald-400 font-mono text-[11px] overflow-x-auto border border-border/60">
-                              {`{app="heew-crm"} |~ "status=5.." or {app="heew-crm"} |= "FATAL"`}
-                            </pre>
-                            <div className="text-xs text-muted-foreground space-y-1.5">
-                              <p><strong className="text-foreground">Как читать результат:</strong> Найти поле <code className="bg-muted px-1 py-0.5 rounded text-foreground font-mono">http.path</code> (маршрут сбоя), поле <code className="bg-muted px-1 py-0.5 rounded text-foreground font-mono">error</code> / <code className="bg-muted px-1 py-0.5 rounded text-foreground font-mono">stack</code> и <code className="bg-muted px-1 py-0.5 rounded text-foreground font-mono">clinic_id</code>.</p>
-                              <p><strong className="text-foreground">Что делать оператору:</strong></p>
-                              <ul className="list-disc list-inside space-y-1 pl-2">
-                                <li>Если в ошибке указано <code className="text-rose-500 font-bold font-mono">SQLITE_BUSY</code> ➔ применить Runbook #2 (сброс WAL Checkpoint).</li>
-                                <li>Если ошибка связана с парсингом формул ➔ применить Runbook #7 (No-Code Kill-Switch).</li>
-                                <li>Если непредвиденная ошибка (TypeError, UnhandledPromise) ➔ скопировать correlation_id и стек, создать задачу в WEEEK на разработчиков.</li>
-                              </ul>
-                            </div>
-                          </div>
-
-                          {/* ЗАПРОС 2 */}
-                          <div className="p-4 rounded-xl border border-border/80 bg-card space-y-3">
-                            <div className="flex items-center justify-between">
-                              <span className="text-xs font-bold text-foreground">ЗАПРОС 2: Полная изоляция действий конкретной клиники по ID</span>
-                              <button
-                                onClick={() => copyToClipboard('{app="heew-crm"} | json | clinic_id = 12', 'LogQL clinic_id')}
-                                className="text-primary hover:underline flex items-center gap-1 text-[11px] font-bold"
-                              >
-                                <Copy className="size-3" /> Копировать LogQL
-                              </button>
-                            </div>
-                            <pre className="p-3 rounded-lg bg-slate-950 text-emerald-400 font-mono text-[11px] overflow-x-auto border border-border/60">
-                              {`{app="heew-crm"} | json | clinic_id = 12`}
-                            </pre>
-                          </div>
-
-                          {/* ЗАПРОС 3 */}
-                          <div className="p-4 rounded-xl border border-border/80 bg-card space-y-3">
-                            <div className="flex items-center justify-between">
-                              <span className="text-xs font-bold text-foreground">ЗАПРОС 3: Поиск медленных запросов к серверу и БД (&gt; 1000 мс)</span>
-                              <button
-                                onClick={() => copyToClipboard('{app="heew-crm"} | json | duration_ms > 1000', 'LogQL slow_requests')}
-                                className="text-primary hover:underline flex items-center gap-1 text-[11px] font-bold"
-                              >
-                                <Copy className="size-3" /> Копировать LogQL
-                              </button>
-                            </div>
-                            <pre className="p-3 rounded-lg bg-slate-950 text-emerald-400 font-mono text-[11px] overflow-x-auto border border-border/60">
-                              {`{app="heew-crm"} | json | duration_ms > 1000`}
-                            </pre>
-                          </div>
-                        </div>
-                      </div>
-                    )}
-
-                    {/* РАНБУКИ #1 - #23 */}
-                    {currentRunbook && (
-                      <div className="space-y-6">
-                        {/* Скрипт ответа клиенту */}
-                        <div className="p-4 rounded-xl border border-primary/30 bg-primary/5 space-y-2.5">
-                          <div className="flex items-center justify-between">
-                            <span className="text-xs font-bold text-primary flex items-center gap-1.5">
-                              <MessageSquare className="size-4" />
-                              3. Скрипт ответа клиенту (1-Click Copy)
-                            </span>
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              onClick={() => copyToClipboard(currentRunbook.clientScript, 'Скрипт клиенту')}
-                              className="h-7 text-xs font-bold text-primary hover:bg-primary/10"
-                            >
-                              <Copy className="size-3 mr-1" />
-                              Скопировать текст
-                            </Button>
-                          </div>
-                          <div className="p-3 rounded-lg bg-card border border-border/80 text-foreground font-medium leading-relaxed">
-                            «{currentRunbook.clientScript}»
-                          </div>
-                        </div>
-
-                        {/* 1. Где проверять на сервере */}
-                        <div className="p-4 rounded-xl border border-border/80 bg-card space-y-3">
-                          <h3 className="text-xs font-bold uppercase tracking-wider text-foreground flex items-center gap-2">
-                            <Compass className="size-4 text-primary" />
-                            1. Где проверять на сервере
-                          </h3>
-                          <div className="space-y-2 text-xs text-muted-foreground">
-                            {currentRunbook.whereToCheck.map((item, idx) => (
-                              <div key={idx} className="space-y-1.5">
-                                <p className="text-foreground">{item.text}</p>
-                                {item.links && (
-                                  <div className="flex flex-wrap gap-2 pt-1">
-                                    {item.links.map((lnk, lIdx) => (
-                                      <a
-                                        key={lIdx}
-                                        href={lnk.url}
-                                        target="_blank"
-                                        rel="noreferrer"
-                                        className="inline-flex items-center gap-1 text-[11px] font-mono text-primary hover:underline"
-                                      >
-                                        <ExternalLink className="size-3" />
-                                        {lnk.label}
-                                      </a>
-                                    ))}
-                                  </div>
-                                )}
-                                {item.actions && (
-                                  <div className="flex flex-wrap gap-2 pt-1">
-                                    {item.actions.map((act, aIdx) => (
-                                      <a
-                                        key={aIdx}
-                                        href={act.url}
-                                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-muted/40 border border-border text-[11px] font-bold text-primary hover:bg-muted/70"
-                                      >
-                                        <ExternalLink className="size-3" />
-                                        {act.label}
-                                      </a>
-                                    ))}
-                                  </div>
-                                )}
-                                {item.commands && (
-                                  <div className="space-y-1 pt-1">
-                                    {item.commands.map((cmd, cIdx) => (
-                                      <div key={cIdx} className="flex items-center justify-between bg-slate-950 p-2.5 rounded-lg border border-border/60 font-mono text-[11px] text-slate-100">
-                                        <code>{cmd}</code>
-                                        <button
-                                          onClick={() => copyToClipboard(cmd, 'Команда')}
-                                          className="text-primary hover:underline text-[10px] ml-2 flex items-center gap-1 font-sans"
-                                        >
-                                          <Copy className="size-2.5" /> Копировать
-                                        </button>
-                                      </div>
-                                    ))}
-                                  </div>
-                                )}
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-
-                        {/* 2. Пошаговые действия оператора */}
-                        <div className="p-4 rounded-xl border border-border/80 bg-card space-y-3">
-                          <div className="flex items-center justify-between">
-                            <h3 className="text-xs font-bold uppercase tracking-wider text-foreground flex items-center gap-2">
-                              <CheckCircle2 className="size-4 text-primary" />
-                              2. Пошаговые действия оператора
-                            </h3>
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              onClick={() => resetChecklist(activeChapter.id, currentRunbook.steps.length)}
-                              className="h-6 text-[11px] text-muted-foreground hover:text-foreground"
-                            >
-                              <RotateCcw className="size-3 mr-1" />
-                              Сбросить отметки
-                            </Button>
-                          </div>
-
-                          <div className="space-y-3">
-                            {currentRunbook.steps.map((step, idx) => {
-                              const isDone = checklists[activeChapter.id]?.[idx] || false;
-                              return (
-                                <div
-                                  key={idx}
-                                  className={`p-3 rounded-xl border transition-all ${
-                                    isDone
-                                      ? 'bg-emerald-500/10 border-emerald-500/30'
-                                      : 'bg-muted/20 border-border/70 hover:border-border'
-                                  }`}
-                                >
-                                  <label className="flex items-start gap-2.5 cursor-pointer">
-                                    <input
-                                      type="checkbox"
-                                      checked={isDone}
-                                      onChange={() => toggleChecklistItem(activeChapter.id, idx)}
-                                      className="mt-0.5 rounded border-border text-primary focus:ring-primary size-4"
-                                    />
-                                    <div className="space-y-1 flex-1">
-                                      <span className={`text-xs font-bold block ${isDone ? 'line-through text-muted-foreground' : 'text-foreground'}`}>
-                                        {step.title}
-                                      </span>
-                                      <p className="text-xs text-muted-foreground leading-relaxed">
-                                        {step.description}
-                                      </p>
-                                    </div>
-                                  </label>
-
-                                  {step.command && (
-                                    <div className="mt-2.5 flex items-center justify-between bg-slate-950 p-2.5 rounded-lg border border-border/60 font-mono text-[11px] text-emerald-400">
-                                      <code>{step.command}</code>
-                                      <button
-                                        onClick={() => copyToClipboard(step.command!, 'Команда')}
-                                        className="text-primary hover:underline text-[10px] ml-2 flex items-center gap-1 font-sans font-bold"
-                                      >
-                                        <Copy className="size-2.5" /> Копировать
-                                      </button>
-                                    </div>
-                                  )}
-                                </div>
-                              );
-                            })}
-                          </div>
-                        </div>
-
-                        {/* 4. Критерии эскалации */}
-                        <div className="p-4 rounded-xl border border-rose-500/30 bg-rose-500/5 space-y-2">
-                          <h4 className="text-xs font-bold text-rose-600 dark:text-rose-400 flex items-center gap-2">
-                            <AlertCircle className="size-4" />
-                            4. Критерии эскалации и интеграция с WEEEK
-                          </h4>
-                          <p className="text-xs text-foreground">
-                            <strong>Условие:</strong> {currentRunbook.escalation.criteria}
-                          </p>
-                          <p className="text-xs text-muted-foreground">
-                            <strong>Действие:</strong> {currentRunbook.escalation.action}
-                          </p>
-                          <div className="text-[11px] font-mono text-primary font-bold pt-1">
-                            ➔ {currentRunbook.escalation.weeekColumn}
-                          </div>
-                        </div>
-                      </div>
-                    )}
-
-                    {/* РАЗДЕЛ: РЕГЛАМЕНТ ДЕЖУРСТВА И СДАЧИ СМЕНЫ */}
-                    {activeChapter.id === 'shift-handover' && (
-                      <div className="space-y-6">
-                        <div className="p-4 rounded-xl border border-rose-500/30 bg-rose-500/5 space-y-2">
-                          <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-rose-500/20 text-rose-600 dark:text-rose-400">
-                            [ОБЯЗАТЕЛЬНЫЙ СТАНДАРТ]
-                          </span>
-                          <h4 className="text-xs font-bold text-foreground">4.1. Стандарт Zero-Emoji</h4>
-                          <p className="text-xs text-muted-foreground leading-relaxed">
-                            Категорически запрещено использование смайликов и эмодзи в интерфейсе, чатах поддержки, служебных логах, алертах и баг-репортах. Разрешены исключительно строгие текстовые бейджи:
-                            <code className="block mt-1 font-mono text-primary font-bold">
-                              [CRITICAL], [WARNING], [INFO], [AUTO_HEALED], [RESOLVED_MANUAL], [MITIGATED], [ACTIVE].
-                            </code>
-                          </p>
-                        </div>
-
-                        <div className="space-y-3">
-                          <h3 className="text-sm font-black text-foreground flex items-center gap-2">
-                            <CheckSquare className="size-4 text-primary" />
-                            4.2. Чек-лист сдачи смены дежурного инженера
-                          </h3>
-
-                          <div className="space-y-2.5 bg-muted/20 p-4 rounded-xl border border-border/60">
-                            {[
-                              '1. ПРОВЕРКА ИНЦИДЕНТОВ: В панели /backoffice2?tab=incidents отсутствуют незакрытые инциденты со статусом [ACTIVE].',
-                              '2. СВЕРКА ДОСКИ WEEEK (Project ID: 1, Board ID: 1): Колонка 4 («1. Экстренные аварии [CRITICAL]») = ровно 0 задач; Колонка 5 («3. Очередь Постмортемов») содержит задачи по всем инцидентам смены с дедлайном (+3 дня).',
-                              '3. СВЕРКА SLO В GRAFANA ЗА 24 ЧАСА: Error Rate 5xx < 0.1% (SLO > 99.9%); P95 Latency API < 200 мс; Размер SQLite WAL < 25 МБ.',
-                              '4. ПРОВЕРКА ОЧЕРЕДЕЙ И ПРОЦЕССОВ: Очередь DLQ (LLEN queue:webhooks_dlq) = 0; Процессы PM2 crm-backend в статусе online без постоянных рестартов.',
-                              '5. ПЕРЕДАЧА СМЕНЫ: Сформировать текстовую сводку и опубликовать в рабочий канал Loop.ru (#sre-duty-handover).',
-                            ].map((itemText, idx) => {
-                              const isDone = checklists['shift-handover']?.[idx] || false;
-                              return (
-                                <label
-                                  key={idx}
-                                  className={`flex items-start gap-3 p-2.5 rounded-lg cursor-pointer transition-colors ${
-                                    isDone ? 'bg-emerald-500/10 text-foreground font-bold' : 'hover:bg-muted/40 text-muted-foreground'
-                                  }`}
-                                >
-                                  <input
-                                    type="checkbox"
-                                    checked={isDone}
-                                    onChange={() => toggleChecklistItem('shift-handover', idx)}
-                                    className="mt-0.5 rounded border-border text-primary focus:ring-primary size-4"
-                                  />
-                                  <span className={isDone ? 'line-through text-muted-foreground font-normal' : ''}>
-                                    {itemText}
-                                  </span>
-                                </label>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      </div>
-                    )}
-                  </div>
                 )}
-              </CardContent>
-            </Card>
-          )}
+              </Card>
+            ) : activeFunctionalData ? (
+              /* ПОЛНОРАЗМЕРНЫЙ ФУНКЦИОНАЛЬНЫЙ ГАЙД */
+              <div className="space-y-5">
+                <Card className="border-border/80 bg-card rounded-xl overflow-hidden shadow-xs">
+                  <CardHeader className="p-5 sm:p-6 border-b border-border/60 bg-muted/10">
+                    <div className="space-y-2.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-muted text-foreground border border-border/70">
+                          {activeArticle?.code}
+                        </span>
+                        <span className="px-2 py-0.5 rounded text-[10px] font-mono font-semibold bg-muted text-muted-foreground border border-border/60">
+                          {activeArticle?.categoryLabel}
+                        </span>
+                        <div className="flex items-center gap-1 text-xs text-muted-foreground ml-auto font-mono">
+                          <Users className="size-3.5" />
+                          <span>Роли: {activeFunctionalData.roles.join(', ')}</span>
+                        </div>
+                      </div>
+
+                      <CardTitle className="text-lg font-bold text-foreground pt-0.5 flex items-center gap-2">
+                        <Sparkles className="size-4 text-muted-foreground shrink-0" />
+                        <span>[{activeArticle?.code}] {activeFunctionalData.title}</span>
+                      </CardTitle>
+                      <p className="text-xs text-muted-foreground leading-relaxed max-w-4xl">
+                        {activeFunctionalData.summary}
+                      </p>
+                    </div>
+                  </CardHeader>
+
+                  <CardContent className="p-5 sm:p-6 space-y-6 text-xs text-foreground">
+                    {/* 1. Пользовательские сценарии */}
+                    <div className="space-y-3">
+                      <h3 className="text-xs font-bold uppercase tracking-wider text-foreground flex items-center gap-1.5">
+                        <Compass className="size-3.5" />
+                        1. Пользовательские сценарии (User Journeys)
+                      </h3>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                        {activeFunctionalData.userJourneys.map((journey, jIdx) => (
+                          <div key={jIdx} className="p-4 rounded-lg border border-border/70 bg-muted/20 space-y-2">
+                            <div className="flex items-center gap-2">
+                              <span className="size-5 rounded bg-muted border border-border/70 text-foreground flex items-center justify-center font-mono font-semibold text-[10px]">
+                                {jIdx + 1}
+                              </span>
+                              <h4 className="text-xs font-semibold text-foreground">{journey.title}</h4>
+                            </div>
+                            <p className="text-[11px] text-muted-foreground leading-relaxed">{journey.description}</p>
+                            <ol className="space-y-1 pl-4 list-decimal text-[11px] text-foreground leading-relaxed">
+                              {journey.steps.map((step, sIdx) => (
+                                <li key={sIdx}>{step}</li>
+                              ))}
+                            </ol>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* 2. Бизнес-инварианты */}
+                    <div className="space-y-3">
+                      <h3 className="text-xs font-bold uppercase tracking-wider text-foreground flex items-center gap-1.5">
+                        <ShieldCheck className="size-3.5" />
+                        2. Бизнес-правила & Защищенные инварианты
+                      </h3>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                        {activeFunctionalData.businessRules.map((br, bIdx) => (
+                          <div key={bIdx} className="p-4 rounded-lg border border-border/70 bg-card space-y-1 border-l-2 border-l-foreground shadow-xs">
+                            <span className="font-semibold text-xs text-foreground flex items-center gap-1.5">
+                              <Info className="size-3.5 text-muted-foreground shrink-0" />
+                              {br.rule}
+                            </span>
+                            <p className="text-[11px] text-muted-foreground leading-relaxed pl-5">
+                              {br.details}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* 3. Жизненный цикл статусов */}
+                    {activeFunctionalData.statusLifecycle && (
+                      <div className="space-y-2.5 p-4 rounded-lg border border-border/70 bg-muted/10">
+                        <h3 className="text-xs font-bold uppercase tracking-wider text-foreground flex items-center gap-1.5">
+                          <Activity className="size-3.5" />
+                          3. Жизненный цикл & Статусные переходы
+                        </h3>
+                        <div className="p-3 rounded-md bg-slate-950 text-slate-200 font-mono text-xs border border-slate-800 overflow-x-auto">
+                          <code>{activeFunctionalData.statusLifecycle.diagram}</code>
+                        </div>
+                        <p className="text-[11px] text-muted-foreground">
+                          {activeFunctionalData.statusLifecycle.description}
+                        </p>
+                      </div>
+                    )}
+
+                    {/* 4. Таблицы БД и API */}
+                    <div className="p-4 rounded-lg border border-border/70 bg-card space-y-3 shadow-xs">
+                      <h4 className="text-xs font-bold text-foreground flex items-center gap-1.5">
+                        <Table className="size-3.5" />
+                        4. Хранилище данных SQLite и маршруты API
+                      </h4>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+                        <div className="space-y-1.5">
+                          <span className="text-muted-foreground font-semibold uppercase text-[10px] font-mono">Таблицы SQLite:</span>
+                          {activeFunctionalData.dbTables.map((t, tIdx) => (
+                            <div key={tIdx} className="flex items-center justify-between bg-muted/30 p-2 rounded-md border border-border/60 text-[11px]">
+                              <code className="font-mono font-semibold text-foreground">{t.table}</code>
+                              <span className="text-muted-foreground text-[10px]">{t.description}</span>
+                            </div>
+                          ))}
+                        </div>
+                        <div className="space-y-1.5">
+                          <span className="text-muted-foreground font-semibold uppercase text-[10px] font-mono">API Эндпоинты:</span>
+                          {activeFunctionalData.apiEndpoints.map((ep, epIdx) => (
+                            <div key={epIdx} className="flex items-center gap-1.5 font-mono text-[10px] bg-muted/30 p-2 rounded-md border border-border/60">
+                              <span className="px-1 py-0.2 rounded font-bold bg-muted text-foreground border border-border/60">
+                                {ep.method}
+                              </span>
+                              <span className="text-foreground truncate">{ep.path}</span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* 5. FAQ */}
+                    <div className="space-y-3">
+                      <h3 className="text-xs font-bold uppercase tracking-wider text-foreground flex items-center gap-1.5">
+                        <HelpCircle className="size-3.5" />
+                        5. Частые вопросы клиник (FAQ)
+                      </h3>
+                      <div className="space-y-2">
+                        {activeFunctionalData.faq.map((item, fIdx) => (
+                          <div key={fIdx} className="p-3.5 rounded-lg border border-border/70 bg-muted/20 space-y-1">
+                            <p className="font-semibold text-xs text-foreground">
+                              В: {item.question}
+                            </p>
+                            <p className="text-[11px] text-muted-foreground leading-relaxed pl-3 border-l-2 border-border">
+                              О: {item.answer}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </CardContent>
+                </Card>
+              </div>
+            ) : activeRunbookData ? (
+              /* ПОЛНОРАЗМЕРНЫЙ РАНБУК АВАРИИ */
+              <Card className="border-border/80 bg-card rounded-xl overflow-hidden shadow-xs">
+                <CardHeader className="p-5 sm:p-6 border-b border-border/60 bg-muted/10">
+                  <div className="space-y-2.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-muted text-foreground border border-border/70">
+                        {activeArticle?.code}
+                      </span>
+                      <span className="text-[10px] font-mono font-semibold uppercase px-2 py-0.5 rounded bg-muted text-foreground border border-border/60">
+                        {activeArticle?.levelLabel}
+                      </span>
+                      <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-muted text-muted-foreground border border-border/60">
+                        MTTA: {activeArticle?.mtta}
+                      </span>
+                      <span className="text-[10px] font-mono font-semibold uppercase px-2 py-0.5 rounded bg-muted text-foreground border border-border/60">
+                        Риск: {activeArticle?.risk}
+                      </span>
+                    </div>
+
+                    <CardTitle className="text-lg font-bold text-foreground pt-0.5">
+                      [{activeArticle?.code}] {activeArticle?.title}
+                    </CardTitle>
+                    <p className="text-xs text-muted-foreground leading-relaxed max-w-4xl">
+                      {activeArticle?.summary}
+                    </p>
+                  </div>
+                </CardHeader>
+
+                <CardContent className="p-5 sm:p-6 space-y-6 text-xs text-foreground">
+                  {/* Скрипт ответа клиенту в широком блоке */}
+                  <div className="p-4 rounded-lg border border-border/80 bg-muted/20 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-semibold text-foreground flex items-center gap-1.5">
+                        <MessageSquare className="size-3.5" />
+                        Рекомендованный скрипт ответа заявителю
+                      </span>
+                      <span className="text-[10px] font-mono text-muted-foreground">[1-CLICK]</span>
+                    </div>
+                    <p className="text-xs text-foreground leading-relaxed font-medium bg-background p-3 rounded-md border border-border/60">
+                      «{activeRunbookData.clientScript}»
+                    </p>
+                  </div>
+
+                  {/* Пошаговые действия оператора с чек-листом */}
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between">
+                      <h3 className="text-xs font-bold uppercase tracking-wider text-foreground flex items-center gap-1.5">
+                        <CheckCircle2 className="size-3.5" />
+                        Пошаговые действия оператора
+                      </h3>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => resetChecklist(activeArticle?.id || '', activeRunbookData.steps.length)}
+                        className="h-6 text-[11px] text-muted-foreground hover:text-foreground"
+                      >
+                        <RotateCcw className="size-3 mr-1" />
+                        Сбросить отметки
+                      </Button>
+                    </div>
+
+                    <div className="space-y-2.5">
+                      {activeRunbookData.steps.map((step, idx) => {
+                        const isDone = checklists[activeArticle?.id || '']?.[idx] || false;
+                        return (
+                          <div
+                            key={idx}
+                            className={`p-4 rounded-lg border transition-all ${
+                              isDone
+                                ? 'bg-muted/40 border-border'
+                                : 'bg-muted/10 border-border/70 hover:border-border'
+                            }`}
+                          >
+                            <label className="flex items-start gap-2.5 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={isDone}
+                                onChange={() => toggleChecklistItem(activeArticle?.id || '', idx)}
+                                className="mt-0.5 rounded border-border text-foreground focus:ring-foreground size-4"
+                              />
+                              <div className="space-y-1 flex-1">
+                                <span className={`text-xs font-semibold block ${isDone ? 'line-through text-muted-foreground' : 'text-foreground'}`}>
+                                  {step.title}
+                                </span>
+                                <p className="text-[11px] text-muted-foreground leading-relaxed">
+                                  {step.description}
+                                </p>
+                              </div>
+                            </label>
+
+                            {step.command && (
+                              <div className="mt-2.5 flex items-center justify-between bg-slate-950 p-2.5 rounded-md border border-slate-800 font-mono text-xs text-slate-100">
+                                <code>{step.command}</code>
+                                <button
+                                  onClick={() => copyToClipboard(step.command!, 'Команда', `cmd-${idx}`)}
+                                  className="text-muted-foreground hover:text-white text-[11px] ml-2 flex items-center gap-1 font-sans font-medium"
+                                >
+                                  {copiedKey === `cmd-${idx}` ? (
+                                    <span className="text-white flex items-center gap-1"><Check className="size-3" /> Скопировано</span>
+                                  ) : (
+                                    <span className="flex items-center gap-1"><Copy className="size-2.5" /> Копировать</span>
+                                  )}
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Где проверять на сервере */}
+                  <div className="p-4 rounded-lg border border-border/70 bg-card space-y-3 shadow-xs">
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-foreground flex items-center gap-1.5">
+                      <Compass className="size-3.5" />
+                      Где проверять на сервере
+                    </h3>
+                    <div className="space-y-2.5 text-xs text-muted-foreground">
+                      {activeRunbookData.whereToCheck.map((item, idx) => (
+                        <div key={idx} className="space-y-1.5">
+                          <p className="text-foreground text-xs">{item.text}</p>
+                          {item.commands && (
+                            <div className="space-y-1 pt-0.5">
+                              {item.commands.map((cmd, cIdx) => (
+                                <div key={cIdx} className="flex items-center justify-between bg-slate-950 p-2.5 rounded-md border border-slate-800 font-mono text-xs text-slate-100">
+                                  <code>{cmd}</code>
+                                  <button
+                                    onClick={() => copyToClipboard(cmd, 'Команда', `where-${idx}-${cIdx}`)}
+                                    className="text-muted-foreground hover:text-white text-[11px] ml-2 flex items-center gap-1 font-sans"
+                                  >
+                                    <Copy className="size-2.5" /> Копировать
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Критерии эскалации */}
+                  <div className="p-4 rounded-lg border border-border/80 bg-muted/20 space-y-2">
+                    <h4 className="text-xs font-bold text-foreground flex items-center gap-1.5">
+                      <AlertCircle className="size-3.5" />
+                      Критерии эскалации и интеграция с доской WEEEK
+                    </h4>
+                    <p className="text-xs text-foreground">
+                      <strong>Условие:</strong> {activeRunbookData.escalation.criteria}
+                    </p>
+                    <p className="text-xs text-muted-foreground">
+                      <strong>Действие:</strong> {activeRunbookData.escalation.action}
+                    </p>
+                    <div className="text-xs font-mono text-foreground font-semibold pt-0.5">
+                      ➔ {activeRunbookData.escalation.weeekColumn}
+                    </div>
+                  </div>
+                </CardContent>
+              </Card>
+            ) : null}
+
+            {/* 2.3. Нижний бар переключения между статьями (Prev / Next) */}
+            <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-3 border-t border-border/60">
+              {prevArticle ? (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setSelectedArticleId(prevArticle.id)}
+                  className="rounded-md text-xs font-semibold w-full sm:w-auto"
+                >
+                  <ArrowLeft className="size-3.5 mr-1.5" />
+                  [{prevArticle.code}] {prevArticle.title}
+                </Button>
+              ) : (
+                <div />
+              )}
+
+              {nextArticle ? (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setSelectedArticleId(nextArticle.id)}
+                  className="rounded-md text-xs font-semibold w-full sm:w-auto ml-auto"
+                >
+                  [{nextArticle.code}] {nextArticle.title}
+                  <ArrowRight className="size-3.5 ml-1.5" />
+                </Button>
+              ) : (
+                <div />
+              )}
+            </div>
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 };

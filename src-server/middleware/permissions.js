@@ -1,3 +1,14 @@
+export const PLATFORM_ROLES = [
+  'super_admin',
+  'tech_support_l1',
+  'tech_support_l2',
+  'tech_support_l3'
+];
+
+export function isPlatformStaff(role) {
+  return PLATFORM_ROLES.includes(role);
+}
+
 export function createRoleGuards(requireSession) {
   function requireRoles(...roles) {
     return [requireSession, (req, res, next) => {
@@ -31,6 +42,9 @@ export function createRoleGuards(requireSession) {
     requirePermission,
     requireAnyPermission,
     requireSuperAdmin: requireRoles('super_admin'),
+    requireSupportL3: requireRoles('super_admin', 'tech_support_l3'),
+    requireSupportL2: requireRoles('super_admin', 'tech_support_l2', 'tech_support_l3'),
+    requirePlatformStaff: requireRoles('super_admin', 'tech_support_l1', 'tech_support_l2', 'tech_support_l3'),
     requireClinicUser: requireRoles('clinic_owner', 'doctor'),
     requireClinicOwner: requireRoles('clinic_owner')
   };

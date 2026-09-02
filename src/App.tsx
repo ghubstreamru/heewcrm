@@ -17,8 +17,23 @@ const getPortalType = (): 'admin' | 'client' | 'clinic' => {
 };
 
 const AppContent: React.FC = () => {
-  const { user, isAuthLoading, isImpersonating, stopImpersonation, logout, settings } = useAuth();
+  const {
+    user,
+    isAuthLoading,
+    isImpersonating,
+    stopImpersonation,
+    logout,
+    settings,
+    isPlatformStaff,
+    availableWorkspaces,
+    switchWorkspace,
+  } = useAuth();
   const portalType = getPortalType();
+
+  // Платформенное рабочее пространство (если пользователь сотрудник платформы и сейчас находится в клинике)
+  const platformWorkspace = availableWorkspaces.find(
+    (w) => ['super_admin', 'tech_support_l1', 'tech_support_l2', 'tech_support_l3'].includes(w.role)
+  );
 
   // Автоматический редирект и синхронизация URL в зависимости от роли пользователя
   React.useEffect(() => {
@@ -26,7 +41,7 @@ const AppContent: React.FC = () => {
 
     const currentPath = window.location.pathname;
     let targetPath = '/';
-    if (user.role === 'super_admin') {
+    if (['super_admin', 'tech_support_l1', 'tech_support_l2', 'tech_support_l3'].includes(user.role)) {
       targetPath = '/backoffice2';
     } else if (user.role === 'client') {
       targetPath = '/client-portal';
@@ -57,6 +72,9 @@ const AppContent: React.FC = () => {
   // Роли: локализация
   const roleNames: Record<string, string> = {
     super_admin: 'Супер Администратор платформы',
+    tech_support_l1: 'Техподдержка L1 (Базовый уровень)',
+    tech_support_l2: 'Техподдержка L2 (Телеметрия и очереди)',
+    tech_support_l3: 'Техподдержка L3 (Старший SRE)',
     clinic_owner: 'Владелец ветеринарной клиники',
     doctor: 'Ветеринарный врач',
     client: 'Клиент клиники',
@@ -98,8 +116,8 @@ const AppContent: React.FC = () => {
     );
   }
 
-  // 1. Портал Супер-администратора платформы
-  if (user.role === 'super_admin') {
+  // 1. Портал сотрудников платформы (Супер-администратор и Техподдержка L1-L3)
+  if (isPlatformStaff) {
     return (
       <>
         <SuperAdminDashboard />
@@ -159,6 +177,35 @@ const AppContent: React.FC = () => {
   }
 
   // 3. Рабочий кабинет ветеринарной клиники (Владелец, Врач, Администратор)
+  // Если у пользователя есть платформенный доступ, отображаем панель быстрого возврата в админку
+  if (platformWorkspace && platformWorkspace.id !== user.id) {
+    return (
+      <div className="min-h-screen bg-background flex flex-col">
+        <div className="w-full bg-primary/10 dark:bg-primary/20 text-primary-foreground px-4 py-2 text-xs sm:text-sm font-semibold flex flex-col sm:flex-row justify-between items-center gap-2 border-b border-primary/30 shadow-sm sticky top-0 z-50">
+          <div className="flex items-center gap-2 text-foreground">
+            <span className="px-2 py-0.5 rounded bg-primary/20 text-primary font-mono font-bold text-[11px] uppercase tracking-wider">
+              {user.is_sandbox ? '[ТЕСТОВАЯ ПЕСОЧНИЦА]' : '[РАБОЧИЙ КАБИНЕТ]'}
+            </span>
+            <span>
+              Кабинет клиники: <strong>{workspaceLabel}</strong> ({roleNames[user.role] || user.role})
+            </span>
+          </div>
+          <Button
+            size="sm"
+            variant="default"
+            onClick={() => switchWorkspace(platformWorkspace.id)}
+            className="font-bold h-7 px-3 text-xs shadow active:scale-[0.97]"
+          >
+            Вернуться в панель управления платформой
+          </Button>
+        </div>
+        <div className="flex-1">
+          <OwnerDashboard />
+        </div>
+      </div>
+    );
+  }
+
   return <OwnerDashboard />;
 };
 

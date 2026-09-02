@@ -1,4 +1,4 @@
-﻿import ts from "typescript";
+import ts from "typescript";
 import path from "node:path";
 import fs from "node:fs";
 
@@ -66,7 +66,6 @@ if (fs.existsSync(tsConfigPath)) {
 }
 
 const program = ts.createProgram(fileNames, options);
-const checker = program.getTypeChecker();
 
 if (cmd === "errors") {
   const diagnostics = ts.getPreEmitDiagnostics(program);

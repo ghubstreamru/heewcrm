@@ -36,7 +36,7 @@ function formatDateDMY(date) {
 async function run() {
   const todayStr = formatDateDMY(new Date());
   console.log(`=== Создание задачи в WEEEK на доске 1 в колонке 4 с датой ${todayStr} ===`);
-  const taskRes = await callApi('/tm/tasks', {
+  const _taskRes = await callApi('/tm/tasks', {
     method: 'POST',
     body: {
       title: '[CRITICAL-SRE] Срочное реагирование: #INC-2026-0831-023 Тестовая авария',

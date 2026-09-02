@@ -17,6 +17,9 @@ export async function getPlatformOverview(db) {
   `);
   const usersByRole = {
     super_admin: 0,
+    tech_support_l1: 0,
+    tech_support_l2: 0,
+    tech_support_l3: 0,
     clinic_owner: 0,
     doctor: 0,
     client: 0,

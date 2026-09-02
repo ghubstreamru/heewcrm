@@ -11,7 +11,11 @@ import Fuse from "fuse.js";
 import { openDatabase } from "./src-server/db/connection.js";
 import { withTransaction } from "./src-server/db/transactions.js";
 import { apiErrorHandler } from "./src-server/middleware/errors.js";
-import { createRoleGuards } from "./src-server/middleware/permissions.js";
+import {
+  PLATFORM_ROLES,
+  createRoleGuards,
+  isPlatformStaff,
+} from "./src-server/middleware/permissions.js";
 import { createSameOriginMiddleware } from "./src-server/middleware/same-origin.js";
 import { initMangoSchema, registerMangoRoutes } from "./src-server/integrations/mango.js";
 import { initUnisenderSchema, registerUnisenderRoutes } from "./src-server/integrations/unisender.js";
@@ -493,28 +497,44 @@ function normalizePhone(value) {
 
 function getWorkspaceName(user) {
   if (user.role === "super_admin") return "Админ-панель Heew";
-  if (user.clinic_name) return user.clinic_name;
-  if (user.subdomain) return `Клиника ${user.subdomain}`;
+  if (user.role === "tech_support_l1") return "Техподдержка L1";
+  if (user.role === "tech_support_l2") return "Техподдержка L2";
+  if (user.role === "tech_support_l3") return "Техподдержка L3";
+  if (user.clinic_name) {
+    return user.is_sandbox ? `${user.clinic_name} [Песочница]` : user.clinic_name;
+  }
+  if (user.subdomain) {
+    return user.is_sandbox ? `Клиника ${user.subdomain} [Песочница]` : `Клиника ${user.subdomain}`;
+  }
   return "Heew";
 }
 
 function toPublicUser(user) {
   return {
     id: user.membership_id ?? user.id,
+    account_id: user.account_id,
     username: user.username,
     subdomain: user.subdomain || "",
     role: user.role,
     name: user.account_name || user.name,
     avatarUrl: user.avatar_data_url || "",
     clinic_name: user.clinic_name || "",
+    clinic_id: user.clinic_id || null,
+    is_sandbox: user.is_sandbox ? 1 : 0,
     workspace_name: getWorkspaceName(user),
     permissions: user.permissions || [],
   };
 }
 
 async function getEffectivePermissions(user) {
-  if (user.role === "super_admin" || user.role === "clinic_owner")
+  if (user.role === "super_admin" || user.role === "tech_support_l3" || user.role === "clinic_owner")
     return [...ALL_PERMISSIONS];
+  if (user.role === "tech_support_l2") {
+    return ALL_PERMISSIONS.filter((permission) => !permission.startsWith("settings.destroy"));
+  }
+  if (user.role === "tech_support_l1") {
+    return ALL_PERMISSIONS.filter((permission) => permission.endsWith(".view") || permission === "ai.use");
+  }
   if (!user.membership_id || !user.clinic_id) return [];
   const assignedRole = await db.get(
     `SELECT cr.id FROM membership_role_assignments mra JOIN clinic_roles cr ON cr.id = mra.role_id
@@ -974,6 +994,8 @@ async function initializeAuthSchema() {
       city TEXT DEFAULT '',
       address TEXT DEFAULT '',
       staff_size TEXT DEFAULT '',
+      is_sandbox INTEGER DEFAULT 0,
+      sandbox_owner_account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
 
@@ -982,7 +1004,7 @@ async function initializeAuthSchema() {
       account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
       clinic_id INTEGER REFERENCES clinics(id) ON DELETE CASCADE,
       username TEXT NOT NULL,
-      role TEXT NOT NULL CHECK(role IN ('super_admin', 'clinic_owner', 'doctor', 'client')),
+      role TEXT NOT NULL CHECK(role IN ('super_admin', 'tech_support_l1', 'tech_support_l2', 'tech_support_l3', 'clinic_owner', 'doctor', 'client')),
       is_banned INTEGER DEFAULT 0,
       legacy_user_id INTEGER UNIQUE,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
@@ -1035,6 +1057,51 @@ async function initializeAuthSchema() {
 
     CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at);
   `);
+
+  const clinicColumns = await db.all("PRAGMA table_info(clinics)");
+  if (!clinicColumns.some((column) => column.name === "is_sandbox")) {
+    await db.exec("ALTER TABLE clinics ADD COLUMN is_sandbox INTEGER DEFAULT 0");
+  }
+  if (!clinicColumns.some((column) => column.name === "sandbox_owner_account_id")) {
+    await db.exec("ALTER TABLE clinics ADD COLUMN sandbox_owner_account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL");
+  }
+
+  // Idempotent migration for memberships CHECK constraint
+  const membershipsSqlRow = await db.get("SELECT sql FROM sqlite_master WHERE type='table' AND name='memberships'");
+  if (membershipsSqlRow && !membershipsSqlRow.sql.includes("tech_support_l1")) {
+    await db.run("PRAGMA foreign_keys = OFF;");
+    const triggers = await db.all("SELECT name FROM sqlite_master WHERE type='trigger'");
+    for (const t of triggers) {
+      await db.run(`DROP TRIGGER IF EXISTS ${t.name}`);
+    }
+    await db.exec("BEGIN TRANSACTION;");
+    try {
+      await db.exec(`
+        CREATE TABLE memberships_new (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+          clinic_id INTEGER REFERENCES clinics(id) ON DELETE CASCADE,
+          username TEXT NOT NULL,
+          role TEXT NOT NULL CHECK(role IN ('super_admin', 'tech_support_l1', 'tech_support_l2', 'tech_support_l3', 'clinic_owner', 'doctor', 'client')),
+          is_banned INTEGER DEFAULT 0,
+          legacy_user_id INTEGER UNIQUE,
+          created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        );
+        INSERT INTO memberships_new SELECT id, account_id, clinic_id, username, role, is_banned, legacy_user_id, created_at FROM memberships;
+        DROP TABLE memberships;
+        ALTER TABLE memberships_new RENAME TO memberships;
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_memberships_username_clinic ON memberships(username, COALESCE(clinic_id, 0));
+        CREATE INDEX IF NOT EXISTS idx_memberships_account ON memberships(account_id);
+      `);
+      await db.exec("COMMIT;");
+    } catch (err) {
+      await db.exec("ROLLBACK;");
+      throw err;
+    } finally {
+      await db.run("PRAGMA foreign_keys = ON;");
+    }
+    await initializeLegacyOperationalSchema();
+  }
 
   const accountColumns = await db.all("PRAGMA table_info(accounts)");
   if (!accountColumns.some((column) => column.name === "avatar_data_url")) {
@@ -2260,7 +2327,9 @@ async function getMembershipById(id) {
        a.name AS account_name, a.email, a.phone, COALESCE(a.avatar_data_url, '') AS avatar_data_url,
        a.is_banned AS account_is_banned,
        c.id AS clinic_id, COALESCE(c.subdomain, '') AS subdomain,
-       COALESCE(c.name, '') AS clinic_name
+       COALESCE(c.name, '') AS clinic_name,
+       COALESCE(c.is_sandbox, 0) AS is_sandbox,
+       c.sandbox_owner_account_id
      FROM memberships m
      JOIN accounts a ON a.id = m.account_id
      LEFT JOIN clinics c ON c.id = m.clinic_id
@@ -2282,7 +2351,9 @@ async function getSessionFromRequest(req) {
        a.name AS account_name, a.email, a.phone, COALESCE(a.avatar_data_url, '') AS avatar_data_url,
        a.is_banned AS account_is_banned,
        c.id AS clinic_id, COALESCE(c.subdomain, '') AS subdomain,
-       COALESCE(c.name, '') AS clinic_name
+       COALESCE(c.name, '') AS clinic_name,
+       COALESCE(c.is_sandbox, 0) AS is_sandbox,
+       c.sandbox_owner_account_id
      FROM sessions s
      JOIN accounts a ON a.id = s.account_id
      LEFT JOIN memberships m ON m.id = s.membership_id
@@ -3225,8 +3296,15 @@ async function requireSession(req, res, next) {
   }
 }
 
-const { requirePermission, requireAnyPermission, requireSuperAdmin, requireClinicUser } =
-  createRoleGuards(requireSession);
+const {
+  requirePermission,
+  requireAnyPermission,
+  requireSuperAdmin,
+  requireSupportL3,
+  requireSupportL2,
+  requirePlatformStaff,
+  requireClinicUser,
+} = createRoleGuards(requireSession);
 
 app.post(
   "/api/import-jobs",
@@ -3325,7 +3403,9 @@ app.post("/api/auth/login", async (req, res) => {
          a.name AS account_name, COALESCE(a.avatar_data_url, '') AS avatar_data_url,
          a.is_banned AS account_is_banned,
          c.id AS clinic_id, COALESCE(c.subdomain, '') AS subdomain,
-         COALESCE(c.name, '') AS clinic_name
+         COALESCE(c.name, '') AS clinic_name,
+         COALESCE(c.is_sandbox, 0) AS is_sandbox,
+         c.sandbox_owner_account_id
        FROM memberships m
        JOIN accounts a ON a.id = m.account_id
        LEFT JOIN clinics c ON c.id = m.clinic_id
@@ -3338,7 +3418,7 @@ app.post("/api/auth/login", async (req, res) => {
     );
     if (maintenanceMode?.value === "true") {
       memberships = memberships.filter(
-        (membership) => membership.role === "super_admin",
+        (membership) => isPlatformStaff(membership.role),
       );
     }
 
@@ -3414,6 +3494,75 @@ app.post("/api/auth/select-workspace", async (req, res) => {
       [membership.account_id, membership.membership_id, session.session_id],
     );
     res.json({ user: toPublicUser(membership) });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get("/api/auth/workspaces", requireSession, async (req, res) => {
+  try {
+    const accountId = req.currentUser.account_id;
+    let memberships = await db.all(
+      `SELECT
+         m.id AS membership_id, m.account_id, m.username, m.role, m.is_banned,
+         a.name AS account_name, COALESCE(a.avatar_data_url, '') AS avatar_data_url,
+         a.is_banned AS account_is_banned,
+         c.id AS clinic_id, COALESCE(c.subdomain, '') AS subdomain,
+         COALESCE(c.name, '') AS clinic_name,
+         COALESCE(c.is_sandbox, 0) AS is_sandbox,
+         c.sandbox_owner_account_id
+       FROM memberships m
+       JOIN accounts a ON a.id = m.account_id
+       LEFT JOIN clinics c ON c.id = m.clinic_id
+       WHERE m.account_id = ? AND m.is_banned = 0
+       ORDER BY
+         CASE
+           WHEN m.role = 'super_admin' THEN 1
+           WHEN m.role LIKE 'tech_support%' THEN 2
+           WHEN m.role = 'clinic_owner' THEN 3
+           WHEN m.role = 'doctor' THEN 4
+           ELSE 5
+         END,
+         m.id ASC`,
+      [accountId],
+    );
+
+    memberships = await Promise.all(memberships.map(withEffectivePermissions));
+    res.json({
+      workspaces: memberships.map(toPublicUser),
+      currentMembershipId: req.session.membership_id,
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post("/api/auth/switch-workspace", requireSession, async (req, res) => {
+  try {
+    const membershipId = Number(req.body.membershipId);
+    if (!membershipId) {
+      return res.status(400).json({ error: "Укажите ID рабочего пространства" });
+    }
+
+    const membership = await getMembershipById(membershipId);
+    if (!membership || membership.account_id !== req.currentUser.account_id) {
+      return res.status(403).json({ error: "Рабочее пространство не найдено или недоступно" });
+    }
+
+    if (membership.is_banned === 1 || membership.account_is_banned === 1) {
+      return res.status(403).json({ error: "Доступ к выбранному пространству заблокирован" });
+    }
+
+    await db.run(
+      `UPDATE sessions SET
+         membership_id = ?,
+         impersonator_account_id = NULL,
+         impersonator_membership_id = NULL
+       WHERE id = ?`,
+      [membership.membership_id, req.session.session_id],
+    );
+
+    res.json({ success: true, user: toPublicUser(membership) });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -14244,7 +14393,7 @@ app.get("/api/search", requireSession, async (req, res) => {
 });
 
 // --- SUPER ADMIN PLATFORM CONTROL PLANE ---
-app.get("/api/admin/overview", requireSuperAdmin, async (_req, res, next) => {
+app.get("/api/admin/overview", ...requirePlatformStaff, async (_req, res, next) => {
   try {
     const overview = await getPlatformOverview(db);
     res.json(overview);
@@ -14253,7 +14402,7 @@ app.get("/api/admin/overview", requireSuperAdmin, async (_req, res, next) => {
   }
 });
 
-app.get("/api/admin/clinics", requireSuperAdmin, async (req, res, next) => {
+app.get("/api/admin/clinics", ...requirePlatformStaff, async (req, res, next) => {
   try {
     const { search, limit, offset } = req.query;
     const result = await listClinics(db, {
@@ -14267,7 +14416,7 @@ app.get("/api/admin/clinics", requireSuperAdmin, async (req, res, next) => {
   }
 });
 
-app.get("/api/admin/clinics/:id", requireSuperAdmin, async (req, res, next) => {
+app.get("/api/admin/clinics/:id", ...requirePlatformStaff, async (req, res, next) => {
   try {
     const clinic = await getClinicDetails(db, req.params.id);
     if (!clinic) {
@@ -14447,11 +14596,11 @@ app.get("/metrics", async (req, res) => {
 });
 
 // --- Маршруты встроенной телеметрии (Observability, Loki Logs, Alerts) ---
-app.get("/api/admin/telemetry/metrics", requireSuperAdmin, async (_req, res) => {
+app.get("/api/admin/telemetry/metrics", ...requireSupportL2, async (_req, res) => {
   res.json(await getMetricsSummary());
 });
 
-app.get("/api/admin/telemetry/domain-metrics", requireSuperAdmin, async (_req, res) => {
+app.get("/api/admin/telemetry/domain-metrics", ...requireSupportL2, async (_req, res) => {
   try {
     const data = await getDomainTelemetry(db);
     res.json(data);
@@ -14460,13 +14609,13 @@ app.get("/api/admin/telemetry/domain-metrics", requireSuperAdmin, async (_req, r
   }
 });
 
-app.get("/api/admin/telemetry/logs", requireSuperAdmin, async (req, res) => {
+app.get("/api/admin/telemetry/logs", ...requireSupportL2, async (req, res) => {
   const { level, clinicId, search, limit, offset } = req.query;
   const result = queryLogs({ level, clinicId, search, limit, offset });
   res.json(result);
 });
 
-app.get("/api/admin/telemetry/logs/stream", requireSuperAdmin, async (req, res) => {
+app.get("/api/admin/telemetry/logs/stream", ...requireSupportL2, async (req, res) => {
   res.setHeader("Content-Type", "text/event-stream");
   res.setHeader("Cache-Control", "no-cache");
   res.setHeader("Connection", "keep-alive");
@@ -14475,11 +14624,11 @@ app.get("/api/admin/telemetry/logs/stream", requireSuperAdmin, async (req, res) 
   subscribeToLogStream(res);
 });
 
-app.get("/api/admin/telemetry/alerts", requireSuperAdmin, async (_req, res) => {
+app.get("/api/admin/telemetry/alerts", ...requireSupportL2, async (_req, res) => {
   res.json(await evaluateSystemAlerts());
 });
 
-app.post("/api/admin/telemetry/alerts/config", requireSuperAdmin, async (req, res) => {
+app.post("/api/admin/telemetry/alerts/config", ...requireSuperAdmin, async (req, res) => {
   try {
     const result = await saveAlertChannelsConfig(db, req.body || {});
     res.json(result);
@@ -14488,7 +14637,7 @@ app.post("/api/admin/telemetry/alerts/config", requireSuperAdmin, async (req, re
   }
 });
 
-app.post("/api/admin/telemetry/alerts/test", requireSuperAdmin, async (req, res) => {
+app.post("/api/admin/telemetry/alerts/test", ...requireSuperAdmin, async (req, res) => {
   try {
     const result = await sendTestAlert(req.body?.channel);
     res.json(result);
@@ -14498,7 +14647,7 @@ app.post("/api/admin/telemetry/alerts/test", requireSuperAdmin, async (req, res)
 });
 
 // --- Маршруты интеграции с WEEEK (Задачи и Постмортемы) ---
-app.get("/api/admin/integrations/weeek/config", requireSuperAdmin, (req, res) => {
+app.get("/api/admin/integrations/weeek/config", ...requireSupportL2, (req, res) => {
   try {
     res.json(getWeeekConfig());
   } catch (err) {
@@ -14506,7 +14655,7 @@ app.get("/api/admin/integrations/weeek/config", requireSuperAdmin, (req, res) =>
   }
 });
 
-app.post("/api/admin/integrations/weeek/config", requireSuperAdmin, async (req, res) => {
+app.post("/api/admin/integrations/weeek/config", ...requireSuperAdmin, async (req, res) => {
   try {
     const config = await saveWeeekConfig(db, req.body || {});
     res.json(config);
@@ -14515,7 +14664,7 @@ app.post("/api/admin/integrations/weeek/config", requireSuperAdmin, async (req, 
   }
 });
 
-app.post("/api/admin/integrations/weeek/test", requireSuperAdmin, async (req, res) => {
+app.post("/api/admin/integrations/weeek/test", ...requireSupportL2, async (req, res) => {
   try {
     const result = await testWeeekConnection();
     res.json(result);
@@ -14524,7 +14673,7 @@ app.post("/api/admin/integrations/weeek/test", requireSuperAdmin, async (req, re
   }
 });
 
-app.get("/api/admin/integrations/weeek/projects", requireSuperAdmin, async (req, res) => {
+app.get("/api/admin/integrations/weeek/projects", ...requireSupportL2, async (req, res) => {
   try {
     const projects = await getWeeekProjects();
     res.json({ projects });
@@ -14533,7 +14682,7 @@ app.get("/api/admin/integrations/weeek/projects", requireSuperAdmin, async (req,
   }
 });
 
-app.get("/api/admin/integrations/weeek/board-columns", requireSuperAdmin, async (req, res) => {
+app.get("/api/admin/integrations/weeek/board-columns", ...requireSupportL2, async (req, res) => {
   try {
     const { boardId } = req.query;
     const columns = await getWeeekBoardColumns(boardId);
@@ -14544,7 +14693,7 @@ app.get("/api/admin/integrations/weeek/board-columns", requireSuperAdmin, async 
 });
 
 // --- Маршруты Центра Управления Инцидентами и Автохилингом ---
-app.get("/api/admin/incidents", requireSuperAdmin, async (req, res) => {
+app.get("/api/admin/incidents", ...requirePlatformStaff, async (req, res) => {
   try {
     const { limit, offset, severity, status, search } = req.query;
     const data = await listIncidents(db, {
@@ -14560,7 +14709,7 @@ app.get("/api/admin/incidents", requireSuperAdmin, async (req, res) => {
   }
 });
 
-app.get("/api/admin/incidents/:id", requireSuperAdmin, async (req, res) => {
+app.get("/api/admin/incidents/:id", ...requirePlatformStaff, async (req, res) => {
   try {
     const data = await getIncidentDetails(db, req.params.id);
     if (!data) return res.status(404).json({ error: "Инцидент не найден" });
@@ -14570,7 +14719,7 @@ app.get("/api/admin/incidents/:id", requireSuperAdmin, async (req, res) => {
   }
 });
 
-app.post("/api/admin/incidents/:id/acknowledge", requireSuperAdmin, async (req, res) => {
+app.post("/api/admin/incidents/:id/acknowledge", ...requireSupportL3, async (req, res) => {
   try {
     const result = await acknowledgeIncident(db, {
       incidentId: req.params.id,
@@ -14582,7 +14731,7 @@ app.post("/api/admin/incidents/:id/acknowledge", requireSuperAdmin, async (req, 
   }
 });
 
-app.post("/api/admin/incidents/:id/remediate", requireSuperAdmin, async (req, res) => {
+app.post("/api/admin/incidents/:id/remediate", ...requireSupportL3, async (req, res) => {
   try {
     const result = await remediateIncident(db, {
       incidentId: req.params.id,
@@ -14595,7 +14744,7 @@ app.post("/api/admin/incidents/:id/remediate", requireSuperAdmin, async (req, re
   }
 });
 
-app.post("/api/admin/incidents/:id/resolve-root-cause", requireSuperAdmin, async (req, res) => {
+app.post("/api/admin/incidents/:id/resolve-root-cause", ...requireSupportL3, async (req, res) => {
   try {
     const result = await resolveRootCause(db, {
       incidentId: req.params.id,
@@ -14608,7 +14757,7 @@ app.post("/api/admin/incidents/:id/resolve-root-cause", requireSuperAdmin, async
   }
 });
 
-app.post("/api/admin/incidents/simulate", requireSuperAdmin, async (req, res) => {
+app.post("/api/admin/incidents/simulate", ...requireSupportL3, async (req, res) => {
   try {
     const result = await registerIncident(db, req.body || {});
     res.json(result);
@@ -14617,7 +14766,7 @@ app.post("/api/admin/incidents/simulate", requireSuperAdmin, async (req, res) =>
   }
 });
 
-app.get("/api/admin/audit-logs", requireSuperAdmin, async (req, res, next) => {
+app.get("/api/admin/audit-logs", ...requireSupportL2, async (req, res, next) => {
   try {
     const { clinicId, action, entityType, search, limit, offset } = req.query;
     const result = await listAuditLogs(db, {
@@ -14634,7 +14783,7 @@ app.get("/api/admin/audit-logs", requireSuperAdmin, async (req, res, next) => {
   }
 });
 
-app.get("/api/admin/jobs/workflows", requireSuperAdmin, async (req, res, next) => {
+app.get("/api/admin/jobs/workflows", ...requireSupportL2, async (req, res, next) => {
   try {
     const { clinicId, status, limit, offset } = req.query;
     const result = await listWorkflowRuns(db, {
@@ -14649,7 +14798,7 @@ app.get("/api/admin/jobs/workflows", requireSuperAdmin, async (req, res, next) =
   }
 });
 
-app.post("/api/admin/jobs/workflows/:id/retry", requireSuperAdmin, async (req, res, next) => {
+app.post("/api/admin/jobs/workflows/:id/retry", ...requireSupportL2, async (req, res, next) => {
   try {
     const updated = await retryWorkflowRun(db, req.params.id);
     if (!updated) return res.status(404).json({ error: "Задача автоматизации не найдена" });
@@ -14659,7 +14808,7 @@ app.post("/api/admin/jobs/workflows/:id/retry", requireSuperAdmin, async (req, r
   }
 });
 
-app.get("/api/admin/jobs/imports", requireSuperAdmin, async (req, res, next) => {
+app.get("/api/admin/jobs/imports", ...requireSupportL2, async (req, res, next) => {
   try {
     const { clinicId, status, limit, offset } = req.query;
     const result = await listImportJobs(db, {
@@ -14674,7 +14823,7 @@ app.get("/api/admin/jobs/imports", requireSuperAdmin, async (req, res, next) => 
   }
 });
 
-app.get("/api/admin/jobs/webhooks", requireSuperAdmin, async (req, res, next) => {
+app.get("/api/admin/jobs/webhooks", ...requireSupportL2, async (req, res, next) => {
   try {
     const { clinicId, status, limit, offset } = req.query;
     const result = await listWebhookDeliveries(db, {
@@ -14689,7 +14838,7 @@ app.get("/api/admin/jobs/webhooks", requireSuperAdmin, async (req, res, next) =>
   }
 });
 
-app.post("/api/admin/jobs/webhooks/:id/retry", requireSuperAdmin, async (req, res, next) => {
+app.post("/api/admin/jobs/webhooks/:id/retry", ...requireSupportL2, async (req, res, next) => {
   try {
     const updated = await retryWebhookDelivery(db, req.params.id);
     if (!updated) return res.status(404).json({ error: "Доставка вебхука не найдена" });
@@ -14735,15 +14884,76 @@ app.post("/api/admin/clinics/:id/ai/credits/topup", requireSuperAdmin, async (re
   }
 });
 
-// 5. Получение списка пользователей (Только Супер Админ)
-app.get(["/api/users", "/api/admin/users"], requireSuperAdmin, async (req, res) => {
+// Вспомогательная функция наполнения личной тестовой клиники (песочницы)
+async function seedSandboxData(db, clinicId, subdomain) {
+  try {
+    await db.run(
+      "INSERT OR IGNORE INTO clinic_branches (subdomain, name, city, address, status) VALUES (?, 'Главное отделение', 'Москва', 'ул. Тестовая, 1', 'active')",
+      [subdomain]
+    );
+    const branch = await db.get("SELECT id FROM clinic_branches WHERE subdomain = ? LIMIT 1", [subdomain]);
+    const branchId = branch?.id || null;
+
+    const client1 = await db.run(
+      "INSERT INTO clients (clinic_id, primary_branch_id, full_name, phone, phone_normalized, email, client_type, status) VALUES (?, ?, 'Елена Васильева', '+7 (999) 111-22-33', '79991112233', 'elena.test@example.com', 'permanent', 'active')",
+      [clinicId, branchId]
+    );
+    const client2 = await db.run(
+      "INSERT INTO clients (clinic_id, primary_branch_id, full_name, phone, phone_normalized, email, client_type, status) VALUES (?, ?, 'Сергей Морозов', '+7 (999) 444-55-66', '79994445566', 'sergey.test@example.com', 'permanent', 'active')",
+      [clinicId, branchId]
+    );
+
+    const pet1 = await db.run(
+      "INSERT INTO pets (clinic_id, client_id, alias, type, breed, sex, birthday, weight, status) VALUES (?, ?, 'Барсик', 'cat', 'Британская', 'male', '2023-04-10', 4.8, 'active')",
+      [clinicId, client1.lastID]
+    );
+    await db.run(
+      "INSERT INTO pets (clinic_id, client_id, alias, type, breed, sex, birthday, weight, status) VALUES (?, ?, 'Рекс', 'dog', 'Овчарка', 'male', '2022-08-15', 28.5, 'active')",
+      [clinicId, client2.lastID]
+    );
+
+    const now = new Date();
+    const todayIso = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 14, 0, 0).toISOString();
+    await db.run(
+      "INSERT INTO clinic_appointments (clinic_id, client_id, pet_id, branch_id, appointment_at, reason, status, duration_minutes) VALUES (?, ?, ?, ?, ?, 'Первичный осмотр и вакцинация', 'confirmed', 30)",
+      [clinicId, client1.lastID, pet1.lastID, branchId, todayIso]
+    );
+
+    const invoice = await db.run(
+      "INSERT INTO clinic_invoices (clinic_id, client_id, status, amount, invoice_date) VALUES (?, ?, 'paid', 2500, CURRENT_TIMESTAMP)",
+      [clinicId, client1.lastID]
+    );
+    await db.run(
+      "INSERT INTO clinic_payments (subdomain, clinic_id, invoice_id, payment_date, amount, method) VALUES (?, ?, ?, CURRENT_TIMESTAMP, 2500, 'card')",
+      [subdomain, clinicId, invoice.lastID]
+    );
+  } catch (err) {
+    console.error("Failed to seed sandbox data:", err);
+  }
+}
+
+// 5. Получение списка пользователей платформы (Супер Админ и Техподдержка)
+app.get(["/api/users", "/api/admin/users"], requirePlatformStaff, async (req, res) => {
   try {
     const users = await db.all(
       `SELECT
-         m.id, m.username, m.role, m.is_banned, m.created_at,
+         m.id, m.account_id, m.username, m.role, m.is_banned, m.created_at,
          a.name, a.phone, a.email,
          COALESCE(c.subdomain, '') AS subdomain,
-         COALESCE(c.name, '') AS clinic_name
+         COALESCE(c.name, '') AS clinic_name,
+         COALESCE(c.is_sandbox, 0) AS is_sandbox,
+         (
+           SELECT sc.id FROM clinics sc
+           JOIN memberships sm ON sm.clinic_id = sc.id
+           WHERE sm.account_id = m.account_id AND sc.is_sandbox = 1 AND sm.is_banned = 0
+           LIMIT 1
+         ) AS sandbox_clinic_id,
+         (
+           SELECT sc.subdomain FROM clinics sc
+           JOIN memberships sm ON sm.clinic_id = sc.id
+           WHERE sm.account_id = m.account_id AND sc.is_sandbox = 1 AND sm.is_banned = 0
+           LIMIT 1
+         ) AS sandbox_subdomain
        FROM memberships m
        JOIN accounts a ON a.id = m.account_id
        LEFT JOIN clinics c ON c.id = m.clinic_id
@@ -14771,7 +14981,7 @@ app.post(["/api/users", "/api/admin/users"], requireSuperAdmin, async (req, res)
 
   try {
     let clinicId = null;
-    if (role !== "super_admin") {
+    if (!PLATFORM_ROLES.includes(role)) {
       if (!targetSubdomain)
         return res
           .status(400)
@@ -14798,7 +15008,7 @@ app.post(["/api/users", "/api/admin/users"], requireSuperAdmin, async (req, res)
     );
     if (existing) {
       return res.status(400).json({
-        error: `Логин "${username}" уже занят в поддомене "${targetSubdomain}"`,
+        error: `Логин "${username}" уже занят`,
       });
     }
 
@@ -14863,14 +15073,14 @@ app.put(["/api/users/:id", "/api/admin/users/:id"], requireSuperAdmin, async (re
       return res.status(404).json({ error: "Пользователь не найден" });
     }
 
-    if (user.membership_id === req.currentUser.id && role !== "super_admin") {
+    if (user.membership_id === req.currentUser.id && !PLATFORM_ROLES.includes(role)) {
       return res
         .status(400)
-        .json({ error: "Вы не можете изменить свою собственную роль" });
+        .json({ error: "Вы не можете лишить себя платформенного доступа" });
     }
 
     let clinicId = null;
-    if (role !== "super_admin") {
+    if (!PLATFORM_ROLES.includes(role)) {
       if (!targetSubdomain)
         return res
           .status(400)
@@ -14897,7 +15107,7 @@ app.put(["/api/users/:id", "/api/admin/users/:id"], requireSuperAdmin, async (re
     );
     if (existing)
       return res.status(400).json({
-        error: `Логин "${username}" уже занят в поддомене "${targetSubdomain}"`,
+        error: `Логин "${username}" уже занят`,
       });
 
     await db.run(
@@ -14935,6 +15145,114 @@ app.put(["/api/users/:id", "/api/admin/users/:id"], requireSuperAdmin, async (re
     });
   } catch (err) {
     res.status(500).json({ error: err.message });
+  }
+});
+
+// Создание личной тестовой клиники (Песочницы) для сотрудника платформы
+app.post("/api/admin/sandboxes/provision", requirePlatformStaff, async (req, res, next) => {
+  try {
+    const targetAccountId = req.body.targetAccountId && req.currentUser.role === "super_admin"
+      ? Number(req.body.targetAccountId)
+      : req.currentUser.account_id;
+
+    const account = await db.get("SELECT * FROM accounts WHERE id = ?", [targetAccountId]);
+    if (!account) return res.status(404).json({ error: "Аккаунт не найден" });
+
+    // Проверяем существующую песочницу
+    const existingSandbox = await db.get(
+      `SELECT c.id, c.subdomain, c.name, m.id as membership_id
+       FROM clinics c
+       JOIN memberships m ON m.clinic_id = c.id
+       WHERE c.is_sandbox = 1 AND m.account_id = ? AND m.is_banned = 0
+       LIMIT 1`,
+      [targetAccountId]
+    );
+
+    if (existingSandbox) {
+      const membership = await getMembershipById(existingSandbox.membership_id);
+      return res.json({
+        success: true,
+        alreadyExists: true,
+        clinic: existingSandbox,
+        membership: toPublicUser(membership)
+      });
+    }
+
+    const cleanUsername = String(account.username || "staff").replace(/[^a-z0-9]/gi, "").toLowerCase().slice(0, 10) || "demo";
+    const rnd = Math.random().toString(36).slice(2, 6);
+    const targetSubdomain = String(req.body.subdomain || `sandbox-${cleanUsername}-${rnd}`).trim().toLowerCase();
+    const cleanName = String(req.body.name || `Песочница (${account.name || account.username})`).trim();
+
+    let createdClinicId;
+    let membershipId;
+    await db.exec("BEGIN");
+    try {
+      const clinicRes = await db.run(
+        "INSERT INTO clinics (subdomain, name, city, address, is_sandbox, sandbox_owner_account_id) VALUES (?, ?, 'Москва', 'Тестовая песочница', 1, ?)",
+        [targetSubdomain, cleanName, targetAccountId]
+      );
+      createdClinicId = clinicRes.lastID;
+      await installSystemObjectDefinitions(db, createdClinicId);
+      await installSystemFieldDefinitions(db, createdClinicId);
+      await installClientManagerRelation(db, createdClinicId);
+
+      const membershipRes = await db.run(
+        "INSERT INTO memberships (account_id, clinic_id, username, role) VALUES (?, ?, ?, 'clinic_owner')",
+        [targetAccountId, createdClinicId, account.username || `user-${account.id}`]
+      );
+      membershipId = membershipRes.lastID;
+      await db.exec("COMMIT");
+    } catch (err) {
+      await db.exec("ROLLBACK");
+      throw err;
+    }
+
+    await ensureClinicAccessRoles(createdClinicId);
+    await installSystemLayouts(db, createdClinicId);
+
+    // Наполняем песочницу стартовыми тестовыми данными
+    await seedSandboxData(db, createdClinicId, targetSubdomain);
+
+    const newMembership = await getMembershipById(membershipId);
+    res.status(201).json({
+      success: true,
+      clinic: { id: createdClinicId, subdomain: targetSubdomain, name: cleanName, is_sandbox: 1 },
+      membership: toPublicUser(newMembership)
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// Включение / отключение тестового кабинета супер-администратором
+app.post("/api/admin/sandboxes/:clinicId/toggle", requireSuperAdmin, async (req, res, next) => {
+  try {
+    const { clinicId } = req.params;
+    const clinic = await db.get("SELECT * FROM clinics WHERE id = ?", [clinicId]);
+    if (!clinic) return res.status(404).json({ error: "Клиника не найдена" });
+
+    const currentBanned = await db.get(
+      "SELECT is_banned FROM memberships WHERE clinic_id = ? LIMIT 1",
+      [clinicId]
+    );
+    const newBannedState = currentBanned?.is_banned === 1 ? 0 : 1;
+
+    await db.run("UPDATE memberships SET is_banned = ? WHERE clinic_id = ?", [newBannedState, clinicId]);
+    if (newBannedState === 1) {
+      await db.run(
+        "DELETE FROM sessions WHERE membership_id IN (SELECT id FROM memberships WHERE clinic_id = ?)",
+        [clinicId]
+      );
+    }
+
+    res.json({
+      success: true,
+      clinicId: Number(clinicId),
+      is_disabled: newBannedState === 1,
+      message: newBannedState === 1 ? "Тестовый кабинет отключен" : "Тестовый кабинет включен"
+    });
+  } catch (err) {
+    next(err);
   }
 });
 

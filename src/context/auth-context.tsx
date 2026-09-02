@@ -1,18 +1,31 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { toast } from 'sonner';
 
-interface User {
+export type UserRole =
+  | 'super_admin'
+  | 'tech_support_l1'
+  | 'tech_support_l2'
+  | 'tech_support_l3'
+  | 'clinic_owner'
+  | 'doctor'
+  | 'client';
+
+export interface User {
   id: number;
+  account_id?: number;
   username: string;
   subdomain: string;
-  role: 'super_admin' | 'clinic_owner' | 'doctor' | 'client';
+  role: UserRole;
   name: string;
   avatarUrl?: string;
   clinic_name?: string;
+  clinic_id?: number | null;
+  is_sandbox?: number | boolean;
+  workspace_name?: string;
   permissions: string[];
 }
 
-interface WorkspaceOption extends User {
+export interface WorkspaceOption extends User {
   workspace_name: string;
 }
 
@@ -24,6 +37,7 @@ interface PlatformSettings {
   favicon_emoji: string;
   grafana_url: string;
   allow_owner_registration: string;
+  allow_staff_sandboxes?: string;
   maintenance_mode: string;
   maintenance_message: string;
   smtp_host: string;
@@ -36,8 +50,12 @@ interface AuthContextType {
   originalAdminUser: User | null;
   settings: PlatformSettings | null;
   isAuthLoading: boolean;
+  availableWorkspaces: WorkspaceOption[];
   login: (identifier: string, password: string) => Promise<{ status: 'authenticated' } | { status: 'select_workspace'; workspaces: WorkspaceOption[] } | { status: 'failed' }>;
   selectWorkspace: (workspace: WorkspaceOption) => Promise<void>;
+  switchWorkspace: (membershipId: number) => Promise<boolean>;
+  fetchWorkspaces: () => Promise<WorkspaceOption[]>;
+  provisionSandbox: (params?: { name?: string; subdomain?: string; targetAccountId?: number }) => Promise<{ success: boolean; clinic?: any; membership?: any }>;
   logout: () => Promise<void>;
   impersonateUser: (targetUserId: number) => Promise<void>;
   impersonateClinic: (clinicId: number) => Promise<boolean>;
@@ -45,6 +63,11 @@ interface AuthContextType {
   refreshSettings: () => Promise<void>;
   refreshSession: () => Promise<void>;
   isImpersonating: boolean;
+  isPlatformStaff: boolean;
+  isSuperAdmin: boolean;
+  isSupportL1: boolean;
+  isSupportL2: boolean;
+  isSupportL3: boolean;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -52,20 +75,38 @@ const AuthContext = createContext<AuthContextType | undefined>(undefined);
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null);
   const [originalAdminUser, setOriginalAdminUser] = useState<User | null>(null);
+  const [availableWorkspaces, setAvailableWorkspaces] = useState<WorkspaceOption[]>([]);
   const [settings, setSettings] = useState<PlatformSettings | null>(null);
   const [isAuthLoading, setIsAuthLoading] = useState(true);
+
+  const fetchWorkspaces = async (): Promise<WorkspaceOption[]> => {
+    try {
+      const res = await fetch('/api/auth/workspaces', { credentials: 'same-origin' });
+      if (res.ok) {
+        const data = await res.json();
+        const list = data.workspaces || [];
+        setAvailableWorkspaces(list);
+        return list;
+      }
+      return [];
+    } catch {
+      return [];
+    }
+  };
 
   const refreshSession = async () => {
     const res = await fetch('/api/auth/session', { credentials: 'same-origin' });
     if (res.status === 401) {
       setUser(null);
       setOriginalAdminUser(null);
+      setAvailableWorkspaces([]);
       return;
     }
     if (!res.ok) throw new Error('Не удалось восстановить сессию');
     const data = await res.json();
     setUser(data.user);
     setOriginalAdminUser(data.originalAdminUser || null);
+    await fetchWorkspaces();
   };
 
   // Восстановление сессии при первой загрузке
@@ -88,10 +129,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   useEffect(() => {
     if (!settings) return;
 
-    // Обновление заголовка страницы
-    document.title = settings.seo_title || settings.platform_name || 'VetCRM';
+    document.title = settings.seo_title || settings.platform_name || 'Heew';
 
-    // Обновление мета-описания
     let metaDesc = document.querySelector('meta[name="description"]');
     if (!metaDesc) {
       metaDesc = document.createElement('meta');
@@ -100,7 +139,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
     metaDesc.setAttribute('content', settings.seo_description);
 
-    // Обновление ключевых слов
     let metaKeywords = document.querySelector('meta[name="keywords"]');
     if (!metaKeywords) {
       metaKeywords = document.createElement('meta');
@@ -109,7 +147,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
     metaKeywords.setAttribute('content', settings.seo_keywords);
 
-    // Фирменный знак Heew един для favicon и логотипов приложения.
     let link = document.querySelector("link[rel~='icon']") as HTMLLinkElement;
     if (!link) {
       link = document.createElement('link');
@@ -133,8 +170,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  const finishLogin = (nextUser: User) => {
+  const finishLogin = async (nextUser: User) => {
     setUser(nextUser);
+    await fetchWorkspaces();
     toast.success(`Добро пожаловать, ${nextUser.name}!`);
   };
 
@@ -156,10 +194,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       if (data.requiresWorkspaceSelection) {
+        setAvailableWorkspaces(data.workspaces || []);
         return { status: 'select_workspace', workspaces: data.workspaces };
       }
 
-      finishLogin(data.user || data);
+      await finishLogin(data.user || data);
       return { status: 'authenticated' };
     } catch {
       toast.error('Ошибка соединения с сервером');
@@ -180,9 +219,57 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         toast.error(data.error || 'Не удалось открыть кабинет');
         return;
       }
-      finishLogin(data.user);
+      await finishLogin(data.user);
     } catch {
       toast.error('Ошибка соединения с сервером');
+    }
+  };
+
+  // Быстрое переключение рабочего пространства на лету
+  const switchWorkspace = async (membershipId: number): Promise<boolean> => {
+    try {
+      const res = await fetch('/api/auth/switch-workspace', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ membershipId })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        toast.error(data.error || 'Не удалось переключить рабочее пространство');
+        return false;
+      }
+      setUser(data.user);
+      setOriginalAdminUser(null);
+      await fetchWorkspaces();
+      toast.success(`Переключено на: ${data.user.workspace_name || data.user.name}`);
+      return true;
+    } catch {
+      toast.error('Ошибка соединения с сервером');
+      return false;
+    }
+  };
+
+  // Создание тестовой клиники (Песочницы)
+  const provisionSandbox = async (params?: { name?: string; subdomain?: string; targetAccountId?: number }) => {
+    try {
+      const res = await fetch('/api/admin/sandboxes/provision', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify(params || {})
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        toast.error(data.error || 'Не удалось создать тестовую клинику');
+        return { success: false };
+      }
+      await fetchWorkspaces();
+      toast.success(data.alreadyExists ? 'Тестовая клиника уже существует' : 'Тестовая клиника создана');
+      return { success: true, clinic: data.clinic, membership: data.membership };
+    } catch {
+      toast.error('Ошибка соединения с сервером');
+      return { success: false };
     }
   };
 
@@ -195,6 +282,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
     setUser(null);
     setOriginalAdminUser(null);
+    setAvailableWorkspaces([]);
     toast.success('Вы вышли из системы');
   };
 
@@ -218,11 +306,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return;
       }
 
-      // Сохраняем оригинального админа, если это первая имперсонация
       const adminToSave = originalAdminUser || user;
       setOriginalAdminUser(adminToSave);
-
-      // Переключаем текущего пользователя на целевого
       setUser(data.user);
 
       toast.success(`Вы вошли от имени пользователя: ${data.user.name}`);
@@ -276,11 +361,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       setUser(data.user);
       setOriginalAdminUser(null);
+      await fetchWorkspaces();
       toast.success(`Вы вернулись в свой аккаунт: ${data.user.name}`);
     } catch {
       toast.error('Ошибка соединения с сервером');
     }
   };
+
+  const role = user?.role;
+  const isSuperAdmin = role === 'super_admin';
+  const isSupportL1 = role === 'tech_support_l1';
+  const isSupportL2 = role === 'tech_support_l2';
+  const isSupportL3 = role === 'tech_support_l3';
+  const isPlatformStaff = isSuperAdmin || isSupportL1 || isSupportL2 || isSupportL3;
 
   return (
     <AuthContext.Provider
@@ -289,15 +382,24 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         originalAdminUser,
         settings,
         isAuthLoading,
+        availableWorkspaces,
         login,
         selectWorkspace,
+        switchWorkspace,
+        fetchWorkspaces,
+        provisionSandbox,
         logout,
         impersonateUser,
         impersonateClinic,
         stopImpersonation,
         refreshSettings,
         refreshSession,
-        isImpersonating: !!originalAdminUser
+        isImpersonating: !!originalAdminUser,
+        isPlatformStaff,
+        isSuperAdmin,
+        isSupportL1,
+        isSupportL2,
+        isSupportL3,
       }}
     >
       {children}

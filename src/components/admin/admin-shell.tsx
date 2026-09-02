@@ -32,7 +32,17 @@ import { IncidentsTab } from './incidents/incidents-tab';
 import { Zap } from 'lucide-react';
 
 export const AdminShell: React.FC = () => {
-  const { user, logout, impersonateUser } = useAuth();
+  const {
+    user,
+    logout,
+    impersonateUser,
+    availableWorkspaces,
+    switchWorkspace,
+    provisionSandbox,
+    isSuperAdmin,
+    isSupportL2,
+    isSupportL3,
+  } = useAuth();
   const [activeTab, setActiveTab] = useState<string>(() => {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
@@ -41,8 +51,9 @@ export const AdminShell: React.FC = () => {
     return 'overview';
   });
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+  const [isCreatingSandbox, setIsCreatingSandbox] = useState(false);
 
-  // Синхронизация таба при изменении URL (например переход по Deep Link или кнопкам браузера)
+  // Синхронизация таба при изменении URL
   useEffect(() => {
     const handlePopState = () => {
       const params = new URLSearchParams(window.location.search);
@@ -60,34 +71,68 @@ export const AdminShell: React.FC = () => {
   const [isCreateClinicOpen, setIsCreateClinicOpen] = useState(false);
   const [isCreateUserOpen, setIsCreateUserOpen] = useState(false);
 
-  const navSections = [
+  // Поиск тестовой клиники сотрудника
+  const mySandboxWorkspace = availableWorkspaces.find(
+    (w) => (w.is_sandbox || w.role === 'clinic_owner' || w.role === 'doctor') && w.id !== user?.id
+  );
+
+  const handleOpenOrCreateSandbox = async () => {
+    if (mySandboxWorkspace) {
+      await switchWorkspace(mySandboxWorkspace.id);
+    } else {
+      setIsCreatingSandbox(true);
+      const res = await provisionSandbox();
+      setIsCreatingSandbox(false);
+      if (res.success && res.membership) {
+        await switchWorkspace(res.membership.id);
+      }
+    }
+  };
+
+  // Ролевая фильтрация навигации
+  const allNavSections = [
     {
       title: 'Управление платформой',
       items: [
-        { id: 'overview', label: 'Сводка платформы', icon: LayoutDashboard },
-        { id: 'clinics', label: 'Клиники (Tenants)', icon: Building2 },
-        { id: 'users', label: 'Пользователи и доступ', icon: Users },
+        { id: 'overview', label: 'Сводка платформы', icon: LayoutDashboard, minRole: 'tech_support_l1' },
+        { id: 'clinics', label: 'Клиники (Tenants)', icon: Building2, minRole: 'tech_support_l1' },
+        { id: 'users', label: 'Пользователи и доступ', icon: Users, minRole: 'super_admin' },
       ],
     },
     {
       title: 'Инфраструктура и AI',
       items: [
-        { id: 'incidents', label: 'Инциденты & Автохилинг', icon: Zap },
-        { id: 'telemetry', label: 'Метрики & Логи (Loki)', icon: LineChart },
-        { id: 'ai', label: 'AI Платформа & Модели', icon: Bot },
-        { id: 'jobs', label: 'Фоновые задачи & Очереди', icon: Layers },
-        { id: 'audit', label: 'Журнал аудита', icon: FileText },
-        { id: 'system', label: 'Здоровье БД & SQLite', icon: Activity },
+        { id: 'incidents', label: 'Инциденты & Автохилинг', icon: Zap, minRole: 'tech_support_l1' },
+        { id: 'telemetry', label: 'Метрики & Логи (Loki)', icon: LineChart, minRole: 'tech_support_l2' },
+        { id: 'ai', label: 'AI Платформа & Модели', icon: Bot, minRole: 'tech_support_l3' },
+        { id: 'jobs', label: 'Фоновые задачи & Очереди', icon: Layers, minRole: 'tech_support_l2' },
+        { id: 'audit', label: 'Журнал аудита', icon: FileText, minRole: 'tech_support_l2' },
+        { id: 'system', label: 'Здоровье БД & SQLite', icon: Activity, minRole: 'tech_support_l3' },
       ],
     },
     {
       title: 'Конфигурация и Справка',
       items: [
-        { id: 'settings', label: 'Настройки платформы', icon: Settings2 },
-        { id: 'wiki', label: 'База знаний & Wiki', icon: BookOpen },
+        { id: 'settings', label: 'Настройки платформы', icon: Settings2, minRole: 'super_admin' },
+        { id: 'wiki', label: 'База знаний & Wiki', icon: BookOpen, minRole: 'tech_support_l1' },
       ],
     },
   ];
+
+  const roleLevel = isSuperAdmin ? 4 : isSupportL3 ? 3 : isSupportL2 ? 2 : 1;
+  const roleMinLevels: Record<string, number> = {
+    tech_support_l1: 1,
+    tech_support_l2: 2,
+    tech_support_l3: 3,
+    super_admin: 4,
+  };
+
+  const navSections = allNavSections
+    .map((section) => ({
+      ...section,
+      items: section.items.filter((item) => roleLevel >= (roleMinLevels[item.minRole] || 4)),
+    }))
+    .filter((section) => section.items.length > 0);
 
   const handleTabChange = (tabId: string, additionalParams?: Record<string, string>) => {
     setActiveTab(tabId);
@@ -111,6 +156,14 @@ export const AdminShell: React.FC = () => {
     }
     return 'Управление платформой';
   };
+
+  const roleBadgeLabel = isSuperAdmin
+    ? 'Super Admin'
+    : isSupportL3
+    ? 'Support L3'
+    : isSupportL2
+    ? 'Support L2'
+    : 'Support L1';
 
   return (
     <div className="min-h-screen overflow-x-hidden bg-zinc-50/60 dark:bg-background text-foreground">
@@ -138,7 +191,7 @@ export const AdminShell: React.FC = () => {
                 <div className="flex items-center gap-1.5">
                   <p className="text-base font-black text-foreground tracking-tight">Heew</p>
                   <span className="px-1.5 py-0.2 text-[9px] font-black rounded bg-primary/10 text-primary border border-primary/20 uppercase tracking-widest">
-                    Super
+                    {roleBadgeLabel}
                   </span>
                 </div>
                 <p className="text-[10px] text-muted-foreground font-semibold uppercase tracking-wider">
@@ -155,6 +208,26 @@ export const AdminShell: React.FC = () => {
                 <X className="size-5" />
               </button>
             )}
+          </div>
+
+          {/* Быстрый доступ к тестовой клинике / песочнице */}
+          <div className="p-3 border-b border-border/60 bg-muted/10">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={handleOpenOrCreateSandbox}
+              disabled={isCreatingSandbox}
+              className="w-full justify-start text-xs font-semibold gap-2 border-primary/30 text-primary hover:bg-primary/10 h-8.5 rounded-xl shadow-2xs"
+            >
+              <Building2 className="size-3.5 shrink-0 text-primary" />
+              <span className="truncate">
+                {isCreatingSandbox
+                  ? 'Создаем песочницу...'
+                  : mySandboxWorkspace
+                  ? `Песочница: ${mySandboxWorkspace.clinic_name || mySandboxWorkspace.subdomain}`
+                  : 'Создать тест-клинику'}
+              </span>
+            </Button>
           </div>
 
           {/* Навигационное дерево */}
@@ -255,6 +328,20 @@ export const AdminShell: React.FC = () => {
             <Button
               variant="outline"
               size="sm"
+              onClick={handleOpenOrCreateSandbox}
+              disabled={isCreatingSandbox}
+              className="h-8 text-xs font-semibold gap-1.5 rounded-lg border-primary/30 text-primary hover:bg-primary/10"
+            >
+              <Building2 className="size-3.5" />
+              <span className="hidden md:inline">
+                {mySandboxWorkspace ? 'Тестовая клиника' : 'Создать тест-клинику'}
+              </span>
+              <span className="md:hidden">Клиника</span>
+            </Button>
+
+            <Button
+              variant="outline"
+              size="sm"
               onClick={() => setActiveTab('wiki')}
               className={`h-8 text-xs font-semibold gap-1.5 rounded-lg ${activeTab === 'wiki' ? 'bg-primary/10 text-primary border-primary/30' : ''}`}
             >
@@ -262,30 +349,34 @@ export const AdminShell: React.FC = () => {
               База знаний
             </Button>
 
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                setActiveTab('users');
-                setIsCreateUserOpen(true);
-              }}
-              className="h-8 text-xs font-semibold gap-1.5 rounded-lg hidden sm:inline-flex"
-            >
-              <Plus className="size-3.5" />
-              Пользователь
-            </Button>
+            {isSuperAdmin && (
+              <>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setActiveTab('users');
+                    setIsCreateUserOpen(true);
+                  }}
+                  className="h-8 text-xs font-semibold gap-1.5 rounded-lg hidden sm:inline-flex"
+                >
+                  <Plus className="size-3.5" />
+                  Пользователь
+                </Button>
 
-            <Button
-              size="sm"
-              onClick={() => {
-                setActiveTab('clinics');
-                setIsCreateClinicOpen(true);
-              }}
-              className="h-8 text-xs font-bold gap-1.5 bg-primary text-primary-foreground rounded-lg shadow-sm hover:bg-primary/90"
-            >
-              <Plus className="size-3.5" />
-              Новая клиника
-            </Button>
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    setActiveTab('clinics');
+                    setIsCreateClinicOpen(true);
+                  }}
+                  className="h-8 text-xs font-bold gap-1.5 bg-primary text-primary-foreground rounded-lg shadow-sm hover:bg-primary/90"
+                >
+                  <Plus className="size-3.5" />
+                  Новая клиника
+                </Button>
+              </>
+            )}
           </div>
         </header>
 

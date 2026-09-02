@@ -6,7 +6,7 @@ import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { toast } from 'sonner';
-import { Globe, Building2, Server, Save, Mail, Settings, ShieldAlert } from 'lucide-react';
+import { Globe, Shield, Server, Save, Mail, Settings, ShieldAlert } from 'lucide-react';
 import { useAuth } from '@/context/auth-context';
 
 export const PlatformSettingsTab: React.FC = () => {
@@ -18,6 +18,7 @@ export const PlatformSettingsTab: React.FC = () => {
     seo_keywords: '',
     favicon_emoji: '',
     allow_owner_registration: true,
+    allow_staff_sandboxes: true,
     maintenance_mode: false,
     maintenance_message: '',
     smtp_host: '',
@@ -35,6 +36,7 @@ export const PlatformSettingsTab: React.FC = () => {
         seo_keywords: settings.seo_keywords || '',
         favicon_emoji: settings.favicon_emoji || '',
         allow_owner_registration: settings.allow_owner_registration === 'true',
+        allow_staff_sandboxes: settings.allow_staff_sandboxes !== 'false',
         maintenance_mode: settings.maintenance_mode === 'true',
         maintenance_message: settings.maintenance_message || '',
         smtp_host: settings.smtp_host || '',
@@ -55,6 +57,7 @@ export const PlatformSettingsTab: React.FC = () => {
         body: JSON.stringify({
           ...settingsForm,
           allow_owner_registration: String(settingsForm.allow_owner_registration),
+          allow_staff_sandboxes: String(settingsForm.allow_staff_sandboxes),
           maintenance_mode: String(settingsForm.maintenance_mode),
         }),
       });
@@ -120,53 +123,53 @@ export const PlatformSettingsTab: React.FC = () => {
             />
           </div>
           <div className="space-y-1.5">
-            <Label htmlFor="seo_description" className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+            <Label htmlFor="seo_desc" className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
               SEO Описание (Meta Description)
             </Label>
             <Textarea
-              id="seo_description"
+              id="seo_desc"
               value={settingsForm.seo_description}
               onChange={(e) => setSettingsForm({ ...settingsForm, seo_description: e.target.value })}
-              placeholder="Краткое описание платформы..."
-              rows={3}
+              placeholder="Краткое описание платформы для поисковиков..."
+              rows={2}
               className="bg-background/50 rounded-lg text-xs"
             />
           </div>
           <div className="space-y-1.5">
-            <Label htmlFor="seo_keywords" className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
-              Ключевые слова (Keywords)
+            <Label htmlFor="seo_keys" className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+              SEO Ключевые слова
             </Label>
             <Input
-              id="seo_keywords"
+              id="seo_keys"
               value={settingsForm.seo_keywords}
               onChange={(e) => setSettingsForm({ ...settingsForm, seo_keywords: e.target.value })}
-              placeholder="ветеринарная crm, софт для клиники"
+              placeholder="ветклиника, автоматизация, CRM, Heew"
               className="bg-background/50 h-10 rounded-lg"
             />
           </div>
         </CardContent>
       </Card>
 
-      {/* Системные правила */}
+      {/* Безопасность & Доступ */}
       <Card className="border-border/60 shadow-xl bg-card rounded-2xl overflow-hidden">
         <CardHeader className="pb-4">
           <div className="flex items-center gap-2">
-            <Building2 className="h-5 w-5 text-primary" />
-            <CardTitle className="text-lg font-bold">Системные правила</CardTitle>
+            <Shield className="h-5 w-5 text-primary" />
+            <CardTitle className="text-lg font-bold">Безопасность & Доступ к платформе</CardTitle>
           </div>
           <CardDescription className="text-xs">
-            Управление доступом к функциям регистрации и доступностью платформы Heew.
+            Управляйте возможностью регистрации новых владельцев, созданием тестовых песочниц для сотрудников и техническими работами.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4 px-6">
           {/* Регистрация владельцев */}
           <div className="flex items-center justify-between p-4 rounded-xl border border-border/50 bg-muted/20">
             <div className="space-y-1">
-              <Label htmlFor="allow_owner_reg" className="text-sm font-bold text-foreground">
-                Регистрация владельцев клиник
+              <Label htmlFor="allow_owner_reg" className="text-sm font-bold">
+                Публичная регистрация владельцев клиник
               </Label>
               <p className="text-xs text-muted-foreground max-w-xl">
-                Разрешить новым пользователям самостоятельно регистрировать клиники на странице входа.
+                Если выключено, регистрация на странице входа будет скрыта. Новые клиники сможет добавлять только Супер-администратор.
               </p>
             </div>
             <Switch
@@ -174,6 +177,26 @@ export const PlatformSettingsTab: React.FC = () => {
               checked={settingsForm.allow_owner_registration}
               onCheckedChange={(checked) =>
                 setSettingsForm({ ...settingsForm, allow_owner_registration: checked })
+              }
+              className="data-[state=checked]:bg-primary"
+            />
+          </div>
+
+          {/* Тестовые кабинеты для сотрудников (Песочницы) */}
+          <div className="flex items-center justify-between p-4 rounded-xl border border-border/50 bg-muted/20">
+            <div className="space-y-1">
+              <Label htmlFor="allow_sandboxes" className="text-sm font-bold">
+                Личные тестовые клиники (Песочницы) для сотрудников CRM
+              </Label>
+              <p className="text-xs text-muted-foreground max-w-xl">
+                Разрешает сотрудникам платформы (суперадминистраторам и техподдержке) создавать и использовать персональные тестовые клиники для обучения и проверки сценариев.
+              </p>
+            </div>
+            <Switch
+              id="allow_sandboxes"
+              checked={settingsForm.allow_staff_sandboxes}
+              onCheckedChange={(checked) =>
+                setSettingsForm({ ...settingsForm, allow_staff_sandboxes: checked })
               }
               className="data-[state=checked]:bg-primary"
             />

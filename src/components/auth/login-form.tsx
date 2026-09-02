@@ -23,18 +23,21 @@ interface WorkspaceOption {
   id: number;
   username: string;
   subdomain: string;
-  role: 'super_admin' | 'clinic_owner' | 'doctor' | 'client';
+  role: 'super_admin' | 'tech_support_l1' | 'tech_support_l2' | 'tech_support_l3' | 'clinic_owner' | 'doctor' | 'client';
   name: string;
   clinic_name?: string;
   workspace_name: string;
   permissions: string[];
 }
 
-const roleNames = {
-  super_admin: 'Администратор',
+const roleNames: Record<string, string> = {
+  super_admin: 'Супер Администратор',
+  tech_support_l1: 'Техподдержка L1',
+  tech_support_l2: 'Техподдержка L2',
+  tech_support_l3: 'Техподдержка L3',
   clinic_owner: 'Владелец',
   doctor: 'Врач',
-  client: 'Клиент'
+  client: 'Клиент',
 };
 
 const portalCopy = {

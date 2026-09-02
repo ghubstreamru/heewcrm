@@ -156,7 +156,10 @@ try {
 
   console.log(JSON.stringify({ ok: true, counts, checks: 17 }));
 } finally {
-  server.kill();
-  await new Promise((resolve) => server.once('exit', resolve));
-  await rm(tempDir, { recursive: true, force: true });
+  server.kill("SIGTERM");
+  await Promise.race([
+    new Promise((resolve) => server.once('exit', resolve)),
+    new Promise((resolve) => setTimeout(resolve, 3000)),
+  ]);
+  await rm(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {});
 }

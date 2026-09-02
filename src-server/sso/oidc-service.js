@@ -854,10 +854,10 @@ function renderAccessDeniedPage({ user, clientName, returnTo }) {
         crmRoles = fullUser?.clinic_roles || [membership.role];
         primaryRole = membership.role;
       } else {
-        const superMembership = await db.get("SELECT role FROM memberships WHERE account_id = ? AND role = 'super_admin'", [account.id]);
+        const superMembership = await db.get("SELECT role FROM memberships WHERE account_id = ? AND role IN ('super_admin', 'tech_support_l1', 'tech_support_l2', 'tech_support_l3')", [account.id]);
         if (superMembership) {
-          primaryRole = "super_admin";
-          crmRoles = ["super_admin"];
+          primaryRole = superMembership.role;
+          crmRoles = [superMembership.role];
           effectivePermissions = ["super_admin:all", "telemetry.view", "system.health.view"];
         }
       }
@@ -866,8 +866,8 @@ function renderAccessDeniedPage({ user, clientName, returnTo }) {
         crmRoles.push(primaryRole);
       }
 
-      const isSuperAdmin = primaryRole === "super_admin" || crmRoles.includes("super_admin");
-      const isTechSupport = primaryRole === "tech_support" || crmRoles.includes("tech_support") || primaryRole === "sre" || crmRoles.includes("sre");
+      const isSuperAdmin = primaryRole === "super_admin" || crmRoles.includes("super_admin") || primaryRole === "tech_support_l3" || crmRoles.includes("tech_support_l3");
+      const isTechSupport = primaryRole === "tech_support" || primaryRole?.startsWith("tech_support") || crmRoles.some(r => r === "tech_support" || r.startsWith("tech_support")) || primaryRole === "sre" || crmRoles.includes("sre");
       const grafanaRole = isSuperAdmin ? "Admin" : (isTechSupport ? "Editor" : "Viewer");
 
       return res.json({
