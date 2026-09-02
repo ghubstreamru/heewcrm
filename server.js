@@ -3986,6 +3986,7 @@ app.post("/api/admin/ai/providers", ...requireSuperAdmin, async (req, res, next)
 app.patch("/api/admin/ai/providers/:id", ...requireSuperAdmin, async (req, res, next) => { try { res.json({ provider: await aiPlatform.saveProvider({ ...req.body, id: req.params.id }, aiActor(req)) }); } catch (error) { next(error); } });
 app.post("/api/admin/ai/models", ...requireSuperAdmin, async (req, res, next) => { try { res.status(201).json({ model: await aiPlatform.saveModel(req.body, aiActor(req)) }); } catch (error) { next(error); } });
 app.patch("/api/admin/ai/models/:id", ...requireSuperAdmin, async (req, res, next) => { try { res.json({ model: await aiPlatform.saveModel({ ...req.body, id: req.params.id }, aiActor(req)) }); } catch (error) { next(error); } });
+app.delete("/api/admin/ai/models/:id", ...requireSuperAdmin, async (req, res, next) => { try { res.json({ model: await aiPlatform.deleteModel(req.params.id, aiActor(req)) }); } catch (error) { next(error); } });
 
 app.get("/api/ai/catalog", ...requireAnyPermission("ai.use", "ai.manage"), async (req, res, next) => { try { res.json(await aiPlatform.tenantCatalog(req.currentUser.clinic_id)); } catch (error) { next(error); } });
 app.put("/api/ai/settings", ...requirePermission("ai.manage"), async (req, res, next) => { try { res.json(await aiPlatform.saveTenantSettings(req.currentUser.clinic_id, req.body, aiActor(req))); } catch (error) { next(error); } });

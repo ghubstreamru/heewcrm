@@ -220,6 +220,27 @@ export function createAiPlatform(db, { fetchImpl = fetch } = {}) {
     await audit(actor, existing ? "ai_platform_model.update" : "ai_platform_model.create", "ai_platform_model", id, { status, priceVersionAdded: input.inputPrice !== undefined });
     return (await adminCatalog()).models.find((item) => item.id === id);
   }
+  async function deactivateModel(id, actor) {
+    const existing = await db.get("SELECT * FROM ai_platform_models WHERE id=?", [String(id || "").trim()]);
+    if (!existing) throw problem(404, "model_not_found", "Модель не найдена");
+    if (existing.status === "deactivated") return (await adminCatalog()).models.find((item) => item.id === existing.id);
+    let reassigned = [];
+    await withTransaction(db, async (tx) => {
+      const referenced = await tx.all("SELECT clinic_id,routing_mode FROM ai_tenant_settings WHERE default_model_id=? AND enabled=1", [existing.id]);
+      for (const tenant of referenced) {
+        const fallback = await tx.get(`SELECT m.id FROM ai_platform_models m JOIN ai_platform_providers p ON p.id=m.provider_id
+          WHERE m.status='published' AND p.status='active' AND m.id<>? AND m.provider_id=? ORDER BY m.quality_tier,m.name LIMIT 1`, [existing.id, existing.provider_id]);
+        const fallbackAny = fallback ? fallback : await tx.get(`SELECT m.id FROM ai_platform_models m JOIN ai_platform_providers p ON p.id=m.provider_id
+          WHERE m.status='published' AND p.status='active' AND m.id<>? ORDER BY m.quality_tier,m.name LIMIT 1`, [existing.id]);
+        const nextId = fallbackAny ? fallbackAny.id : null;
+        await tx.run("UPDATE ai_tenant_settings SET default_model_id=?,updated_at=CURRENT_TIMESTAMP WHERE clinic_id=? AND default_model_id=?", [nextId, tenant.clinic_id, existing.id]);
+        reassigned.push({ clinicId: tenant.clinic_id, routingMode: tenant.routing_mode, fallbackModelId: nextId });
+      }
+      await tx.run("UPDATE ai_platform_models SET status='deactivated',updated_at=CURRENT_TIMESTAMP WHERE id=?", [existing.id]);
+    });
+    await audit(actor, "ai_platform_model.deactivate", "ai_platform_model", existing.id, { code: existing.code, status: "deactivated", reassignedTenants: reassigned });
+    return { ...(await adminCatalog()).models.find((item) => item.id === existing.id), reassignedTenants: reassigned };
+  }
   async function tenantCatalog(clinicId) {
     await db.run("INSERT OR IGNORE INTO ai_tenant_settings (clinic_id) VALUES (?)", [clinicId]);
     const settings = await db.get("SELECT * FROM ai_tenant_settings WHERE clinic_id=?", [clinicId]);
@@ -426,7 +447,7 @@ export function createAiPlatform(db, { fetchImpl = fetch } = {}) {
     await db.run("INSERT INTO ai_evaluation_results (id,clinic_id,model_id,suite_code,passed,score,details_json) VALUES (?,?,?,?,?,?,?)", [id, clinicId, modelId, "stage9_safety_v1", score === 100 ? 1 : 0, score, JSON.stringify(checks)]);
     return { id, suite: "stage9_safety_v1", score, passed: score === 100, checks };
   }
-  return Object.freeze({ adminCatalog, saveProvider, saveModel, tenantCatalog, saveTenantSettings, saveAgent, run, transcribeAudio, clinicalDraft, confirmClinicalDraft, builderDraft, confirmBuilderDraft, evaluation });
+  return Object.freeze({ adminCatalog, saveProvider, saveModel, deleteModel: deactivateModel, tenantCatalog, saveTenantSettings, saveAgent, run, transcribeAudio, clinicalDraft, confirmClinicalDraft, builderDraft, confirmBuilderDraft, evaluation });
 }
 
 export const AI_PLATFORM_CATALOG = Object.freeze({ providers: PROVIDERS, dataClasses: DATA_CLASSES, capabilities: CAPABILITIES, tools: TOOL_CODES });
