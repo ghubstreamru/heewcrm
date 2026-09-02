@@ -31,13 +31,56 @@ function text(value, label, max = 1000, optional = false) { const result=String(
 function integer(value,label){const result=Number(value);if(!Number.isInteger(result)||result<=0)throw problem(400,"invalid_command",`${label} указан неверно`);return result;}
 function optionalInteger(value,label){return value===undefined||value===null||value===""?null:integer(value,label);}
 function number(value,label,{min=-Infinity,max=Infinity,optional=false}={}){if(optional&&(value===undefined||value===null||value===""))return null;const result=Number(value);if(!Number.isFinite(result)||result<min||result>max)throw problem(400,"invalid_command",`${label} указан неверно`);return result;}
-function isoDate(value,label,optional=true){if(optional&&(value===undefined||value===null||value===""))return null;const date=new Date(value);if(Number.isNaN(date.getTime()))throw problem(400,"invalid_command",`${label} указана неверно`);return date.toISOString();}
+function parseSafeDate(value) {
+  if (!value) return null;
+  const str = String(value).trim();
+  if (/^\d{4}-\d{1,2}-\d{1,2}$/.test(str)) {
+    const m = str.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+    return new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
+  }
+  if (/^\d{1,2}[./-]\d{1,2}[./-]\d{4}$/.test(str)) {
+    const m = str.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$/);
+    return new Date(Date.UTC(+m[3], +m[2] - 1, +m[1]));
+  }
+  const d = new Date(str);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+function isoDate(value,label,optional=true){
+  if(optional&&(value===undefined||value===null||value===""))return null;
+  const date=parseSafeDate(value);
+  if(!date||Number.isNaN(date.getTime())){
+    if(optional)return null;
+    throw problem(400,"invalid_command",`${label} указана неверно`);
+  }
+  return date.toISOString();
+}
 function reference(value,label){const result=String(value||"").trim();if(!/^[a-z][a-z0-9_]{0,39}$/.test(result))throw problem(400,"invalid_command",`${label} указана неверно`);return result;}
 function identity(input){return input?.ref?{ref:reference(input.ref,"Ссылка результата")}:{};}
 function linkedInteger(values,idKey,refKey,label){if(values[idKey])return{[idKey]:integer(values[idKey],label)};if(values[refKey])return{[refKey]:reference(values[refKey],label)};throw problem(400,"invalid_command",`${label} не указан`);}
 function commandAllowed(descriptor,permissions=[]){return(descriptor.anyPermissions||[descriptor.permission]).some(permission=>permissions.includes(permission));}
 function target(values,key,label){return{[key]:integer(values[key],label)};}
-function stringList(value,label,maxItems=30,maxLength=200){if(value===undefined)return undefined;if(!Array.isArray(value))throw problem(400,"invalid_command",`${label} должен быть списком`);return Array.from(new Set(value.map(item=>text(item,label,maxLength)).filter(Boolean))).slice(0,maxItems);}
+function stringList(value,label,maxItems=30,maxLength=200){
+  if(value===undefined)return undefined;
+  let items = value;
+  if(typeof items === "string") items = items.split(/[,;\n]+/).map(s=>s.trim()).filter(Boolean);
+  if(!Array.isArray(items))throw problem(400,"invalid_command",`${label} должен быть списком`);
+  return Array.from(new Set(items.map(item=>text(item,label,maxLength)).filter(Boolean))).slice(0,maxItems);
+}
+function normalizeSex(value) {
+  const v = String(value || "").trim().toLowerCase();
+  if (["male", "самец", "кобель", "мальчик", "кот"].includes(v)) return "male";
+  if (["female", "самка", "сука", "девочка", "кошка"].includes(v)) return "female";
+  return "unknown";
+}
+function normalizeSpecies(value) {
+  const v = String(value || "").trim().toLowerCase();
+  if (["dog", "собака", "пёс", "пес"].includes(v)) return "dog";
+  if (["cat", "кошка", "кот"].includes(v)) return "cat";
+  if (["bird", "птица", "попугай"].includes(v)) return "bird";
+  if (["reptile", "рептилия", "черепаха", "змея", "ящерица"].includes(v)) return "reptile";
+  if (["other", "другое", "грызун", "кролик", "хомяк", "хорёк", "хорек"].includes(v)) return "other";
+  return v;
+}
 function clinicalValues(values,actor){const result={complaint:text(values.complaint,"Жалобы",8000,true),findings:text(values.findings,"Результаты исследований",12000,true),plan:text(values.plan,"План",12000,true),diagnosis:text(values.diagnosis,"Диагноз",8000,true)};if(!(actor.permissions||[]).includes("ai.clinical"))result.diagnosis="";if(!Object.values(result).some(Boolean))throw problem(400,"invalid_command","Клинический черновик не содержит данных");return result;}
 function clinicalPatch(values,actor){const result={};for(const[key,label,max]of[["complaint","Жалобы",8000],["findings","Результаты исследований",12000],["plan","План",12000],["diagnosis","Диагноз",8000]])if(values[key]!==undefined)result[key]=text(values[key],label,max,true);if(!(actor.permissions||[]).includes("ai.clinical"))delete result.diagnosis;if(!Object.keys(result).length)throw problem(400,"invalid_command","Нет разрешённых клинических полей для изменения");return result;}
 
@@ -52,8 +95,8 @@ export function validateDomainCommand(input,actor){
   if(type==="client.update"){const allowed={};for(const key of ["phone","email","city","address","note"])if(values[key]!==undefined)allowed[key]=text(values[key],key,key==="note"?4000:300,true);if(!Object.keys(allowed).length)throw problem(400,"invalid_command","Нет разрешённых полей для изменения");return{type,values:{...target(values,"clientId","Клиент"),...allowed}};}
   if(type==="client.archive")return{type,values:{...target(values,"clientId","Клиент"),reason:text(values.reason,"Причина",1000)}};
   if(type==="client.restore")return{type,values:target(values,"clientId","Клиент")};
-  if(type==="pet.create")return{type,...identity(input),values:{...linkedInteger(values,"clientId","clientRef","Клиент"),alias:text(values.alias,"Кличка",160),species:text(values.species,"Вид",80,true),breed:text(values.breed,"Порода",160,true),sex:["male","female","unknown"].includes(values.sex)?values.sex:"unknown",birthday:isoDate(values.birthday,"Дата рождения")?.slice(0,10)||null,weight:number(values.weight,"Вес",{min:0,max:10000,optional:true}),color:text(values.color,"Окрас",160,true),chipNumber:text(values.chipNumber,"Номер чипа",160,true),note:text(values.note,"Примечание",4000,true)}};
-  if(type==="pet.update"){const allowed={};for(const key of ["alias","species","breed","color","chipNumber","note","passportNumber","bloodType","coatType","sizeCategory","temperament"])if(values[key]!==undefined)allowed[key]=text(values[key],key,key==="note"?4000:500,true);if(values.sex!==undefined)allowed.sex=["male","female","unknown"].includes(values.sex)?values.sex:"unknown";if(values.reproductiveStatus!==undefined){if(!["unknown","intact","neutered","sterilized"].includes(values.reproductiveStatus))throw problem(400,"invalid_command","Некорректный репродуктивный статус");allowed.reproductiveStatus=values.reproductiveStatus;}if(values.birthday!==undefined)allowed.birthday=isoDate(values.birthday,"Дата рождения")?.slice(0,10);if(values.weight!==undefined)allowed.weight=number(values.weight,"Вес",{min:0,max:10000,optional:true});if(!Object.keys(allowed).length)throw problem(400,"invalid_command","Нет разрешённых полей для изменения");return{type,values:{...target(values,"petId","Питомец"),...allowed}};}
+  if(type==="pet.create")return{type,...identity(input),values:{...linkedInteger(values,"clientId","clientRef","Клиент"),alias:text(values.alias,"Кличка",160),species:normalizeSpecies(text(values.species,"Вид",80,true)),breed:text(values.breed,"Порода",160,true),sex:normalizeSex(values.sex),birthday:isoDate(values.birthday,"Дата рождения")?.slice(0,10)||null,weight:number(values.weight,"Вес",{min:0,max:10000,optional:true}),color:text(values.color,"Окрас",160,true),chipNumber:text(values.chipNumber,"Номер чипа",160,true),note:text(values.note,"Примечание",4000,true)}};
+  if(type==="pet.update"){const allowed={};for(const key of ["alias","species","breed","color","chipNumber","note","passportNumber","bloodType","coatType","sizeCategory","temperament"])if(values[key]!==undefined)allowed[key]=text(values[key],key,key==="note"?4000:500,true);if(allowed.species)allowed.species=normalizeSpecies(allowed.species);if(values.sex!==undefined)allowed.sex=normalizeSex(values.sex);if(values.reproductiveStatus!==undefined){if(!["unknown","intact","neutered","sterilized"].includes(values.reproductiveStatus))throw problem(400,"invalid_command","Некорректный репродуктивный статус");allowed.reproductiveStatus=values.reproductiveStatus;}if(values.birthday!==undefined)allowed.birthday=isoDate(values.birthday,"Дата рождения")?.slice(0,10);if(values.weight!==undefined)allowed.weight=number(values.weight,"Вес",{min:0,max:10000,optional:true});if(!Object.keys(allowed).length)throw problem(400,"invalid_command","Нет разрешённых полей для изменения");return{type,values:{...target(values,"petId","Питомец"),...allowed}};}
   if(type==="pet_anamnesis.update"){const allowed={};for(const[key,max]of Object.entries({housingType:200,housingComment:2000,nutritionComment:4000,endoparasiteProduct:200,ectoparasiteProduct:200,reproductiveHistory:8000,pastDiseases:12000,surgeries:12000,currentMedications:12000,travelHistory:8000,infectiousRisks:8000,familyHistory:8000,changeNote:500}))if(values[key]!==undefined)allowed[key]=text(values[key],key,max,true);if(values.nutritionItems!==undefined)allowed.nutritionItems=stringList(values.nutritionItems,"Питание");for(const key of ["endoparasiteDate","ectoparasiteDate"])if(values[key]!==undefined)allowed[key]=isoDate(values[key],key)?.slice(0,10)||null;if(!Object.keys(allowed).length)throw problem(400,"invalid_command","Нет полей анамнеза для изменения");return{type,...identity(input),values:{...linkedInteger(values,"petId","petRef","Питомец"),...allowed}};}
   if(type==="pet.status"){const status=["active","deceased","archived"].includes(values.status)?values.status:null;if(!status)throw problem(400,"invalid_command","Некорректный статус питомца");return{type,values:{...target(values,"petId","Питомец"),status,deathDate:status==="deceased"?(isoDate(values.deathDate||new Date(),"Дата смерти",false).slice(0,10)):null,deathNote:status==="deceased"?text(values.deathNote,"Примечание",2000,true):""}};}
   if(type==="pet.transfer")return{type,values:{...target(values,"petId","Питомец"),clientId:integer(values.clientId,"Новый владелец"),reason:text(values.reason,"Причина переноса",1000)}};
@@ -74,7 +117,43 @@ export function validateDomainCommand(input,actor){
 
 async function activeRecord(tx,table,clinicId,id,label,status="active"){const row=await tx.get(`SELECT * FROM ${table} WHERE clinic_id=? AND id=? AND status=?`,[clinicId,id,status]);if(!row)throw problem(404,"record_not_found",`${label} не найден`);return row;}
 async function taskHistory(tx,clinicId,taskId,action,fromStatus,toStatus,note,actor){await tx.run("INSERT INTO clinic_task_history (clinic_id,task_id,action,from_status,to_status,note,actor_account_id) VALUES (?,?,?,?,?,?,?)",[clinicId,taskId,action,fromStatus||"",toStatus||"",note||"",actor.accountId]);}
-async function validatePetAnamnesisCatalog(tx,clinicId,pet,values){const species=["dog","cat","bird","reptile","other"].includes(String(pet.type||"").toLowerCase())?String(pet.type).toLowerCase():"";const selections=[["housing",values.housingType?[values.housingType]:[]],["nutrition",Array.isArray(values.nutritionItems)?values.nutritionItems:[]],["endoparasite",values.endoparasiteProduct?[values.endoparasiteProduct]:[]],["ectoparasite",values.ectoparasiteProduct?[values.ectoparasiteProduct]:[]]];if(!species&&selections.some(([,items])=>items.length))throw problem(400,"pet_species_required","Сначала укажите вид животного в профиле");for(const[catalogType,items]of selections){if(!items.length)continue;const custom=await tx.all("SELECT name FROM pet_anamnesis_catalog_entries WHERE clinic_id=? AND catalog_type=? AND species=?",[clinicId,catalogType,species]);const allowed=new Set([...petAnamnesisCatalogItems(catalogType,species).map((item)=>item.name),...custom.map((item)=>item.name)].map((item)=>item.toLocaleLowerCase("ru")));if(items.some((item)=>!allowed.has(String(item).toLocaleLowerCase("ru"))))throw problem(400,"invalid_catalog_value","Выбранное значение отсутствует в справочнике для этого вида животного");}}
+async function validatePetAnamnesisCatalog(tx,clinicId,pet,values){
+  const species=["dog","cat","bird","reptile","other"].includes(String(pet.type||"").toLowerCase())?String(pet.type).toLowerCase():"";
+  if (values.housingType && !["Домашнее, контролируемый выгул", "Домашнее, без выгула", "Домашнее, свободный выгул", "Смешанное: дом и улица", "Уличное / дворовое", "Вольерное", "Клеточное", "Террариумное", "Аквариумное / акватеррариумное", "Конюшенное / денниковое", "Пастбищное", "Прудовое", "Питомник / групповое содержание", "Приют", "Передержка", "Зоогостиница", "Содержание на рабочем объекте"].includes(values.housingType)) {
+    const h = String(values.housingType).toLowerCase();
+    if (/квартир|дом/iu.test(h)) values.housingType = "Домашнее, контролируемый выгул";
+    else if (/вольер/iu.test(h)) values.housingType = "Вольерное";
+    else if (/клетк/iu.test(h)) values.housingType = "Клеточное";
+    else if (/улиц|двор/iu.test(h)) values.housingType = "Уличное / дворовое";
+  }
+  const selections=[["housing",values.housingType?[values.housingType]:[]],["nutrition",Array.isArray(values.nutritionItems)?values.nutritionItems:[]],["endoparasite",values.endoparasiteProduct?[values.endoparasiteProduct]:[]],["ectoparasite",values.ectoparasiteProduct?[values.ectoparasiteProduct]:[]]];
+  if(!species&&selections.some(([,items])=>items.length))throw problem(400,"pet_species_required","Сначала укажите вид животного в профиле");
+  for(const[catalogType,items]of selections){
+    if(!items.length)continue;
+    const custom=await tx.all("SELECT name FROM pet_anamnesis_catalog_entries WHERE clinic_id=? AND catalog_type=? AND species=?",[clinicId,catalogType,species]);
+    const allowedMap=new Map([...petAnamnesisCatalogItems(catalogType,species).map((item)=>[item.name.toLocaleLowerCase("ru"),item.name]),...custom.map((item)=>[item.name.toLocaleLowerCase("ru"),item.name])]);
+    for(let i=0; i<items.length; i++){
+      const raw = String(items[i]).trim();
+      const rawLower = raw.toLocaleLowerCase("ru");
+      if(allowedMap.has(rawLower)){
+        items[i] = allowedMap.get(rawLower);
+        continue;
+      }
+      let found = null;
+      for(const [key, canonical] of allowedMap.entries()){
+        if(rawLower.startsWith(key) || key.startsWith(rawLower) || (key.length >= 4 && rawLower.includes(key))){
+          found = canonical;
+          break;
+        }
+      }
+      if(found){
+        items[i] = found;
+      } else {
+        throw problem(400,"invalid_catalog_value","Выбранное значение отсутствует в справочнике для этого вида животного");
+      }
+    }
+  }
+}
 
 export async function executeDomainCommand(tx,clinicId,command,actor,references=new Map()){
   const normalized=validateDomainCommand(command,actor);const values={...normalized.values};

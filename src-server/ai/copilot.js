@@ -16,6 +16,34 @@ function safeActionValue(value,depth=0){if(depth>3)return null;if(value===null||
 function fallbackIntent(text){
   const source=safeText(text,20000);
   const lower=source.toLocaleLowerCase("ru-RU");
+  if (/^(?:привет|здравствуй|добрый\s+(?:день|вечер|утро)|хай|hello|hi)[\s!.?]*$/iu.test(source.trim())) {
+    return {
+      action: "question",
+      entities: [],
+      owner: null,
+      pet: null,
+      clinical: null,
+      actions: [],
+      searchTerms: [],
+      reply: "Здравствуйте! Чем я могу помочь? Могу найти пациента, оформить первичный или повторный приём, сохранить клинические данные или создать задачу.",
+      planSteps: [],
+      questions: []
+    };
+  }
+  if (/(?:что\s+ты\s+умеешь|чем\s+(?:ты\s+)?можешь\s+помочь|какие\s+(?:у\s+тебя\s+)?возможности|помощь|help)/iu.test(source)) {
+    return {
+      action: "question",
+      entities: [],
+      owner: null,
+      pet: null,
+      clinical: null,
+      actions: [],
+      searchTerms: [],
+      reply: "Я ассистент Heew CRM. Помогаю находить клиентов и питомцев, оформлять визиты и задачи, подготавливать черновики приёма и медкарты со слов клиента или врача.",
+      planSteps: [],
+      questions: []
+    };
+  }
   const animal=source.match(/(?:^|[\s,])(кот(?:ом|а)?|кошк(?:а|ой|у)|котён(?:ок|ком|ка)|собак(?:а|ой|у)|п[её]с(?:ом|а)?|щен(?:ок|ком|ка)|питом(?:ец|цем|ца))\s+(?:по\s+кличке\s+)?([А-ЯЁA-Z][\p{L}-]{1,40})/u);
   const actionPetToken=(source.match(/(?:назначь|запиши|поставь)\s+([А-ЯЁA-Z][\p{L}-]{1,40})\s+(?:повторн(?:ый|ого)\s+)?при[её]м/iu)||[])[1]||"";
   const actionPetAlias=/е$/iu.test(actionPetToken)?`${actionPetToken.slice(0,-1)}а`:actionPetToken;
@@ -23,14 +51,14 @@ function fallbackIntent(text){
   const questionPetAlias=/и$/iu.test(questionPetToken)?`${questionPetToken.slice(0,-1)}а`:questionPetToken;
   let ownerName="";
   if(animal){
-    const before=source.slice(0,animal.index).replace(/[,.;:]+$/g,"").replace(/\s+с\s+(?:его|е[её]|их)$/iu,"").replace(/^(?:есть\s+)?(?:клиент(?:а|ом)?|владелец)\s+/iu,"").trim();
-    ownerName=(before.match(/([А-ЯЁA-Z][\p{L}-]+(?:\s+[А-ЯЁA-Z][\p{L}-]+){1,3})$/u)||[])[1]||"";
+    const before=source.slice(0,animal.index).replace(/[,.;:]+$/g,"").replace(/\s+с\s+(?:его|е[её]|их)$/iu,"").replace(/^(?:есть\s+)?(?:клиент(?:а|ом)?|владелец|приш[её]л)\s+/iu,"").trim();
+    ownerName=(before.match(/([А-ЯЁA-Z][\p{L}-]+(?:\s+[А-ЯЁA-Z][\p{L}-]+){1,3})/u)||[])[1]||"";
   }
-  if(!ownerName)ownerName=(source.match(/(?:клиент(?:а|ом)?|владелец(?:\s+у\s+него)?)\s+([А-ЯЁA-Z][\p{L}-]+(?:\s+[А-ЯЁA-Z][\p{L}-]+){1,3})/u)||[])[1]||"";
+  if(!ownerName)ownerName=(source.match(/(?:клиент(?:а|ом)?|владелец(?:\s+у\s+него)?|приш[её]л)\s+([А-ЯЁA-Z][\p{L}-]+(?:\s+[А-ЯЁA-Z][\p{L}-]+){1,3})/u)||[])[1]||"";
   if(!ownerName)ownerName=(source.match(/^\s*([А-ЯЁA-Z][\p{L}-]+(?:\s+[А-ЯЁA-Z][\p{L}-]+){1,3})(?=\s*,)/u)||[])[1]||"";
   const markedComplaint=source.match(/(?:обратились\s+с\s+тем[,.]?\s*что|жалоб[аы]\s*(?:на)?|жалуется\s+на|со\s+слов\s+клиента)\s*[:,-]?\s*(.+)$/iu);
   let complaint=markedComplaint?.[1]||"";
-  if(!complaint&&animal){const tail=source.slice((animal.index||0)+animal[0].length).replace(/^[\s,;:.-]+/,"");const repeatedAlias=new RegExp(`^${animal[2].replace(/[.*+?^${}()|[\]\\]/g,"\\$&")}\\s+`,"iu");const clinicalTail=tail.replace(repeatedAlias,"");if(/(?:упал|упала|травм|перелом|кров|бол|рвот|понос|каш|не\s+ходит|хром|температур|пожелтел|опарыш|судорог|отказ)/iu.test(clinicalTail))complaint=clinicalTail;}
+  if(!complaint&&animal){const tail=source.slice((animal.index||0)+animal[0].length).replace(/^[\s,;:.-]+/,"");const repeatedAlias=new RegExp(`^${animal[2].replace(/[.*+?^${}()|[\]\\]/g,"\\$&")}\\s+`,"iu");const clinicalTail=tail.replace(repeatedAlias,"");if(/(?:упал|травм|перелом|кров|бол|рвот|понос|каш|не\s+ходит|хром|температур|пожелтел|опарыш|судорог|отказ|укус|клещ|вял|моч|чеш|зуд|выделен|аппетит)/iu.test(clinicalTail))complaint=clinicalTail;}
   const conditionalPlan=complaint.match(/(?:^|[.!?]\s*)(Владелец[^.!?]{0,260}(?:согласен|готов)[^.!?]{0,160}(?:рентген|УЗИ|КТ|МРТ)[^.!?]*)(?:[.!?]|$)/iu);
   if(conditionalPlan)complaint=complaint.slice(0,conditionalPlan.index).replace(/[.\s]+$/g,"");
   const clinicalNarrative=complaint;
@@ -41,7 +69,7 @@ function fallbackIntent(text){
   const findings=findingsMatch?.[1]?.replace(/[,.\s]+$/g,"")||"";
   complaint=(findingsMatch?beforePlan.slice(0,findingsMatch.index):beforePlan).replace(/[.\s]+$/g,"");
   const explicit=/(?:создай|создать|добавь|добавить|зарегистрируй|нов(?:ый|ая|ого|ую))/u.test(lower);
-  const intake=Boolean(ownerName&&animal&&complaint);
+  const intake=Boolean(ownerName&&animal);
   const city=(source.match(/(?:жив[её]т|проживает)\s+в\s+г\.?\s*([^,.;]+)/iu)||[])[1]||"";
   const address=(source.match(/(?:жив[её]т|проживает).*?,\s*(.+?)(?=,\s*(?:почта|e-?mail|приш[её]л|обратил))/iu)||[])[1]||"";
   const owner=ownerName?{fullName:safeText(ownerName,200),phone:(source.match(/(?:\+?\d[\d ()-]{8,}\d)/)||[])[0]||"",email:(source.match(/[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}/)||[])[0]||"",city:safeText(city,200),address:safeText(address,500)}:null;
@@ -96,7 +124,7 @@ function normalizeIntent(value,text){
   };
   const structuredIntake=(base.action==="create"&&base.owner&&base.pet&&base.clinical)||(Boolean(owner?.fullName&&pet?.alias)&&(Boolean(clinical.complaint||clinical.findings||clinical.plan)||actions.length>=2));
   const anamnesisHandled=actions.some(item=>item.type==="pet_anamnesis.update");const modelHasClinical=[modelClinical.complaint,modelClinical.findings,modelClinical.plan,modelClinical.diagnosis].some(Boolean);
-  return{action:structuredIntake?"create":["search","create","update","archive","restore","task","question"].includes(value.action)?value.action:base.action,entities:[...new Set([...(Array.isArray(value.entities)?value.entities:[]),...base.entities,(owner?.fullName?"client":null),(pet?.alias?"pet":null),(modelHasClinical||actions.some(item=>item.type==="medical_draft.create")?"medical_record":null)].filter(x=>allowed.includes(x)))],owner:structuredIntake?{...owner,...base.owner}:owner?.fullName?owner:base.owner,pet:structuredIntake?{...pet,...base.pet}:pet?.alias?pet:base.pet,clinical:anamnesisHandled&&!modelHasClinical?null:[clinical.complaint,clinical.findings,clinical.plan,clinical.diagnosis].some(Boolean)?clinical:base.clinical,actions,searchTerms:[...(Array.isArray(value.searchTerms)?value.searchTerms:[]),...base.searchTerms].map(x=>safeText(x,200)).filter(Boolean).slice(0,8),reply:safeText(value.reply,4000),planSteps:(Array.isArray(value.planSteps)?value.planSteps:[]).map(item=>safeText(item,300)).filter(Boolean).slice(0,8),questions:(Array.isArray(value.questions)?value.questions:base.questions||[]).map(item=>safeText(item,500)).filter(Boolean).slice(0,5)};
+  return{action:structuredIntake?"create":["search","create","update","archive","restore","task","question"].includes(value.action)?value.action:base.action,entities:[...new Set([...(Array.isArray(value.entities)?value.entities:[]),...base.entities,(owner?.fullName?"client":null),(pet?.alias?"pet":null),(modelHasClinical||actions.some(item=>item.type==="medical_draft.create")?"medical_record":null)].filter(x=>allowed.includes(x)))],owner:structuredIntake?{...owner,...base.owner}:owner?.fullName?owner:base.owner,pet:structuredIntake?{...pet,...base.pet}:pet?.alias?pet:base.pet,clinical:anamnesisHandled&&!modelHasClinical?null:[clinical.complaint,clinical.findings,clinical.plan,clinical.diagnosis].some(Boolean)?clinical:base.clinical,actions,searchTerms:[...(Array.isArray(value.searchTerms)?value.searchTerms:[]),...base.searchTerms].map(x=>safeText(x,200)).filter(Boolean).slice(0,8),reply:safeText(value.reply||value.summary||value.message,4000),planSteps:(Array.isArray(value.planSteps)?value.planSteps:[]).map(item=>safeText(item,300)).filter(Boolean).slice(0,8),questions:(Array.isArray(value.questions)?value.questions:base.questions||[]).map(item=>safeText(item,500)).filter(Boolean).slice(0,5)};
 }
 function pageContext(route, actor) {
   const safeRoute = String(route || "/").split("?")[0].slice(0, 300);
@@ -210,7 +238,9 @@ export function createCopilot(db, { transcribeAudio = null, extractIntent = null
   async function get(id, actor, opts={}) { const conversation=await assertConversation(actor.clinicId,actor.membershipId,id); const limit=Math.min(Math.max(Number(opts.limit)||50,1),200); const before=String(opts.before||"").trim(); let messages;if(before){const sep=before.indexOf("|");const cursorTs=sep>=0?before.slice(0,sep):before;const cursorId=sep>=0?before.slice(sep+1):"";messages=await db.all("SELECT id,role,content_redacted,cards_json,sources_json,created_at FROM ai_conversation_messages WHERE clinic_id=? AND conversation_id=? AND (created_at<? OR (created_at=? AND id<?)) ORDER BY created_at DESC,id DESC LIMIT ?",[actor.clinicId,conversation.id,cursorTs,cursorTs,cursorId,limit]);}else{messages=await db.all("SELECT id,role,content_redacted,cards_json,sources_json,created_at FROM ai_conversation_messages WHERE clinic_id=? AND conversation_id=? ORDER BY created_at DESC,id DESC LIMIT ?",[actor.clinicId,conversation.id,limit]);} const nextCursor=messages.length===limit?`${messages[messages.length-1].created_at}|${messages[messages.length-1].id}`:null; const ordered=messages.reverse(); return {id:conversation.id,title:conversation.title,context:json(conversation.context_json,{}),messages:ordered.map((row)=>({id:row.id,role:row.role,content:row.content_redacted,cards:json(row.cards_json,[]),sources:json(row.sources_json,[]),createdAt:row.created_at})),nextCursor}; }
 
   async function resolveEntities(text, actor, context, intent) {
-    const focused=(intent.searchTerms||[]).join(" ")||String(text); const tokens=focused.toLowerCase().match(/[a-zа-яё0-9+@._-]{2,}/giu)||[]; const meaningful=tokens.filter((token)=>!["клиент","клиента","питомец","питомца","создай","создать","добавь","найди","найти","новый","новая","есть","для","со","слов"].includes(token)).slice(0,8);
+    const focused=(intent.searchTerms||[]).join(" ")||String(text); const tokens=focused.toLowerCase().match(/[a-zа-яё0-9+@._-]{2,}/giu)||[];
+    const STOP_WORDS=new Set(["клиент","клиента","клиенту","клиентом","клиенте","питомец","питомца","питомцу","питомцем","питомце","создай","создать","добавь","добавить","найди","найти","новый","новая","новое","новые","есть","для","со","слов","слова","словам","на","по","из","от","до","за","ко","во","об","обо","при","без","под","над","перед","после","через","или","но","да","не","ни","же","ли","бы","у"]);
+    const meaningful=tokens.filter((token)=>!STOP_WORDS.has(token)).slice(0,8);
     const query=meaningful.join(" ").trim(); const like=`%${query.replace(/[%_]/g,"")}%`; const candidates=[]; const sources=[];
     if (actor.permissions.includes("clients.view") && query && (intent.owner?.fullName||!intent.pet||(intent.actions||[]).some(item=>item.type==="pet.transfer"))) { const includeArchived=(intent.actions||[]).some(item=>item.type==="client.restore"); const all=await db.all(`SELECT id,full_name,phone,email,status FROM clients WHERE clinic_id=? AND ${includeArchived?"status='archived'":"status='active'"} ORDER BY full_name LIMIT 200`,[actor.clinicId]); const rows=all.filter((row)=>[row.full_name,row.phone,row.email].some((value)=>meaningful.some((token)=>String(value||"").toLocaleLowerCase("ru-RU").includes(token)))).slice(0,10); const intendedOwner=intent.owner?.fullName?.toLocaleLowerCase("ru-RU"); for(const row of rows){const exact=Boolean(intendedOwner&&row.full_name.toLocaleLowerCase("ru-RU")===intendedOwner); const canSeeContacts=actor.permissions.includes("sensitive_fields.view");candidates.push({entity:"client",id:row.id,label:row.full_name,secondary:`${canSeeContacts?row.phone:"Контакты скрыты"}${row.status!=="active"?` · ${statusLabel(row.status)}`:""}`,phone:canSeeContacts?row.phone:null,email:canSeeContacts?row.email:null,confidence:exact?0.98:Math.max(0.55,0.9-rows.length*0.05),reason:exact?"Точное совпадение имени":"Совпадение имени или контакта",href:`/clients/${row.id}`}); sources.push({object:"clients",recordId:row.id,fields:canSeeContacts?["full_name","phone","status"]:["full_name","status"]});}}
     if (actor.permissions.includes("pets.view") && query) { const includeArchived=(intent.actions||[]).some(item=>item.type==="pet.status"&&item.values?.status==="active"); const all=await db.all(`SELECT p.id,p.alias,p.type,p.breed,p.client_id,p.status,c.full_name owner FROM pets p JOIN clients c ON c.id=p.client_id AND c.clinic_id=p.clinic_id WHERE p.clinic_id=? AND ${includeArchived?"p.status='archived'":"p.status='active'"} ORDER BY p.alias LIMIT 200`,[actor.clinicId]); const intendedOwner=intent.owner?.fullName?.toLocaleLowerCase("ru-RU"); const intendedPet=intent.pet?.alias?.toLocaleLowerCase("ru-RU"); const clientMatches=candidates.filter((item)=>item.entity==="client"); const scopedClient=clientMatches.length===1?clientMatches[0]:null; const rows=all.filter((row)=>(scopedClient?row.client_id===scopedClient.id:!intendedOwner||row.owner.toLocaleLowerCase("ru-RU")===intendedOwner)&&(intendedPet?row.alias.toLocaleLowerCase("ru-RU")===intendedPet:[row.alias,row.owner].some((value)=>meaningful.some((token)=>String(value||"").toLocaleLowerCase("ru-RU").includes(token))))).slice(0,10); for(const row of rows){const exact=Boolean(intendedPet&&row.alias.toLocaleLowerCase("ru-RU")===intendedPet);candidates.push({entity:"pet",id:row.id,label:row.alias,secondary:`${SPECIES_LABELS[row.type]||"Питомец"} · владелец ${row.owner}${row.status!=="active"?` · ${statusLabel(row.status)}`:""}`,confidence:exact?0.98:Math.max(0.55,0.88-rows.length*0.04),reason:exact?"Точное совпадение клички":"Совпадение клички или владельца",clientId:row.client_id,href:`/pets/${row.id}`}); sources.push({object:"pets",recordId:row.id,fields:["alias","type","breed","client_id","status"]});}}
@@ -323,10 +353,26 @@ export function createCopilot(db, { transcribeAudio = null, extractIntent = null
     const slots=await slotSuggestions(resolution,actor,intent);if(slots.length){toolSteps.push({tool:"appointment.slots.search",status:"succeeded",count:slots.length});cards.push({kind:"slots",title:"Проверенные свободные окна",items:slots.map(slot=>`${slot.appointmentAt} · ${slot.doctorName} · ${slot.branchName}`),slots});}
     const proactive=await proactiveSuggestions(summary);if(proactive.length)cards.push({kind:"proactive",title:"Можно продолжить",message:"Это только предложения — никаких действий не выполнено.",items:proactive});
     if(intent.clinical&&!actor.permissions.includes("ai.clinical"))cards.push({kind:"clinical_review",title:"Клинический intake распознан",message:"Жалобы, результаты и план можно сохранить только как черновик. Диагноз и завершённую медкарту подтверждает врач."});
-    if(commands.length&&flags.writeProposals){ const proposalId=crypto.randomUUID(); const normalized=commands.map((command)=>({ ...command, ...validateDomainCommand(command,actor) })); await db.run("INSERT INTO ai_action_proposals (id,clinic_id,conversation_id,commands_json,sources_json,created_by_membership_id) VALUES (?,?,?,?,?,?)",[proposalId,actor.clinicId,conversation.id,JSON.stringify(normalized),JSON.stringify(resolution.sources),actor.membershipId]); proposal={id:proposalId,status:"pending",commands:normalized,requiresConfirmation:true}; cards.push({kind:"proposal",title:"Распознаны связанные сущности",proposal}); }
+    if(commands.length&&flags.writeProposals){
+      const proposalId=crypto.randomUUID();
+      const normalized=[];
+      for(const command of commands){
+        try{
+          normalized.push({ ...command, ...validateDomainCommand(command,actor) });
+        }catch(e){
+          // If a command cannot be validated, skip it rather than crashing the chat turn
+        }
+      }
+      if(normalized.length){
+        await db.run("INSERT INTO ai_action_proposals (id,clinic_id,conversation_id,commands_json,sources_json,created_by_membership_id) VALUES (?,?,?,?,?,?)",[proposalId,actor.clinicId,conversation.id,JSON.stringify(normalized),JSON.stringify(resolution.sources),actor.membershipId]);
+        proposal={id:proposalId,status:"pending",commands:normalized,requiresConfirmation:true};
+        cards.push({kind:"proposal",title:"Распознаны связанные сущности",proposal});
+      }
+    }
     const defaultSteps=commands.map(command=>({"client.create":"Проверить и создать карточку клиента","client.update":"Обновить карточку клиента","client.archive":"Архивировать клиента","client.restore":"Восстановить клиента","pet.create":"Проверить и создать карточку питомца","pet.update":"Обновить профиль питомца","pet_anamnesis.update":"Версионированно обновить анамнез питомца","pet.status":"Изменить статус питомца","pet.transfer":"Сменить владельца питомца","appointment.create":"Проверить расписание и создать приём","appointment.reschedule":"Перенести приём","appointment.cancel":"Отменить приём","medical_draft.create":"Сохранить клинические сведения в черновик медкарты","medical_draft.update":"Обновить черновик медкарты","medical_addendum.create":"Добавить дополнение к медкарте","task.create":"Создать задачу","task.update":"Обновить задачу","task.status":"Изменить статус задачи","follow_up.create":"Создать план повторного визита","follow_up.status":"Изменить статус повторного визита","vaccination.create":"Зарегистрировать вакцинацию","message_draft.create":"Подготовить сообщение владельцу"}[command.type]||"Подготовить изменение"));const planSteps=defaultSteps.slice(0,8);if(planSteps.length)cards.unshift({kind:"plan",title:"План агента",items:planSteps});if(!hasAmbiguity&&intent.questions?.length)cards.push({kind:"clarification",title:"Нужно уточнить",items:intent.questions});
     const needsContinuation=Boolean(hasAmbiguity||intent.questions?.length);const pendingState=needsContinuation?{originalText:resumePending?pending.originalText:content,questions:intent.questions||[],candidateIds:resolution.candidates.slice(0,20).map(item=>({entity:item.entity,id:item.id})),expiresAt:new Date(Date.now()+24*3600000).toISOString()}:{};await db.run("UPDATE ai_conversations SET pending_json=? WHERE clinic_id=? AND membership_id=? AND id=?",[JSON.stringify(pendingState),actor.clinicId,actor.membershipId,conversation.id]);
-    const outcome=hasAmbiguity?"Нашлось несколько совпадений одного типа. Уточните запись перед действием.":proposal?`Я подготовил проверяемые действия. Ничего ещё не записано — проверьте поля и подтвердите выполнение.${intent.questions?.length?" Для оставшейся части запроса нужно уточнение.":""}`:commands.length?"Изменяющие действия временно отключены.":resolution.candidates.length?"Нашёл разрешённые связанные записи и показал источники.":intent.questions?.length?"Мне не хватает данных для безопасного действия. Ответьте на уточняющий вопрос.":intent.action==="question"&&intent.reply?"":"Я не нашёл совпадений и не смог безопасно сформировать действие.";const fact=intent.action==="question"?factualAnswer(content,resolution,actor):"";const answer=fact?fact:proposal?outcome:intentFallbackReason?`Подключённая AI-модель временно недоступна. ${outcome}`:intent.reply?`${intent.reply}${outcome?`\n\n${outcome}`:""}`:outcome;
+    const safeReply=intent.reply&&!/я\s+уже\s+(?:записал|создал|удалил|оформил|перен[её]с|выполнил|сделал)/iu.test(intent.reply)?intent.reply:"";
+    const outcome=hasAmbiguity?"Нашлось несколько совпадений одного типа. Уточните запись перед действием.":proposal?`Я подготовил проверяемые действия. Ничего ещё не записано — проверьте поля и подтвердите выполнение.${intent.questions?.length?" Для оставшейся части запроса нужно уточнение.":""}`:commands.length?"Изменяющие действия временно отключены.":resolution.candidates.length?"Нашёл разрешённые связанные записи и показал источники.":intent.questions?.length?"Мне не хватает данных для безопасного действия. Ответьте на уточняющий вопрос.":intent.action==="question"&&intent.reply?"":"Я не нашёл совпадений и не смог безопасно сформировать действие.";const fact=intent.action==="question"?factualAnswer(content,resolution,actor):"";const answer=fact?fact:proposal?(safeReply?`${safeReply}\n\n${outcome}`:outcome):intentFallbackReason?`Подключённая AI-модель временно недоступна. ${outcome}`:intent.reply?`${intent.reply}${outcome?`\n\n${outcome}`:""}`:outcome;
     const durationMs=Date.now()-startedAt;
     const messageId=crypto.randomUUID(); await db.run("INSERT INTO ai_conversation_messages (id,clinic_id,conversation_id,role,content_redacted,cards_json,sources_json) VALUES (?,?,?,'assistant',?,?,?)",[messageId,actor.clinicId,conversation.id,answer,JSON.stringify(cards),JSON.stringify(resolution.sources)]);await saveTurn(actor,conversation.id,{mode:extracted?"model":"degraded",status:needsContinuation?"clarification":proposal?"proposal":"answered",durationMs,steps:toolSteps,candidateCount:resolution.candidates.length,proposalId:proposal?.id,errorCode:intentFallbackReason}); await audit(actor,"ai_copilot.message","ai_conversation",conversation.id,{tools:toolSteps.map(step=>step.tool),inputRecords:resolution.sources.map((source)=>({object:source.object,id:source.recordId})),output:{entities:intent.entities,candidateCount:resolution.candidates.length,proposalId:proposal?.id||null,intentFallbackReason,agentMode:extracted?"model":"degraded",historyMessages:history.length,questions:intent.questions?.length||0,durationMs,continuation:needsContinuation},tokens:{input:0,output:0},credits:0,status:"succeeded"}); return {message:{id:messageId,role:"assistant",content:answer,cards,sources:resolution.sources,agent:{mode:extracted?"model":"degraded",reason:intentFallbackReason,durationMs,steps:toolSteps}},proposal,context,continuation:needsContinuation}; }
 
