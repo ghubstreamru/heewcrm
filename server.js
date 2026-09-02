@@ -9759,9 +9759,12 @@ async function getMedicalRecordForClinic(req, id) {
        m.admission_id AS appointmentId, m.invoice_id AS invoiceId, m.episode_id AS episodeId, m.doctor_name AS doctorName,
        m.complaint, m.diagnosis, m.description, m.recommendation, m.weight, m.temperature,
        m.record_type AS recordType, m.status, m.created_at AS createdAt, m.updated_at AS updatedAt,
-       m.completed_at AS completedAt, p.alias AS petName, c.full_name AS clientName, a.name AS authorName
+       m.completed_at AS completedAt, p.alias AS petName, c.full_name AS clientName, a.name AS authorName,
+       app.status AS appointmentStatus, app.appointment_at AS appointmentAt
      FROM medical_records m JOIN pets p ON p.id = m.pet_id JOIN clients c ON c.id = m.client_id
-     LEFT JOIN accounts a ON a.id = m.author_account_id WHERE m.id = ? AND m.clinic_id = ?`,
+     LEFT JOIN accounts a ON a.id = m.author_account_id
+     LEFT JOIN appointments app ON app.id = m.admission_id AND app.clinic_id = m.clinic_id
+     WHERE m.id = ? AND m.clinic_id = ?`,
     [Number(id), req.currentUser.clinic_id],
   );
 }
@@ -12100,6 +12103,74 @@ app.post(
     await db.run("UPDATE medical_records SET status='draft', updated_at=CURRENT_TIMESTAMP WHERE id=? AND clinic_id=? AND status='archived'", [record.id, req.currentUser.clinic_id]);
     await writeAudit(req, "restore", "medical_record", record.id);
     res.json({ success: true });
+  },
+);
+
+app.post(
+  "/api/medical-records/:id/complete",
+  requirePermission("medical_records.write"),
+  async (req, res) => {
+    const record = await getMedicalRecordForClinic(req, req.params.id);
+    if (!record) return res.status(404).json({ error: "Медицинская запись не найдена" });
+    if (record.status !== "draft")
+      return res.status(409).json({ error: "Завершить можно только черновик. Запись уже имеет статус: " + record.status });
+
+    await createMedicalRecordVersion(
+      req,
+      { ...record, status: "completed" },
+      "Завершение медицинской записи пользователем",
+    );
+    await db.run(
+      "UPDATE medical_records SET status = 'completed', completed_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND clinic_id = ?",
+      [record.id, req.currentUser.clinic_id],
+    );
+    await documentSignatureService.createVersion({
+      clinicId: req.currentUser.clinic_id,
+      sourceType: "medical_record",
+      sourceId: record.id,
+      accountId: req.currentUser.account_id,
+    });
+    await writeAudit(req, "complete", "medical_record", record.id, {
+      appointmentId: record.appointmentId || null,
+    });
+
+    let appointmentCompleted = false;
+    if (req.body.completeAppointment !== false && record.appointmentId) {
+      const appointment = await db.get(
+        "SELECT * FROM appointments WHERE id = ? AND clinic_id = ?",
+        [record.appointmentId, req.currentUser.clinic_id],
+      );
+      if (appointment && appointment.status !== "completed") {
+        await db.run(
+          "UPDATE appointments SET status = 'completed', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND clinic_id = ?",
+          [appointment.id, req.currentUser.clinic_id],
+        );
+        await reconcileFollowUpsForAppointment(db, {
+          clinicId: req.currentUser.clinic_id,
+          subdomain: req.currentUser.subdomain,
+          appointmentId: appointment.id,
+          status: "completed",
+          actorAccountId: req.currentUser.account_id,
+          reason: "Завершено вместе с медкартой",
+        });
+        await syncClinicalEpisodeStatus(db, appointment.id, "completed");
+        await writeAudit(req, "status", "appointment", appointment.id, {
+          episodeId: appointment.episode_id || undefined,
+          status: "completed",
+          note: "Завершено вместе с медкартой",
+        });
+        appointmentCompleted = true;
+      }
+    }
+
+    res.json({
+      success: true,
+      record: {
+        id: record.id,
+        status: "completed",
+      },
+      appointmentCompleted,
+    });
   },
 );
 

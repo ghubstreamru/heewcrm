@@ -3,11 +3,13 @@ import {
   AlertTriangle,
   ArchiveRestore,
   CalendarClock,
+  CheckCircle2,
   ChevronDown,
   ClipboardList,
   Download,
   FileText,
   HeartPulse,
+  Info as InfoIcon,
   Loader2,
   MessageSquareText,
   Paperclip,
@@ -65,6 +67,7 @@ import {
 import { TaskCreateDialog } from "@/components/tasks/task-create-dialog";
 import { ClinicalRichContent, ClinicalRichEditor } from "@/components/medical/clinical-rich-editor";
 import { useAuth } from "@/context/auth-context";
+import { domainLabel } from "@/lib/domain-labels";
 import {
   api,
   buildVersionDiff,
@@ -106,6 +109,9 @@ export function MedicalRecordDetail({
   const [versionDiff, setVersionDiff] = useState<VersionDiff | null | undefined>(undefined);
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [archiving, setArchiving] = useState(false);
+  const [completeOpen, setCompleteOpen] = useState(false);
+  const [completing, setCompleting] = useState(false);
+  const [completeLinkedAppointment, setCompleteLinkedAppointment] = useState(true);
   const [addendum, setAddendum] = useState("");
   const [addendumFiles, setAddendumFiles] = useState<Array<{ file: File; caption: string }>>([]);
   const [addendumSending, setAddendumSending] = useState(false);
@@ -185,6 +191,27 @@ export function MedicalRecordDetail({
       toast.error(error instanceof Error ? error.message : "Не удалось восстановить черновик");
     } finally {
       setArchiving(false);
+    }
+  };
+  const completeDraft = async () => {
+    if (!detail || detail.record.status !== "draft") return;
+    setCompleting(true);
+    try {
+      const res = await api<{ success: boolean; appointmentCompleted?: boolean }>(
+        `/api/medical-records/${detail.record.id}/complete`,
+        json({ completeAppointment: completeLinkedAppointment }),
+      );
+      setCompleteOpen(false);
+      await reloadDetail();
+      if (res.appointmentCompleted) {
+        toast.success("Медицинская запись и приём успешно завершены");
+      } else {
+        toast.success("Медицинская запись зафиксирована и завершена");
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Не удалось завершить запись");
+    } finally {
+      setCompleting(false);
     }
   };
   const submitAddendum = async () => {
@@ -341,6 +368,7 @@ export function MedicalRecordDetail({
   const currentWeight = summary?.weights[0];
   const canViewLegal = user?.permissions.includes("document_signatures.view") ?? false;
   const canSign = user?.permissions.includes("document_signatures.sign") ?? false;
+  const canWrite = user?.permissions.includes("medical_records.write") ?? false;
   const latestVersion = legalEnvelope?.versions[0];
   const signedByMe = Boolean(
     latestVersion?.signatures.some((signature) => signature.signer.membershipId === user?.id),
@@ -389,10 +417,24 @@ export function MedicalRecordDetail({
             </>
           )}
           {detail.record.status === "draft" && (
-            <Button variant="destructive" onClick={() => setArchiveOpen(true)}>
-              <Trash2 className="size-4" />
-              Удалить черновик
-            </Button>
+            <>
+              {canWrite && (
+                <Button
+                  onClick={() => {
+                    setCompleteLinkedAppointment(true);
+                    setCompleteOpen(true);
+                  }}
+                  className="bg-primary hover:bg-primary/90 text-primary-foreground font-medium"
+                >
+                  <CheckCircle2 className="size-4" />
+                  Завершить запись
+                </Button>
+              )}
+              <Button variant="destructive" onClick={() => setArchiveOpen(true)}>
+                <Trash2 className="size-4" />
+                Удалить черновик
+              </Button>
+            </>
           )}
           {detail.record.status === "archived" && (
             <Button variant="outline" disabled={archiving} onClick={restoreDraft}>
@@ -532,6 +574,45 @@ export function MedicalRecordDetail({
     >
       {tab === "record" && (
         <div className="space-y-4">
+          {detail.record.status === "draft" && detail.record.appointmentId && detail.record.appointmentStatus !== "completed" && (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-lg border border-blue-500/30 bg-blue-500/5 p-3.5 text-sm">
+              <div className="flex items-start gap-2.5">
+                <InfoIcon className="mt-0.5 size-4 shrink-0 text-blue-600 dark:text-blue-400" />
+                <div>
+                  <p className="font-medium text-foreground">
+                    Запись заполняется в рамках приёма №{detail.record.appointmentId}
+                    {detail.record.appointmentAt ? ` (${date(detail.record.appointmentAt)})` : ""}
+                  </p>
+                  <p className="mt-0.5 text-xs text-muted-foreground">
+                    Вы можете завершить запись прямо здесь — связанный приём также будет переведён в статус «Завершён».
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {canWrite && (
+                  <Button
+                    size="sm"
+                    onClick={() => {
+                      setCompleteLinkedAppointment(true);
+                      setCompleteOpen(true);
+                    }}
+                    className="h-8 text-xs font-medium bg-primary hover:bg-primary/90 text-primary-foreground gap-1"
+                  >
+                    <CheckCircle2 className="size-3.5" />
+                    Завершить запись
+                  </Button>
+                )}
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-8 text-xs"
+                  onClick={() => navigate?.(`/appointments/${detail.record.appointmentId}`)}
+                >
+                  Перейти в приём →
+                </Button>
+              </div>
+            </div>
+          )}
           <Info title="Жалобы и анамнез" icon={MessageSquareText} text={detail.record.complaint} />
           <Info title="Объективный осмотр" icon={Stethoscope} text={detail.record.description} />
           <Section title="Диагнозы" icon={ClipboardList}>
@@ -1021,6 +1102,75 @@ export function MedicalRecordDetail({
             <AlertDialogCancel disabled={archiving}>Отмена</AlertDialogCancel>
             <AlertDialogAction disabled={archiving} onClick={archiveDraft}>
               {archiving ? "Удаление…" : "Удалить черновик"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+      <AlertDialog open={completeOpen} onOpenChange={setCompleteOpen}>
+        <AlertDialogContent className="sm:max-w-[480px]">
+          <AlertDialogHeader>
+            <AlertDialogTitle className="flex items-center gap-2 text-lg">
+              <CheckCircle2 className="size-5 text-primary" />
+              Завершить медицинскую запись?
+            </AlertDialogTitle>
+            <AlertDialogDescription className="text-left text-sm text-muted-foreground">
+              После завершения запись будет зафиксирована: прямое редактирование основных полей закроется, а дальнейшие уточнения вносятся через клинические дополнения (Addenda).
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+
+          {detail.record.appointmentId && detail.record.appointmentStatus !== "completed" ? (
+            <div className="rounded-lg border border-blue-500/20 bg-blue-500/5 p-3 text-xs space-y-2">
+              <div className="flex items-start gap-2">
+                <InfoIcon className="mt-0.5 size-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                <div className="flex-1">
+                  <p className="font-medium text-foreground">
+                    Связанный приём №{detail.record.appointmentId}
+                    {detail.record.appointmentAt ? ` от ${date(detail.record.appointmentAt)}` : ""}
+                  </p>
+                  <p className="mt-0.5 text-muted-foreground">
+                    Текущий статус приёма:{" "}
+                    <span className="font-semibold text-foreground">
+                      {domainLabel("appointmentStatus", detail.record.appointmentStatus || "in_progress")}
+                    </span>
+                  </p>
+                </div>
+              </div>
+
+              <label className="flex items-center gap-2 cursor-pointer pt-1.5 border-t border-border/50 text-foreground">
+                <input
+                  type="checkbox"
+                  checked={completeLinkedAppointment}
+                  onChange={(e) => setCompleteLinkedAppointment(e.target.checked)}
+                  className="rounded border-border text-primary focus:ring-primary size-4"
+                />
+                <span className="font-medium">Завершить связанный приём одновременно</span>
+              </label>
+              <p className="text-[11px] text-muted-foreground pl-6">
+                Приём будет закрыт, а сформированный счёт зафиксирован для оплаты.
+              </p>
+            </div>
+          ) : null}
+          <AlertDialogFooter className="pt-2">
+            <AlertDialogCancel disabled={completing}>Отмена</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={completing}
+              onClick={(e) => {
+                e.preventDefault();
+                void completeDraft();
+              }}
+              className="bg-primary hover:bg-primary/90 text-primary-foreground font-medium gap-1.5"
+            >
+              {completing ? (
+                <>
+                  <Loader2 className="size-4 animate-spin" />
+                  Завершение…
+                </>
+              ) : (
+                <>
+                  <CheckCircle2 className="size-4" />
+                  Завершить запись
+                </>
+              )}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

@@ -7,6 +7,8 @@ export interface RecordRow {
   clientId: number;
   petId: number;
   appointmentId: number | null;
+  appointmentStatus?: string | null;
+  appointmentAt?: string | null;
   episodeId: string | null;
   clientName: string;
   petName: string;
