@@ -91,7 +91,7 @@ type Message = {
     fields: string[];
   }>;
 };
-type Conversation = { id: string; title: string; messages: Message[] };
+type Conversation = { id: string; title: string; messages: Message[]; nextCursor?: string | null };
 type ConversationSummary = {
   id: string;
   title: string;
@@ -137,6 +137,9 @@ export function CopilotSidebar({
   const [online, setOnline] = useState(navigator.onLine);
   const [conversation, setConversation] = useState<Conversation | null>(null);
   const [history, setHistory] = useState<ConversationSummary[]>([]);
+  const [historyCursor, setHistoryCursor] = useState<string | null>(null);
+  const [loadingHistory, setLoadingHistory] = useState(false);
+  const [loadingOlder, setLoadingOlder] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [text, setText] = useState("");
   const [recording, setRecording] = useState(false);
@@ -211,11 +214,12 @@ export function CopilotSidebar({
     setInitializing(true);
     setError("");
     try {
-      const list = await api<{ items: ConversationSummary[] }>(
+      const list = await api<{ items: ConversationSummary[]; nextCursor: string | null }>(
         "/api/ai/copilot/conversations",
       );
       const activeItems = list.items.filter((item) => item.status === "active");
       setHistory(activeItems);
+      setHistoryCursor(list.nextCursor);
       if (activeItems[0]) {
         const result = await api<{ conversation: Conversation }>(
           `/api/ai/copilot/conversations/${activeItems[0].id}`,
@@ -252,23 +256,58 @@ export function CopilotSidebar({
     if (open && !conversation && !initializing && !forbidden)
       void restoreConversation();
   }, [open, conversation, initializing, forbidden, restoreConversation]);
-  const openConversation = async (id: string) => {
-    if (id === conversation?.id) {
+  const openConversation = async (id: string, opts: { older?: boolean; before?: string } = {}) => {
+    if (id === conversation?.id && !opts.older) {
       setHistoryOpen(false);
       return;
     }
-    setInitializing(true);
+    const older = Boolean(opts.older);
+    setInitializing(!older);
+    setLoadingOlder(older);
     setError("");
     try {
       const result = await api<{ conversation: Conversation }>(
-        `/api/ai/copilot/conversations/${id}`,
+        `/api/ai/copilot/conversations/${id}${older && opts.before ? `?before=${encodeURIComponent(opts.before)}` : ""}`,
       );
-      setConversation(result.conversation);
-      setHistoryOpen(false);
+      if (older) {
+        setConversation((current) =>
+          current
+            ? {
+                ...current,
+                messages: [...(result.conversation.messages || []), ...(current.messages || [])],
+                nextCursor: result.conversation.nextCursor ?? null,
+              }
+            : current,
+        );
+      } else {
+        setConversation(result.conversation);
+        setHistoryOpen(false);
+      }
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Диалог не открылся");
     } finally {
       setInitializing(false);
+      setLoadingOlder(false);
+    }
+  };
+  const loadOlderMessages = () => {
+    if (!conversation || !conversation.nextCursor || loadingOlder) return;
+    void openConversation(conversation.id, { older: true, before: conversation.nextCursor ?? undefined });
+  };
+  const loadMoreHistory = async () => {
+    if (!historyCursor || loadingHistory) return;
+    setLoadingHistory(true);
+    try {
+      const list = await api<{ items: ConversationSummary[]; nextCursor: string | null }>(
+        `/api/ai/copilot/conversations?before=${encodeURIComponent(historyCursor)}`,
+      );
+      const activeItems = list.items.filter((item) => item.status === "active");
+      setHistory((current) => [...current, ...activeItems.filter((item) => !current.some((entry) => entry.id === item.id))]);
+      setHistoryCursor(list.nextCursor);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Не удалось загрузить историю");
+    } finally {
+      setLoadingHistory(false);
     }
   };
   const send = async () => {
@@ -576,7 +615,14 @@ export function CopilotSidebar({
         </div>
       </header>
       {historyOpen && (
-        <div className="absolute inset-x-3 top-14 z-20 max-h-[min(60vh,420px)] overflow-y-auto rounded-xl border bg-popover p-2 text-popover-foreground shadow-xl">
+        <div
+          className="absolute inset-x-3 top-14 z-20 max-h-[min(60vh,420px)] overflow-y-auto rounded-xl border bg-popover p-2 text-popover-foreground shadow-xl"
+          onScroll={(event) => {
+            const element = event.currentTarget;
+            if (element.scrollTop + element.clientHeight >= element.scrollHeight - 80)
+              void loadMoreHistory();
+          }}
+        >
           <div className="flex items-center justify-between px-2 py-1.5">
             <p className="text-sm font-semibold">История диалогов</p>
             <span className="text-xs text-muted-foreground">{history.length}</span>
@@ -598,10 +644,28 @@ export function CopilotSidebar({
                 </span>
               </button>
             ))}
+            {loadingHistory && (
+              <div className="flex justify-center py-2">
+                <Loader2 className="size-4 animate-spin text-muted-foreground" />
+              </div>
+            )}
+            {!loadingHistory && history.length === 0 && (
+              <p className="px-2 py-2 text-center text-xs text-muted-foreground">
+                Диалогов пока нет
+              </p>
+            )}
+            {!loadingHistory && history.length > 0 && !historyCursor && (
+              <p className="px-2 py-2 text-center text-xs text-muted-foreground">
+                Список показан полностью
+              </p>
+            )}
           </div>
         </div>
       )}
-      <div ref={scrollRef} className="flex-1 space-y-3 overflow-y-auto p-3">
+      <div ref={scrollRef} className="flex-1 space-y-3 overflow-y-auto p-3" onScroll={(event) => {
+              const element = event.currentTarget;
+              if (element.scrollTop < 80) loadOlderMessages();
+            }}>
         {!online && (
           <State
             icon={WifiOff}
@@ -640,6 +704,24 @@ export function CopilotSidebar({
             text="Найдите нужную запись, подготовьте изменения или продиктуйте сведения с приёма."
           />
         ) : null}
+        {conversation?.nextCursor && (
+          <div className="flex justify-center">
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={loadingOlder}
+              onClick={loadOlderMessages}
+            >
+              {loadingOlder ? (
+                <Loader2 className="size-3.5 animate-spin" />
+              ) : (
+                <span className="text-xs text-muted-foreground">
+                  Показать более ранние сообщения
+                </span>
+              )}
+            </Button>
+          </div>
+        )}
         {conversation?.messages?.map((message) => (
           <div
             key={message.id}

@@ -3998,9 +3998,10 @@ app.post("/api/ai/clinical/drafts/:id/confirm", ...requirePermission("ai.clinica
 app.post("/api/ai/evaluations", ...requirePermission("ai.manage"), async (req, res, next) => { try { res.status(201).json(await aiPlatform.evaluation(req.currentUser.clinic_id, req.body.modelId)); } catch (error) { next(error); } });
 
 app.get("/api/ai/copilot/catalog", ...requirePermission("ai.use"), async (req,res,next)=>{try{res.json(copilot.catalog(aiActor(req)));}catch(error){next(error);}});
-app.get("/api/ai/copilot/conversations", ...requirePermission("ai.use"), async (req,res,next)=>{try{res.json(await copilot.list(aiActor(req)));}catch(error){next(error);}});
+app.get("/api/ai/copilot/conversations", ...requirePermission("ai.use"), async (req,res,next)=>{try{res.json(await copilot.list(aiActor(req),{limit:req.query.limit,before:req.query.before}));}catch(error){next(error);}});
 app.post("/api/ai/copilot/conversations", ...requirePermission("ai.use"), async (req,res,next)=>{try{res.status(201).json({conversation:await copilot.create(req.body,aiActor(req))});}catch(error){next(error);}});
-app.get("/api/ai/copilot/conversations/:id", ...requirePermission("ai.use"), async (req,res,next)=>{try{res.json({conversation:await copilot.get(req.params.id,aiActor(req))});}catch(error){next(error);}});
+app.get("/api/ai/copilot/conversations/:id", ...requirePermission("ai.use"), async (req,res,next)=>{try{res.json({conversation:await copilot.get(req.params.id,aiActor(req),{limit:req.query.limit,before:req.query.before})});}catch(error){next(error);}});
+app.get("/api/ai/copilot/conversations/:id/messages", ...requirePermission("ai.use"), async (req,res,next)=>{try{res.json({conversation:await copilot.get(req.params.id,aiActor(req),{limit:req.query.limit,before:req.query.before})});}catch(error){next(error);}});
 app.post("/api/ai/copilot/conversations/:id/messages", ...requirePermission("ai.use"), async (req,res,next)=>{try{res.status(201).json(await copilot.message(req.params.id,req.body,aiActor(req)));}catch(error){next(error);}});
 app.post("/api/ai/copilot/feedback", ...requirePermission("ai.use"), async (req,res,next)=>{try{res.status(201).json(await copilot.feedback(req.body,aiActor(req)));}catch(error){next(error);}});
 app.post("/api/ai/copilot/proposals/:id/confirm", ...requirePermission("ai.use"), async (req,res,next)=>{try{res.json(await copilot.confirm(req.params.id,{...req.body,idempotencyKey:req.get("Idempotency-Key")||req.body.idempotencyKey},aiActor(req)));}catch(error){next(error);}});
