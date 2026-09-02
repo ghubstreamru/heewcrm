@@ -495,7 +495,7 @@ export const UsersManagementTab: React.FC<UsersManagementTabProps> = ({
 
                       <TableCell className="text-right space-x-1.5 whitespace-nowrap py-3.5">
                         {/* Войти от имени */}
-                        {u.username !== currentAdmin?.username && u.is_banned !== 1 && (
+                        {u.id !== currentAdmin?.id && u.is_banned !== 1 && (
                           <Button
                             variant="outline"
                             size="sm"
@@ -535,7 +535,7 @@ export const UsersManagementTab: React.FC<UsersManagementTabProps> = ({
                         )}
 
                         {/* Бан/Разбан (только Супер Админ) */}
-                        {isSuperAdmin && u.username !== currentAdmin?.username && (
+                        {isSuperAdmin && u.id !== currentAdmin?.id && (
                           <>
                             <Button
                               variant="outline"
