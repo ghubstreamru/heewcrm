@@ -1,70 +1,373 @@
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
+import {
+  CalendarDays,
+  Clock,
+  Coins,
+  Loader2,
+  Plus,
+  RefreshCw,
+  Share2,
+  TrendingUp,
+} from "lucide-react";
 import { useAuth } from "@/context/auth-context";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Loader2, LockKeyhole, Plus, RefreshCw } from "lucide-react";
 
-type Staff={id:number;name:string;role:string};
-type Run={id:string;period_start?:string;period_end?:string;periodStart?:string;periodEnd?:string;status:string;total:number};
-type Context={staff:Staff[];rates:any[];rules:any[];holidays:any[];invoices:any[];runs:Run[];services:any[];products:any[];categories:any[];serviceGroups:string[];attributions:any[]};
-type Detail={run:Run;employees:Array<{membershipId:number;employeeName:string;shift:number;commission:number;subtotal:number;adjustment:number;total:number;detail:any}>;adjustments:any[]};
-const money=(value:number)=>new Intl.NumberFormat("ru-RU",{style:"currency",currency:"RUB"}).format(value||0);
-const day=(value:string|null|undefined)=>value?new Intl.DateTimeFormat("ru-RU").format(new Date(value)):"—";
-const statusLabel:Record<string,string>={draft:"Черновик",approved:"Подтверждён",locked:"Закрыт"};
-async function api(path:string,init?:RequestInit){const response=await fetch(path,{credentials:"same-origin",headers:{"Content-Type":"application/json",...(init?.headers||{})},...init});const data=await response.json().catch(()=>({}));if(!response.ok)throw new Error(data.error||"Не удалось выполнить запрос");return data;}
+import {
+  type PayrollContext,
+  type PayrollRun,
+  type PayrollRunDetail,
+} from "./payroll-types";
+import { PayrollKpiSummary } from "./payroll-kpi-summary";
+import { PayrollRunsTab } from "./payroll-runs-tab";
+import { PayrollRunDetailView } from "./payroll-run-detail-view";
+import { PayrollRatesTab } from "./payroll-rates-tab";
+import { PayrollRulesTab } from "./payroll-rules-tab";
+import { PayrollAttributionsTab } from "./payroll-attributions-tab";
+import { PayrollHolidaysTab } from "./payroll-holidays-tab";
+import { PayrollSelfView } from "./payroll-self-view";
 
-export function PayrollPage(){
-  const {user}=useAuth();
-  const canView=Boolean(user?.permissions.includes("payroll.view")),canManage=Boolean(user?.permissions.includes("payroll.manage")),canApprove=Boolean(user?.permissions.includes("payroll.approve"));
-  const [loading,setLoading]=useState(true),[error,setError]=useState(""),[context,setContext]=useState<Context|null>(null),[mine,setMine]=useState<Run[]>([]),[detail,setDetail]=useState<Detail|null>(null),[dialog,setDialog]=useState<string|null>(null);
-  const [form,setForm]=useState<Record<string,string>>({});
-  const load=useCallback(async()=>{setLoading(true);setError("");try{if(canView)setContext(await api("/api/payroll/context"));else setMine((await api("/api/payroll/me")).items);}catch(e){setError(e instanceof Error?e.message:"Ошибка загрузки");}finally{setLoading(false);}},[canView]);
-  useEffect(()=>{void load();},[load]);
-  const openDetail=async(id:string,self=!canView)=>{try{setDetail(await api(self?`/api/payroll/me/${id}`:`/api/payroll/runs/${id}`));}catch(e){toast.error(e instanceof Error?e.message:"Ошибка");}};
-  const submit=async(path:string,body:unknown)=>{try{await api(path,{method:"POST",body:JSON.stringify(body)});toast.success("Сохранено");setDialog(null);setForm({});await load();}catch(e){toast.error(e instanceof Error?e.message:"Ошибка");}};
-  if(loading)return <div className="flex min-h-[420px] items-center justify-center gap-2 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin"/>Загружаем зарплату и мотивацию…</div>;
-  if(error)return <Card><CardHeader><CardTitle>Не удалось загрузить раздел</CardTitle><CardDescription>{error}</CardDescription></CardHeader><CardContent><Button variant="outline" onClick={()=>void load()}><RefreshCw className="mr-2 size-4"/>Повторить</Button></CardContent></Card>;
-  if(!canView)return <div className="space-y-4"><div><h1 className="text-2xl font-semibold">Моя зарплата</h1><p className="text-sm text-muted-foreground">Только подтверждённые и закрытые периоды. Данные коллег недоступны.</p></div>{mine.length?<div className="grid gap-3 md:grid-cols-2">{mine.map(run=><Card key={run.id} className="cursor-pointer" onClick={()=>void openDetail(run.id,true)}><CardHeader className="pb-3"><CardTitle className="text-base">{day(run.periodStart!)} — {day(run.periodEnd!)}</CardTitle><CardDescription>{statusLabel[run.status]}</CardDescription></CardHeader><CardContent className="text-2xl font-semibold">{money(run.total)}</CardContent></Card>)}</div>:<Card><CardContent className="py-12 text-center text-sm text-muted-foreground">Подтверждённых расчётов пока нет.</CardContent></Card>}{detail&&<DetailDialog detail={detail} onClose={()=>setDetail(null)}/>}</div>;
-  const staffName=(id:number)=>context?.staff.find(item=>item.id===Number(id))?.name||"Сотрудник";
-  const selectorName=(rule:any)=>rule.selector_type==="all"?"Все подходящие позиции":rule.selector_type==="service"?context?.services.find(item=>String(item.id)===String(rule.selector_value))?.name:rule.selector_type==="product"?context?.products.find(item=>String(item.id)===String(rule.selector_value))?.name:rule.selector_type==="inventory_category"?context?.categories.find(item=>String(item.id)===String(rule.selector_value))?.name:rule.selector_value;
-  return <div className="space-y-5">
-    <div className="flex flex-wrap items-start justify-between gap-3"><div><h1 className="text-2xl font-semibold">Зарплата и мотивация</h1><p className="text-sm text-muted-foreground">Ставки, исполнители, комиссии и закрытие расчётного периода.</p></div><Button variant="outline" onClick={()=>void load()}><RefreshCw className="mr-2 size-4"/>Обновить</Button></div>
-    <Tabs defaultValue="runs"><TabsList className="h-auto flex-wrap"><TabsTrigger value="runs">Расчёты</TabsTrigger><TabsTrigger value="rates">Ставки</TabsTrigger><TabsTrigger value="rules">Комиссии</TabsTrigger><TabsTrigger value="attribution">Исполнители</TabsTrigger><TabsTrigger value="holidays">Праздники</TabsTrigger></TabsList>
-      <TabsContent value="runs" className="space-y-3">{canManage&&<Button onClick={()=>setDialog("run")}><Plus className="mr-2 size-4"/>Новый расчёт</Button>}{context?.runs.length?<div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">{context.runs.map(run=><Card key={run.id} className="cursor-pointer hover:bg-muted/30" onClick={()=>void openDetail(run.id)}><CardHeader className="pb-2"><div className="flex items-center justify-between gap-2"><CardTitle className="text-base">{day(run.period_start!)} — {day(run.period_end!)}</CardTitle>{run.status==="locked"&&<LockKeyhole className="size-4"/>}</div><CardDescription>{statusLabel[run.status]||run.status}</CardDescription></CardHeader><CardContent className="text-xl font-semibold">{money(run.total)}</CardContent></Card>)}</div>:<Empty text="Расчётов пока нет. Создайте первый черновик за закрытый период."/>}</TabsContent>
-      <TabsContent value="rates" className="space-y-3">{canManage&&<Button onClick={()=>setDialog("rate")}><Plus className="mr-2 size-4"/>Добавить версию ставки</Button>}{context?.rates.length?<div className="grid gap-3 md:grid-cols-2">{context.rates.map(rate=><Card key={rate.id}><CardHeader className="pb-2"><CardTitle className="text-base">{staffName(rate.membership_id)} · версия {rate.version}</CardTitle><CardDescription>с {day(rate.effective_from)}{rate.effective_to?` до ${day(rate.effective_to)}`:" без окончания"}</CardDescription></CardHeader><CardContent className="grid grid-cols-2 gap-2 text-sm"><span>Час: {money(rate.hourlyRate)}</span><span>Смена: {money(rate.shiftRate)}</span><span>Ночь: ×{Number(rate.night_multiplier_bps)/10000}</span><span>Праздник: ×{Number(rate.holiday_multiplier_bps)/10000}</span></CardContent></Card>)}</div>:<Empty text="Версии ставок не настроены."/>}</TabsContent>
-      <TabsContent value="rules" className="space-y-3">{canManage&&<Button onClick={()=>setDialog("rule")}><Plus className="mr-2 size-4"/>Добавить правило</Button>}{context?.rules.length?<div className="grid gap-3 md:grid-cols-2">{context.rules.map(rule=><Card key={rule.id}><CardHeader className="pb-2"><CardTitle className="text-base">{staffName(rule.membership_id)} · {rule.ratePercent}%</CardTitle><CardDescription>{({service:"Услуги",product:"Товары",category:"Категория",profit:"Прибыль"} as any)[rule.basis]} · версия {rule.version}</CardDescription></CardHeader><CardContent className="text-sm">{selectorName(rule)||"Архивный объект"}</CardContent></Card>)}</div>:<Empty text="Правила комиссии не настроены."/>}</TabsContent>
-      <TabsContent value="attribution" className="space-y-3">{canManage&&<Button onClick={()=>setDialog("attribution")}><Plus className="mr-2 size-4"/>Назначить исполнителя</Button>}<Card><CardContent className="pt-6 text-sm text-muted-foreground">Явные доли назначаются строкам уже выставленных счетов. Если долей нет, для услуги используется врач счёта со 100% долей.</CardContent></Card>{context?.attributions.length?<div className="grid gap-2 md:grid-cols-2">{context.attributions.map(item=><Card key={item.id}><CardContent className="flex items-start justify-between gap-3 py-4"><span><span className="block font-medium">{item.employee_name}</span><span className="text-sm text-muted-foreground">Счёт №{item.invoice_id} · {item.item_name}</span></span><span className="font-medium">{Number(item.share_bps)/100}%</span></CardContent></Card>)}</div>:<Empty text="Явные доли исполнителей пока не назначены."/>}</TabsContent>
-      <TabsContent value="holidays" className="space-y-3">{canManage&&<Button onClick={()=>setDialog("holiday")}><Plus className="mr-2 size-4"/>Добавить дату</Button>}{context?.holidays.length?<div className="grid gap-2 md:grid-cols-2">{context.holidays.map(item=><Card key={item.id}><CardContent className="flex items-center justify-between py-4"><span>{item.name}</span><span className="text-sm text-muted-foreground">{day(item.holiday_date)}</span></CardContent></Card>)}</div>:<Empty text="Праздничные даты не заданы."/>}</TabsContent>
-    </Tabs>
-    {detail&&<DetailDialog detail={detail} canApprove={canApprove} canManage={canManage} onClose={()=>setDetail(null)} onAction={async(action)=>{await submit(`/api/payroll/runs/${detail.run.id}/${action}`,{});setDetail(null);}} onAdjust={()=>setDialog("adjustment")}/>}
-    <EditorDialog kind={dialog} form={form} setForm={setForm} context={context} detail={detail} onClose={()=>{setDialog(null);setForm({});}} onSubmit={()=>{
-      if(dialog==="run")void submit("/api/payroll/runs",{periodStart:form.periodStart,periodEnd:form.periodEnd});
-      if(dialog==="rate")void submit("/api/payroll/rates",{...form,membershipId:Number(form.membershipId),hourlyRate:Number(form.hourlyRate||0),shiftRate:Number(form.shiftRate||0),nightMultiplier:Number(form.nightMultiplier||1),holidayMultiplier:Number(form.holidayMultiplier||1)});
-      if(dialog==="rule")void submit("/api/payroll/rules",{...form,membershipId:Number(form.membershipId),ratePercent:Number(form.ratePercent)});
-      if(dialog==="attribution")void submit("/api/payroll/attributions",{invoiceItemId:Number(form.invoiceItemId),membershipId:Number(form.membershipId),sharePercent:Number(form.sharePercent)});
-      if(dialog==="holiday")void submit("/api/payroll/holidays",form);
-      if(dialog==="adjustment"&&detail)void submit(`/api/payroll/runs/${detail.run.id}/adjustments`,{membershipId:Number(form.membershipId),amount:Number(form.amount),reason:form.reason});
-    }}/>
-  </div>;
+// Диалоговые окна
+import { NewRunDialog } from "./dialogs/new-run-dialog";
+import { AdjustmentDialog } from "./dialogs/adjustment-dialog";
+import { NewRateDialog } from "./dialogs/new-rate-dialog";
+import { NewRuleDialog } from "./dialogs/new-rule-dialog";
+import { AttributionDialog } from "./dialogs/attribution-dialog";
+import { HolidayDialog } from "./dialogs/holiday-dialog";
+
+async function api(path: string, init?: RequestInit) {
+  const response = await fetch(path, {
+    credentials: "same-origin",
+    headers: {
+      "Content-Type": "application/json",
+      ...(init?.headers || {}),
+    },
+    ...init,
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(data.error || "Не удалось выполнить запрос");
+  }
+  return data;
 }
 
-function Empty({text}:{text:string}){return <Card><CardContent className="py-12 text-center text-sm text-muted-foreground">{text}</CardContent></Card>}
-function DetailDialog({detail,onClose,canApprove=false,canManage=false,onAction,onAdjust}:{detail:Detail;onClose:()=>void;canApprove?:boolean;canManage?:boolean;onAction?:(action:string)=>void;onAdjust?:()=>void}){return <Dialog open onOpenChange={open=>!open&&onClose()}><DialogContent className="max-h-[85vh] max-w-3xl overflow-y-auto"><DialogHeader><DialogTitle>{day(detail.run.periodStart!)} — {day(detail.run.periodEnd!)}</DialogTitle><DialogDescription>{statusLabel[detail.run.status]} · зафиксированная детализация периода</DialogDescription></DialogHeader><div className="space-y-3">{detail.employees.map(row=><Card key={row.membershipId}><CardHeader className="pb-2"><div className="flex items-center justify-between gap-3"><CardTitle className="text-base">{row.employeeName}</CardTitle><span className="font-semibold">{money(row.total)}</span></div></CardHeader><CardContent className="grid gap-2 text-sm sm:grid-cols-4"><span>Смены {money(row.shift)}</span><span>Комиссия {money(row.commission)}</span><span>Коррекции {money(row.adjustment)}</span><span>{row.detail?.shiftDetails?.length||0} смен · {row.detail?.commissionDetails?.length||0} начислений</span></CardContent></Card>)}</div><DialogFooter className="flex-wrap">{canManage&&detail.run.status!=="locked"&&<Button variant="outline" onClick={onAdjust}>Корректировка</Button>}{canApprove&&detail.run.status==="draft"&&<Button onClick={()=>onAction?.("approve")}>Подтвердить</Button>}{canApprove&&detail.run.status==="approved"&&<Button onClick={()=>onAction?.("lock")}><LockKeyhole className="mr-2 size-4"/>Закрыть период</Button>}<Button variant="outline" onClick={onClose}>Закрыть</Button></DialogFooter></DialogContent></Dialog>}
+export function PayrollPage() {
+  const { user } = useAuth();
+  const canView = Boolean(user?.permissions.includes("payroll.view"));
+  const canManage = Boolean(user?.permissions.includes("payroll.manage"));
+  const canApprove = Boolean(user?.permissions.includes("payroll.approve"));
 
-function EditorDialog({kind,form,setForm,context,detail,onClose,onSubmit}:{kind:string|null;form:Record<string,string>;setForm:(value:Record<string,string>)=>void;context:Context|null;detail:Detail|null;onClose:()=>void;onSubmit:()=>void}){if(!kind)return null;const set=(key:string,value:string|null)=>setForm({...form,[key]:value||""});const titles:Record<string,string>={run:"Новый расчёт",rate:"Новая версия ставки",rule:"Новое правило комиссии",attribution:"Исполнитель строки счёта",holiday:"Праздничная дата",adjustment:"Корректировка"};return <Dialog open onOpenChange={open=>!open&&onClose()}><DialogContent className="max-w-lg"><DialogHeader><DialogTitle>{titles[kind]}</DialogTitle><DialogDescription>Изменение сохранится с автором и временем в аудите.</DialogDescription></DialogHeader><div className="grid gap-3">
-    {(kind==="rate"||kind==="rule"||kind==="attribution")&&<Field label="Сотрудник"><Select value={form.membershipId} onValueChange={v=>set("membershipId",v)}><SelectTrigger aria-label="Сотрудник"><SelectValue placeholder="Выберите сотрудника"/></SelectTrigger><SelectContent>{context?.staff.map(item=><SelectItem key={item.id} value={String(item.id)}>{item.name}</SelectItem>)}</SelectContent></Select></Field>}
-    {kind==="adjustment"&&<Field label="Сотрудник"><Select value={form.membershipId} onValueChange={v=>set("membershipId",v)}><SelectTrigger aria-label="Сотрудник"><SelectValue placeholder="Выберите сотрудника"/></SelectTrigger><SelectContent>{detail?.employees.map(item=><SelectItem key={item.membershipId} value={String(item.membershipId)}>{item.employeeName}</SelectItem>)}</SelectContent></Select></Field>}
-    {kind==="run"&&<><Field label="Начало периода"><Input aria-label="Начало периода" type="datetime-local" value={form.periodStart||""} onChange={e=>set("periodStart",e.target.value)}/></Field><Field label="Окончание периода"><Input aria-label="Окончание периода" type="datetime-local" value={form.periodEnd||""} onChange={e=>set("periodEnd",e.target.value)}/></Field></>}
-    {kind==="rate"&&<><div className="grid grid-cols-2 gap-3"><Field label="За час, ₽"><Input aria-label="За час, ₽" type="number" min="0" value={form.hourlyRate||""} onChange={e=>set("hourlyRate",e.target.value)}/></Field><Field label="За смену, ₽"><Input aria-label="За смену, ₽" type="number" min="0" value={form.shiftRate||""} onChange={e=>set("shiftRate",e.target.value)}/></Field></div><Field label="Действует с"><Input aria-label="Действует с" type="datetime-local" value={form.effectiveFrom||""} onChange={e=>set("effectiveFrom",e.target.value)}/></Field><div className="grid grid-cols-2 gap-3"><Field label="Ночь с"><Input aria-label="Ночь с" type="time" value={form.nightStart||"22:00"} onChange={e=>set("nightStart",e.target.value)}/></Field><Field label="Ночь до"><Input aria-label="Ночь до" type="time" value={form.nightEnd||"06:00"} onChange={e=>set("nightEnd",e.target.value)}/></Field><Field label="Коэфф. ночи"><Input aria-label="Коэффициент ночи" type="number" step="0.1" min="0" value={form.nightMultiplier||"1"} onChange={e=>set("nightMultiplier",e.target.value)}/></Field><Field label="Коэфф. праздника"><Input aria-label="Коэффициент праздника" type="number" step="0.1" min="0" value={form.holidayMultiplier||"1"} onChange={e=>set("holidayMultiplier",e.target.value)}/></Field></div></>}
-    {kind==="rule"&&<><Field label="База"><Select value={form.basis} onValueChange={v=>set("basis",v)}><SelectTrigger aria-label="База"><SelectValue placeholder="Выберите базу"/></SelectTrigger><SelectContent><SelectItem value="service">Услуги</SelectItem><SelectItem value="product">Товары</SelectItem><SelectItem value="category">Категория</SelectItem><SelectItem value="profit">Прибыль</SelectItem></SelectContent></Select></Field><Field label="Выбор"><Select value={form.selectorType} onValueChange={v=>set("selectorType",v)}><SelectTrigger aria-label="Выбор"><SelectValue placeholder="Область правила"/></SelectTrigger><SelectContent><SelectItem value="all">Все позиции</SelectItem><SelectItem value="service">Конкретная услуга</SelectItem><SelectItem value="product">Конкретный товар</SelectItem><SelectItem value="service_group">Группа услуг</SelectItem><SelectItem value="inventory_category">Категория товаров</SelectItem></SelectContent></Select></Field>{form.selectorType&&form.selectorType!=="all"&&<Field label="Объект правила"><Select value={form.selectorValue} onValueChange={v=>set("selectorValue",v)}><SelectTrigger aria-label="Объект правила"><SelectValue placeholder="Выберите из справочника"/></SelectTrigger><SelectContent>{(form.selectorType==="service"?context?.services:form.selectorType==="product"?context?.products:form.selectorType==="inventory_category"?context?.categories:context?.serviceGroups.map(value=>({id:value,name:value})))?.map((item:any)=><SelectItem key={String(item.id)} value={String(item.id)}>{item.name}</SelectItem>)}</SelectContent></Select></Field>}<Field label="Процент"><Input aria-label="Процент" type="number" min="0.01" max="100" step="0.01" value={form.ratePercent||""} onChange={e=>set("ratePercent",e.target.value)}/></Field><Field label="Действует с"><Input aria-label="Действует с" type="datetime-local" value={form.effectiveFrom||""} onChange={e=>set("effectiveFrom",e.target.value)}/></Field></>}
-    {kind==="attribution"&&<><Field label="Строка выставленного счёта"><Select value={form.invoiceItemId} onValueChange={v=>set("invoiceItemId",v)}><SelectTrigger aria-label="Строка выставленного счёта"><SelectValue placeholder="Выберите строку"/></SelectTrigger><SelectContent>{context?.invoices.map(item=><SelectItem key={item.invoice_item_id} value={String(item.invoice_item_id)}>Счёт №{item.invoice_id} · {item.name} · свободно {(100-Number(item.attributed_bps)/100).toFixed(0)}%</SelectItem>)}</SelectContent></Select></Field><Field label="Доля, %"><Input aria-label="Доля, %" type="number" min="0.01" max="100" value={form.sharePercent||""} onChange={e=>set("sharePercent",e.target.value)}/></Field></>}
-    {kind==="holiday"&&<><Field label="Дата"><Input aria-label="Дата" type="date" value={form.date||""} onChange={e=>set("date",e.target.value)}/></Field><Field label="Название"><Input aria-label="Название" value={form.name||""} onChange={e=>set("name",e.target.value)}/></Field></>}
-    {kind==="adjustment"&&<><Field label="Сумма, ₽ (может быть отрицательной)"><Input aria-label="Сумма, ₽" type="number" step="0.01" value={form.amount||""} onChange={e=>set("amount",e.target.value)}/></Field><Field label="Причина"><Input aria-label="Причина" value={form.reason||""} onChange={e=>set("reason",e.target.value)}/></Field></>}
-  </div><DialogFooter><Button variant="outline" onClick={onClose}>Отмена</Button><Button onClick={onSubmit}>Сохранить</Button></DialogFooter></DialogContent></Dialog>}
-function Field({label,children}:{label:string;children:React.ReactNode}){return <div className="grid gap-1.5"><Label>{label}</Label>{children}</div>}
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [context, setContext] = useState<PayrollContext | null>(null);
+  const [mine, setMine] = useState<PayrollRun[]>([]);
+  const [detail, setDetail] = useState<PayrollRunDetail | null>(null);
+  const [activeTab, setActiveTab] = useState<string>("runs");
+
+  // Состояние открытого модального окна
+  const [dialog, setDialog] = useState<
+    "run" | "adjustment" | "rate" | "rule" | "attribution" | "holiday" | null
+  >(null);
+  const [targetEmployeeId, setTargetEmployeeId] = useState<number | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError("");
+    try {
+      if (canView) {
+        const data = await api("/api/payroll/context");
+        setContext(data);
+      } else {
+        const data = await api("/api/payroll/me");
+        setMine(data.items || []);
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Ошибка загрузки");
+    } finally {
+      setLoading(false);
+    }
+  }, [canView]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const openDetail = async (id: string, self = !canView) => {
+    try {
+      const data = await api(self ? `/api/payroll/me/${id}` : `/api/payroll/runs/${id}`);
+      setDetail(data);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Ошибка загрузки детализации");
+    }
+  };
+
+  const submit = async (path: string, body: unknown) => {
+    try {
+      await api(path, { method: "POST", body: JSON.stringify(body) });
+      toast.success("Данные успешно сохранены");
+      setDialog(null);
+      await load();
+      // Если обновляли внутри открытого детального расчёта, перезагрузим детализацию
+      if (detail) {
+        const updated = await api(
+          !canView ? `/api/payroll/me/${detail.run.id}` : `/api/payroll/runs/${detail.run.id}`
+        );
+        setDetail(updated);
+      }
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Ошибка сохранения");
+      throw e;
+    }
+  };
+
+  if (loading) {
+    return (
+      <div className="flex min-h-[420px] items-center justify-center gap-2.5 text-sm text-muted-foreground">
+        <Loader2 className="size-5 animate-spin text-primary" />
+        Загрузка финансового модуля и зарплаты…
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <Card className="border-border/60">
+        <CardHeader>
+          <CardTitle className="text-base font-semibold text-destructive">
+            Не удалось загрузить раздел
+          </CardTitle>
+          <CardDescription>{error}</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <Button variant="outline" onClick={() => void load()} className="gap-1.5">
+            <RefreshCw className="size-4" />
+            Повторить попытку
+          </Button>
+        </CardContent>
+      </Card>
+    );
+  }
+
+  // Режим сотрудника / врача ("Моя зарплата")
+  if (!canView) {
+    return (
+      <PayrollSelfView
+        runs={mine}
+        detail={detail}
+        onOpenDetail={(id) => void openDetail(id, true)}
+        onCloseDetail={() => setDetail(null)}
+      />
+    );
+  }
+
+  // Если открыт детальный двухпанельный просмотр ведомости (Split View)
+  if (detail) {
+    return (
+      <div className="space-y-4">
+        <PayrollRunDetailView
+          detail={detail}
+          canManage={canManage}
+          canApprove={canApprove}
+          onBack={() => setDetail(null)}
+          onAction={async (action) => {
+            await submit(`/api/payroll/runs/${detail.run.id}/${action}`, {});
+          }}
+          onAdjust={(employeeId) => {
+            setTargetEmployeeId(employeeId ?? null);
+            setDialog("adjustment");
+          }}
+        />
+
+        {dialog === "adjustment" && (
+          <AdjustmentDialog
+            open={true}
+            employees={detail.employees}
+            defaultMembershipId={targetEmployeeId}
+            onClose={() => {
+              setDialog(null);
+              setTargetEmployeeId(null);
+            }}
+            onSubmit={async (params) => {
+              await submit(`/api/payroll/runs/${detail.run.id}/adjustments`, params);
+            }}
+          />
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-5">
+      {/* Верхняя шапка раздела */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight text-foreground">
+            Зарплата и мотивация
+          </h1>
+          <p className="text-xs text-muted-foreground">
+            Расчётные ведомости, версионируемые ставки, мотивационные комиссии и производственный календарь.
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => void load()}
+            className="gap-1.5"
+            aria-label="Обновить данные"
+          >
+            <RefreshCw className="size-4" />
+            Обновить
+          </Button>
+          {canManage && (
+            <Button
+              size="sm"
+              onClick={() => setDialog("run")}
+              className="gap-1.5 shadow-xs"
+            >
+              <Plus className="size-4" />
+              Сформировать расчёт
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {/* Верхний аналитический блок метрик (KPI) */}
+      <PayrollKpiSummary runs={context?.runs || []} activeDetail={detail} />
+
+      {/* Навигация по подсистемам расчёта зарплаты */}
+      <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4">
+        <TabsList className="h-auto flex-wrap gap-1 p-1 bg-muted/50 border border-border/40">
+          <TabsTrigger value="runs" className="gap-1.5 text-xs py-1.5">
+            <CalendarDays className="size-3.5" />
+            Ведомости и расчёты ({context?.runs.length || 0})
+          </TabsTrigger>
+          <TabsTrigger value="rates" className="gap-1.5 text-xs py-1.5">
+            <Clock className="size-3.5" />
+            Ставки сотрудников ({context?.rates.length || 0})
+          </TabsTrigger>
+          <TabsTrigger value="rules" className="gap-1.5 text-xs py-1.5">
+            <TrendingUp className="size-3.5" />
+            Правила комиссий ({context?.rules.length || 0})
+          </TabsTrigger>
+          <TabsTrigger value="attributions" className="gap-1.5 text-xs py-1.5">
+            <Share2 className="size-3.5" />
+            Исполнители чеков ({context?.attributions.length || 0})
+          </TabsTrigger>
+          <TabsTrigger value="holidays" className="gap-1.5 text-xs py-1.5">
+            <Coins className="size-3.5" />
+            Праздничный календарь ({context?.holidays.length || 0})
+          </TabsTrigger>
+        </TabsList>
+
+        {/* 1. Вкладка расчётов */}
+        <TabsContent value="runs">
+          <PayrollRunsTab
+            runs={context?.runs || []}
+            canManage={canManage}
+            onOpenDetail={(id) => void openDetail(id)}
+            onNewRun={() => setDialog("run")}
+          />
+        </TabsContent>
+
+        {/* 2. Вкладка ставок */}
+        <TabsContent value="rates">
+          <PayrollRatesTab
+            rates={context?.rates || []}
+            staff={context?.staff || []}
+            canManage={canManage}
+            onNewRate={() => setDialog("rate")}
+          />
+        </TabsContent>
+
+        {/* 3. Вкладка правил мотивации */}
+        <TabsContent value="rules">
+          <PayrollRulesTab
+            rules={context?.rules || []}
+            staff={context?.staff || []}
+            context={context}
+            canManage={canManage}
+            onNewRule={() => setDialog("rule")}
+          />
+        </TabsContent>
+
+        {/* 4. Вкладка распределения исполнителей */}
+        <TabsContent value="attributions">
+          <PayrollAttributionsTab
+            attributions={context?.attributions || []}
+            canManage={canManage}
+            onNewAttribution={() => setDialog("attribution")}
+          />
+        </TabsContent>
+
+        {/* 5. Вкладка праздников */}
+        <TabsContent value="holidays">
+          <PayrollHolidaysTab
+            holidays={context?.holidays || []}
+            canManage={canManage}
+            onNewHoliday={() => setDialog("holiday")}
+          />
+        </TabsContent>
+      </Tabs>
+
+      {/* Диалоговые окна управления */}
+      {dialog === "run" && (
+        <NewRunDialog
+          open={true}
+          onClose={() => setDialog(null)}
+          onSubmit={async (params) => {
+            await submit("/api/payroll/runs", params);
+          }}
+        />
+      )}
+
+      {dialog === "rate" && (
+        <NewRateDialog
+          open={true}
+          staff={context?.staff || []}
+          onClose={() => setDialog(null)}
+          onSubmit={async (params) => {
+            await submit("/api/payroll/rates", params);
+          }}
+        />
+      )}
+
+      {dialog === "rule" && (
+        <NewRuleDialog
+          open={true}
+          staff={context?.staff || []}
+          context={context}
+          onClose={() => setDialog(null)}
+          onSubmit={async (params) => {
+            await submit("/api/payroll/rules", params);
+          }}
+        />
+      )}
+
+      {dialog === "attribution" && (
+        <AttributionDialog
+          open={true}
+          staff={context?.staff || []}
+          invoices={context?.invoices || []}
+          onClose={() => setDialog(null)}
+          onSubmit={async (params) => {
+            await submit("/api/payroll/attributions", params);
+          }}
+        />
+      )}
+
+      {dialog === "holiday" && (
+        <HolidayDialog
+          open={true}
+          onClose={() => setDialog(null)}
+          onSubmit={async (params) => {
+            await submit("/api/payroll/holidays", params);
+          }}
+        />
+      )}
+    </div>
+  );
+}
