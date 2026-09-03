@@ -123,8 +123,10 @@ const PrintTemplatesPage = lazy(() =>
 
 const settingsNavClass = (active: boolean) =>
   cn(
-    "flex w-auto shrink-0 items-center gap-2.5 whitespace-nowrap rounded-lg px-3 py-2.5 text-left text-sm font-medium transition-colors xl:w-full",
-    active && "bg-muted",
+    "flex w-auto shrink-0 items-center gap-2.5 whitespace-nowrap rounded-lg px-3.5 py-2 text-left text-sm font-medium transition-all xl:w-full",
+    active
+      ? "bg-primary/10 text-primary font-semibold shadow-xs"
+      : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
   );
 
 function settingsEntryPath(permissions: string[] = []) {

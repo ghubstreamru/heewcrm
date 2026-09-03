@@ -630,7 +630,7 @@ async function ensureClinicAccessRoles(clinicId) {
       "SELECT COUNT(*) AS count FROM role_permissions WHERE role_id = ?",
       [role.id],
     );
-    if (currentCount.count === 0) {
+    if (currentCount.count === 0 || definition.code === "owner") {
       for (const permission of definition.permissions)
         await db.run(
           "INSERT OR IGNORE INTO role_permissions (role_id, permission) VALUES (?, ?)",
@@ -2987,6 +2987,8 @@ async function initializeBranchSchema() {
     "DATETIME",
   );
   await ensureColumn("clinic_branches", "deactivated_at", "DATETIME");
+  await ensureColumn("clinic_branches", "working_hours", "TEXT DEFAULT ''");
+  await ensureColumn("clinic_branches", "is_primary", "INTEGER DEFAULT 0");
   await db.run(
     "UPDATE clinic_branches SET updated_at = COALESCE(updated_at, created_at, CURRENT_TIMESTAMP)",
   );
@@ -5146,7 +5148,9 @@ app.get(
     const [roles, rolePermissionRows, members] = await Promise.all([
       db.all(
         `SELECT cr.id, cr.name, cr.code, cr.description, cr.is_system AS isSystem, cr.status,
-          d.can_view, d.can_create, d.can_update, d.can_deactivate, d.can_restore, d.can_destroy
+          d.can_view, d.can_create, d.can_update, d.can_deactivate, d.can_restore, d.can_destroy,
+          (SELECT COUNT(*) FROM membership_role_assignments mra WHERE mra.role_id = cr.id) AS assignedMembersCount,
+          (SELECT COUNT(*) FROM service_accounts sa WHERE sa.role_id = cr.id AND sa.status = 'active') AS assignedServiceAccountsCount
        FROM clinic_roles cr
        LEFT JOIN role_object_defaults d ON d.clinic_id = cr.clinic_id AND d.role_id = cr.id
        WHERE cr.clinic_id = ? AND cr.status = 'active' ORDER BY cr.is_system DESC, cr.name`,
@@ -5186,11 +5190,15 @@ app.get(
           can_deactivate,
           can_restore,
           can_destroy,
+          assignedMembersCount,
+          assignedServiceAccountsCount,
           ...publicRole
         } = role;
         return {
           ...publicRole,
-          permissions: permissionMap.get(role.id) || [],
+          assignedMembersCount: Number(assignedMembersCount || 0),
+          assignedServiceAccountsCount: Number(assignedServiceAccountsCount || 0),
+          permissions: role.code === "owner" ? [...ALL_PERMISSIONS] : (permissionMap.get(role.id) || []),
           editable: role.code !== "owner",
           objectDefaults: roleObjectDefaultsFromRow(
             { can_view, can_create, can_update, can_deactivate, can_restore, can_destroy },
@@ -5235,6 +5243,15 @@ app.post(
     const permissions = normalizePermissionList(req.body.permissions);
     const objectDefaults = normalizeRoleObjectDefaults(req.body.objectDefaults);
     if (!name) return res.status(400).json({ error: "Укажите название роли" });
+
+    const existingRole = await db.get(
+      "SELECT id FROM clinic_roles WHERE clinic_id = ? AND lower(name) = lower(?) AND status = 'active'",
+      [req.currentUser.clinic_id, name],
+    );
+    if (existingRole) {
+      return res.status(409).json({ error: `Роль с названием «${name}» уже существует` });
+    }
+
     const code = `custom_${crypto.randomBytes(8).toString("hex")}`;
     const roleId = await withTransaction(db, async () => {
       const result = await db.run(
@@ -5298,6 +5315,17 @@ app.put(
       ? normalizeRoleObjectDefaults(req.body.objectDefaults)
       : beforeObjectDefaults;
     if (!name) return res.status(400).json({ error: "Укажите название роли" });
+
+    if (!role.is_system) {
+      const duplicateName = await db.get(
+        "SELECT id FROM clinic_roles WHERE clinic_id = ? AND lower(name) = lower(?) AND id != ? AND status = 'active'",
+        [req.currentUser.clinic_id, name, role.id],
+      );
+      if (duplicateName) {
+        return res.status(409).json({ error: `Роль с названием «${name}» уже существует` });
+      }
+    }
+
     const beforePermissions = (
       await db.all(
         "SELECT permission FROM role_permissions WHERE role_id = ?",
@@ -5353,6 +5381,17 @@ app.delete(
         error: "Сначала назначьте сотрудникам другую роль",
         assigned: assigned.count,
       });
+
+    const assignedServices = await db.get(
+      "SELECT COUNT(*) AS count FROM service_accounts WHERE role_id = ? AND clinic_id = ? AND status = 'active'",
+      [role.id, req.currentUser.clinic_id],
+    );
+    if (assignedServices.count > 0)
+      return res.status(409).json({
+        error: "Сначала измените роль у активных интеграционных профилей (Public API)",
+        assignedServices: assignedServices.count,
+      });
+
     await db.run(
       "UPDATE clinic_roles SET status = 'archived', updated_at = CURRENT_TIMESTAMP WHERE id = ?",
       [role.id],
@@ -5869,6 +5908,27 @@ app.delete(
     res.json({ success: true });
   },
 );
+
+app.post(
+  "/api/resources/:id/restore",
+  requirePermission("resources.manage"),
+  async (req, res) => {
+    const existing = await db.get(
+      "SELECT * FROM clinic_resources WHERE id=? AND clinic_id=?",
+      [Number(req.params.id), req.currentUser.clinic_id],
+    );
+    if (!existing) return res.status(404).json({ error: "Ресурс не найден" });
+    await db.run(
+      "UPDATE clinic_resources SET status='active', updated_at=CURRENT_TIMESTAMP WHERE id=?",
+      [existing.id],
+    );
+    await writeAudit(req, "restore", "resource", existing.id, {
+      name: existing.name,
+    });
+    res.json({ success: true });
+  },
+);
+
 app.get(
   "/api/resource-schedules",
   requirePermission("resources.view"),
@@ -6370,6 +6430,8 @@ function normalizeBranchPayload(body) {
   const address = String(body?.address || "").trim().slice(0, 300);
   const phone = String(body?.phone || "").trim().slice(0, 80);
   const email = String(body?.email || "").trim().toLowerCase().slice(0, 160);
+  const workingHours = String(body?.workingHours || body?.working_hours || "").trim().slice(0, 120);
+  const isPrimary = Boolean(body?.isPrimary ?? body?.is_primary);
   if (!name) return { error: "Укажите название филиала" };
   if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
     return { error: "Укажите корректный email филиала" };
@@ -6381,6 +6443,8 @@ function normalizeBranchPayload(body) {
       address,
       phone,
       email,
+      workingHours,
+      isPrimary,
     },
   };
 }
@@ -6721,6 +6785,9 @@ function branchDto(row) {
     address: row.address || "",
     phone: row.phone || "",
     email: row.email || "",
+    workingHours: row.working_hours || "",
+    isPrimary: Boolean(row.is_primary),
+    resourceCount: Number(row.resource_count || 0),
     status: row.status === "active" ? "active" : "deactivated",
     createdAt: row.created_at,
     updatedAt: row.updated_at || row.created_at,
@@ -6732,10 +6799,20 @@ app.get("/api/branches", requireClinicUser, async (req, res) => {
     req.query.includeDeactivated === "true" &&
     req.currentUser.permissions?.includes("clinic_settings.manage");
   const branches = await db.all(
-    `SELECT id, name, city, address, phone, email, status, created_at, updated_at
-     FROM clinic_branches WHERE subdomain = ?
-       AND (? = 1 OR status = 'active')
-     ORDER BY CASE WHEN status = 'active' THEN 0 ELSE 1 END, name`,
+    `SELECT b.id, b.name, b.city, b.address, b.phone, b.email, b.working_hours, b.is_primary, b.status, b.created_at, b.updated_at,
+            COALESCE(rc.resource_count, 0) AS resource_count
+     FROM clinic_branches b
+     LEFT JOIN (
+       SELECT branch_id, COUNT(*) AS resource_count
+       FROM clinic_resources
+       WHERE status = 'active'
+       GROUP BY branch_id
+     ) rc ON rc.branch_id = b.id
+     WHERE b.subdomain = ?
+       AND (? = 1 OR b.status = 'active')
+     ORDER BY CASE WHEN b.status = 'active' THEN 0 ELSE 1 END,
+              CASE WHEN b.is_primary = 1 THEN 0 ELSE 1 END,
+              b.name`,
     [req.currentUser.subdomain, includeDeactivated ? 1 : 0],
   );
   res.json({ items: branches.map(branchDto) });
@@ -6755,10 +6832,16 @@ app.post(
       return res
         .status(409)
         .json({ error: "Филиал с таким названием уже существует" });
+    if (parsed.value.isPrimary) {
+      await db.run(
+        "UPDATE clinic_branches SET is_primary = 0 WHERE subdomain = ?",
+        [req.currentUser.subdomain],
+      );
+    }
     const result = await db.run(
       `INSERT INTO clinic_branches
-       (subdomain, name, name_normalized, city, address, phone, email, status, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 'active', CURRENT_TIMESTAMP)`,
+       (subdomain, name, name_normalized, city, address, phone, email, working_hours, is_primary, status, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', CURRENT_TIMESTAMP)`,
       [
         req.currentUser.subdomain,
         parsed.value.name,
@@ -6767,14 +6850,24 @@ app.post(
         parsed.value.address,
         parsed.value.phone,
         parsed.value.email,
+        parsed.value.workingHours,
+        parsed.value.isPrimary ? 1 : 0,
       ],
     );
     await writeAudit(req, "branch_create", "clinic_branch", result.lastID, {
-      fields: ["name", "city", "address", "phone", "email"],
+      fields: ["name", "city", "address", "phone", "email", "working_hours", "is_primary"],
     });
     const branch = await db.get(
-      `SELECT id, name, city, address, phone, email, status, created_at, updated_at
-       FROM clinic_branches WHERE id = ? AND subdomain = ?`,
+      `SELECT b.id, b.name, b.city, b.address, b.phone, b.email, b.working_hours, b.is_primary, b.status, b.created_at, b.updated_at,
+              COALESCE(rc.resource_count, 0) AS resource_count
+       FROM clinic_branches b
+       LEFT JOIN (
+         SELECT branch_id, COUNT(*) AS resource_count
+         FROM clinic_resources
+         WHERE status = 'active'
+         GROUP BY branch_id
+       ) rc ON rc.branch_id = b.id
+       WHERE b.id = ? AND b.subdomain = ?`,
       [result.lastID, req.currentUser.subdomain],
     );
     res.status(201).json(branchDto(branch));
@@ -6803,9 +6896,16 @@ app.patch(
       return res
         .status(409)
         .json({ error: "Филиал с таким названием уже существует" });
+    if (parsed.value.isPrimary) {
+      await db.run(
+        "UPDATE clinic_branches SET is_primary = 0 WHERE subdomain = ?",
+        [req.currentUser.subdomain],
+      );
+    }
     await db.run(
       `UPDATE clinic_branches
-       SET name = ?, name_normalized = ?, city = ?, address = ?, phone = ?, email = ?, updated_at = CURRENT_TIMESTAMP
+       SET name = ?, name_normalized = ?, city = ?, address = ?, phone = ?, email = ?,
+           working_hours = ?, is_primary = ?, updated_at = CURRENT_TIMESTAMP
        WHERE id = ? AND subdomain = ?`,
       [
         parsed.value.name,
@@ -6814,16 +6914,26 @@ app.patch(
         parsed.value.address,
         parsed.value.phone,
         parsed.value.email,
+        parsed.value.workingHours,
+        parsed.value.isPrimary ? 1 : 0,
         branchId,
         req.currentUser.subdomain,
       ],
     );
     await writeAudit(req, "branch_update", "clinic_branch", branchId, {
-      fields: ["name", "city", "address", "phone", "email"],
+      fields: ["name", "city", "address", "phone", "email", "working_hours", "is_primary"],
     });
     const updated = await db.get(
-      `SELECT id, name, city, address, phone, email, status, created_at, updated_at
-       FROM clinic_branches WHERE id = ? AND subdomain = ?`,
+      `SELECT b.id, b.name, b.city, b.address, b.phone, b.email, b.working_hours, b.is_primary, b.status, b.created_at, b.updated_at,
+              COALESCE(rc.resource_count, 0) AS resource_count
+       FROM clinic_branches b
+       LEFT JOIN (
+         SELECT branch_id, COUNT(*) AS resource_count
+         FROM clinic_resources
+         WHERE status = 'active'
+         GROUP BY branch_id
+       ) rc ON rc.branch_id = b.id
+       WHERE b.id = ? AND b.subdomain = ?`,
       [branchId, req.currentUser.subdomain],
     );
     res.json(branchDto(updated));
@@ -11635,16 +11745,36 @@ const RUSSIAN_TIMEZONES = new Set([
   "Asia/Kamchatka",
 ]);
 app.get("/api/clinic/preferences", requireClinicUser, async (req, res) => {
-  const clinic = await db.get("SELECT timezone, auto_cancel_on_decline, show_confirmation_indicators, color_by_reason FROM clinics WHERE id=?", [
-    req.currentUser.clinic_id,
-  ]);
-  res.json({ 
+  const clinic = await db.get(
+    "SELECT id, name, subdomain, city, address, timezone, auto_cancel_on_decline, show_confirmation_indicators, color_by_reason FROM clinics WHERE id = ?",
+    [req.currentUser.clinic_id],
+  );
+  const printSettings = await db.get(
+    `SELECT legal_name AS legalName, inn, kpp, ogrn, phone, email, website, logo_data_url AS logoDataUrl
+     FROM clinic_print_settings WHERE clinic_id = ?`,
+    [req.currentUser.clinic_id],
+  );
+  res.json({
+    clinicId: clinic?.id,
+    clinicName: clinic?.name || "",
+    subdomain: clinic?.subdomain || "",
+    city: clinic?.city || "",
+    address: clinic?.address || "",
+    legalName: printSettings?.legalName || clinic?.name || "",
+    inn: printSettings?.inn || "",
+    kpp: printSettings?.kpp || "",
+    ogrn: printSettings?.ogrn || "",
+    phone: printSettings?.phone || "",
+    email: printSettings?.email || "",
+    website: printSettings?.website || "",
+    logoDataUrl: printSettings?.logoDataUrl || "",
     timezone: clinic?.timezone || "Europe/Moscow",
     auto_cancel_on_decline: Boolean(clinic?.auto_cancel_on_decline),
     show_confirmation_indicators: clinic?.show_confirmation_indicators !== 0,
     color_by_reason: Boolean(clinic?.color_by_reason),
   });
 });
+
 app.put(
   "/api/clinic/preferences",
   requirePermission("clinic_settings.manage"),
@@ -11656,23 +11786,148 @@ app.put(
 
     if (!RUSSIAN_TIMEZONES.has(timezone))
       return res.status(400).json({ error: "Выберите часовой пояс России" });
-    
-    await db.run("UPDATE clinics SET timezone=?, auto_cancel_on_decline=?, show_confirmation_indicators=?, color_by_reason=? WHERE id=?", [
-      timezone,
-      auto_cancel_on_decline,
-      show_confirmation_indicators,
-      color_by_reason,
-      req.currentUser.clinic_id,
-    ]);
-    
+
+    const clinicName = req.body.clinicName !== undefined ? String(req.body.clinicName).trim().slice(0, 160) : null;
+    const city = req.body.city !== undefined ? String(req.body.city).trim().slice(0, 120) : null;
+    const address = req.body.address !== undefined ? String(req.body.address).trim().slice(0, 300) : null;
+
+    if (clinicName !== null && !clinicName) {
+      return res.status(400).json({ error: "Название клиники не может быть пустым" });
+    }
+
+    if (clinicName !== null || city !== null || address !== null) {
+      await db.run(
+        `UPDATE clinics
+         SET timezone = ?, auto_cancel_on_decline = ?, show_confirmation_indicators = ?, color_by_reason = ?,
+             name = COALESCE(?, name), city = COALESCE(?, city), address = COALESCE(?, address)
+         WHERE id = ?`,
+        [
+          timezone,
+          auto_cancel_on_decline,
+          show_confirmation_indicators,
+          color_by_reason,
+          clinicName,
+          city,
+          address,
+          req.currentUser.clinic_id,
+        ],
+      );
+    } else {
+      await db.run(
+        "UPDATE clinics SET timezone = ?, auto_cancel_on_decline = ?, show_confirmation_indicators = ?, color_by_reason = ? WHERE id = ?",
+        [
+          timezone,
+          auto_cancel_on_decline,
+          show_confirmation_indicators,
+          color_by_reason,
+          req.currentUser.clinic_id,
+        ],
+      );
+    }
+
+    const legalName = req.body.legalName !== undefined ? String(req.body.legalName).trim() : null;
+    const inn = req.body.inn !== undefined ? String(req.body.inn).trim() : null;
+    const kpp = req.body.kpp !== undefined ? String(req.body.kpp).trim() : null;
+    const ogrn = req.body.ogrn !== undefined ? String(req.body.ogrn).trim() : null;
+    const phone = req.body.phone !== undefined ? String(req.body.phone).trim() : null;
+    const email = req.body.email !== undefined ? String(req.body.email).trim().toLowerCase() : null;
+    const website = req.body.website !== undefined ? String(req.body.website).trim() : null;
+    const logoDataUrl = req.body.logoDataUrl !== undefined ? String(req.body.logoDataUrl).trim() : null;
+
+    if (
+      legalName !== null ||
+      inn !== null ||
+      kpp !== null ||
+      ogrn !== null ||
+      phone !== null ||
+      email !== null ||
+      website !== null ||
+      logoDataUrl !== null
+    ) {
+      const existingPs = await db.get(
+        "SELECT clinic_id FROM clinic_print_settings WHERE clinic_id = ?",
+        [req.currentUser.clinic_id],
+      );
+      if (existingPs) {
+        await db.run(
+          `UPDATE clinic_print_settings
+           SET legal_name = COALESCE(?, legal_name),
+               inn = COALESCE(?, inn),
+               kpp = COALESCE(?, kpp),
+               ogrn = COALESCE(?, ogrn),
+               phone = COALESCE(?, phone),
+               email = COALESCE(?, email),
+               website = COALESCE(?, website),
+               logo_data_url = COALESCE(?, logo_data_url),
+               updated_at = CURRENT_TIMESTAMP
+           WHERE clinic_id = ?`,
+          [legalName, inn, kpp, ogrn, phone, email, website, logoDataUrl, req.currentUser.clinic_id],
+        );
+      } else {
+        await db.run(
+          `INSERT INTO clinic_print_settings
+           (clinic_id, legal_name, inn, kpp, ogrn, phone, email, website, logo_data_url, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
+          [
+            req.currentUser.clinic_id,
+            legalName || clinicName || "",
+            inn || "",
+            kpp || "",
+            ogrn || "",
+            phone || "",
+            email || "",
+            website || "",
+            logoDataUrl || "",
+          ],
+        );
+      }
+    }
+
     await writeAudit(
       req,
       "update",
       "clinic_preferences",
       req.currentUser.clinic_id,
-      { timezone, auto_cancel_on_decline, show_confirmation_indicators, color_by_reason },
+      {
+        timezone,
+        auto_cancel_on_decline,
+        show_confirmation_indicators,
+        color_by_reason,
+        clinicName,
+        city,
+        address,
+      },
     );
-    res.json({ timezone, auto_cancel_on_decline: Boolean(auto_cancel_on_decline), show_confirmation_indicators: Boolean(show_confirmation_indicators), color_by_reason: Boolean(color_by_reason) });
+
+    const updatedClinic = await db.get(
+      "SELECT id, name, subdomain, city, address, timezone, auto_cancel_on_decline, show_confirmation_indicators, color_by_reason FROM clinics WHERE id = ?",
+      [req.currentUser.clinic_id],
+    );
+    const updatedPs = await db.get(
+      `SELECT legal_name AS legalName, inn, kpp, ogrn, phone, email, website, logo_data_url AS logoDataUrl
+       FROM clinic_print_settings WHERE clinic_id = ?`,
+      [req.currentUser.clinic_id],
+    );
+
+    res.json({
+      clinicId: updatedClinic?.id,
+      clinicName: updatedClinic?.name || "",
+      subdomain: updatedClinic?.subdomain || "",
+      city: updatedClinic?.city || "",
+      address: updatedClinic?.address || "",
+      legalName: updatedPs?.legalName || updatedClinic?.name || "",
+      inn: updatedPs?.inn || "",
+      kpp: updatedPs?.kpp || "",
+      ogrn: updatedPs?.ogrn || "",
+      phone: updatedPs?.phone || "",
+      email: updatedPs?.email || "",
+      website: updatedPs?.website || "",
+      logoDataUrl: updatedPs?.logoDataUrl || "",
+      timezone: updatedClinic?.timezone || "Europe/Moscow",
+      auto_cancel_on_decline: Boolean(updatedClinic?.auto_cancel_on_decline),
+      show_confirmation_indicators: updatedClinic?.show_confirmation_indicators !== 0,
+      color_by_reason: Boolean(updatedClinic?.color_by_reason),
+    });
   },
 );
 

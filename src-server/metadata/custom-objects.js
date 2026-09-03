@@ -55,6 +55,8 @@ function mapObject(row) {
   return {
     id: row.id, code: row.code, singularLabel: row.singular_label, pluralLabel: row.plural_label,
     icon: row.icon, description: row.description, status: row.status,
+    fieldsCount: Number(row.fields_count || 0),
+    relationsCount: Number(row.relations_count || 0),
     createdAt: row.created_at, updatedAt: row.updated_at,
   };
 }
@@ -380,7 +382,10 @@ export function createCustomObjectService(db) {
     },
     async listObjects(clinicId, actor, { includeInactive = false } = {}) {
       const tenantId = requireClinicId(clinicId);
-      const rows = await db.all(`SELECT * FROM object_definitions WHERE clinic_id = ? AND definition_type = 'custom' ${includeInactive ? "" : "AND status = 'active'"} ORDER BY plural_label, code LIMIT 500`, [tenantId]);
+      const rows = await db.all(`SELECT o.*,
+        (SELECT COUNT(*) FROM field_definitions f WHERE f.clinic_id = o.clinic_id AND f.object_definition_id = o.id AND f.status = 'active') as fields_count,
+        (SELECT COUNT(*) FROM relation_definitions r WHERE r.clinic_id = o.clinic_id AND r.source_object_definition_id = o.id AND r.status = 'active') as relations_count
+        FROM object_definitions o WHERE o.clinic_id = ? AND o.definition_type = 'custom' ${includeInactive ? "" : "AND o.status = 'active'"} ORDER BY o.plural_label, o.code LIMIT 500`, [tenantId]);
       const items = [];
       for (const row of rows) {
         const permissions = await access(tenantId, row.id, actor);

@@ -1,5 +1,21 @@
-import { useEffect, useState } from "react";
-import { ArchiveRestore, Building2, Loader2, Pencil, Plus } from "lucide-react";
+import React, { useEffect, useState, useRef } from "react";
+import {
+  ArchiveRestore,
+  Building2,
+  Clock3,
+  Globe,
+  Loader2,
+  Mail,
+  MapPin,
+  Pencil,
+  Phone,
+  Plus,
+  RotateCcw,
+  Save,
+  ShieldCheck,
+  Trash2,
+  UploadCloud,
+} from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
@@ -29,6 +45,7 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { setClinicTimezone } from "@/lib/clinic-time";
+import { cn } from "@/lib/utils";
 
 type Branch = {
   id: number;
@@ -37,6 +54,9 @@ type Branch = {
   address: string;
   phone: string;
   email: string;
+  workingHours?: string;
+  isPrimary?: boolean;
+  resourceCount?: number;
   status: "active" | "deactivated";
 };
 
@@ -46,47 +66,73 @@ const emptyBranchForm = {
   address: "",
   phone: "",
   email: "",
+  workingHours: "",
+  isPrimary: false,
 };
-const zones = [
-  ["Europe/Kaliningrad", "Калининград (UTC+2)"],
-  ["Europe/Moscow", "Москва (UTC+3)"],
-  ["Europe/Samara", "Самара (UTC+4)"],
-  ["Asia/Yekaterinburg", "Екатеринбург (UTC+5)"],
-  ["Asia/Omsk", "Омск (UTC+6)"],
-  ["Asia/Krasnoyarsk", "Красноярск (UTC+7)"],
-  ["Asia/Irkutsk", "Иркутск (UTC+8)"],
-  ["Asia/Yakutsk", "Якутск (UTC+9)"],
-  ["Asia/Vladivostok", "Владивосток (UTC+10)"],
-  ["Asia/Magadan", "Магадан (UTC+11)"],
-  ["Asia/Kamchatka", "Камчатка (UTC+12)"],
+
+const zones: [string, string, string][] = [
+  ["Europe/Kaliningrad", "Калининград", "UTC+2"],
+  ["Europe/Moscow", "Москва", "UTC+3"],
+  ["Europe/Samara", "Самара", "UTC+4"],
+  ["Asia/Yekaterinburg", "Екатеринбург", "UTC+5"],
+  ["Asia/Omsk", "Омск", "UTC+6"],
+  ["Asia/Krasnoyarsk", "Красноярск", "UTC+7"],
+  ["Asia/Irkutsk", "Иркутск", "UTC+8"],
+  ["Asia/Yakutsk", "Якутск", "UTC+9"],
+  ["Asia/Vladivostok", "Владивосток", "UTC+10"],
+  ["Asia/Magadan", "Магадан", "UTC+11"],
+  ["Asia/Kamchatka", "Камчатка", "UTC+12"],
 ];
-const statusLegend = [
-  { label: "Запланирован", tone: "border-sky-200 bg-sky-50 text-sky-800" },
-  { label: "Подтвержден", tone: "border-indigo-200 bg-indigo-50 text-indigo-800" },
-  { label: "Ожидает", tone: "border-amber-200 bg-amber-50 text-amber-900" },
-  { label: "Идёт приём", tone: "border-violet-200 bg-violet-50 text-violet-800" },
-  { label: "Завершен", tone: "border-emerald-200 bg-emerald-50 text-emerald-800" },
-  { label: "Отменен", tone: "border-zinc-200 bg-zinc-100 text-zinc-600" },
-  { label: "Не явился", tone: "border-rose-200 bg-rose-50 text-rose-800" },
-];
-const confirmationLegend = [
-  { label: "Не подтвержден", dot: "bg-zinc-300" },
-  { label: "Отправлено", dot: "bg-amber-400" },
-  { label: "Подтвержден", dot: "bg-emerald-500" },
-  { label: "Отказ", dot: "bg-rose-500" },
-];
+
+interface ClinicProfileData {
+  clinicName: string;
+  city: string;
+  address: string;
+  subdomain: string;
+  phone: string;
+  email: string;
+  website: string;
+  legalName: string;
+  inn: string;
+  kpp: string;
+  ogrn: string;
+  logoDataUrl: string;
+  timezone: string;
+  autoCancel: boolean;
+  showIndicators: boolean;
+  colorByReason: boolean;
+}
+
+const defaultProfile: ClinicProfileData = {
+  clinicName: "",
+  city: "",
+  address: "",
+  subdomain: "",
+  phone: "",
+  email: "",
+  website: "",
+  legalName: "",
+  inn: "",
+  kpp: "",
+  ogrn: "",
+  logoDataUrl: "",
+  timezone: "Europe/Moscow",
+  autoCancel: false,
+  showIndicators: true,
+  colorByReason: false,
+};
+
 export function ClinicPreferencesPage() {
-  const [timezone, setTimezone] = useState("Europe/Moscow");
-  const [autoCancel, setAutoCancel] = useState(false);
-  const [showIndicators, setShowIndicators] = useState(true);
-  const [colorByReason, setColorByReason] = useState(false);
+  const [profile, setProfile] = useState<ClinicProfileData>(defaultProfile);
+  const [savedProfile, setSavedProfile] = useState<ClinicProfileData>(defaultProfile);
   const [loaded, setLoaded] = useState(false);
-  const [saved, setSaved] = useState({
-    timezone: "Europe/Moscow",
-    autoCancel: false,
-    showIndicators: true,
-    colorByReason: false,
-  });
+  const [saving, setSaving] = useState(false);
+
+  // Live Clock
+  const [currentTime, setCurrentTime] = useState("");
+  const [currentDate, setCurrentDate] = useState("");
+
+  // Branches
   const [branches, setBranches] = useState<Branch[]>([]);
   const [branchesLoading, setBranchesLoading] = useState(true);
   const [branchDialogOpen, setBranchDialogOpen] = useState(false);
@@ -96,26 +142,74 @@ export function ClinicPreferencesPage() {
   const [deactivatingBranch, setDeactivatingBranch] = useState<Branch | null>(null);
   const [deactivationReason, setDeactivationReason] = useState("");
 
+  const logoInputRef = useRef<HTMLInputElement>(null);
+
+  // Загрузка настроек клиники
   useEffect(() => {
-    fetch("/api/clinic/preferences")
+    fetch("/api/clinic/preferences", { credentials: "same-origin" })
       .then((r) => r.json())
       .then((d) => {
-        const next = {
-          timezone: d.timezone,
-          autoCancel: d.auto_cancel_on_decline ?? false,
+        const next: ClinicProfileData = {
+          clinicName: d.clinicName || "",
+          city: d.city || "",
+          address: d.address || "",
+          subdomain: d.subdomain || "",
+          phone: d.phone || "",
+          email: d.email || "",
+          website: d.website || "",
+          legalName: d.legalName || d.clinicName || "",
+          inn: d.inn || "",
+          kpp: d.kpp || "",
+          ogrn: d.ogrn || "",
+          logoDataUrl: d.logoDataUrl || "",
+          timezone: d.timezone || "Europe/Moscow",
+          autoCancel: Boolean(d.auto_cancel_on_decline),
           showIndicators: d.show_confirmation_indicators ?? true,
-          colorByReason: d.color_by_reason ?? false,
+          colorByReason: Boolean(d.color_by_reason),
         };
-        setTimezone(next.timezone);
+        setProfile(next);
+        setSavedProfile(next);
         setClinicTimezone(next.timezone);
-        setAutoCancel(next.autoCancel);
-        setShowIndicators(next.showIndicators);
-        setColorByReason(next.colorByReason);
-        setSaved(next);
         setLoaded(true);
+      })
+      .catch((err) => {
+        toast.error("Не удалось загрузить параметры клиники");
+        console.error(err);
       });
   }, []);
 
+  // Живые часы клиники
+  useEffect(() => {
+    const updateClock = () => {
+      try {
+        const now = new Date();
+        const time = now.toLocaleTimeString("ru-RU", {
+          timeZone: profile.timezone,
+          hour: "2-digit",
+          minute: "2-digit",
+          second: "2-digit",
+        });
+        const date = now.toLocaleDateString("ru-RU", {
+          timeZone: profile.timezone,
+          weekday: "long",
+          day: "numeric",
+          month: "long",
+          year: "numeric",
+        });
+        setCurrentTime(time);
+        setCurrentDate(date.charAt(0).toUpperCase() + date.slice(1));
+      } catch {
+        setCurrentTime("--:--:--");
+        setCurrentDate("");
+      }
+    };
+
+    updateClock();
+    const timer = setInterval(updateClock, 1000);
+    return () => clearInterval(timer);
+  }, [profile.timezone]);
+
+  // Загрузка филиалов
   const loadBranches = async () => {
     setBranchesLoading(true);
     try {
@@ -136,6 +230,96 @@ export function ClinicPreferencesPage() {
     void loadBranches();
   }, []);
 
+  // Изменение логотипа
+  const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    if (file.size > 2 * 1024 * 1024) {
+      toast.error("Размер файла не должен превышать 2 МБ");
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") {
+        setProfile((prev) => ({ ...prev, logoDataUrl: reader.result as string }));
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const removeLogo = () => {
+    setProfile((prev) => ({ ...prev, logoDataUrl: "" }));
+    if (logoInputRef.current) logoInputRef.current.value = "";
+  };
+
+  // Проверка изменений (Dirty Check)
+  const isDirty =
+    loaded &&
+    (profile.clinicName !== savedProfile.clinicName ||
+      profile.city !== savedProfile.city ||
+      profile.address !== savedProfile.address ||
+      profile.phone !== savedProfile.phone ||
+      profile.email !== savedProfile.email ||
+      profile.website !== savedProfile.website ||
+      profile.legalName !== savedProfile.legalName ||
+      profile.inn !== savedProfile.inn ||
+      profile.kpp !== savedProfile.kpp ||
+      profile.ogrn !== savedProfile.ogrn ||
+      profile.logoDataUrl !== savedProfile.logoDataUrl ||
+      profile.timezone !== savedProfile.timezone ||
+      profile.autoCancel !== savedProfile.autoCancel ||
+      profile.showIndicators !== savedProfile.showIndicators ||
+      profile.colorByReason !== savedProfile.colorByReason);
+
+  // Сохранение основных настроек клиники
+  const saveClinicSettings = async () => {
+    setSaving(true);
+    try {
+      const response = await fetch("/api/clinic/preferences", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({
+          clinicName: profile.clinicName,
+          city: profile.city,
+          address: profile.address,
+          phone: profile.phone,
+          email: profile.email,
+          website: profile.website,
+          legalName: profile.legalName,
+          inn: profile.inn,
+          kpp: profile.kpp,
+          ogrn: profile.ogrn,
+          logoDataUrl: profile.logoDataUrl,
+          timezone: profile.timezone,
+          auto_cancel_on_decline: profile.autoCancel,
+          show_confirmation_indicators: profile.showIndicators,
+          color_by_reason: profile.colorByReason,
+        }),
+      });
+
+      const d = await response.json();
+      if (!response.ok) throw new Error(d.error || "Не удалось сохранить настройки");
+
+      setClinicTimezone(profile.timezone);
+      setSavedProfile({ ...profile });
+      toast.success("Настройки клиники успешно сохранены");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Ошибка при сохранении");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const resetChanges = () => {
+    setProfile({ ...savedProfile });
+    setClinicTimezone(savedProfile.timezone);
+    toast.info("Изменения отменены");
+  };
+
+  // Управление филиалами
   const openBranchDialog = (branch?: Branch) => {
     setEditingBranch(branch || null);
     setBranchForm(
@@ -146,6 +330,8 @@ export function ClinicPreferencesPage() {
             address: branch.address,
             phone: branch.phone,
             email: branch.email,
+            workingHours: branch.workingHours || "",
+            isPrimary: Boolean(branch.isPrimary),
           }
         : emptyBranchForm,
     );
@@ -166,7 +352,7 @@ export function ClinicPreferencesPage() {
       );
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.error || "Не удалось сохранить филиал");
-      toast.success(editingBranch ? "Филиал обновлён" : "Филиал создан");
+      toast.success(editingBranch ? "Филиал обновлён" : "Филиал успешно добавлен");
       setBranchDialogOpen(false);
       await loadBranches();
     } catch (error) {
@@ -202,405 +388,728 @@ export function ClinicPreferencesPage() {
     }
   };
 
-  const dirty =
-    loaded &&
-    (timezone !== saved.timezone ||
-      autoCancel !== saved.autoCancel ||
-      showIndicators !== saved.showIndicators ||
-      colorByReason !== saved.colorByReason);
-
-  const save = async () => {
-    const r = await fetch("/api/clinic/preferences", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        timezone,
-        auto_cancel_on_decline: autoCancel,
-        show_confirmation_indicators: showIndicators,
-        color_by_reason: colorByReason,
-      }),
-    });
-    const d = await r.json();
-    if (!r.ok) return toast.error(d.error);
-    setClinicTimezone(timezone);
-    setSaved({ timezone, autoCancel, showIndicators, colorByReason });
-    toast.success("Настройки сохранены");
-  };
-
-  const reset = () => {
-    setTimezone(saved.timezone);
-    setAutoCancel(saved.autoCancel);
-    setShowIndicators(saved.showIndicators);
-    setColorByReason(saved.colorByReason);
-  };
+  const currentZoneMeta = zones.find(([id]) => id === profile.timezone);
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Основные настройки</CardTitle>
-        <CardDescription>
-          Время записей, оплат, медицинских карт и кассовых смен показывается в
-          часовом поясе клиники.
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="w-full space-y-6">
-        <section className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="space-y-6 pb-20">
+      {/* 1. БЛОК: ПРОФИЛЬ И БРЕНДИНГ КЛИНИКИ */}
+      <Card className="border-border/60 shadow-xs">
+        <CardHeader className="pb-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
-              <h3 className="text-sm font-semibold text-foreground">Филиалы</h3>
-              <p className="text-sm text-muted-foreground">
-                Адреса, в которых клиника ведёт приёмы, склад и стационар.
-              </p>
+              <CardTitle className="text-base font-semibold">Профиль клиники</CardTitle>
+              <CardDescription className="text-xs sm:text-sm">
+                Брендинг, реквизиты и публичные контактные данные, отображаемые в шапке CRM, документах и карточках клиентов.
+              </CardDescription>
             </div>
-            <Button onClick={() => openBranchDialog()}>
-              <Plus /> Добавить филиал
-            </Button>
+            {profile.subdomain && (
+              <div className="inline-flex items-center gap-1.5 self-start sm:self-auto rounded-full bg-primary/10 border border-primary/20 px-3 py-1 text-xs font-medium text-primary">
+                <span className="size-1.5 rounded-full bg-primary animate-pulse" />
+                <span className="font-mono">{profile.subdomain}.heew.ru</span>
+              </div>
+            )}
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-6">
+          <div className="flex flex-col md:flex-row gap-6 items-start">
+            {/* Логотип клиники */}
+            <div className="flex flex-col items-center gap-2.5 shrink-0 self-center md:self-start">
+              <div className="relative group size-24 rounded-2xl border-2 border-dashed border-border/80 bg-muted/40 hover:bg-muted/70 flex flex-col items-center justify-center overflow-hidden transition-all">
+                {profile.logoDataUrl ? (
+                  <img
+                    src={profile.logoDataUrl}
+                    alt="Логотип клиники"
+                    className="size-full object-contain p-1.5"
+                  />
+                ) : (
+                  <div className="flex flex-col items-center justify-center text-muted-foreground">
+                    <Building2 className="size-8 stroke-[1.5] mb-1" />
+                    <span className="text-[10px] font-medium uppercase tracking-wider">Логотип</span>
+                  </div>
+                )}
+                <button
+                  type="button"
+                  onClick={() => logoInputRef.current?.click()}
+                  aria-label="Загрузить логотип"
+                  className="absolute inset-0 bg-background/80 opacity-0 group-hover:opacity-100 flex flex-col items-center justify-center transition-opacity text-xs font-semibold text-foreground cursor-pointer"
+                >
+                  <UploadCloud className="size-5 mb-1 text-primary" />
+                  <span>{profile.logoDataUrl ? "Заменить" : "Загрузить"}</span>
+                </button>
+              </div>
+              <input
+                ref={logoInputRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={handleLogoUpload}
+              />
+              {profile.logoDataUrl && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={removeLogo}
+                  className="h-6 px-2 text-[11px] text-muted-foreground hover:text-destructive"
+                >
+                  <Trash2 className="size-3 mr-1" /> Удалить
+                </Button>
+              )}
+            </div>
+
+            {/* Основные поля */}
+            <div className="flex-1 w-full grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="space-y-1.5 sm:col-span-2">
+                <Label htmlFor="clinic-name" className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                  Название клиники
+                </Label>
+                <Input
+                  id="clinic-name"
+                  placeholder="Ветеринарная клиника «Биоконтроль»"
+                  value={profile.clinicName}
+                  onChange={(e) => setProfile({ ...profile, clinicName: e.target.value })}
+                  className="font-medium"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="clinic-phone" className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                  Публичный телефон
+                </Label>
+                <div className="relative">
+                  <Phone className="absolute left-3 top-2.5 size-4 text-muted-foreground" />
+                  <Input
+                    id="clinic-phone"
+                    placeholder="+7 (999) 000-00-00"
+                    value={profile.phone}
+                    onChange={(e) => setProfile({ ...profile, phone: e.target.value })}
+                    className="pl-9"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="clinic-email" className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                  Email для связи
+                </Label>
+                <div className="relative">
+                  <Mail className="absolute left-3 top-2.5 size-4 text-muted-foreground" />
+                  <Input
+                    id="clinic-email"
+                    type="email"
+                    placeholder="info@clinic.ru"
+                    value={profile.email}
+                    onChange={(e) => setProfile({ ...profile, email: e.target.value })}
+                    className="pl-9"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="clinic-city" className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                  Город
+                </Label>
+                <Input
+                  id="clinic-city"
+                  placeholder="Москва"
+                  value={profile.city}
+                  onChange={(e) => setProfile({ ...profile, city: e.target.value })}
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="clinic-website" className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                  Веб-сайт
+                </Label>
+                <div className="relative">
+                  <Globe className="absolute left-3 top-2.5 size-4 text-muted-foreground" />
+                  <Input
+                    id="clinic-website"
+                    placeholder="https://clinic.ru"
+                    value={profile.website}
+                    onChange={(e) => setProfile({ ...profile, website: e.target.value })}
+                    className="pl-9"
+                  />
+                </div>
+              </div>
+            </div>
           </div>
 
+          {/* Блок юридических реквизитов */}
+          <div className="rounded-xl border border-border/60 bg-muted/20 p-4 space-y-3">
+            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-foreground">
+              <ShieldCheck className="size-4 text-primary" />
+              <span>Юридические реквизиты организации</span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="sm:col-span-3 space-y-1">
+                <Label htmlFor="legal-name" className="text-[11px] text-muted-foreground">
+                  Юридическое наименование (ООО / ИП)
+                </Label>
+                <Input
+                  id="legal-name"
+                  placeholder="ООО «Ветеринарный Центр»"
+                  value={profile.legalName}
+                  onChange={(e) => setProfile({ ...profile, legalName: e.target.value })}
+                  className="h-8 text-xs"
+                />
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="inn" className="text-[11px] text-muted-foreground">ИНН</Label>
+                <Input
+                  id="inn"
+                  placeholder="7700000000"
+                  value={profile.inn}
+                  onChange={(e) => setProfile({ ...profile, inn: e.target.value })}
+                  className="h-8 text-xs font-mono"
+                />
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="kpp" className="text-[11px] text-muted-foreground">КПП</Label>
+                <Input
+                  id="kpp"
+                  placeholder="770101001"
+                  value={profile.kpp}
+                  onChange={(e) => setProfile({ ...profile, kpp: e.target.value })}
+                  className="h-8 text-xs font-mono"
+                />
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="ogrn" className="text-[11px] text-muted-foreground">ОГРН / ОГРНИП</Label>
+                <Input
+                  id="ogrn"
+                  placeholder="1027700000000"
+                  value={profile.ogrn}
+                  onChange={(e) => setProfile({ ...profile, ogrn: e.target.value })}
+                  className="h-8 text-xs font-mono"
+                />
+              </div>
+            </div>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* 2. БЛОК: СЕТЬ ФИЛИАЛОВ КЛИНИКИ */}
+      <Card className="border-border/60 shadow-xs">
+        <CardHeader className="pb-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <div className="flex items-center gap-2">
+                <CardTitle className="text-base font-semibold">Сеть филиалов</CardTitle>
+                <span className="rounded-full bg-muted px-2.5 py-0.5 text-xs font-medium text-muted-foreground">
+                  {branches.filter((b) => b.status === "active").length} активных
+                </span>
+              </div>
+              <CardDescription className="text-xs sm:text-sm">
+                Физические адреса клиник, в которых ведутся приёмы, стационар, график смен и списание со склада.
+              </CardDescription>
+            </div>
+            <Button onClick={() => openBranchDialog()} size="sm" className="gap-1.5 self-start sm:self-auto">
+              <Plus className="size-4" /> Добавить филиал
+            </Button>
+          </div>
+        </CardHeader>
+        <CardContent>
           {branchesLoading ? (
-            <div className="grid min-h-28 place-items-center rounded-lg border text-sm text-muted-foreground">
-              <Loader2 className="animate-spin" />
-              Загружаем филиалы…
+            <div className="grid min-h-32 place-items-center rounded-xl border border-dashed text-sm text-muted-foreground">
+              <div className="flex items-center gap-2">
+                <Loader2 className="size-4 animate-spin" />
+                Загружаем филиалы…
+              </div>
             </div>
           ) : branches.length === 0 ? (
-            <div className="grid min-h-28 place-items-center rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
-              Филиалов пока нет. Добавьте первый филиал клиники.
+            <div className="grid min-h-32 place-items-center rounded-xl border border-dashed p-6 text-center text-sm text-muted-foreground">
+              Филиалы пока не настроены. Добавьте первый филиал клиники для открытия расписания.
             </div>
           ) : (
-            <div className="grid gap-3 lg:grid-cols-2">
-              {branches.map((branch) => (
-                <div
-                  key={branch.id}
-                  className="flex flex-wrap items-start gap-3 rounded-lg border p-4"
-                >
-                  <div className="grid size-10 shrink-0 place-items-center rounded-lg bg-muted">
-                    <Building2 className="size-5" />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <p className="font-medium">{branch.name}</p>
-                      <span
-                        className={
-                          branch.status === "active"
-                            ? "rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-medium text-emerald-800"
-                            : "rounded-full bg-zinc-100 px-2 py-0.5 text-xs font-medium text-zinc-600"
-                        }
-                      >
-                        {branch.status === "active" ? "Работает" : "Неактивен"}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {branches.map((branch) => {
+                const isActive = branch.status === "active";
+                return (
+                  <div
+                    key={branch.id}
+                    className={cn(
+                      "flex flex-col justify-between rounded-xl border p-4.5 transition-all",
+                      isActive
+                        ? "border-border/70 bg-card hover:border-primary/40 hover:shadow-xs"
+                        : "border-border/40 bg-muted/20 opacity-70",
+                    )}
+                  >
+                    <div>
+                      {/* Шапка карточки филиала */}
+                      <div className="flex items-start justify-between gap-2 mb-2">
+                        <div className="flex items-center gap-2.5">
+                          <div
+                            className={cn(
+                              "grid size-9 shrink-0 place-items-center rounded-lg font-medium",
+                              isActive
+                                ? "bg-primary/10 text-primary"
+                                : "bg-muted text-muted-foreground",
+                            )}
+                          >
+                            <Building2 className="size-5" />
+                          </div>
+                          <div>
+                            <h4 className="font-semibold text-foreground text-sm leading-tight">
+                              {branch.name}
+                            </h4>
+                            <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                              {branch.isPrimary && (
+                                <span className="rounded-md bg-primary/10 border border-primary/20 px-1.5 py-0.5 text-[10px] font-bold text-primary tracking-wider uppercase">
+                                  [ОСНОВНОЙ]
+                                </span>
+                              )}
+                              <span
+                                className={cn(
+                                  "rounded-md px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider",
+                                  isActive
+                                    ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20"
+                                    : "bg-zinc-500/10 text-zinc-600 dark:text-zinc-400 border border-zinc-500/20",
+                                )}
+                              >
+                                {isActive ? "[РАБОТАЕТ]" : "[В АРХИВЕ]"}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Кнопки действий */}
+                        <div className="flex items-center gap-1">
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => openBranchDialog(branch)}
+                            className="size-8 p-0 text-muted-foreground hover:text-foreground"
+                            title="Изменить реквизиты филиала"
+                          >
+                            <Pencil className="size-3.5" />
+                          </Button>
+                          {isActive ? (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => {
+                                setDeactivationReason("");
+                                setDeactivatingBranch(branch);
+                              }}
+                              className="h-8 px-2 text-xs text-muted-foreground hover:text-destructive"
+                            >
+                              В архив
+                            </Button>
+                          ) : (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={branchBusy}
+                              onClick={() => void updateBranchStatus(branch, "active")}
+                              className="h-8 px-2 text-xs text-emerald-700 dark:text-emerald-400"
+                            >
+                              <ArchiveRestore className="size-3.5 mr-1" /> Восстановить
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Адрес и контакты */}
+                      <div className="space-y-1.5 text-xs text-muted-foreground my-3">
+                        <div className="flex items-start gap-1.5 text-foreground/80">
+                          <MapPin className="size-3.5 shrink-0 mt-0.5 text-muted-foreground" />
+                          <span>
+                            {[branch.city, branch.address].filter(Boolean).join(", ") ||
+                              "Адрес не указан"}
+                          </span>
+                        </div>
+
+                        {branch.workingHours && (
+                          <div className="flex items-center gap-1.5">
+                            <Clock3 className="size-3.5 shrink-0 text-muted-foreground" />
+                            <span>{branch.workingHours}</span>
+                          </div>
+                        )}
+
+                        {(branch.phone || branch.email) && (
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-0.5 text-muted-foreground">
+                            {branch.phone && (
+                              <span className="inline-flex items-center gap-1">
+                                <Phone className="size-3" /> {branch.phone}
+                              </span>
+                            )}
+                            {branch.email && (
+                              <span className="inline-flex items-center gap-1">
+                                <Mail className="size-3" /> {branch.email}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Подвал карточки: счетчик кабинетов */}
+                    <div className="border-t border-border/50 pt-2 mt-2 flex items-center justify-between text-[11px] text-muted-foreground">
+                      <span>Прикреплённые ресурсы:</span>
+                      <span className="font-semibold text-foreground">
+                        {branch.resourceCount ?? 0} кабинетов
                       </span>
                     </div>
-                    <p className="mt-1 text-sm text-muted-foreground">
-                      {[branch.city, branch.address].filter(Boolean).join(", ") ||
-                        "Адрес не указан"}
-                    </p>
-                    {(branch.phone || branch.email) && (
-                      <p className="mt-1 text-xs text-muted-foreground">
-                        {[branch.phone, branch.email].filter(Boolean).join(" · ")}
-                      </p>
-                    )}
                   </div>
-                  <div className="flex gap-1">
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => openBranchDialog(branch)}
-                      aria-label={`Изменить филиал ${branch.name}`}
-                    >
-                      <Pencil />
-                    </Button>
-                    {branch.status === "active" ? (
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => {
-                          setDeactivationReason("");
-                          setDeactivatingBranch(branch);
-                        }}
-                      >
-                        Деактивировать
-                      </Button>
-                    ) : (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={branchBusy}
-                        onClick={() => void updateBranchStatus(branch, "active")}
-                      >
-                        <ArchiveRestore /> Восстановить
-                      </Button>
-                    )}
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
-        </section>
+        </CardContent>
+      </Card>
 
-        <section className="space-y-3">
-          <h3 className="text-sm font-semibold text-foreground">Время</h3>
-          <div>
-            <Label className="mb-2 block" htmlFor="clinic-timezone">
-              Часовой пояс
+      {/* 3. БЛОК: РЕГИОНАЛЬНЫЕ ПАРАМЕТРЫ И ЖИВОЕ ВРЕМЯ КЛИНИКИ */}
+      <Card className="border-border/60 shadow-xs">
+        <CardHeader className="pb-4">
+          <CardTitle className="text-base font-semibold">Региональные параметры и время</CardTitle>
+          <CardDescription className="text-xs sm:text-sm">
+            Часовой пояс клиники определяет время визитов в расписании, электронных медкартах, складских операциях и кассовых сменах.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="grid grid-cols-1 md:grid-cols-2 gap-6 items-center">
+          {/* Селектор пояса */}
+          <div className="space-y-3">
+            <Label htmlFor="clinic-timezone" className="text-xs font-semibold uppercase tracking-wider text-muted-foreground block">
+              Часовой пояс РФ
             </Label>
             <Select
-              value={timezone}
-              onValueChange={(v) => v && setTimezone(v)}
+              value={profile.timezone}
+              onValueChange={(v) => v && setProfile({ ...profile, timezone: v })}
             >
-              <SelectTrigger id="clinic-timezone">
+              <SelectTrigger id="clinic-timezone" className="w-full font-medium">
                 <SelectValue>
-                  {zones.find(([id]) => id === timezone)?.[1]}
+                  {currentZoneMeta ? `${currentZoneMeta[1]} (${currentZoneMeta[2]})` : profile.timezone}
                 </SelectValue>
               </SelectTrigger>
               <SelectContent>
-                {zones.map(([id, label]) => (
+                {zones.map(([id, label, offset]) => (
                   <SelectItem key={id} value={id}>
-                    {label}
+                    <div className="flex items-center justify-between gap-4 w-full">
+                      <span>{label}</span>
+                      <span className="text-xs font-mono text-muted-foreground">{offset}</span>
+                    </div>
                   </SelectItem>
                 ))}
               </SelectContent>
             </Select>
+            <p className="text-xs text-muted-foreground">
+              При смене часового пояса время приемов в интерфейсе автоматически пересчитывается.
+            </p>
           </div>
-        </section>
 
-        <section className="space-y-3">
-          <h3 className="text-sm font-semibold text-foreground">Календарь</h3>
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <div className="flex items-center justify-between rounded-lg border p-5">
+          {/* Интерактивный виджет «Живое время клиники» */}
+          <div className="rounded-xl border border-primary/20 bg-primary/5 p-4.5 flex flex-col justify-between space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <span className="relative flex size-2">
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-primary opacity-75" />
+                  <span className="relative inline-flex rounded-full size-2 bg-primary" />
+                </span>
+                <span className="text-xs font-bold uppercase tracking-wider text-primary">
+                  [ЖИВОЕ ВРЕМЯ КЛИНИКИ]
+                </span>
+              </div>
+              <span className="text-[11px] font-mono font-medium text-primary/80 bg-primary/10 px-2 py-0.5 rounded">
+                {currentZoneMeta ? currentZoneMeta[2] : "UTC"}
+              </span>
+            </div>
+
+            <div>
+              <div className="text-3xl sm:text-4xl font-mono font-bold text-foreground tracking-tight">
+                {currentTime || "--:--:--"}
+              </div>
+              <p className="text-xs font-medium text-muted-foreground mt-1">
+                {currentDate || "Синхронизация..."}
+              </p>
+            </div>
+
+            <div className="border-t border-primary/15 pt-2 text-[11px] text-muted-foreground">
+              Регистратура, врачи и чеки работают синхронно по этому времени.
+            </div>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* 4. БЛОК: ПОВЕДЕНИЕ РАСПИСАНИЯ И КАЛЕНДАРЯ */}
+      <Card className="border-border/60 shadow-xs">
+        <CardHeader className="pb-4">
+          <CardTitle className="text-base font-semibold">Поведение расписания и календаря</CardTitle>
+          <CardDescription className="text-xs sm:text-sm">
+            Параметры цветовой индикации и автоматического управления бронированиями в календаре.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <div className="divide-y divide-border/60 rounded-xl border border-border/60 bg-card overflow-hidden">
+            {/* Переключатель 1 */}
+            <div className="flex items-center justify-between p-4 gap-4 hover:bg-muted/20 transition-colors">
               <div className="space-y-0.5">
                 <Label
                   htmlFor="auto-cancel-switch"
-                  className="cursor-pointer text-base"
+                  className="cursor-pointer text-sm font-medium text-foreground block"
                 >
-                  Авто-отмена при отказе
+                  Автоматическая отмена при отказе
                 </Label>
-                <p className="text-sm text-muted-foreground">
-                  Предлагать отменить прием, если статус подтверждения изменен на
-                  «Отказ»
+                <p className="text-xs text-muted-foreground">
+                  Предлагать отменить приём и освободить слот врача, если статус звонка/подтверждения изменён на «Отказ».
                 </p>
               </div>
               <Switch
                 id="auto-cancel-switch"
-                checked={autoCancel}
-                onCheckedChange={setAutoCancel}
+                checked={profile.autoCancel}
+                onCheckedChange={(v) => setProfile({ ...profile, autoCancel: v })}
               />
             </div>
 
-            <div className="flex items-center justify-between rounded-lg border p-5">
+            {/* Переключатель 2 */}
+            <div className="flex items-center justify-between p-4 gap-4 hover:bg-muted/20 transition-colors">
               <div className="space-y-0.5">
                 <Label
                   htmlFor="indicators-switch"
-                  className="cursor-pointer text-base"
+                  className="cursor-pointer text-sm font-medium text-foreground block"
                 >
-                  Индикаторы связи
+                  Индикаторы подтверждения связи
                 </Label>
-                <p className="text-sm text-muted-foreground">
-                  Показывать цветовые точки статуса подтверждения на карточках
-                  приемов
+                <p className="text-xs text-muted-foreground">
+                  Отображать аккуратные маркеры статуса подтверждения визита на карточках в сетке расписания.
                 </p>
               </div>
               <Switch
                 id="indicators-switch"
-                checked={showIndicators}
-                onCheckedChange={setShowIndicators}
+                checked={profile.showIndicators}
+                onCheckedChange={(v) => setProfile({ ...profile, showIndicators: v })}
               />
             </div>
 
-            <div className="flex items-center justify-between rounded-lg border p-4 sm:col-span-2">
+            {/* Переключатель 3 */}
+            <div className="flex items-center justify-between p-4 gap-4 hover:bg-muted/20 transition-colors">
               <div className="space-y-0.5">
                 <Label
                   htmlFor="color-by-reason-switch"
-                  className="cursor-pointer text-base"
+                  className="cursor-pointer text-sm font-medium text-foreground block"
                 >
                   Раскрашивать записи по цвету причины
                 </Label>
-                <p className="text-sm text-muted-foreground">
-                  Фон карточки окрашивается в цвет причины приема (задаётся в
-                  разделе «Причины приема»)
+                <p className="text-xs text-muted-foreground">
+                  Применять пастельный акцентный цвет причины приёма к карточке записи в сетке приёмов.
                 </p>
               </div>
               <Switch
                 id="color-by-reason-switch"
-                checked={colorByReason}
-                onCheckedChange={setColorByReason}
+                checked={profile.colorByReason}
+                onCheckedChange={(v) => setProfile({ ...profile, colorByReason: v })}
               />
             </div>
           </div>
+        </CardContent>
+      </Card>
 
-          <div className="space-y-3 rounded-lg border bg-muted/30 p-4">
-            <div>
-              <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                Цвета статусов
-              </p>
-              <div className="flex flex-wrap gap-1.5">
-                {statusLegend.map((item) => (
-                  <span
-                    key={item.label}
-                    className={`inline-flex rounded-full border px-2 py-0.5 text-xs font-medium ${item.tone}`}
-                  >
-                    {item.label}
-                  </span>
-                ))}
-              </div>
-            </div>
-            <div>
-              <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                Индикаторы подтверждения
-              </p>
-              <div className="flex flex-wrap gap-3">
-                {confirmationLegend.map((item) => (
-                  <span
-                    key={item.label}
-                    className="inline-flex items-center gap-1.5 text-xs text-muted-foreground"
-                  >
-                    <span
-                      className={`size-2.5 rounded-full ring-1 ring-black/5 ${item.dot}`}
-                    />
-                    {item.label}
-                  </span>
-                ))}
-              </div>
-            </div>
+      {/* ПЛАВАЮЩАЯ ПАНЕЛЬ СОХРАНЕНИЯ (Floating Save Bar) */}
+      {isDirty && (
+        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 w-[calc(100%-2rem)] max-w-2xl rounded-2xl border border-border/80 bg-background/95 p-3.5 shadow-2xl backdrop-blur-md flex items-center justify-between gap-3 animate-in fade-in slide-in-from-bottom-3 duration-200">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="size-2 rounded-full bg-amber-500 animate-pulse shrink-0" />
+            <span className="text-xs sm:text-sm font-medium text-foreground truncate">
+              Есть несохранённые параметры клиники
+            </span>
           </div>
-        </section>
-      </CardContent>
-      {dirty && (
-        <div className="sticky bottom-0 z-10 mt-2 flex items-center gap-2 border-t border-border/60 bg-background/95 p-3 backdrop-blur supports-[backdrop-filter]:bg-background/80">
-          <span className="mr-auto text-xs text-muted-foreground">
-            Есть несохранённые изменения
-          </span>
-          <Button variant="ghost" onClick={reset} disabled={!loaded}>
-            Отменить
-          </Button>
-          <Button onClick={save} disabled={!loaded}>
-            Сохранить
-          </Button>
+          <div className="flex items-center gap-2 shrink-0">
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={resetChanges}
+              disabled={saving}
+              className="h-8 px-3 text-xs"
+            >
+              <RotateCcw className="size-3.5 mr-1" /> Сбросить
+            </Button>
+            <Button
+              size="sm"
+              onClick={saveClinicSettings}
+              disabled={saving}
+              className="h-8 px-4 text-xs font-semibold shadow-xs"
+            >
+              {saving ? (
+                <>
+                  <Loader2 className="size-3.5 mr-1 animate-spin" /> Сохраняем...
+                </>
+              ) : (
+                <>
+                  <Save className="size-3.5 mr-1" /> Сохранить
+                </>
+              )}
+            </Button>
+          </div>
         </div>
       )}
+
+      {/* МОДАЛЬНОЕ ОКНО: ФИЛИАЛ */}
       <Dialog open={branchDialogOpen} onOpenChange={setBranchDialogOpen}>
-        <DialogContent>
+        <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>
-              {editingBranch ? "Изменить филиал" : "Новый филиал"}
+              {editingBranch ? "Изменить параметры филиала" : "Новый филиал клиники"}
             </DialogTitle>
             <DialogDescription>
-              Филиал станет доступен в расписании, стационаре, складе и финансовых
-              документах клиники.
+              Филиал используется в расписании врачей, складе медикаментов, стационаре и печатных счетах.
             </DialogDescription>
           </DialogHeader>
-          <div className="grid gap-4 py-1">
+          <div className="grid gap-3.5 py-2">
             <div className="space-y-1.5">
-              <Label htmlFor="branch-name">Название</Label>
+              <Label htmlFor="branch-name" className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                Название филиала *
+              </Label>
               <Input
                 id="branch-name"
                 value={branchForm.name}
-                onChange={(event) =>
-                  setBranchForm((current) => ({ ...current, name: event.target.value }))
-                }
+                onChange={(e) => setBranchForm({ ...branchForm, name: e.target.value })}
                 placeholder="Центральный филиал"
               />
             </div>
-            <div className="grid gap-4 sm:grid-cols-2">
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1.5">
-                <Label htmlFor="branch-city">Город</Label>
+                <Label htmlFor="branch-city" className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                  Город
+                </Label>
                 <Input
                   id="branch-city"
                   value={branchForm.city}
-                  onChange={(event) =>
-                    setBranchForm((current) => ({ ...current, city: event.target.value }))
-                  }
+                  onChange={(e) => setBranchForm({ ...branchForm, city: e.target.value })}
+                  placeholder="Москва"
                 />
               </div>
+
               <div className="space-y-1.5">
-                <Label htmlFor="branch-phone">Телефон</Label>
+                <Label htmlFor="branch-hours" className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                  Часы работы
+                </Label>
                 <Input
-                  id="branch-phone"
-                  value={branchForm.phone}
-                  onChange={(event) =>
-                    setBranchForm((current) => ({ ...current, phone: event.target.value }))
-                  }
+                  id="branch-hours"
+                  value={branchForm.workingHours}
+                  onChange={(e) => setBranchForm({ ...branchForm, workingHours: e.target.value })}
+                  placeholder="09:00 – 21:00 / Круглосуточно"
                 />
               </div>
             </div>
+
             <div className="space-y-1.5">
-              <Label htmlFor="branch-address">Адрес</Label>
+              <Label htmlFor="branch-address" className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                Фактический адрес
+              </Label>
               <Input
                 id="branch-address"
                 value={branchForm.address}
-                onChange={(event) =>
-                  setBranchForm((current) => ({ ...current, address: event.target.value }))
-                }
+                onChange={(e) => setBranchForm({ ...branchForm, address: e.target.value })}
+                placeholder="ул. Ленина, д. 24, корп. 1"
               />
             </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="branch-email">Email</Label>
-              <Input
-                id="branch-email"
-                type="email"
-                value={branchForm.email}
-                onChange={(event) =>
-                  setBranchForm((current) => ({ ...current, email: event.target.value }))
-                }
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label htmlFor="branch-phone" className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                  Телефон филиала
+                </Label>
+                <Input
+                  id="branch-phone"
+                  value={branchForm.phone}
+                  onChange={(e) => setBranchForm({ ...branchForm, phone: e.target.value })}
+                  placeholder="+7 (495) 123-45-67"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="branch-email" className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                  Email филиала
+                </Label>
+                <Input
+                  id="branch-email"
+                  type="email"
+                  value={branchForm.email}
+                  onChange={(e) => setBranchForm({ ...branchForm, email: e.target.value })}
+                  placeholder="branch@clinic.ru"
+                />
+              </div>
+            </div>
+
+            <div className="rounded-lg border p-3 flex items-center justify-between gap-3 bg-muted/20">
+              <div className="space-y-0.5">
+                <Label htmlFor="branch-primary" className="text-xs font-medium cursor-pointer">
+                  Основной филиал клиники
+                </Label>
+                <p className="text-[11px] text-muted-foreground">
+                  Предлагается первым по умолчанию при создании записей и смен.
+                </p>
+              </div>
+              <Switch
+                id="branch-primary"
+                checked={branchForm.isPrimary}
+                onCheckedChange={(v) => setBranchForm({ ...branchForm, isPrimary: v })}
               />
             </div>
           </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setBranchDialogOpen(false)}>
+          <DialogFooter className="gap-2 sm:gap-0">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setBranchDialogOpen(false)}
+              disabled={branchBusy}
+            >
               Отмена
             </Button>
-            <Button
-              disabled={branchBusy || !branchForm.name.trim()}
-              onClick={() => void saveBranch()}
-            >
-              {branchBusy && <Loader2 className="animate-spin" />}
-              {editingBranch ? "Сохранить" : "Создать филиал"}
+            <Button type="button" onClick={saveBranch} disabled={branchBusy}>
+              {branchBusy ? <Loader2 className="size-4 animate-spin mr-1" /> : null}
+              {editingBranch ? "Сохранить изменения" : "Добавить филиал"}
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
 
+      {/* ДИАЛОГ ДЕАКТИВАЦИИ ФИЛИАЛА */}
       <Dialog
         open={Boolean(deactivatingBranch)}
         onOpenChange={(open) => !open && setDeactivatingBranch(null)}
       >
-        <DialogContent>
+        <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>Деактивировать филиал?</DialogTitle>
+            <DialogTitle>Деактивировать филиал {deactivatingBranch?.name}?</DialogTitle>
             <DialogDescription>
-              Филиал исчезнет из новых записей, но сохранится во всей истории.
-              Активные записи и госпитализации должны быть завершены заранее.
+              Филиал будет скрыт из создания новых приемов и смен. Исторические документы, медицинские карты и чеки останутся в базе данных.
             </DialogDescription>
           </DialogHeader>
-          <div className="space-y-1.5">
-            <Label htmlFor="branch-deactivation-reason">Причина</Label>
+          <div className="space-y-2 py-2">
+            <Label htmlFor="deactivation-reason" className="text-xs font-medium text-foreground">
+              Причина архивирования (необязательно)
+            </Label>
             <Textarea
-              id="branch-deactivation-reason"
+              id="deactivation-reason"
               value={deactivationReason}
-              onChange={(event) => setDeactivationReason(event.target.value)}
-              placeholder="Например: филиал временно закрыт"
+              onChange={(e) => setDeactivationReason(e.target.value)}
+              placeholder="Ремонт помещения, закрытие локации..."
+              rows={3}
             />
           </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setDeactivatingBranch(null)}>
+          <DialogFooter className="gap-2 sm:gap-0">
+            <Button
+              variant="outline"
+              onClick={() => setDeactivatingBranch(null)}
+              disabled={branchBusy}
+            >
               Отмена
             </Button>
             <Button
               variant="destructive"
-              disabled={branchBusy || !deactivationReason.trim()}
+              disabled={branchBusy}
               onClick={() =>
                 deactivatingBranch &&
-                void updateBranchStatus(
-                  deactivatingBranch,
-                  "deactivated",
-                  deactivationReason,
-                )
+                void updateBranchStatus(deactivatingBranch, "deactivated", deactivationReason)
               }
             >
-              {branchBusy && <Loader2 className="animate-spin" />}
-              Деактивировать
+              {branchBusy ? <Loader2 className="size-4 animate-spin mr-1" /> : null}
+              Подтвердить архивирование
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </Card>
+    </div>
   );
 }

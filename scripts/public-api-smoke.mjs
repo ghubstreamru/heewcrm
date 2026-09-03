@@ -21,6 +21,7 @@ const server = spawn(process.execPath, [path.join(projectRoot, "server.js")], {
 });
 let stderr = "";
 server.stderr.on("data", (chunk) => { stderr += chunk.toString(); });
+server.stdout.on("data", (chunk) => { stderr += chunk.toString(); });
 
 async function request(url, options = {}, cookie = "") {
   const headers = new Headers(options.headers || {});
@@ -35,7 +36,7 @@ async function login(identifier, password) {
   return (result.response.headers.get("set-cookie") || "").split(";")[0];
 }
 async function waitForServer() {
-  for (let attempt = 0; attempt < 100; attempt += 1) {
+  for (let attempt = 0; attempt < 200; attempt += 1) {
     try { if ((await fetch(`${baseUrl}/api/settings`)).ok) return; } catch { /* starting */ }
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
@@ -183,12 +184,37 @@ try {
   const afterRevoke = await publicRequest(token, "/schema");
   assert.equal(afterRevoke.response.status, 401);
 
+  // 1. Duplicate active account without reuseExisting -> must return 409 Conflict, NEVER 500!
+  const dupAccount = await request("/api/public-api/service-accounts", json("POST", { name: "Public API smoke", roleId: ownerRole.id }), ownerCookie);
+  assert.equal(dupAccount.response.status, 409, `Expected 409, got ${dupAccount.response.status}: ${JSON.stringify(dupAccount.body)}`);
+  assert.equal(dupAccount.body.error, "Интеграционный профиль «Public API smoke» уже существует");
+
+  // 2. Revoke service account -> must revoke account and its active tokens
+  const revokeAccountRes = await request(`/api/public-api/service-accounts/${accountId}/revoke`, json("POST", {}), ownerCookie);
+  assert.equal(revokeAccountRes.response.status, 200);
+
+  // 3. Attempting to issue token on revoked account -> must return 400 Bad Request, NEVER 500!
+  const tokenOnRevoked = await request(`/api/public-api/service-accounts/${accountId}/tokens`, json("POST", { name: "Blocked", scopes: ["schema:read"] }), ownerCookie);
+  assert.equal(tokenOnRevoked.response.status, 400);
+  assert.equal(tokenOnRevoked.body.code, "service_account_revoked");
+
+  // 4. Re-adding revoked account (like preset button or reuseExisting) -> must restore to active!
+  const restoredAccount = await request("/api/public-api/service-accounts", json("POST", { name: "Public API smoke", roleId: ownerRole.id, reuseExisting: true }), ownerCookie);
+  assert.equal(restoredAccount.response.status, 201);
+  assert.equal(restoredAccount.body.account.status, "active");
+  assert.equal(restoredAccount.body.account.id, accountId);
+
+  // 5. Issuing token on restored account -> must succeed (201)!
+  const restoredToken = await request(`/api/public-api/service-accounts/${accountId}/tokens`, json("POST", { name: "Восстановленный токен", scopes: ["schema:read"] }), ownerCookie);
+  assert.equal(restoredToken.response.status, 201);
+  assert.ok(restoredToken.body.token.token.startsWith("heew_live_"));
+
   const auditDb = await open({ filename: path.join(tempDir, "database.sqlite"), driver: sqlite3.Database });
   const secretLeak = await auditDb.get("SELECT COUNT(*) AS count FROM audit_log WHERE payload LIKE '%heew_live_%' OR payload LIKE '%whsec_%'");
   assert.equal(secretLeak.count, 0);
   await auditDb.close();
 
-  console.log("Public API smoke passed: scoped tokens, ACL, OpenAPI, filters, idempotency, quotas, revoke and signed webhook delivery/retry.");
+  console.log("Public API smoke passed: scoped tokens, ACL, OpenAPI, filters, idempotency, quotas, revoke, account restore and signed webhook delivery/retry.");
 } finally {
   server.kill("SIGTERM");
   await new Promise((resolve) => server.once("exit", resolve));

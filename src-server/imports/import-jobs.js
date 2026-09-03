@@ -226,6 +226,14 @@ function normalizeImportValue(field, rawValue) {
     if (["0", "false", "нет", "no"].includes(normalized)) return false;
     throw new TypeError(`Поле «${field.label}» ожидает да/нет`);
   }
+  if (field.dataType === "select") {
+    const options = field.validation?.options || [];
+    const matched = options.find((opt) =>
+      String(opt.code).toLowerCase() === raw.toLowerCase() ||
+      String(opt.label).toLowerCase() === raw.toLowerCase()
+    );
+    if (matched) return matched.code;
+  }
   if (field.dataType === "multi_select") return raw.split(/[;,]/).map((value) => value.trim()).filter(Boolean);
   if (["phone", "email", "url"].includes(field.dataType)) return raw;
   if (["text", "long_text", "number", "money", "percent", "date", "datetime", "select", "multi_select"].includes(field.dataType)) {
@@ -235,7 +243,16 @@ function normalizeImportValue(field, rawValue) {
 }
 
 function stripDataset(parsed) {
-  return { ...parsed, sheets: parsed.sheets.map((sheet) => ({ name: sheet.name, rowCount: sheet.rowCount, columnCount: sheet.columnCount, headers: sheet.headers })) };
+  return {
+    ...parsed,
+    sheets: parsed.sheets.map((sheet) => ({
+      name: sheet.name,
+      rowCount: sheet.rowCount,
+      columnCount: sheet.columnCount,
+      headers: sheet.headers,
+      sampleRows: (sheet.rows || []).slice(1, 4),
+    })),
+  };
 }
 
 export async function initializeImportJobs(db, storageRoot) {

@@ -101,7 +101,7 @@ try {
   const ownerRole = access.body.roles.find((role) => role.code === "owner");
   const doctorRole = access.body.roles.find((role) => role.code === "doctor");
   const doctorMember = access.body.members.find(
-    (member) => member.legacyRole === "doctor",
+    (member) => member.email === "anna@ibolit.ru",
   );
   const ownerMember = access.body.members.find(
     (member) => member.legacyRole === "clinic_owner",
@@ -479,6 +479,16 @@ try {
   );
   if (ownerAssignmentProtected.response.status !== 403)
     throw new Error("Owner role assignment protection failed");
+
+  // Negative check: Creating role with duplicate name must return 409 Conflict, NEVER 500!
+  const duplicateRoleRes = await request(
+    "/api/clinic/roles",
+    json("POST", { name: "Врач", permissions: [] }),
+    ownerCookie,
+  );
+  if (duplicateRoleRes.response.status !== 409)
+    throw new Error(`Duplicate role name did not return 409: got ${duplicateRoleRes.response.status}`);
+
   const assignedArchive = await request(
     `/api/clinic/roles/${customRoleId}`,
     { method: "DELETE" },

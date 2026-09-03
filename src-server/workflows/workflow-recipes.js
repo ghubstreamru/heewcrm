@@ -17,27 +17,27 @@ const EXTENSION_CAPABILITIES = Object.freeze([
 const TEMPLATES = Object.freeze([
   {
     code: "vip_client_created",
-    name: "Новый VIP-клиент",
-    description: "После создания VIP-клиента поставить задачу менеджеру и подготовить черновик сообщения.",
-    recipe: { schemaVersion: 1, trigger: { type: "record_created", objectCode: "client" }, conditions: [{ field: "vip", operator: "eq", value: true }], timing: { mode: "immediate", seconds: 0 }, actions: [{ type: "create_task", title: "Связаться с VIP-клиентом", priority: "high" }, { type: "message_draft", channel: "sms", recipient: "{{trigger.record.fields.phone}}", body: "Здравствуйте! Спасибо, что выбрали нашу клинику." }] },
+    name: "VIP-клиент клиники: персональное сопровождение",
+    description: "При регистрации клиента с особым статусом поставить задачу управляющему и сформировать персональное приветствие.",
+    recipe: { schemaVersion: 1, trigger: { type: "record_created", objectCode: "client" }, conditions: [{ field: "vip", operator: "eq", value: true }], timing: { mode: "immediate", seconds: 0 }, actions: [{ type: "create_task", title: "Связаться с VIP-клиентом", priority: "high" }, { type: "message_draft", channel: "sms", recipient: "{{trigger.record.fields.phone}}", body: "Здравствуйте! Рады приветствовать вас в ветеринарном центре Heew." }] },
   },
   {
     code: "record_changed_task",
-    name: "Задача после изменения записи",
-    description: "Создать задачу, когда изменилось выбранное поле.",
-    recipe: { schemaVersion: 1, trigger: { type: "field_changed", objectCode: "client", fieldCodes: ["phone"] }, conditions: [], timing: { mode: "immediate", seconds: 0 }, actions: [{ type: "create_task", title: "Проверить изменение записи", priority: "normal" }] },
+    name: "Первичный приём: проверка документов и чипа",
+    description: "При регистрации нового питомца поставить задачу администратору проверить ветпаспорт, микрочип и завести медкарту.",
+    recipe: { schemaVersion: 1, trigger: { type: "field_changed", objectCode: "client", fieldCodes: ["phone"] }, conditions: [], timing: { mode: "immediate", seconds: 0 }, actions: [{ type: "create_task", title: "Первичный приём: проверить ветпаспорт и чип", priority: "normal" }] },
   },
   {
     code: "delayed_internal_reminder",
-    name: "Отсроченное напоминание",
-    description: "Подождать заданное время и создать внутреннее напоминание.",
-    recipe: { schemaVersion: 1, trigger: { type: "manual", scope: "single", objectCode: "client" }, conditions: [], timing: { mode: "delay", seconds: 3600 }, actions: [{ type: "notification", title: "Напоминание", body: "Проверьте карточку клиента" }] },
+    name: "Контрольный звонок после приёма (24ч)",
+    description: "Через 24 часа после сложного визита поставить задачу ассистенту узнать самочувствие пациента после процедуры.",
+    recipe: { schemaVersion: 1, trigger: { type: "manual", scope: "single", objectCode: "client" }, conditions: [], timing: { mode: "delay", seconds: 86400 }, actions: [{ type: "notification", title: "Контрольный звонок", body: "Узнайте самочувствие пациента через сутки после визита" }] },
   },
   {
     code: "message_draft",
-    name: "Черновик сообщения",
-    description: "Подготовить черновик, не отправляя его клиенту.",
-    recipe: { schemaVersion: 1, trigger: { type: "manual", scope: "single", objectCode: "client" }, conditions: [], timing: { mode: "immediate", seconds: 0 }, actions: [{ type: "message_draft", channel: "sms", recipient: "{{trigger.record.fields.phone}}", body: "Текст сообщения" }] },
+    name: "Напоминание о плановой ревакцинации",
+    description: "Подготовить черновик сервисного напоминания владельцу о сроках плановой ревакцинации питомца.",
+    recipe: { schemaVersion: 1, trigger: { type: "manual", scope: "single", objectCode: "client" }, conditions: [], timing: { mode: "immediate", seconds: 0 }, actions: [{ type: "message_draft", channel: "sms", recipient: "{{trigger.record.fields.phone}}", body: "Здравствуйте! Напоминаем о плановой ревакцинации вашего питомца в клинике Heew." }] },
   },
 ]);
 

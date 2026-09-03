@@ -23,6 +23,7 @@ auth.mjs
 # Local and production data must never be committed
 database.sqlite
 database.sqlite-*
+*.db
 *.bak
 *.sqlite-wal
 *.sqlite-shm

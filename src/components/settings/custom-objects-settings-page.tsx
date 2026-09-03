@@ -3,13 +3,18 @@ import {
   Archive,
   ChevronLeft,
   ChevronRight,
+  Database,
   Download,
-  FileJson,
   GitBranch,
   KeyRound,
+  Layers,
+  Link2,
   Loader2,
   Plus,
   RotateCcw,
+  Search,
+  ShieldCheck,
+  Sparkles,
   Trash2,
   Upload,
 } from "lucide-react";
@@ -36,12 +41,12 @@ import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import {
   DATA_TYPE_LABELS,
-  LIFECYCLE_STATUS_LABELS,
   metadataLabel,
 } from "@/lib/metadata-labels";
 import { MetadataIcon } from "@/components/metadata/metadata-icon";
 import { METADATA_ICON_OPTIONS } from "@/lib/metadata-icon-options";
 import { CustomObjectBehaviorsDialog } from "@/components/settings/custom-object-behaviors-dialog";
+import { cn } from "@/lib/utils";
 
 interface ObjectItem {
   id: string;
@@ -51,6 +56,8 @@ interface ObjectItem {
   icon: string;
   description: string;
   status: string;
+  fieldsCount?: number;
+  relationsCount?: number;
 }
 interface DraftField {
   code: string;
@@ -114,6 +121,167 @@ const emptyObject = () => ({
   icon: "clipboard-list",
   description: "",
 });
+
+interface VetStarterTemplate {
+  id: string;
+  title: string;
+  description: string;
+  badge: string;
+  icon: string;
+  iconBg: string;
+  iconColor: string;
+  object: {
+    singularLabel: string;
+    pluralLabel: string;
+    code: string;
+    icon: string;
+    description: string;
+  };
+  fields: DraftField[];
+  relations: DraftRelation[];
+}
+
+const VET_STARTER_TEMPLATES: VetStarterTemplate[] = [
+  {
+    id: "insurance_policy",
+    title: "Страховые полисы и ДМС",
+    description: "Учёт программ ДМС животных, договоров страхования, франшиз и лимитов покрытия.",
+    badge: "5 полей · 2 связи",
+    icon: "shield-check",
+    iconBg: "bg-blue-500/10 border-blue-500/20",
+    iconColor: "text-blue-600 dark:text-blue-400",
+    object: {
+      singularLabel: "Страховой полис",
+      pluralLabel: "Страховые полисы",
+      code: "insurance_policy",
+      icon: "shield-check",
+      description: "Учёт договоров добровольного страхования и полисов ДМС пациентов клиники",
+    },
+    fields: [
+      { code: "policy_number", label: "Номер полиса", dataType: "text", isRequired: true, isUnique: true, isSensitive: false },
+      {
+        code: "insurance_company",
+        label: "Страховая компания",
+        dataType: "select",
+        isRequired: true,
+        isUnique: false,
+        isSensitive: false,
+        validation: {
+          options: [
+            { code: "ingosstrakh", label: "Ингосстрах" },
+            { code: "reso", label: "РЕСО-Гарантия" },
+            { code: "alfastrakhovanie", label: "АльфаСтрахование" },
+            { code: "soglasie", label: "Согласие" },
+            { code: "other", label: "Другая СК" },
+          ],
+        },
+      },
+      { code: "coverage_limit", label: "Лимит покрытия (₽)", dataType: "money", isRequired: true, isUnique: false, isSensitive: false },
+      { code: "deductible", label: "Безусловная франшиза (₽)", dataType: "money", isRequired: false, isUnique: false, isSensitive: false },
+      { code: "expires_at", label: "Срок действия до", dataType: "date", isRequired: true, isUnique: false, isSensitive: false },
+    ],
+    relations: [
+      { code: "pet_id", label: "Застрахованный питомец", reverseLabel: "Страховые полисы", targetObjectCode: "pet", isRequired: true },
+      { code: "client_id", label: "Страхователь (клиент)", reverseLabel: "Оформленные страховки", targetObjectCode: "client", isRequired: true },
+    ],
+  },
+  {
+    id: "pet_chip",
+    title: "Микрочипы и клейма",
+    description: "Реестр чипирования пациентов с номерами чипов, локализацией и базами данных.",
+    badge: "5 полей · 1 связь",
+    icon: "tag",
+    iconBg: "bg-emerald-500/10 border-emerald-500/20",
+    iconColor: "text-emerald-600 dark:text-emerald-400",
+    object: {
+      singularLabel: "Микрочип",
+      pluralLabel: "Микрочипы и клейма",
+      code: "pet_chip",
+      icon: "tag",
+      description: "Реестр идентификационных микрочипов и клейм пациентов клиники",
+    },
+    fields: [
+      { code: "chip_number", label: "Номер микрочипа (15 знаков)", dataType: "text", isRequired: true, isUnique: true, isSensitive: false },
+      { code: "implanted_at", label: "Дата чипирования", dataType: "date", isRequired: true, isUnique: false, isSensitive: false },
+      {
+        code: "chip_database",
+        label: "База данных чипов",
+        dataType: "select",
+        isRequired: true,
+        isUnique: false,
+        isSensitive: false,
+        validation: {
+          options: [
+            { code: "animal_face", label: "AnimalFace" },
+            { code: "freechip", label: "FreeChip" },
+            { code: "animal_id", label: "Animal-ID" },
+            { code: "international", label: "Международная база" },
+          ],
+        },
+      },
+      {
+        code: "localization",
+        label: "Место введения",
+        dataType: "select",
+        isRequired: true,
+        isUnique: false,
+        isSensitive: false,
+        validation: {
+          options: [
+            { code: "withers", label: "Область холки" },
+            { code: "left_neck", label: "Левая сторона шеи" },
+            { code: "shoulder", label: "Под лопаткой" },
+          ],
+        },
+      },
+      { code: "tattoo_number", label: "Номер клейма / татуировки", dataType: "text", isRequired: false, isUnique: false, isSensitive: false },
+    ],
+    relations: [
+      { code: "pet_id", label: "Идентифицированный питомец", reverseLabel: "Электронные чипы", targetObjectCode: "pet", isRequired: true },
+    ],
+  },
+  {
+    id: "hotel_booking",
+    title: "Зоогостиница и передержка",
+    description: "Бронирование номеров и вольеров временного содержания, рацион и график выгула.",
+    badge: "5 полей · 2 связи",
+    icon: "building-2",
+    iconBg: "bg-amber-500/10 border-amber-500/20",
+    iconColor: "text-amber-600 dark:text-amber-400",
+    object: {
+      singularLabel: "Бронь передержки",
+      pluralLabel: "Брони передержки",
+      code: "hotel_booking",
+      icon: "building-2",
+      description: "Учет временного размещения пациентов в зоогостинице клиники",
+    },
+    fields: [
+      { code: "room_number", label: "Номер бокса / вольера", dataType: "text", isRequired: true, isUnique: false, isSensitive: false },
+      { code: "check_in_at", label: "Дата и время заезда", dataType: "datetime", isRequired: true, isUnique: false, isSensitive: false },
+      { code: "check_out_at", label: "Дата и время выезда", dataType: "datetime", isRequired: true, isUnique: false, isSensitive: false },
+      {
+        code: "diet_type",
+        label: "Тип питания",
+        dataType: "select",
+        isRequired: true,
+        isUnique: false,
+        isSensitive: false,
+        validation: {
+          options: [
+            { code: "clinic_dry", label: "Сухой корм клиники" },
+            { code: "owner_food", label: "Корм владельца" },
+            { code: "natural", label: "Натуральный рацион" },
+          ],
+        },
+      },
+      { code: "daily_rate", label: "Стоимость за сутки (₽)", dataType: "money", isRequired: true, isUnique: false, isSensitive: false },
+    ],
+    relations: [
+      { code: "pet_id", label: "Постоялец (питомец)", reverseLabel: "История передержек", targetObjectCode: "pet", isRequired: true },
+      { code: "client_id", label: "Заказчик (владелец)", reverseLabel: "Заказы зоогостиницы", targetObjectCode: "client", isRequired: true },
+    ],
+  },
+];
 export function CustomObjectsSettingsPage({
   navigate,
 }: {
@@ -146,6 +314,8 @@ export function CustomObjectsSettingsPage({
     Record<string, Record<number, "none" | "view" | "edit">>
   >({});
   const [behaviorsCode, setBehaviorsCode] = useState("");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState<"all" | "active" | "deactivated">("all");
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -175,6 +345,36 @@ export function CustomObjectsSettingsPage({
     setRelations([]);
     setStep(0);
     setWizardOpen(true);
+  };
+
+  const createFromTemplate = async (template: VetStarterTemplate) => {
+    setSaving(true);
+    try {
+      const result = await api<{ object: ObjectItem }>("/api/custom-objects", {
+        method: "POST",
+        body: JSON.stringify({
+          ...template.object,
+          fields: template.fields,
+          relations: template.relations,
+          reason: `Развертывание стартового ветеринарного объекта «${template.title}»`,
+        }),
+      });
+      toast.success(`Объект «${result.object.pluralLabel}» успешно создан`);
+      await load();
+    } catch (error) {
+      toast.error(
+        error instanceof Error ? error.message : "Не удалось создать объект",
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const applyWizardPreset = (template: VetStarterTemplate) => {
+    setObject({ ...template.object });
+    setFields([...template.fields]);
+    setRelations([...template.relations]);
+    toast.info(`Применен шаблон «${template.title}». Проверьте параметры и нажмите «Далее».`);
   };
   const canContinue =
     step === 0
@@ -439,137 +639,361 @@ export function CustomObjectsSettingsPage({
     ],
     [items],
   );
+  const totalObjects = items.length;
+  const activeObjects = items.filter((i) => i.status === "active").length;
+  const totalFields = items.reduce((sum, i) => sum + (i.fieldsCount || 0), 0);
+  const totalRelations = items.reduce((sum, i) => sum + (i.relationsCount || 0), 0);
+
+  const filteredItems = useMemo(() => {
+    return items.filter((item) => {
+      if (statusFilter !== "all" && item.status !== statusFilter) return false;
+      if (!searchQuery.trim()) return true;
+      const q = searchQuery.toLowerCase();
+      return (
+        item.pluralLabel.toLowerCase().includes(q) ||
+        item.singularLabel.toLowerCase().includes(q) ||
+        item.code.toLowerCase().includes(q) ||
+        (item.description && item.description.toLowerCase().includes(q))
+      );
+    });
+  }, [items, searchQuery, statusFilter]);
+
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-start justify-between gap-3">
+    <div className="space-y-6 pb-20">
+      {/* 1. Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold">Пользовательские объекты</h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Создавайте самостоятельные CRM-сущности с полями, связями, правами и
-            управляемым жизненным циклом.
+          <h1 className="text-xl font-bold tracking-tight text-foreground">Пользовательские объекты</h1>
+          <p className="text-xs sm:text-sm text-muted-foreground mt-0.5">
+            Создавайте самостоятельные CRM-сущности с полями, связями, правами и управляемым жизненным циклом
           </p>
         </div>
-        <div className="flex flex-wrap gap-2">
-          <Button variant="outline" onClick={() => setImportOpen(true)}>
-            <Upload />
-            Импорт
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="outline" size="sm" onClick={() => setImportOpen(true)} className="h-8 text-xs gap-1.5 shadow-xs">
+            <Upload className="size-3.5" />
+            Импорт схемы
           </Button>
-          <Button onClick={startWizard}>
-            <Plus />
+          <Button size="sm" onClick={startWizard} className="h-8 text-xs gap-1.5 shadow-xs">
+            <Plus className="size-3.5" />
             Новый объект
           </Button>
         </div>
       </div>
+
+      {/* 2. KPI Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="rounded-2xl border border-border/70 bg-card p-4 shadow-xs flex items-center gap-3.5">
+          <div className="size-10 rounded-xl bg-primary/10 text-primary flex items-center justify-center shrink-0">
+            <Layers className="size-5" />
+          </div>
+          <div>
+            <div className="text-xl font-bold leading-none text-foreground">{totalObjects}</div>
+            <div className="text-xs text-muted-foreground mt-1">Всего объектов ({activeObjects} акт.)</div>
+          </div>
+        </div>
+
+        <div className="rounded-2xl border border-border/70 bg-card p-4 shadow-xs flex items-center gap-3.5">
+          <div className="size-10 rounded-xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+            <Database className="size-5" />
+          </div>
+          <div>
+            <div className="text-xl font-bold leading-none text-foreground">{totalFields}</div>
+            <div className="text-xs text-muted-foreground mt-1">Пользовательских полей</div>
+          </div>
+        </div>
+
+        <div className="rounded-2xl border border-border/70 bg-card p-4 shadow-xs flex items-center gap-3.5">
+          <div className="size-10 rounded-xl bg-blue-500/10 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+            <Link2 className="size-5" />
+          </div>
+          <div>
+            <div className="text-xl font-bold leading-none text-foreground">{totalRelations}</div>
+            <div className="text-xs text-muted-foreground mt-1">Связей с ядром (питомцы, клиенты)</div>
+          </div>
+        </div>
+
+        <div className="rounded-2xl border border-border/70 bg-card p-4 shadow-xs flex items-center gap-3.5">
+          <div className="size-10 rounded-xl bg-purple-500/10 text-purple-600 dark:text-purple-400 flex items-center justify-center shrink-0">
+            <ShieldCheck className="size-5" />
+          </div>
+          <div>
+            <div className="text-xl font-bold leading-none text-foreground">Защищено</div>
+            <div className="text-xs text-muted-foreground mt-1">Impact-аудит и ролевой доступ</div>
+          </div>
+        </div>
+      </div>
+
+      {/* 3. Search and Filters */}
+      {items.length > 0 && (
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 bg-card p-2.5 rounded-2xl border border-border/60 shadow-xs">
+          <div className="relative flex-1 max-w-md">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-muted-foreground" />
+            <Input
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Поиск по названию, коду или описанию..."
+              className="pl-9 h-8 text-xs bg-muted/30 border-border/50"
+            />
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setStatusFilter("all")}
+              className={cn(
+                "px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer",
+                statusFilter === "all" ? "bg-primary text-primary-foreground font-semibold shadow-xs" : "text-muted-foreground hover:text-foreground hover:bg-muted/50"
+              )}
+            >
+              Все ({items.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setStatusFilter("active")}
+              className={cn(
+                "px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer",
+                statusFilter === "active" ? "bg-primary text-primary-foreground font-semibold shadow-xs" : "text-muted-foreground hover:text-foreground hover:bg-muted/50"
+              )}
+            >
+              Активные ({activeObjects})
+            </button>
+            <button
+              type="button"
+              onClick={() => setStatusFilter("deactivated")}
+              className={cn(
+                "px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer",
+                statusFilter === "deactivated" ? "bg-primary text-primary-foreground font-semibold shadow-xs" : "text-muted-foreground hover:text-foreground hover:bg-muted/50"
+              )}
+            >
+              Архив ({items.filter(i => i.status === "deactivated").length})
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* 4. Content Area */}
       {loading ? (
-        <div className="flex h-52 items-center justify-center rounded-xl border text-sm text-muted-foreground">
-          <Loader2 className="mr-2 size-4 animate-spin" />
-          Загрузка…
+        <div className="flex h-52 items-center justify-center rounded-2xl border bg-card text-xs text-muted-foreground">
+          <Loader2 className="mr-2 size-4 animate-spin text-primary" />
+          Загрузка объектов…
         </div>
       ) : items.length === 0 ? (
-        <div className="rounded-xl border border-dashed p-10 text-center">
-          <FileJson className="mx-auto size-9 text-muted-foreground" />
-          <h2 className="mt-3 font-medium">
-            Пользовательских объектов пока нет
-          </h2>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Создайте первый объект с собственными полями и связями.
-          </p>
+        /* Интеллектуальный Empty State с ветеринарными шаблонами */
+        <div className="rounded-2xl border border-dashed border-border/80 bg-card/60 p-6 sm:p-10 space-y-8">
+          <div className="text-center max-w-xl mx-auto space-y-2">
+            <div className="size-12 rounded-2xl bg-primary/10 text-primary flex items-center justify-center mx-auto mb-3 shadow-xs">
+              <Sparkles className="size-6" />
+            </div>
+            <h2 className="text-lg font-bold text-foreground tracking-tight">
+              Пользовательские объекты расширяют клинические возможности Heew CRM
+            </h2>
+            <p className="text-xs sm:text-sm text-muted-foreground">
+              Создавайте отраслевые ветеринарные сущности с автоматической валидацией, связями с пациентами и ролевыми правами доступа.
+            </p>
+          </div>
+
+          <div className="space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                Готовые ветеринарные шаблоны (развертывание в 1 клик):
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              {VET_STARTER_TEMPLATES.map((tpl) => (
+                <div
+                  key={tpl.id}
+                  className="rounded-2xl border border-border/70 bg-card p-4 flex flex-col justify-between hover:shadow-sm transition-all space-y-4"
+                >
+                  <div className="space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <div className={cn("size-9 rounded-xl flex items-center justify-center border", tpl.iconBg)}>
+                        <MetadataIcon code={tpl.icon} className={cn("size-4.5", tpl.iconColor)} />
+                      </div>
+                      <span className="font-mono text-[10px] font-bold text-muted-foreground rounded bg-muted/60 px-1.5 py-0.5 border border-border/40">
+                        {tpl.badge}
+                      </span>
+                    </div>
+
+                    <div>
+                      <h3 className="font-bold text-sm text-foreground">{tpl.title}</h3>
+                      <p className="text-xs text-muted-foreground mt-1 leading-relaxed">
+                        {tpl.description}
+                      </p>
+                    </div>
+                  </div>
+
+                  <Button
+                    onClick={() => createFromTemplate(tpl)}
+                    disabled={saving}
+                    size="sm"
+                    className="w-full text-xs font-semibold h-8 gap-1.5 shadow-xs cursor-pointer"
+                  >
+                    {saving ? <Loader2 className="size-3.5 animate-spin" /> : <Plus className="size-3.5" />}
+                    Развернуть шаблон
+                  </Button>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="pt-4 border-t border-border/40 flex items-center justify-center">
+            <Button
+              variant="outline"
+              onClick={startWizard}
+              size="sm"
+              className="text-xs gap-1.5 h-8 cursor-pointer"
+            >
+              <Plus className="size-3.5" />
+              Собрать собственный объект с нуля в мастере
+            </Button>
+          </div>
+        </div>
+      ) : filteredItems.length === 0 ? (
+        <div className="rounded-2xl border border-dashed p-10 text-center text-muted-foreground bg-card">
+          <p className="text-sm font-medium">Ничего не найдено по запросу «{searchQuery}»</p>
+          <Button variant="outline" size="sm" onClick={() => { setSearchQuery(""); setStatusFilter("all"); }} className="mt-3 text-xs">
+            Сбросить фильтры
+          </Button>
         </div>
       ) : (
-        <div className="grid gap-3 lg:grid-cols-2">
-          {items.map((item) => (
-            <article key={item.id} className="rounded-xl border bg-card p-4">
-              <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span className="flex size-8 items-center justify-center rounded-lg bg-muted">
+        /* Список карточек объектов */
+        <div className="grid gap-4 md:grid-cols-2">
+          {filteredItems.map((item) => (
+            <article
+              key={item.id}
+              className="rounded-2xl border border-border/70 bg-card p-5 shadow-xs flex flex-col justify-between space-y-4 hover:border-border transition-all"
+            >
+              <div className="space-y-3">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <span className="flex size-10 items-center justify-center rounded-xl bg-primary/10 border border-primary/20 text-primary shrink-0">
                       <MetadataIcon code={item.icon} className="size-5" />
                     </span>
-                    <h2 className="truncate font-semibold">
-                      {item.pluralLabel}
-                    </h2>
+                    <div className="min-w-0">
+                      <h2 className="truncate font-bold text-sm text-foreground">
+                        {item.pluralLabel}
+                      </h2>
+                      <div className="flex items-center gap-1.5 mt-0.5">
+                        <span className="font-mono text-[11px] text-muted-foreground bg-muted/60 px-1.5 py-0.2 rounded border border-border/40">
+                          {item.code}
+                        </span>
+                        {item.status === "active" ? (
+                          <span className="font-mono text-[10px] font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-1.5 py-0.2 rounded">
+                            [АКТИВЕН]
+                          </span>
+                        ) : (
+                          <span className="font-mono text-[10px] font-bold text-zinc-500 bg-zinc-500/10 border border-zinc-500/20 px-1.5 py-0.2 rounded">
+                            [ДЕАКТИВИРОВАН]
+                          </span>
+                        )}
+                      </div>
+                    </div>
                   </div>
-                  <p className="mt-1 text-xs text-muted-foreground">
-                    {item.code} ·{" "}
-                    {metadataLabel(LIFECYCLE_STATUS_LABELS, item.status)}
-                  </p>
-                  <p className="mt-2 line-clamp-2 text-sm text-muted-foreground">
-                    {item.description || "Описание не задано"}
-                  </p>
+
+                  <div className="flex flex-col items-end gap-1 text-[11px] text-muted-foreground shrink-0 font-medium">
+                    <span className="rounded-full bg-muted/50 px-2 py-0.5 border border-border/40">
+                      Полей: {item.fieldsCount || 0}
+                    </span>
+                    <span className="rounded-full bg-muted/50 px-2 py-0.5 border border-border/40">
+                      Связей: {item.relationsCount || 0}
+                    </span>
+                  </div>
                 </div>
+
+                <p className="text-xs text-muted-foreground line-clamp-2 leading-relaxed">
+                  {item.description || "Описание пользовательского объекта не задано."}
+                </p>
               </div>
-              <div className="mt-4 flex flex-wrap gap-2">
-                {item.status === "active" && (
-                  <Button
-                    size="sm"
-                    onClick={() => navigate(`/objects/${item.code}`)}
-                  >
-                    Открыть
-                  </Button>
-                )}
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => openPermissions(item.code)}
-                >
-                  <KeyRound />
-                  Права
-                </Button>
-                {item.status === "active" && (
+
+              {/* Действия карточки */}
+              <div className="space-y-2 pt-3 border-t border-border/40">
+                <div className="flex flex-wrap items-center gap-2">
+                  {item.status === "active" && (
+                    <Button
+                      size="sm"
+                      onClick={() => navigate(`/objects/${item.code}`)}
+                      className="text-xs h-7.5 gap-1 font-semibold shadow-xs cursor-pointer"
+                    >
+                      Открыть реестр
+                    </Button>
+                  )}
                   <Button
                     size="sm"
                     variant="outline"
-                    onClick={() => setBehaviorsCode(item.code)}
+                    onClick={() => openPermissions(item.code)}
+                    className="text-xs h-7.5 gap-1 cursor-pointer"
                   >
-                    <GitBranch />
-                    Условия
+                    <KeyRound className="size-3" />
+                    Права
                   </Button>
-                )}
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => download(item, false)}
-                >
-                  <Download />
-                  Схема
-                </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => download(item, true)}
-                >
-                  <Download />С данными
-                </Button>
-                {item.status === "active" ? (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    className="text-destructive"
-                    onClick={() => lifecycle(item, "deactivate")}
-                  >
-                    <Archive />
-                    Деактивировать
-                  </Button>
-                ) : item.status === "deactivated" ? (
-                  <>
+                  {item.status === "active" && (
                     <Button
                       size="sm"
                       variant="outline"
-                      onClick={() => lifecycle(item, "restore")}
+                      onClick={() => setBehaviorsCode(item.code)}
+                      className="text-xs h-7.5 gap-1 cursor-pointer"
                     >
-                      <RotateCcw />
-                      Восстановить
+                      <GitBranch className="size-3" />
+                      Условия
                     </Button>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5 text-xs pt-1">
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => download(item, false)}
+                    className="h-6 px-2 text-[11px] text-muted-foreground hover:text-foreground cursor-pointer"
+                    title="Скачать JSON схему"
+                  >
+                    <Download className="size-3 mr-1" />
+                    Схема
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => download(item, true)}
+                    className="h-6 px-2 text-[11px] text-muted-foreground hover:text-foreground cursor-pointer"
+                    title="Экспортировать схему с записями"
+                  >
+                    <Download className="size-3 mr-1" />
+                    С данными
+                  </Button>
+                  {item.status === "active" ? (
                     <Button
                       size="sm"
-                      variant="destructive"
-                      onClick={() => previewImpact(item)}
+                      variant="ghost"
+                      className="h-6 px-2 text-[11px] text-destructive/80 hover:text-destructive hover:bg-destructive/10 ml-auto cursor-pointer"
+                      onClick={() => lifecycle(item, "deactivate")}
                     >
-                      <Trash2 />
-                      Удалить
+                      <Archive className="size-3 mr-1" />
+                      Деактивировать
                     </Button>
-                  </>
-                ) : null}
+                  ) : item.status === "deactivated" ? (
+                    <div className="flex items-center gap-1 ml-auto">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => lifecycle(item, "restore")}
+                        className="h-6 px-2 text-[11px] cursor-pointer"
+                      >
+                        <RotateCcw className="size-3 mr-1" />
+                        Восстановить
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="destructive"
+                        onClick={() => previewImpact(item)}
+                        className="h-6 px-2 text-[11px] cursor-pointer"
+                      >
+                        <Trash2 className="size-3 mr-1" />
+                        Удалить
+                      </Button>
+                    </div>
+                  ) : null}
+                </div>
               </div>
             </article>
           ))}
@@ -610,7 +1034,29 @@ export function CustomObjectsSettingsPage({
             ))}
           </div>
           {step === 0 && (
-            <div className="grid gap-4 sm:grid-cols-2">
+            <div className="space-y-4">
+              <div className="rounded-xl border border-primary/20 bg-primary/5 p-3">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground block mb-2">
+                  Быстрые ветеринарные заготовки:
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {VET_STARTER_TEMPLATES.map((tpl) => (
+                    <Button
+                      key={tpl.id}
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-7 text-xs bg-background hover:bg-muted gap-1.5 cursor-pointer shadow-none"
+                      onClick={() => applyWizardPreset(tpl)}
+                    >
+                      <MetadataIcon code={tpl.icon} className="size-3 text-primary" />
+                      <span>{tpl.title}</span>
+                    </Button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid gap-4 sm:grid-cols-2">
               <div>
                 <Label>Название в единственном числе *</Label>
                 <Input
@@ -682,6 +1128,7 @@ export function CustomObjectsSettingsPage({
                   }
                 />
               </div>
+            </div>
             </div>
           )}
           {step === 1 && (

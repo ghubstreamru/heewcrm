@@ -262,15 +262,44 @@ export function createPublicApiService(db, { customObjectService, fetchImpl = fe
     if (!name || name.length > 120) throw apiError(400, "invalid_name", "Название должно содержать 1–120 символов");
     const role = await db.get("SELECT id,code,name FROM clinic_roles WHERE id=? AND clinic_id=? AND status='active'", [Number(input.roleId), clinicId]);
     if (!role) throw apiError(400, "invalid_role", "Роль не найдена в этой клинике");
+
+    const existing = await db.get("SELECT * FROM service_accounts WHERE clinic_id=? AND name=?", [clinicId, name]);
+    if (existing) {
+      if (existing.status === "revoked") {
+        await db.run("UPDATE service_accounts SET status='active', role_id=?, revoked_at=NULL WHERE id=?", [role.id, existing.id]);
+        await writeAudit(clinicId, actor, "service_account.restore", "service_account", existing.id, { name, roleId: role.id });
+        return { id: existing.id, name, role, status: "active", restored: true };
+      }
+      if (input.reuseExisting) {
+        return { id: existing.id, name, role: { id: existing.role_id, name: role.name }, status: "active", reused: true };
+      }
+      throw apiError(409, "service_account_exists", `Интеграционный профиль «${name}» уже существует`);
+    }
+
     const id = crypto.randomUUID();
     await db.run(`INSERT INTO service_accounts (id,clinic_id,role_id,name,created_by_account_id,created_by_membership_id) VALUES (?,?,?,?,?,?)`, [id, clinicId, role.id, name, actor.accountId, actor.membershipId]);
     await writeAudit(clinicId, actor, "service_account.create", "service_account", id, { name, roleId: role.id });
     return { id, name, role, status: "active" };
   }
 
+  async function revokeServiceAccount(clinicId, actor, accountId) {
+    const account = await db.get("SELECT * FROM service_accounts WHERE id=? AND clinic_id=?", [requireUuid(accountId), clinicId]);
+    if (!account) throw apiError(404, "service_account_not_found", "Интеграционный профиль не найден");
+    if (account.status === "revoked") throw apiError(400, "already_revoked", "Интеграционный профиль уже отозван");
+
+    await db.run("UPDATE service_accounts SET status='revoked', revoked_at=CURRENT_TIMESTAMP WHERE id=? AND clinic_id=?", [account.id, clinicId]);
+    await db.run("UPDATE api_tokens SET revoked_at=CURRENT_TIMESTAMP WHERE service_account_id=? AND clinic_id=? AND revoked_at IS NULL", [account.id, clinicId]);
+    await db.run("UPDATE webhook_subscriptions SET status='deactivated', deactivated_at=CURRENT_TIMESTAMP WHERE service_account_id=? AND clinic_id=? AND status='active'", [account.id, clinicId]);
+    await writeAudit(clinicId, actor, "service_account.revoke", "service_account", account.id, { name: account.name });
+    return { success: true, id: account.id, status: "revoked" };
+  }
+
   async function createToken(clinicId, actor, accountId, input) {
-    const account = await db.get("SELECT * FROM service_accounts WHERE id=? AND clinic_id=? AND status='active'", [requireUuid(accountId), clinicId]);
-    if (!account) throw apiError(404, "service_account_not_found", "Service account не найден");
+    const account = await db.get("SELECT * FROM service_accounts WHERE id=? AND clinic_id=?", [requireUuid(accountId), clinicId]);
+    if (!account) throw apiError(404, "service_account_not_found", "Интеграционный профиль не найден");
+    if (account.status === "revoked") {
+      throw apiError(400, "service_account_revoked", "Интеграционный профиль отозван. Восстановите профиль перед выпуском ключей.");
+    }
     const name = String(input.name || "Основной токен").trim().slice(0, 120);
     const scopes = normalizeScopes(input.scopes);
     const prefix = crypto.randomBytes(9).toString("hex");
@@ -294,8 +323,9 @@ export function createPublicApiService(db, { customObjectService, fetchImpl = fe
   }
 
   async function createWebhook(clinicId, actor, input) {
-    const account = await db.get("SELECT id FROM service_accounts WHERE id=? AND clinic_id=? AND status='active'", [requireUuid(input.serviceAccountId, "serviceAccountId"), clinicId]);
-    if (!account) throw apiError(400, "invalid_service_account", "Service account не найден");
+    const account = await db.get("SELECT id, status FROM service_accounts WHERE id=? AND clinic_id=?", [requireUuid(input.serviceAccountId, "serviceAccountId"), clinicId]);
+    if (!account) throw apiError(404, "invalid_service_account", "Интеграционный профиль не найден");
+    if (account.status === "revoked") throw apiError(400, "service_account_revoked", "Интеграционный профиль отозван");
     const name = String(input.name || "").trim();
     if (!name || name.length > 120) throw apiError(400, "invalid_name", "Название должно содержать 1–120 символов");
     const url = await validateWebhookUrl(input.url, lookupImpl);
@@ -392,13 +422,48 @@ export function createPublicApiService(db, { customObjectService, fetchImpl = fe
     timer.unref?.();
   }
 
-  return { authenticate, requireScope, beginIdempotency, completeIdempotency, cancelIdempotency, createServiceAccount, createToken, revokeToken, createWebhook, deactivateWebhook, listAdmin, enqueueRecordEvent, start, auditContext };
+  return { authenticate, requireScope, beginIdempotency, completeIdempotency, cancelIdempotency, createServiceAccount, revokeServiceAccount, createToken, revokeToken, createWebhook, deactivateWebhook, listAdmin, enqueueRecordEvent, start, auditContext };
 }
 
 function publicError(res, error, requestId) {
-  const status = Number(error.status || 500);
+  let status = Number(error.status || error.statusCode || 0);
+  let message = error.message;
+  let code = error.code;
+
+  if (error.code === 'SQLITE_CONSTRAINT' || error.name === 'SqliteError') {
+    const rawMsg = String(error.message || '');
+    if (rawMsg.includes('UNIQUE constraint failed')) {
+      status = 409;
+      code = code || 'unique_conflict';
+      message = 'Запись с такими уникальными данными уже существует';
+    } else if (rawMsg.includes('FOREIGN KEY constraint failed')) {
+      status = 400;
+      code = code || 'foreign_key_violation';
+      message = 'Связанная запись не найдена или используется в других объектах';
+    } else if (rawMsg.includes('CHECK constraint failed')) {
+      status = 400;
+      code = code || 'check_violation';
+      message = 'Значение не удовлетворяет условиям валидации данных';
+    } else if (rawMsg.includes('NOT NULL constraint failed')) {
+      status = 400;
+      code = code || 'not_null_violation';
+      message = 'Обязательное поле не заполнено';
+    } else {
+      status = 400;
+      code = code || 'constraint_failed';
+      message = 'Нарушено ограничение целостности данных';
+    }
+  }
+
+  if (!status) status = 500;
   if (status >= 500) console.error(`Public API error ${requestId}:`, error);
-  return res.status(status).json({ error: { code: error.code || (status >= 500 ? "internal_error" : "request_failed"), message: status >= 500 ? "Внутренняя ошибка сервера" : error.message, requestId } });
+  return res.status(status).json({
+    error: {
+      code: code || (status >= 500 ? "internal_error" : "request_failed"),
+      message: status >= 500 ? "Внутренняя ошибка сервера" : message,
+      requestId
+    }
+  });
 }
 
 function applyFiltersAndSort(items, query) {
@@ -499,6 +564,7 @@ export function registerPublicApiRoutes({ app, customObjectService, publicApiSer
 
   app.get("/api/public-api/admin", ...requirePermission("api.manage"), async (req, res) => res.json(await publicApiService.listAdmin(req.currentUser.clinic_id)));
   app.post("/api/public-api/service-accounts", ...requirePermission("api.manage"), async (req, res, next) => { try { res.status(201).json({ account: await publicApiService.createServiceAccount(req.currentUser.clinic_id, { accountId: req.currentUser.account_id, membershipId: req.currentUser.id }, req.body) }); } catch (error) { next(error); } });
+  app.post("/api/public-api/service-accounts/:id/revoke", ...requirePermission("api.manage"), async (req, res, next) => { try { res.json(await publicApiService.revokeServiceAccount(req.currentUser.clinic_id, { accountId: req.currentUser.account_id, membershipId: req.currentUser.id }, req.params.id)); } catch (error) { next(error); } });
   app.post("/api/public-api/service-accounts/:id/tokens", ...requirePermission("api.manage"), async (req, res, next) => { try { res.status(201).json({ token: await publicApiService.createToken(req.currentUser.clinic_id, { accountId: req.currentUser.account_id, membershipId: req.currentUser.id }, req.params.id, req.body) }); } catch (error) { next(error); } });
   app.post("/api/public-api/tokens/:id/revoke", ...requirePermission("api.manage"), async (req, res, next) => { try { await publicApiService.revokeToken(req.currentUser.clinic_id, { accountId: req.currentUser.account_id, membershipId: req.currentUser.id }, req.params.id); res.json({ success: true }); } catch (error) { next(error); } });
   app.post("/api/public-api/webhooks", ...requirePermission("api.manage"), async (req, res, next) => { try { res.status(201).json({ webhook: await publicApiService.createWebhook(req.currentUser.clinic_id, { accountId: req.currentUser.account_id, membershipId: req.currentUser.id }, req.body) }); } catch (error) { next(error); } });

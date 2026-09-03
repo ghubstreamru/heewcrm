@@ -7,6 +7,7 @@ import {
   ChevronRight,
   CirclePause,
   CirclePlay,
+  Clock,
   GitBranch,
   KeyRound,
   Loader2,
@@ -15,10 +16,14 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
+  Search,
+  ShieldCheck,
   ShieldX,
+  Sparkles,
   Square,
   Trash2,
   Workflow as WorkflowIcon,
+  Zap,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/context/auth-context";
@@ -156,11 +161,7 @@ const EMPTY_GRAPH: Graph = {
   edges: [],
 };
 const EMPTY_RECIPE: Recipe = { schemaVersion: 1, trigger: { type: "record_created", objectCode: "client" }, conditions: [], timing: { mode: "immediate", seconds: 0 }, actions: [{ type: "create_task", title: "Новая задача", priority: "normal", description: "" }] };
-const STATUS_LABEL: Record<WorkflowStatus, string> = {
-  draft: "Черновик",
-  published: "Опубликован",
-  deactivated: "Деактивирован",
-};
+
 const RUN_LABEL: Record<string, string> = {
   queued: "В очереди",
   running: "Выполняется",
@@ -170,6 +171,126 @@ const RUN_LABEL: Record<string, string> = {
   succeeded: "Успешно",
   failed: "Ошибка",
 };
+
+interface VeterinaryWorkflowStarter {
+  code: string;
+  name: string;
+  badge: string;
+  iconBg: string;
+  iconColor: string;
+  description: string;
+  pipeline: {
+    trigger: string;
+    condition?: string;
+    delay?: string;
+    action: string;
+  };
+  templateIndex: number;
+}
+
+const VET_WORKFLOW_STARTERS: VeterinaryWorkflowStarter[] = [
+  {
+    code: "vip_client_created",
+    name: "VIP-клиент: персональное сопровождение",
+    badge: "Задача + SMS черновик",
+    iconBg: "bg-blue-500/10 border-blue-500/20",
+    iconColor: "text-blue-600 dark:text-blue-400",
+    description: "При регистрации клиента с особым статусом поставить задачу управляющему и сформировать персональное приветствие.",
+    pipeline: {
+      trigger: "Создание: Клиент",
+      condition: "vip = true",
+      action: "Задача главврачу + SMS",
+    },
+    templateIndex: 0,
+  },
+  {
+    code: "record_changed_task",
+    name: "Первичный приём: проверка чипа и документов",
+    badge: "Задача администратору",
+    iconBg: "bg-emerald-500/10 border-emerald-500/20",
+    iconColor: "text-emerald-600 dark:text-emerald-400",
+    description: "При регистрации нового питомца поставить задачу администратору проверить ветпаспорт, микрочип и завести медкарту.",
+    pipeline: {
+      trigger: "Создание: Питомец",
+      action: "Задача: Проверить чип и паспорт",
+    },
+    templateIndex: 1,
+  },
+  {
+    code: "delayed_internal_reminder",
+    name: "Контрольный звонок после приёма (24ч)",
+    badge: "Отложенное напоминание",
+    iconBg: "bg-purple-500/10 border-purple-500/20",
+    iconColor: "text-purple-600 dark:text-purple-400",
+    description: "Через 24 часа после сложного визита поставить задачу ассистенту узнать самочувствие пациента после процедуры.",
+    pipeline: {
+      trigger: "Ручной запуск / Визит",
+      delay: "Через 24 часа",
+      action: "Уведомление: Узнать самочувствие",
+    },
+    templateIndex: 2,
+  },
+  {
+    code: "message_draft",
+    name: "Напоминание о плановой ревакцинации",
+    badge: "Сервисный черновик",
+    iconBg: "bg-amber-500/10 border-amber-500/20",
+    iconColor: "text-amber-600 dark:text-amber-400",
+    description: "Подготовить черновик сервисного напоминания владельцу о сроках плановой ревакцинации питомца.",
+    pipeline: {
+      trigger: "Ручной запуск / Срок",
+      action: "Черновик SMS клиенту",
+    },
+    templateIndex: 3,
+  },
+];
+
+function getWorkflowPipeline(workflow: Workflow) {
+  const recipe = workflow.publishedVersion?.recipe || workflow.draftVersion?.recipe;
+  if (!recipe) {
+    const nodeCount = workflow.publishedVersion?.definition.nodes.length || workflow.draftVersion?.definition.nodes.length || 0;
+    return {
+      trigger: "DAG Граф",
+      condition: null,
+      delay: null,
+      actions: [`Узлов: ${nodeCount}`],
+    };
+  }
+  const triggerLabels: Record<string, string> = {
+    record_created: `Создание: ${recipe.trigger.objectCode === "client" ? "Клиенты" : recipe.trigger.objectCode === "pet" ? "Питомцы" : recipe.trigger.objectCode}`,
+    record_updated: `Изменение: ${recipe.trigger.objectCode === "client" ? "Клиенты" : recipe.trigger.objectCode === "pet" ? "Питомцы" : recipe.trigger.objectCode}`,
+    field_changed: `Смена поля: ${recipe.trigger.objectCode === "client" ? "Клиенты" : recipe.trigger.objectCode === "pet" ? "Питомцы" : recipe.trigger.objectCode}`,
+    manual: "Ручной запуск",
+    schedule: "По расписанию",
+  };
+  const trigger = triggerLabels[recipe.trigger.type] || recipe.trigger.type;
+
+  let condition = null;
+  if (recipe.conditions && recipe.conditions.length > 0) {
+    const c = recipe.conditions[0];
+    const opLabels: Record<string, string> = { eq: "=", neq: "≠", contains: "содержит", exists: "заполнено" };
+    condition = `${c.field} ${opLabels[c.operator] || c.operator} ${c.value ?? ""}`.trim();
+  }
+
+  let delay = null;
+  if (recipe.timing?.mode === "delay" && recipe.timing.seconds > 0) {
+    const sec = recipe.timing.seconds;
+    if (sec >= 86400) delay = `${Math.round(sec / 86400)} дн.`;
+    else if (sec >= 3600) delay = `${Math.round(sec / 3600)} ч.`;
+    else delay = `${Math.round(sec / 60)} мин.`;
+  }
+
+  const actions = (recipe.actions || []).map((a) => {
+    if (a.type === "create_task") return `Задача: ${a.title || "Новая задача"}`;
+    if (a.type === "notification") return `Уведомление: ${a.title || "Напоминание"}`;
+    if (a.type === "message_draft") return `Черновик: ${a.channel?.toUpperCase() || "SMS"}`;
+    if (a.type === "create_record") return `Создать: ${a.objectCode}`;
+    if (a.type === "update_record") return `Обновить: ${a.objectCode}`;
+    return a.type;
+  });
+
+  return { trigger, condition, delay, actions };
+}
 
 async function api<T>(url: string, options?: RequestInit): Promise<T> {
   const response = await fetch(url, {
@@ -344,14 +465,57 @@ export function WorkflowsSettingsPage() {
   ];
   const catalogLabel = (type: string) =>
     catalog.nodes.find((item) => item.type === type)?.label || type;
+  const [searchQuery, setSearchQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState<"all" | "published" | "draft" | "deactivated">("all");
+
   const stats = useMemo(
     () => ({
+      total: workflows.length,
       published: workflows.filter((item) => item.status === "published").length,
       drafts: workflows.filter((item) => item.draftVersion).length,
       failures: runs.filter((item) => item.status === "failed").length,
     }),
     [runs, workflows],
   );
+
+  const filteredWorkflows = useMemo(() => {
+    return workflows.filter((item) => {
+      if (statusFilter === "published" && item.status !== "published") return false;
+      if (statusFilter === "draft" && !item.draftVersion) return false;
+      if (statusFilter === "deactivated" && item.status !== "deactivated") return false;
+      if (!searchQuery.trim()) return true;
+      const q = searchQuery.toLowerCase();
+      return (
+        item.name.toLowerCase().includes(q) ||
+        item.code.toLowerCase().includes(q) ||
+        (item.description && item.description.toLowerCase().includes(q))
+      );
+    });
+  }, [workflows, searchQuery, statusFilter]);
+
+  const deployTemplate = (template: RecipeTemplate) =>
+    void perform(async () => {
+      const code = `rule_${Date.now().toString(36)}`;
+      const created = await api<{ workflow: Workflow }>("/api/workflows", {
+        method: "POST",
+        body: JSON.stringify({
+          name: template.name,
+          code,
+          description: template.description,
+          reason: `Развертывание ветеринарного шаблона «${template.name}»`,
+        }),
+      });
+      const updated = await api<{ workflow: Workflow }>(`/api/workflows/${created.workflow.id}/draft`, {
+        method: "PUT",
+        body: JSON.stringify({
+          recipe: template.recipe,
+          reason: `Применение шаблона ${template.name}`,
+        }),
+      });
+      toast.success(`Правило «${template.name}» создано`);
+      await load();
+      openEditor(updated.workflow);
+    });
 
   const perform = async (operation: () => Promise<void>) => {
     setBusy(true);
@@ -822,257 +986,486 @@ export function WorkflowsSettingsPage() {
     );
 
   return (
-    <div className="min-w-0 space-y-4">
-      <Card>
-        <CardHeader className="gap-3 sm:flex-row sm:items-start sm:justify-between">
-          <div>
-            <CardTitle>Автоматизации</CardTitle>
-            <CardDescription>
-              Простые правила, которые помогают команде не забывать важные действия. Например: после новой записи создать задачу администратору.
-            </CardDescription>
-          </div>
+    <div className="min-w-0 space-y-6 pb-20">
+      {/* 1. Page Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-bold tracking-tight text-foreground">Автоматизации и сценарии</h1>
+          <p className="text-xs sm:text-sm text-muted-foreground mt-0.5">
+            Автоматические правила клиники: постановка задач персоналу, напоминания о визитах и маршрутизация пациентов без рутины
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
           <Button
             size="sm"
             variant="outline"
             onClick={() => void load()}
             disabled={loading}
+            className="h-8 text-xs gap-1.5 shadow-xs cursor-pointer"
           >
-            <RefreshCw className={loading ? "animate-spin" : ""} />
+            <RefreshCw className={cn("size-3.5", loading && "animate-spin")} />
             Обновить
           </Button>
-        </CardHeader>
-        <CardContent>
-          <div className="grid gap-2 sm:grid-cols-3">
-            <Metric label="Работают" value={stats.published} />
-            <Metric label="На настройке" value={stats.drafts} />
-            <Metric
-              label="Требуют внимания"
-              value={stats.failures}
-              danger={stats.failures > 0}
-            />
+          <Button
+            size="sm"
+            onClick={() => openCreate()}
+            className="h-8 text-xs gap-1.5 shadow-xs cursor-pointer"
+          >
+            <Plus className="size-3.5" />
+            Новое правило
+          </Button>
+        </div>
+      </div>
+
+      {/* 2. Unified KPI Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="rounded-2xl border border-border/70 bg-card p-4 shadow-xs flex items-center gap-3.5">
+          <div className="size-10 rounded-xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+            <WorkflowIcon className="size-5" />
           </div>
-        </CardContent>
-      </Card>
+          <div>
+            <div className="text-xl font-bold leading-none text-foreground">{stats.published}</div>
+            <div className="text-xs text-muted-foreground mt-1">Активных правил (из {stats.total})</div>
+          </div>
+        </div>
+
+        <div className="rounded-2xl border border-border/70 bg-card p-4 shadow-xs flex items-center gap-3.5">
+          <div className="size-10 rounded-xl bg-amber-500/10 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+            <Pencil className="size-5" />
+          </div>
+          <div>
+            <div className="text-xl font-bold leading-none text-foreground">{stats.drafts}</div>
+            <div className="text-xs text-muted-foreground mt-1">Черновиков на настройке</div>
+          </div>
+        </div>
+
+        <div className="rounded-2xl border border-border/70 bg-card p-4 shadow-xs flex items-center gap-3.5">
+          <div className={cn("size-10 rounded-xl flex items-center justify-center shrink-0", stats.failures > 0 ? "bg-rose-500/10 text-rose-600 dark:text-rose-400" : "bg-muted text-muted-foreground")}>
+            <AlertCircle className="size-5" />
+          </div>
+          <div>
+            <div className={cn("text-xl font-bold leading-none", stats.failures > 0 ? "text-destructive" : "text-foreground")}>{stats.failures}</div>
+            <div className="text-xs text-muted-foreground mt-1">Ошибок выполнения</div>
+          </div>
+        </div>
+
+        <div className="rounded-2xl border border-border/70 bg-card p-4 shadow-xs flex items-center gap-3.5">
+          <div className="size-10 rounded-xl bg-purple-500/10 text-purple-600 dark:text-purple-400 flex items-center justify-center shrink-0">
+            <ShieldCheck className="size-5" />
+          </div>
+          <div>
+            <div className="text-xl font-bold leading-none text-foreground">Защищено</div>
+            <div className="text-xs text-muted-foreground mt-1">Изоляция данных · Аудит</div>
+          </div>
+        </div>
+      </div>
+
       {error && (
-        <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">
+        <div className="rounded-2xl border border-destructive/30 bg-destructive/5 p-4 text-xs text-destructive">
           {error}
         </div>
       )}
+
+      {/* 3. Main Tabs */}
       <Tabs value={tab} onValueChange={(value) => setTab(String(value))}>
-        <TabsList className="max-w-full overflow-x-auto">
-          <TabsTrigger value="definitions">
-            <WorkflowIcon />
-            Правила
+        <TabsList className="max-w-full overflow-x-auto bg-muted/50 p-1 rounded-xl">
+          <TabsTrigger value="definitions" className="text-xs gap-1.5 rounded-lg data-[state=active]:shadow-xs">
+            <WorkflowIcon className="size-3.5" />
+            Правила клиники ({workflows.length})
           </TabsTrigger>
-          <TabsTrigger value="runs">
-            <CirclePlay />
-            История
+          <TabsTrigger value="runs" className="text-xs gap-1.5 rounded-lg data-[state=active]:shadow-xs">
+            <CirclePlay className="size-3.5" />
+            Журнал запусков ({runs.length})
           </TabsTrigger>
-          <TabsTrigger value="secrets">
-            <KeyRound />
-            Подключения
-          </TabsTrigger>
-        </TabsList>
-        <TabsContent value="definitions" className="space-y-3">
-          {(catalog.recipe?.templates || []).length > 0 && (
-            <Card>
-              <CardHeader>
-                <CardTitle className="text-base">Начните с готового варианта</CardTitle>
-                <CardDescription>Выберите похожую ситуацию — останется только проверить детали и включить правило.</CardDescription>
-              </CardHeader>
-              <CardContent className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-                {(catalog.recipe?.templates || []).map((template) => (
-                  <button key={template.code} type="button" className="rounded-xl border p-4 text-left transition-colors hover:border-primary/40 hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2" onClick={() => openCreate(template)}>
-                    <span className="block font-medium">{template.name}</span>
-                    <span className="mt-1 block text-sm text-muted-foreground">{template.description}</span>
-                  </button>
-                ))}
-              </CardContent>
-            </Card>
+          {catalog.advancedAllowed && (
+            <TabsTrigger value="secrets" className="text-xs gap-1.5 rounded-lg data-[state=active]:shadow-xs">
+              <KeyRound className="size-3.5" />
+              API-ключи вебхуков ({secrets.length})
+            </TabsTrigger>
           )}
-          <div className="flex justify-end">
-            <Button onClick={() => openCreate()}>
-              <Plus />
-              Создать правило
-            </Button>
-          </div>
+        </TabsList>
+
+        <TabsContent value="definitions" className="space-y-4 pt-2">
           {!workflows.length ? (
-            <Empty
-              icon={<GitBranch />}
-              title="Автоматизаций пока нет"
-              text="Выберите готовый шаблон, укажите кому и какую задачу создать, проверьте результат и включите правило."
-              action={
-                <Button onClick={() => openCreate()}>
-                  <Plus />
-                  Создать правило
-                </Button>
-              }
-            />
-          ) : (
-            workflows.map((workflow) => (
-              <Card
-                key={workflow.id}
-                className={cn(
-                  workflow.status === "deactivated" && "bg-muted/30",
-                )}
-              >
-                <CardHeader className="gap-3 lg:flex-row lg:items-start lg:justify-between">
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <CardTitle className="text-base">
-                        {workflow.name}
-                      </CardTitle>
-                      <Badge status={workflow.status} />
-                      {workflow.draftVersion?.testStatus === "passed" && (
-                        <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-xs text-emerald-800">
-                          Проверено
-                        </span>
-                      )}
-                    </div>
-                    <CardDescription className="mt-1 break-words">
-                      {workflow.description || "Без описания"}
-                    </CardDescription>
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    {workflow.draftVersion &&
-                      workflow.status !== "deactivated" && (
-                        <>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => openEditor(workflow)}
-                          >
-                            <Pencil />
-                            Настроить правило
-                          </Button>
-                          <Button
-                            size="sm"
-                            onClick={() => previewPublish(workflow)}
-                          >
-                            <CheckCircle2 />
-                            Включить правило
-                          </Button>
-                        </>
-                      )}
-                    {workflow.status === "published" &&
-                      workflow.publishedVersion?.definition.trigger?.type ===
-                        "manual" && (
-                        <Button
-                          size="sm"
-                          onClick={() => setManualWorkflow(workflow)}
-                        >
-                          <CirclePlay />
-                          Запустить
-                        </Button>
-                      )}
-                    {workflow.status === "published" &&
-                      workflow.publishedVersion?.definition.trigger?.type ===
-                        "webhook" && (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => createWebhookEndpoint(workflow)}
-                        >
-                          <KeyRound />
-                          Webhook endpoint
-                        </Button>
-                      )}
-                    {workflow.status === "published" &&
-                      !workflow.draftVersion && (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => startDraft(workflow)}
-                        >
-                          <GitBranch />
-                          Изменить правило
-                        </Button>
-                      )}
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      onClick={() =>
-                        setConfirmAction({
-                          workflow,
-                          action:
-                            workflow.status === "deactivated"
-                              ? "restore"
-                              : "deactivate",
-                        })
-                      }
-                    >
-                      {workflow.status === "deactivated" ? (
-                        <RotateCcw />
-                      ) : (
-                        <Archive />
-                      )}
-                      {workflow.status === "deactivated"
-                        ? "Восстановить"
-                        : "Деактивировать"}
-                    </Button>
-                  </div>
-                </CardHeader>
-                <CardContent className="space-y-3">
-                  <div className="grid gap-2 sm:grid-cols-3">
-                    <Info
-                      label="Сейчас работает"
-                      value={
-                        workflow.publishedVersion
-                          ? `v${workflow.publishedVersion.number} · ${formatDate(workflow.publishedVersion.publishedAt)}`
-                          : "Ещё нет"
-                      }
-                    />
-                    <Info
-                      label="Изменения"
-                      value={
-                        workflow.draftVersion
-                          ? `v${workflow.draftVersion.number} · ${workflow.draftVersion.testStatus}`
-                          : "Нет изменений"
-                      }
-                    />
-                    <Info
-                      label="Последнее изменение"
-                      value={formatDate(workflow.updatedAt)}
-                    />
-                  </div>
-                  {workflow.versions.length > 1 && (
-                    <details className="rounded-lg border p-3">
-                      <summary className="cursor-pointer font-medium">
-                        История версий ({workflow.versions.length})
-                      </summary>
-                      <div className="mt-3 space-y-2">
-                        {workflow.versions.map((version) => (
-                          <div
-                            key={version.id}
-                            className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/40 p-2"
-                          >
-                            <span>
-                              v{version.number} · {version.status} ·{" "}
-                              {formatDate(
-                                version.publishedAt || version.createdAt,
-                              )}
+            /* Интеллектуальный Empty State с ветеринарными шаблонами */
+            <div className="rounded-2xl border border-dashed border-border/80 bg-card/60 p-6 sm:p-10 space-y-8">
+              <div className="text-center max-w-xl mx-auto space-y-2">
+                <div className="size-12 rounded-2xl bg-primary/10 text-primary flex items-center justify-center mx-auto mb-3 shadow-xs">
+                  <Sparkles className="size-6" />
+                </div>
+                <h2 className="text-lg font-bold text-foreground tracking-tight">
+                  Автоматизируйте клинические и сервисные процессы Heew CRM
+                </h2>
+                <p className="text-xs sm:text-sm text-muted-foreground">
+                  Создавайте понятные сценарии: реакция на события в карте, напоминания владельцам о повторных визитах и постановка задач персоналу.
+                </p>
+              </div>
+
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                    Готовые ветеринарные шаблоны (развертывание в 1 клик):
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+                  {VET_WORKFLOW_STARTERS.map((starter) => {
+                    const tpl = catalog.recipe?.templates?.[starter.templateIndex];
+                    return (
+                      <div
+                        key={starter.code}
+                        className="rounded-2xl border border-border/70 bg-card p-4 flex flex-col justify-between hover:shadow-sm transition-all space-y-4"
+                      >
+                        <div className="space-y-3">
+                          <div className="flex items-center justify-between">
+                            <div className={cn("size-9 rounded-xl flex items-center justify-center border", starter.iconBg)}>
+                              <Zap className={cn("size-4.5", starter.iconColor)} />
+                            </div>
+                            <span className="font-mono text-[10px] font-bold text-muted-foreground rounded bg-muted/60 px-1.5 py-0.5 border border-border/40">
+                              {starter.badge}
                             </span>
-                            {version.status === "published" &&
-                              version.id !== workflow.publishedVersion?.id &&
-                              !workflow.draftVersion &&
-                              workflow.status !== "deactivated" && (
+                          </div>
+
+                          <div>
+                            <h3 className="font-bold text-sm text-foreground">{starter.name}</h3>
+                            <p className="text-xs text-muted-foreground mt-1 leading-relaxed">
+                              {starter.description}
+                            </p>
+                          </div>
+
+                          <div className="rounded-lg bg-muted/40 p-2.5 text-[11px] space-y-1.5 border border-border/30">
+                            <div className="flex items-center gap-1 text-muted-foreground">
+                              <span className="font-semibold text-foreground shrink-0">Событие:</span>
+                              <span className="truncate">{starter.pipeline.trigger}</span>
+                            </div>
+                            {starter.pipeline.condition && (
+                              <div className="flex items-center gap-1 text-muted-foreground">
+                                <span className="font-semibold text-foreground shrink-0">Если:</span>
+                                <span className="truncate">{starter.pipeline.condition}</span>
+                              </div>
+                            )}
+                            {starter.pipeline.delay && (
+                              <div className="flex items-center gap-1 text-muted-foreground">
+                                <span className="font-semibold text-foreground shrink-0">Срок:</span>
+                                <span className="truncate">{starter.pipeline.delay}</span>
+                              </div>
+                            )}
+                            <div className="flex items-center gap-1 text-muted-foreground">
+                              <span className="font-semibold text-foreground shrink-0">Действие:</span>
+                              <span className="truncate">{starter.pipeline.action}</span>
+                            </div>
+                          </div>
+                        </div>
+
+                        <Button
+                          onClick={() => tpl && deployTemplate(tpl)}
+                          disabled={busy || !tpl}
+                          size="sm"
+                          className="w-full text-xs font-semibold h-8 gap-1.5 shadow-xs cursor-pointer"
+                        >
+                          {busy ? <Loader2 className="size-3.5 animate-spin" /> : <Plus className="size-3.5" />}
+                          Развернуть шаблон
+                        </Button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="pt-4 border-t border-border/40 flex items-center justify-center">
+                <Button
+                  variant="outline"
+                  onClick={() => openCreate()}
+                  size="sm"
+                  className="text-xs gap-1.5 h-8 cursor-pointer"
+                >
+                  <Plus className="size-3.5" />
+                  Собрать собственное правило с нуля в конструкторе
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {/* Search and Filters Bar */}
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 bg-card p-2.5 rounded-2xl border border-border/60 shadow-xs">
+                <div className="relative flex-1 max-w-md">
+                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-muted-foreground" />
+                  <Input
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Поиск по названию или коду сценария..."
+                    className="pl-9 h-8 text-xs bg-muted/30 border-border/50"
+                  />
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setStatusFilter("all")}
+                    className={cn(
+                      "px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer",
+                      statusFilter === "all" ? "bg-primary text-primary-foreground font-semibold shadow-xs" : "text-muted-foreground hover:text-foreground hover:bg-muted/50"
+                    )}
+                  >
+                    Все ({workflows.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setStatusFilter("published")}
+                    className={cn(
+                      "px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer",
+                      statusFilter === "published" ? "bg-primary text-primary-foreground font-semibold shadow-xs" : "text-muted-foreground hover:text-foreground hover:bg-muted/50"
+                    )}
+                  >
+                    Работают ({stats.published})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setStatusFilter("draft")}
+                    className={cn(
+                      "px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer",
+                      statusFilter === "draft" ? "bg-primary text-primary-foreground font-semibold shadow-xs" : "text-muted-foreground hover:text-foreground hover:bg-muted/50"
+                    )}
+                  >
+                    На настройке ({stats.drafts})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setStatusFilter("deactivated")}
+                    className={cn(
+                      "px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer",
+                      statusFilter === "deactivated" ? "bg-primary text-primary-foreground font-semibold shadow-xs" : "text-muted-foreground hover:text-foreground hover:bg-muted/50"
+                    )}
+                  >
+                    Архив ({workflows.filter(w => w.status === "deactivated").length})
+                  </button>
+                </div>
+              </div>
+
+              {filteredWorkflows.length === 0 ? (
+                <div className="rounded-2xl border border-dashed p-10 text-center text-muted-foreground bg-card">
+                  <p className="text-sm font-medium">Ничего не найдено по запросу «{searchQuery}»</p>
+                  <Button variant="outline" size="sm" onClick={() => { setSearchQuery(""); setStatusFilter("all"); }} className="mt-3 text-xs">
+                    Сбросить фильтры
+                  </Button>
+                </div>
+              ) : (
+                /* Workflow Cards */
+                <div className="grid gap-4">
+                  {filteredWorkflows.map((workflow) => {
+                    const pipe = getWorkflowPipeline(workflow);
+                    return (
+                      <article
+                        key={workflow.id}
+                        className={cn(
+                          "rounded-2xl border border-border/70 bg-card p-5 shadow-xs flex flex-col justify-between space-y-4 hover:border-border transition-all",
+                          workflow.status === "deactivated" && "opacity-75 bg-muted/20"
+                        )}
+                      >
+                        <div className="space-y-3">
+                          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                            <div className="flex items-start gap-3 min-w-0">
+                              <span className="flex size-10 items-center justify-center rounded-xl bg-primary/10 border border-primary/20 text-primary shrink-0 mt-0.5">
+                                <WorkflowIcon className="size-5" />
+                              </span>
+                              <div className="min-w-0">
+                                <h2 className="truncate font-bold text-sm text-foreground">
+                                  {workflow.name}
+                                </h2>
+                                <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                                  <span className="font-mono text-[11px] text-muted-foreground bg-muted/60 px-1.5 py-0.2 rounded border border-border/40">
+                                    {workflow.code}
+                                  </span>
+                                  <span className="font-mono text-[10px] font-bold text-muted-foreground bg-muted/40 px-1.5 py-0.2 rounded border border-border/40">
+                                    v{workflow.publishedVersion?.number || workflow.draftVersion?.number || 1}
+                                  </span>
+                                  {workflow.status === "published" ? (
+                                    <span className="font-mono text-[10px] font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-1.5 py-0.2 rounded">
+                                      [АКТИВНО]
+                                    </span>
+                                  ) : workflow.status === "draft" ? (
+                                    <span className="font-mono text-[10px] font-bold text-amber-600 dark:text-amber-400 bg-amber-500/10 border border-amber-500/20 px-1.5 py-0.2 rounded">
+                                      [ЧЕРНОВИК]
+                                    </span>
+                                  ) : (
+                                    <span className="font-mono text-[10px] font-bold text-zinc-500 bg-zinc-500/10 border border-zinc-500/20 px-1.5 py-0.2 rounded">
+                                      [ДЕАКТИВИРОВАНО]
+                                    </span>
+                                  )}
+                                  {workflow.draftVersion?.testStatus === "passed" && (
+                                    <span className="font-mono text-[10px] font-bold text-blue-600 dark:text-blue-400 bg-blue-500/10 border border-blue-500/20 px-1.5 py-0.2 rounded">
+                                      [ПРОВЕРЕНО]
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2 shrink-0">
+                              {workflow.draftVersion && workflow.status !== "deactivated" && (
+                                <>
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    onClick={() => openEditor(workflow)}
+                                    className="text-xs h-7.5 gap-1 shadow-xs cursor-pointer"
+                                  >
+                                    <Pencil className="size-3" />
+                                    Настроить правило
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    onClick={() => previewPublish(workflow)}
+                                    className="text-xs h-7.5 gap-1 font-semibold shadow-xs cursor-pointer"
+                                  >
+                                    <CheckCircle2 className="size-3" />
+                                    Включить правило
+                                  </Button>
+                                </>
+                              )}
+                              {workflow.status === "published" && workflow.publishedVersion?.definition.trigger?.type === "manual" && (
+                                <Button
+                                  size="sm"
+                                  onClick={() => setManualWorkflow(workflow)}
+                                  className="text-xs h-7.5 gap-1 font-semibold shadow-xs cursor-pointer"
+                                >
+                                  <CirclePlay className="size-3" />
+                                  Запустить
+                                </Button>
+                              )}
+                              {workflow.status === "published" && !workflow.draftVersion && (
                                 <Button
                                   size="sm"
                                   variant="outline"
-                                  onClick={() => rollback(workflow, version)}
+                                  onClick={() => startDraft(workflow)}
+                                  className="text-xs h-7.5 gap-1 cursor-pointer"
                                 >
-                                  <RotateCcw />
-                                  Вернуть эту версию
+                                  <GitBranch className="size-3" />
+                                  Изменить правило
                                 </Button>
                               )}
+                            </div>
                           </div>
-                        ))}
-                      </div>
-                    </details>
-                  )}
-                </CardContent>
-              </Card>
-            ))
+
+                          {/* Visual Pipeline Flow */}
+                          <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground pt-1">
+                            <span className="inline-flex items-center gap-1 rounded-md bg-muted/60 px-2 py-1 font-medium text-foreground border border-border/40 text-[11px]">
+                              <Zap className="size-3 text-amber-500 shrink-0" />
+                              <span>{pipe.trigger}</span>
+                            </span>
+                            {pipe.condition && (
+                              <>
+                                <ChevronRight className="size-3 text-muted-foreground/60 shrink-0" />
+                                <span className="inline-flex items-center gap-1 rounded-md bg-muted/60 px-2 py-1 font-medium text-foreground border border-border/40 text-[11px]">
+                                  <GitBranch className="size-3 text-blue-500 shrink-0" />
+                                  <span>Если: {pipe.condition}</span>
+                                </span>
+                              </>
+                            )}
+                            {pipe.delay && (
+                              <>
+                                <ChevronRight className="size-3 text-muted-foreground/60 shrink-0" />
+                                <span className="inline-flex items-center gap-1 rounded-md bg-muted/60 px-2 py-1 font-medium text-foreground border border-border/40 text-[11px]">
+                                  <Clock className="size-3 text-purple-500 shrink-0" />
+                                  <span>{pipe.delay}</span>
+                                </span>
+                              </>
+                            )}
+                            <ChevronRight className="size-3 text-muted-foreground/60 shrink-0" />
+                            {pipe.actions.map((act, idx) => (
+                              <span
+                                key={idx}
+                                className="inline-flex items-center gap-1 rounded-md bg-muted/60 px-2 py-1 font-medium text-foreground border border-border/40 text-[11px]"
+                              >
+                                <CheckCircle2 className="size-3 text-emerald-500 shrink-0" />
+                                <span>{act}</span>
+                              </span>
+                            ))}
+                          </div>
+
+                          <p className="text-xs text-muted-foreground line-clamp-2 leading-relaxed">
+                            {workflow.description || "Описание автоматизации не задано."}
+                          </p>
+                        </div>
+
+                        {/* Bottom Info and Secondary Actions */}
+                        <div className="pt-3 border-t border-border/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                          <div className="flex flex-wrap items-center gap-3 text-muted-foreground text-[11px]">
+                            <span>
+                              <strong className="text-foreground font-semibold">Работает:</strong>{" "}
+                              {workflow.publishedVersion ? `v${workflow.publishedVersion.number} · ${formatDate(workflow.publishedVersion.publishedAt)}` : "Черновик"}
+                            </span>
+                            <span>•</span>
+                            <span>
+                              <strong className="text-foreground font-semibold">Изменено:</strong> {formatDate(workflow.updatedAt)}
+                            </span>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-1.5 ml-auto">
+                            {workflow.status === "published" && workflow.publishedVersion?.definition.trigger?.type === "webhook" && (
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                onClick={() => createWebhookEndpoint(workflow)}
+                                className="h-6 px-2 text-[11px]"
+                              >
+                                <KeyRound className="size-3 mr-1" />
+                                Webhook
+                              </Button>
+                            )}
+                            {workflow.versions.length > 1 && (
+                              <details className="relative inline-block">
+                                <summary className="cursor-pointer text-[11px] text-muted-foreground hover:text-foreground px-2 py-1 rounded">
+                                  Версии ({workflow.versions.length})
+                                </summary>
+                                <div className="absolute right-0 bottom-full mb-1 z-30 min-w-56 rounded-xl border bg-popover p-2 shadow-md space-y-1">
+                                  {workflow.versions.map((ver) => (
+                                    <div key={ver.id} className="flex items-center justify-between gap-2 p-1 text-[11px]">
+                                      <span>v{ver.number} · {ver.status}</span>
+                                      {ver.status === "published" && ver.id !== workflow.publishedVersion?.id && !workflow.draftVersion && workflow.status !== "deactivated" && (
+                                        <Button size="sm" variant="outline" className="h-5 text-[10px] px-1" onClick={() => rollback(workflow, ver)}>
+                                          Откатить
+                                        </Button>
+                                      )}
+                                    </div>
+                                  ))}
+                                </div>
+                              </details>
+                            )}
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={() =>
+                                setConfirmAction({
+                                  workflow,
+                                  action: workflow.status === "deactivated" ? "restore" : "deactivate",
+                                })
+                              }
+                              className={cn(
+                                "h-6 px-2 text-[11px] cursor-pointer",
+                                workflow.status === "deactivated" ? "text-primary" : "text-destructive/80 hover:text-destructive"
+                              )}
+                            >
+                              {workflow.status === "deactivated" ? (
+                                <>
+                                  <RotateCcw className="size-3 mr-1" />
+                                  Восстановить
+                                </>
+                              ) : (
+                                <>
+                                  <Archive className="size-3 mr-1" />
+                                  Деактивировать
+                                </>
+                              )}
+                            </Button>
+                          </div>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           )}
         </TabsContent>
         <TabsContent value="runs">
@@ -1183,38 +1576,47 @@ export function WorkflowsSettingsPage() {
             </CardContent>
           </Card>
         </TabsContent>
-        <TabsContent value="secrets">
-          <Card>
-            <CardHeader className="gap-3 sm:flex-row sm:items-start sm:justify-between">
-              <div>
-                <CardTitle className="text-base">Server-side vault</CardTitle>
-                <CardDescription>
-                  Значения зашифрованы и никогда не возвращаются API.
-                </CardDescription>
+        {catalog.advancedAllowed && (
+          <TabsContent value="secrets">
+            <div className="rounded-2xl border border-border/70 bg-card p-5 shadow-xs space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-border/40">
+                <div>
+                  <h2 className="text-sm font-bold text-foreground">API-ключи внешних вебхуков</h2>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    Защищённое хранилище токенов для отправки данных во внешние ветлаборатории и сторонние сервисы.
+                  </p>
+                </div>
+                <Button
+                  size="sm"
+                  onClick={() => setSecretOpen(true)}
+                  className="h-8 text-xs gap-1.5 shadow-xs cursor-pointer"
+                >
+                  <Plus className="size-3.5" />
+                  Добавить ключ
+                </Button>
               </div>
-              <Button onClick={() => setSecretOpen(true)}>
-                <Plus />
-                Добавить secret
-              </Button>
-            </CardHeader>
-            <CardContent>
+
               {!secrets.length ? (
-                <Empty
-                  icon={<KeyRound />}
-                  title="Secrets пока нет"
-                  text="Добавьте HTTP headers для внешнего action. Workflow хранит только secretId."
-                />
+                <div className="rounded-xl border border-dashed border-border/80 p-8 text-center space-y-2">
+                  <div className="size-9 rounded-xl bg-muted/60 text-muted-foreground flex items-center justify-center mx-auto">
+                    <KeyRound className="size-4" />
+                  </div>
+                  <h3 className="text-xs font-semibold text-foreground">Ключей пока нет</h3>
+                  <p className="text-xs text-muted-foreground max-w-md mx-auto">
+                    Добавьте заголовок авторизации (например, Bearer токен или API-ключ), если сценарий автоматизации отправляет вебхуки во внешние системы.
+                  </p>
+                </div>
               ) : (
                 <div className="space-y-2">
                   {secrets.map((secret) => (
                     <div
                       key={secret.id}
-                      className="flex items-center justify-between rounded-lg border p-3"
+                      className="flex items-center justify-between rounded-xl border border-border/60 bg-muted/20 p-3.5"
                     >
                       <div>
-                        <p className="font-medium">{secret.name}</p>
-                        <p className="text-xs text-muted-foreground">
-                          {secret.status} · {formatDate(secret.createdAt)}
+                        <p className="text-xs font-semibold text-foreground">{secret.name}</p>
+                        <p className="text-[11px] text-muted-foreground mt-0.5">
+                          {secret.status === "active" ? "Активен" : "Деактивирован"} · Создан {formatDate(secret.createdAt)}
                         </p>
                       </div>
                       {secret.status === "active" && (
@@ -1229,15 +1631,16 @@ export function WorkflowsSettingsPage() {
                                   method: "POST",
                                   body: JSON.stringify({
                                     confirm: true,
-                                    reason: "Деактивация workflow secret",
+                                    reason: "Деактивация API-ключа",
                                   }),
                                 },
                               );
                               await load();
                             })
                           }
+                          className="h-7 text-xs text-destructive/80 hover:text-destructive cursor-pointer"
                         >
-                          <Archive />
+                          <Archive className="size-3 mr-1" />
                           Деактивировать
                         </Button>
                       )}
@@ -1245,9 +1648,9 @@ export function WorkflowsSettingsPage() {
                   ))}
                 </div>
               )}
-            </CardContent>
-          </Card>
-        </TabsContent>
+            </div>
+          </TabsContent>
+        )}
       </Tabs>
 
       <Dialog open={formOpen} onOpenChange={setFormOpen}>
@@ -1836,15 +2239,15 @@ export function WorkflowsSettingsPage() {
       <Dialog open={secretOpen} onOpenChange={setSecretOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Новый workflow secret</DialogTitle>
+            <DialogTitle>Новый API-ключ вебхука</DialogTitle>
             <DialogDescription>
-              После сохранения значения нельзя прочитать через API. Для ротации
-              создайте новый secret и обновите secretId в draft.
+              Укажите название внешнего сервиса и заголовок авторизации. Значения шифруются на сервере и никогда не передаются в браузер в открытом виде.
             </DialogDescription>
           </DialogHeader>
-          <Field label="Название" id="secret-name">
+          <Field label="Название сервиса" id="secret-name">
             <Input
               id="secret-name"
+              placeholder="Например: ВетЛаборатория Шанс Био"
               value={secretForm.name}
               onChange={(event) =>
                 setSecretForm((current) => ({
@@ -1854,10 +2257,11 @@ export function WorkflowsSettingsPage() {
               }
             />
           </Field>
-          <Field label="HTTP headers JSON" id="secret-headers">
+          <Field label="Заголовки авторизации (HTTP Headers JSON)" id="secret-headers">
             <Textarea
               id="secret-headers"
-              rows={8}
+              rows={5}
+              placeholder='{ "Authorization": "Bearer ваш_токен_доступа" }'
               className="font-mono text-xs"
               value={secretForm.headers}
               onChange={(event) =>
@@ -1873,8 +2277,8 @@ export function WorkflowsSettingsPage() {
               Отмена
             </Button>
             <Button onClick={createSecret} disabled={!secretForm.name || busy}>
-              <KeyRound />
-              Зашифровать
+              <KeyRound className="size-3.5" />
+              Сохранить ключ
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -1946,53 +2350,7 @@ export function WorkflowsSettingsPage() {
   );
 }
 
-function Metric({
-  label,
-  value,
-  danger,
-}: {
-  label: string;
-  value: number;
-  danger?: boolean;
-}) {
-  return (
-    <div className="rounded-lg border bg-muted/20 p-3">
-      <p className="text-xs text-muted-foreground">{label}</p>
-      <p
-        className={cn(
-          "mt-1 text-xl font-semibold",
-          danger && "text-destructive",
-        )}
-      >
-        {value}
-      </p>
-    </div>
-  );
-}
-function Info({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="rounded-lg border p-3">
-      <p className="text-xs text-muted-foreground">{label}</p>
-      <p className="mt-1 break-words font-medium">{value}</p>
-    </div>
-  );
-}
-function Badge({ status }: { status: WorkflowStatus }) {
-  return (
-    <span
-      className={cn(
-        "rounded-full border px-2 py-0.5 text-xs font-medium",
-        status === "published"
-          ? "border-emerald-200 bg-emerald-50 text-emerald-800"
-          : status === "draft"
-            ? "border-amber-200 bg-amber-50 text-amber-800"
-            : "border-zinc-200 bg-zinc-100 text-zinc-700",
-      )}
-    >
-      {STATUS_LABEL[status]}
-    </span>
-  );
-}
+
 
 function runStepSummary(step: RunStep) {
   const output = (step.output && typeof step.output === "object"
