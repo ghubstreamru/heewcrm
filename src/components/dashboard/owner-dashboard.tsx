@@ -3321,9 +3321,9 @@ export const OwnerDashboard: React.FC = () => {
                 currentPath === "/settings" ? (
                 <ClinicPreferencesPage />
               ) : currentPath === "/settings/integrations" ? (
-                <IntegrationsSettingsPage />
+                <IntegrationsSettingsPage navigate={navigate} />
               ) : currentPath === "/settings/telephony" ? (
-                <IntegrationsSettingsPage initialTab="mango" />
+                <IntegrationsSettingsPage initialTab="mango" navigate={navigate} />
               ) : currentPath === "/settings/views-layouts" ? (
                 <ViewsLayoutsSettingsPage />
               ) : currentPath === "/settings/objects" ? (
@@ -3331,7 +3331,7 @@ export const OwnerDashboard: React.FC = () => {
               ) : currentPath === "/settings/workflows" ? (
                 <WorkflowsSettingsPage />
               ) : currentPath === "/settings/ai" ? (
-                <IntegrationsSettingsPage initialTab="ai" />
+                <IntegrationsSettingsPage initialTab="ai" navigate={navigate} />
               ) : currentPath === "/settings/imports" ? (
                 <ImportJobsPage />
               ) : currentPath === "/settings/api" ? (
