@@ -314,6 +314,12 @@ export class PostgresDatabaseClient extends DatabaseClient {
         this.sequences.set(tableName, nextSeq);
         row.id = nextSeq;
       }
+      if (!row.created_at) {
+        row.created_at = new Date().toISOString();
+      }
+      if (!row.updated_at) {
+        row.updated_at = new Date().toISOString();
+      }
 
       rows.push(row);
       return { id: row.id, lastID: row.id, changes: 1, rowCount: 1 };

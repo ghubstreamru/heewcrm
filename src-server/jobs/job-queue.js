@@ -219,12 +219,21 @@ export async function claimNextJob({
   workerId = 'worker-default',
   supportedJobTypes = null,
   clinicId = null,
+  concurrencyLimits = null,
 }) {
   if (!client) throw new Error('[CRITICAL] Database client is required');
 
   const isPg = client.dialect === DIALECTS.POSTGRES;
 
   return client.withTransaction(async (tx) => {
+    // 1. Check Global Concurrency Cap
+    if (concurrencyLimits?.maxGlobal && concurrencyLimits.maxGlobal > 0) {
+      const globalRunning = await tx.get("SELECT COUNT(*) as count FROM job_queue WHERE status = 'running'");
+      if (Number(globalRunning?.count || 0) >= concurrencyLimits.maxGlobal) {
+        return null;
+      }
+    }
+
     // Build candidate selection query
     const nowIso = new Date().toISOString();
     const params = [nowIso];
@@ -248,11 +257,39 @@ export async function claimNextJob({
     }
 
     const whereClause = whereConditions.join(' AND ');
-    const candidateSql = `SELECT id, priority, status FROM job_queue WHERE ${whereClause} ORDER BY priority DESC, id ASC LIMIT 1`;
+    const candidateLimit = concurrencyLimits ? 50 : 1;
+    const candidateSql = `SELECT id, clinic_id, job_type, priority, status FROM job_queue WHERE ${whereClause} ORDER BY priority DESC, id ASC LIMIT ${candidateLimit}`;
 
-    const candidate = await tx.get(candidateSql, params);
-    if (!candidate) {
+    const candidates = await tx.all(candidateSql, params);
+    if (!candidates || candidates.length === 0) {
       return null;
+    }
+
+    let candidate = null;
+    if (concurrencyLimits) {
+      // Fetch active running jobs grouped by clinic and by job type
+      const runningClinicRows = await tx.all("SELECT clinic_id, COUNT(*) as cnt FROM job_queue WHERE status = 'running' GROUP BY clinic_id");
+      const clinicRunningMap = new Map((runningClinicRows || []).map((r) => [r.clinic_id, Number(r.cnt || 0)]));
+
+      const runningTypeRows = await tx.all("SELECT job_type, COUNT(*) as cnt FROM job_queue WHERE status = 'running' GROUP BY job_type");
+      const typeRunningMap = new Map((runningTypeRows || []).map((r) => [r.job_type, Number(r.cnt || 0)]));
+
+      for (const c of candidates) {
+        if (concurrencyLimits.maxPerClinic && (clinicRunningMap.get(c.clinic_id) || 0) >= concurrencyLimits.maxPerClinic) {
+          continue; // Fair Share: clinic concurrency cap reached, yield to other clinics
+        }
+        if (concurrencyLimits.maxPerType && concurrencyLimits.maxPerType[c.job_type] && (typeRunningMap.get(c.job_type) || 0) >= concurrencyLimits.maxPerType[c.job_type]) {
+          continue; // Job type cap reached, skip
+        }
+        candidate = c;
+        break;
+      }
+
+      if (!candidate) {
+        return null;
+      }
+    } else {
+      candidate = candidates[0];
     }
 
     // Atomically transition candidate to running
@@ -627,3 +664,23 @@ export {
   GracefulShutdownManager,
   WORKER_STATUS,
 } from './worker-locking.js';
+
+// Re-export Job Scheduler, Rate Limits & Concurrency functionality
+export {
+  initializeJobSchedulerSchema,
+  createJobSchedule,
+  getJobSchedule,
+  listJobSchedules,
+  updateJobSchedule,
+  deleteJobSchedule,
+  checkJobRateLimit,
+  checkConcurrencyLimits,
+  tickScheduler,
+  computeNextCronRun,
+  parseCronExpression,
+  parseCronField,
+  normalizeCronExpression,
+  getDatePartsInTimezone,
+  MISSED_RUN_POLICY,
+} from './job-scheduler.js';
+
