@@ -1249,8 +1249,9 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
 6. `D5.2.2` — [x] завершено (Tenant paths/keys, signed URLs и encryption: потенантные пути хранилища, валидация ключей, AES-256-GCM шифрование в покое, потенантная деривация HKDF-SHA256, HMAC-SHA256 signed URLs, npm run test:file-security).
 7. `D5.2.3` — [x] завершено (MIME/size validation, quarantine и scan status: детекция magic bytes, блокировка исполняемых файлов PE/ELF, проверка лимитов и квот, EICAR антивирус, карантин и блокировка ссылок, npm run test:file-quarantine).
 8. `D5.2.4` — [x] завершено (Retention, legal hold и orphan cleanup: типизированные классы хранения medical/financial/operational/ephemeral, абсолютный запрет удаления при legal hold, очистка просроченных файлов и dangling storage objects, npm run test:file-retention).
-9. `D5.3.1` — Job status, priority, attempts, progress и cancellation (общая очередь фоновых задач, статусы pending/running/completed/failed/canceled, приоритеты, прогресс и graceful отмена).
-10. Затем последовательно `D5.3.2`–`D5.3.4` → `D5.4` → `D5.5` → `D5.6` → `R1` (Релизный контур v1.0); этап `10` заблокирован до выполнения `R1.1`–`R1.6`. P0-исправления по-прежнему могут прервать очередь.
+9. `D5.3.1` — [x] завершено (Job status, priority, attempts, progress и cancellation: персистентная схема `job_queue` для SQLite и PostgreSQL, приоритетная выборка 1..100 `ORDER BY priority DESC, id ASC`, учёт попыток и экспоненциальный retry backoff, репортинг прогресса 0..100%, немедленная и graceful отмена, потенантная изоляция и идемпотентность, `npm run test:jobs`).
+10. `D5.3.2` — Dead letter queue, poison pill isolation, alert integration (изоляция ядовитых задач, отдельная DLQ-очередь, SRE-алерты).
+11. Затем последовательно `D5.3.3`–`D5.3.4` → `D5.4` → `D5.5` → `D5.6` → `R1` (Релизный контур v1.0); этап `10` заблокирован до выполнения `R1.1`–`R1.6`. P0-исправления по-прежнему могут прервать очередь.
 
 ## Общий Definition of Done
 

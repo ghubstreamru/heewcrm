@@ -228,17 +228,47 @@ export class PostgresDatabaseClient extends DatabaseClient {
       const rows = this.tables.get(tableName) || [];
       const setPart = updateMatch[2];
       const wherePart = updateMatch[3];
-      const setClauses = setPart.split(',').map((s) => s.trim());
+
+      // Split setPart by comma, but only outside parentheses
+      const setClauses = [];
+      let depth = 0;
+      let current = '';
+      for (let i = 0; i < setPart.length; i++) {
+        const char = setPart[i];
+        if (char === '(') depth++;
+        else if (char === ')') depth--;
+
+        if (depth === 0 && char === ',') {
+          setClauses.push(current.trim());
+          current = '';
+        } else {
+          current += char;
+        }
+      }
+      if (current.trim()) setClauses.push(current.trim());
 
       let updatedCount = 0;
 
       for (const row of rows) {
         if (this._matchesWhere(row, wherePart, params)) {
           for (const clause of setClauses) {
-            const [rawCol, rawVal] = clause.split('=').map((s) => s.trim());
+            const equalIdx = clause.indexOf('=');
+            if (equalIdx === -1) continue;
+            const rawCol = clause.slice(0, equalIdx).trim();
+            const rawVal = clause.slice(equalIdx + 1).trim();
             const col = rawCol.replace(/"/g, '');
+            if (!rawVal) continue;
+
             if (rawVal.toUpperCase() === 'CURRENT_TIMESTAMP' || rawVal.toUpperCase() === 'NOW()') {
               row[col] = new Date().toISOString();
+            } else if (rawVal.toUpperCase().startsWith('COALESCE(')) {
+              const inner = rawVal.slice(9, -1);
+              const parts = inner.split(',').map((p) => p.trim());
+              const fallback = (parts[1]?.toUpperCase() === 'CURRENT_TIMESTAMP' || parts[1]?.toUpperCase() === 'NOW()')
+                ? new Date().toISOString()
+                : null;
+              const existingVal = row[parts[0].replace(/"/g, '')];
+              row[col] = existingVal !== null && existingVal !== undefined ? existingVal : fallback;
             } else if (rawVal.startsWith('$')) {
               const paramIdx = parseInt(rawVal.slice(1), 10) - 1;
               row[col] = params[paramIdx];
@@ -282,40 +312,109 @@ export class PostgresDatabaseClient extends DatabaseClient {
     return { id: null, lastID: null, changes: 0, rowCount: 0 };
   }
 
+  _matchSingleCondition(row, condition, params) {
+    const clean = condition.trim();
+
+    const isNotNullMatch = clean.match(/(?:")?([a-z0-9_]+)(?:")?\s+IS\s+NOT\s+NULL/i);
+    if (isNotNullMatch) {
+      const col = isNotNullMatch[1];
+      return row[col] !== null && row[col] !== undefined;
+    }
+
+    const isNullMatch = clean.match(/(?:")?([a-z0-9_]+)(?:")?\s+IS\s+NULL/i);
+    if (isNullMatch) {
+      const col = isNullMatch[1];
+      return row[col] === null || row[col] === undefined;
+    }
+
+    const inMatch = clean.match(/(?:")?([a-z0-9_]+)(?:")?\s+IN\s*\(([^)]+)\)/i);
+    if (inMatch) {
+      const col = inMatch[1];
+      const items = inMatch[2].split(',').map((s) => {
+        const item = s.trim();
+        if (item.startsWith("'") && item.endsWith("'")) return item.slice(1, -1);
+        if (item.startsWith('$')) {
+          const idx = parseInt(item.slice(1), 10) - 1;
+          return params[idx];
+        }
+        return !isNaN(item) ? Number(item) : item;
+      });
+      return items.includes(row[col]);
+    }
+
+    const compMatch = clean.match(/(?:")?([a-z0-9_]+)(?:")?\s*(<=|>=|<|>|!=|<>|=|ILIKE|LIKE)\s*(CURRENT_TIMESTAMP|NOW\(\)|\$[0-9]+|true|false|'[^']*'|[0-9.-]+)/i);
+    if (compMatch) {
+      const col = compMatch[1];
+      const op = compMatch[2].toUpperCase();
+      const rawVal = compMatch[3];
+
+      let val;
+      if (rawVal.toUpperCase() === 'CURRENT_TIMESTAMP' || rawVal.toUpperCase() === 'NOW()') {
+        val = new Date().toISOString();
+      } else if (rawVal.startsWith('$')) {
+        val = params[parseInt(rawVal.slice(1), 10) - 1];
+      } else if (rawVal.toLowerCase() === 'true') {
+        val = true;
+      } else if (rawVal.toLowerCase() === 'false') {
+        val = false;
+      } else if (rawVal.startsWith("'") && rawVal.endsWith("'")) {
+        val = rawVal.slice(1, -1);
+      } else if (!isNaN(rawVal)) {
+        val = Number(rawVal);
+      } else {
+        val = rawVal;
+      }
+
+      if (val === true || val === false) {
+        const rowBool = row[col] === true || row[col] === 1;
+        return op === '=' ? rowBool === val : rowBool !== val;
+      }
+
+      if (op === '=') return row[col] == val;
+      if (op === '!=' || op === '<>') return row[col] != val;
+      if (op === '<=') return row[col] !== null && row[col] !== undefined && row[col] <= val;
+      if (op === '>=') return row[col] !== null && row[col] !== undefined && row[col] >= val;
+      if (op === '<') return row[col] !== null && row[col] !== undefined && row[col] < val;
+      if (op === '>') return row[col] !== null && row[col] !== undefined && row[col] > val;
+      if (op === 'ILIKE' || op === 'LIKE') {
+        const pattern = String(val).replace(/%/g, '.*');
+        return new RegExp(`^${pattern}$`, 'i').test(String(row[col] || ''));
+      }
+    }
+
+    return true;
+  }
+
   _matchesWhere(row, whereClause, params) {
     if (!whereClause) return true;
 
-    // Check for param placeholder matches like clinic_id = $1 or id = $2
-    const tokens = whereClause.split(/\s+AND\s+/i);
+    // Split top-level ANDs (not inside parens)
+    const tokens = [];
+    let depth = 0;
+    let current = '';
+    for (let i = 0; i < whereClause.length; i++) {
+      const char = whereClause[i];
+      if (char === '(') depth++;
+      else if (char === ')') depth--;
+
+      if (depth === 0 && whereClause.slice(i, i + 5).toUpperCase() === ' AND ') {
+        tokens.push(current.trim());
+        current = '';
+        i += 4;
+      } else {
+        current += char;
+      }
+    }
+    if (current.trim()) tokens.push(current.trim());
+
     return tokens.every((token) => {
       const cleanToken = token.trim();
-      const isNotNullMatch = cleanToken.match(/(?:")?([a-z0-9_]+)(?:")?\s+IS\s+NOT\s+NULL/i);
-      if (isNotNullMatch) {
-        const col = isNotNullMatch[1];
-        return row[col] !== null && row[col] !== undefined;
+      if (cleanToken.startsWith('(') && cleanToken.endsWith(')')) {
+        const inner = cleanToken.slice(1, -1).trim();
+        const orTokens = inner.split(/\s+OR\s+/i);
+        return orTokens.some((orToken) => this._matchSingleCondition(row, orToken.trim(), params));
       }
-
-      const isNullMatch = cleanToken.match(/(?:")?([a-z0-9_]+)(?:")?\s+IS\s+NULL/i);
-      if (isNullMatch) {
-        const col = isNullMatch[1];
-        return row[col] === null || row[col] === undefined;
-      }
-
-      const match = cleanToken.match(/(?:")?([a-z0-9_]+)(?:")?\s*(=|!=|<>|LIKE|ILIKE)\s*\$([0-9]+)/i);
-      if (match) {
-        const col = match[1];
-        const op = match[2].toUpperCase();
-        const paramIdx = parseInt(match[3], 10) - 1;
-        const val = params[paramIdx];
-
-        if (op === '=') return row[col] == val;
-        if (op === '!=' || op === '<>') return row[col] != val;
-        if (op === 'ILIKE' || op === 'LIKE') {
-          const pattern = String(val).replace(/%/g, '.*');
-          return new RegExp(`^${pattern}$`, 'i').test(String(row[col] || ''));
-        }
-      }
-      return true;
+      return this._matchSingleCondition(row, cleanToken, params);
     });
   }
 
@@ -380,17 +479,47 @@ export class PostgresDatabaseClient extends DatabaseClient {
       return result;
     }
 
-    const selectMatch = sql.match(/SELECT\s+([\s\S]+?)\s+FROM\s+(?:")?([a-z0-9_]+)(?:")?(?:\s+WHERE\s+([\s\S]+?))?(?:\s+ORDER\s+BY\s+[\s\S]+?)?(?:\s+LIMIT\s+([0-9]+))?$/i);
+    const selectMatch = sql.match(/SELECT\s+([\s\S]+?)\s+FROM\s+(?:")?([a-z0-9_]+)(?:")?(?:\s+WHERE\s+([\s\S]+?))?(?:\s+ORDER\s+BY\s+([\s\S]+?))?(?:\s+LIMIT\s+([0-9]+))?(?:\s+OFFSET\s+([0-9]+))?(?:\s+FOR\s+UPDATE)?$/i);
     if (!selectMatch) {
       return [];
     }
 
     const tableName = selectMatch[2];
     const wherePart = selectMatch[3];
-    const limit = selectMatch[4] ? parseInt(selectMatch[4], 10) : null;
+    const orderByPart = selectMatch[4];
+    const limit = selectMatch[5] ? parseInt(selectMatch[5], 10) : null;
+    const offset = selectMatch[6] ? parseInt(selectMatch[6], 10) : 0;
     const rows = this.tables.get(tableName) || [];
 
     let filtered = rows.filter((row) => this._matchesWhere(row, wherePart, params));
+
+    if (orderByPart) {
+      const orderClauses = orderByPart.split(',').map((p) => p.trim()).filter(Boolean);
+      const orderSpecs = orderClauses.map((clause) => {
+        const parts = clause.split(/\s+/);
+        return {
+          col: parts[0].replace(/"/g, ''),
+          dir: (parts[1] || 'ASC').toUpperCase(),
+        };
+      });
+
+      filtered.sort((a, b) => {
+        for (const { col, dir } of orderSpecs) {
+          const valA = a[col];
+          const valB = b[col];
+          if (valA === valB) continue;
+          if (valA === null || valA === undefined) return dir === 'ASC' ? 1 : -1;
+          if (valB === null || valB === undefined) return dir === 'ASC' ? -1 : 1;
+          if (valA < valB) return dir === 'ASC' ? -1 : 1;
+          if (valA > valB) return dir === 'ASC' ? 1 : -1;
+        }
+        return 0;
+      });
+    }
+
+    if (offset > 0) {
+      filtered = filtered.slice(offset);
+    }
     if (limit !== null) {
       filtered = filtered.slice(0, limit);
     }
