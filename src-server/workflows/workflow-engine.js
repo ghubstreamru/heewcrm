@@ -3,6 +3,7 @@ import dns from "node:dns/promises";
 import net from "node:net";
 import { getCorrelationId, runWithTrace } from "../telemetry/trace-context.js";
 import { recordWorkflowStepExecution, recordWorkflowRunExecution } from "../telemetry/metrics.js";
+import { recordSecurityEvent } from "../security/security-events.js";
 import { normalizeWorkflowGraph, WORKFLOW_SAFE_RERUN_NODE_TYPES } from "./workflow-graph.js";
 
 const RUN_STATUSES = new Set(["queued", "running", "waiting", "paused", "cancelled", "succeeded", "failed"]);
@@ -373,6 +374,19 @@ export function createWorkflowEngine(db, options = {}) {
   async function loadSecret(clinicId, secretId) {
     const row = await db.get("SELECT * FROM workflow_secrets WHERE clinic_id = ? AND id = ? AND status = 'active'", [clinicId, secretId]);
     if (!row) throw problem("Workflow secret не найден", 404);
+    await recordSecurityEvent(db, {
+      clinicId,
+      category: "secret_access",
+      type: "secret.access.read",
+      severity: "info",
+      status: "success",
+      actorType: "system",
+      details: {
+        secretId: row.id,
+        name: row.name,
+        purpose: "workflow_action",
+      },
+    });
     return decryptSecret(row);
   }
 
@@ -672,10 +686,32 @@ export function createWorkflowEngine(db, options = {}) {
       const encrypted = encryptSecret(input.headers);
       const id = crypto.randomUUID();
       await db.run("INSERT INTO workflow_secrets (id, clinic_id, name, encrypted_value, iv, auth_tag, created_by_membership_id) VALUES (?, ?, ?, ?, ?, ?, ?)", [id, positiveInteger(clinicId, "clinicId"), name, encrypted.encrypted, encrypted.iv, encrypted.tag, positiveInteger(actor.membershipId, "membershipId")]);
+      await recordSecurityEvent(db, {
+        clinicId: positiveInteger(clinicId, "clinicId"),
+        accountId: actor?.accountId || null,
+        membershipId: actor?.membershipId || null,
+        category: "secret_access",
+        type: "secret.created",
+        severity: "info",
+        status: "success",
+        actorType: "user",
+        details: { secretId: id, name },
+      });
       return { id, name, status: "active" };
     },
     async deactivateSecret(clinicId, id) {
       const result = await db.run("UPDATE workflow_secrets SET status = 'deactivated', updated_at = CURRENT_TIMESTAMP WHERE clinic_id = ? AND id = ?", [positiveInteger(clinicId, "clinicId"), uuid(id, "secret id")]);
+      if (result.changes) {
+        await recordSecurityEvent(db, {
+          clinicId: positiveInteger(clinicId, "clinicId"),
+          category: "secret_access",
+          type: "secret.revoked",
+          severity: "warning",
+          status: "success",
+          actorType: "user",
+          details: { secretId: id },
+        });
+      }
       return Boolean(result.changes);
     },
     async ensureWebhookEndpoint(clinicId, workflowId) {

@@ -48,6 +48,7 @@
     "test:backup-composite": "node scripts/backup-composite-smoke.mjs",
     "test:trace-correlation": "node scripts/trace-correlation-smoke.mjs",
     "test:telemetry-metrics": "node scripts/metrics-telemetry-smoke.mjs",
+    "test:security-events": "node scripts/security-events-smoke.mjs",
     "test:clients": "node scripts/clients-smoke.mjs",
     "test:clients-metadata-write": "node scripts/clients-metadata-write-smoke.mjs",
     "test:clients-metadata-kill-switch": "node scripts/clients-metadata-kill-switch-smoke.mjs",

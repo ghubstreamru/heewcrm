@@ -140,7 +140,7 @@ async function testQueueMetricsForDialect(dialect) {
   await enqueueJob({ client, clinicId: 101, jobType: 'email_digest' });
   const j3 = await enqueueJob({ client, clinicId: 101, jobType: 'sync_orders' });
   const j4 = await enqueueJob({ client, clinicId: 101, jobType: 'sync_orders' });
-  await enqueueJob({ client, clinicId: 101, jobType: 'sync_orders' });
+  const j5 = await enqueueJob({ client, clinicId: 101, jobType: 'sync_orders' });
 
   // Перевод в running и retrying
   if (isPg) {

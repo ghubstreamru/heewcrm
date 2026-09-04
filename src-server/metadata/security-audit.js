@@ -1,4 +1,5 @@
 import { getCorrelationId } from "../telemetry/trace-context.js";
+import { recordSecurityEvent } from "../security/security-events.js";
 
 const METADATA_AUDIT_ACTIONS = Object.freeze([
   "create",
@@ -122,4 +123,27 @@ export async function writeMetadataSecurityAudit(
       correlationId,
     ],
   );
+
+  if (action === "destroy") {
+    try {
+      await recordSecurityEvent(db, {
+        clinicId: context.clinicId,
+        accountId: context.accountId,
+        membershipId: context.membershipId,
+        category: "destroy",
+        type: `destroy.${entityType}`,
+        severity: "critical",
+        status: "success",
+        correlationId,
+        details: {
+          reason: context.reason,
+          schemaVersion,
+          entityId,
+          impact,
+        },
+      });
+    } catch {
+      // ignore
+    }
+  }
 }

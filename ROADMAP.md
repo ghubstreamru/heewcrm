@@ -1263,8 +1263,20 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
     - Экспорт метрик: официальный Prometheus Exposition Format (`renderPrometheusMetrics` на `/metrics`) с бакетами гистограмм, `# HELP` и `# TYPE`, а также JSON API панели управления (`getMetricsSummary` на `GET /api/admin/telemetry/metrics`).
     - Строгая потенантная изоляция (Tenant Isolation): `collectQueueMetrics` и `getMetricsSummary` фильтруют очереди, лаги и ошибки строго по `clinic_id`.
     - 100% обратная совместимость с подсистемой SRE-алертов (`src-server/telemetry/alerts.js`).
-    - Проверено: `npm run test:telemetry-metrics` — 100% pass на обоих диалектах (SQLite и PostgreSQL).
-  - [ ] `D5.5.3` Security events: auth, permissions, exports, destroy и secret access.
+  - [x] `D5.5.3` Security events: auth, permissions, exports, destroy и secret access.
+    - Реализована централизованная подсистема событий безопасности `src-server/security/security-events.js` для 5 критических категорий (`auth`, `permission`, `export`, `destroy`, `secret_access`).
+    - Tamper-Resistance (Append-Only): неизменяемость журнала `security_events` гарантирована триггерами SQLite (`trg_security_events_append_only_update`, `trg_security_events_append_only_delete` с `RAISE(ABORT)`) и серверной функцией PostgreSQL (`trg_security_events_prevent_mutation` с `RAISE EXCEPTION`), блокирующими любые `UPDATE` и `DELETE`.
+    - Zero-Secrets Leak Gate: рекурсивный санитизатор `sanitizeSecurityEventDetails` автоматически маскирует Bearer-токены и скрывает все пароли, токены доступа/обновления, приватные ключи, сессии, cookies, auth_tag и соли до `[REDACTED]` до записи в БД.
+    - Интеграция с Trace Correlation: автоматическое наследование `correlation_id` из `getCorrelationId()` (AsyncLocalStorage), включение событий безопасности в агрегированный хронологический таймлайн `getTraceTimeline` (`subsystem: 'security'`).
+    - Интеграция с метриками Prometheus: инкремент `heew_security_events_total{category, severity, status}` через `recordSecurityEventMetric`.
+    - Сквозные точки фиксации:
+      - `auth`: успешный вход, неверные учетные данные, заблокированные аккаунты, rate limiting, выбор/переключение клиники, выход, начало/завершение имперсонации super-admin.
+      - `permission`: отказы 403 Forbidden через callback `onAccessDenied` в `createRoleGuards` (`requireRoles`, `requirePermission`, `requireAnyPermission`).
+      - `export`: экспорт кастомных объектов (`/api/custom-objects/:code/export`), генерация и скачивание отчетов (`src-server/reports/report-builder.js`).
+      - `destroy`: необратимое удаление метаданных полей и кастомных объектов в `writeMetadataSecurityAudit` с проверкой impact report.
+      - `secret_access`: чтение, добавление и отзыв HTTP-секретов в `src-server/workflows/workflow-engine.js` (`loadSecret`, `createSecret`, `deactivateSecret`).
+    - API endpoints: `GET /api/admin/telemetry/security-events` (L2 support) и `GET /api/clinic/security-events` (clinic admin с правами `audit.view` / `clinic_settings.manage`) со строгой изоляцией тенантов.
+    - Проверено: `npm run test:security-events` — 100% pass на обоих диалектах (SQLite и PostgreSQL).
   - [ ] `D5.5.4` Alert routing, deduplication и runbooks.
 - [ ] `D5.6` Политика retention и экспорт данных клиники.
   - [ ] `D5.6.1` Retention classes для medical, finance, audit, files и AI logs.
@@ -1322,9 +1334,9 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
 15. `D5.4.3` — [x] завершено (RPO/RTO и документированный drill: схема `dr_drills_log`, `calculateCurrentRpo`, `executeDisasterRecoveryDrill` с замером RPO/RTO и сопоставлением с SLA, выпуск SRE-алертов `[CRITICAL]`/`[WARNING]`, Zero-Emoji стандарт, `npm run test:backup-dr-drill`).
 16. `D5.4.4` — [x] завершено (Backup metadata, files и secrets coordination: схема composite_backups, createCompositeBackupBundle, restoreCompositeBackupBundle с валидацией 100% ссылочной целостности файлов и БД, Tamper Resistance, npm run test:backup-composite).
 17. `D5.5.1` — [x] завершено (Request/job/workflow trace correlation: AsyncLocalStorage контекст, W3C traceparent, автоматическое наследование в logger, job_queue, DLQ, workflow, AI и audit_log, сервис getTraceTimeline с потенантной изоляцией, npm run test:trace-correlation).
-18. `D5.5.2` — [x] завершено (Error rate, latency, queue depth и resource metrics: 4 столпа телеметрии, дифференциальный CPU %, Event Loop Lag и ELU, сбор глубин очередей и лага ожидания с SQLite/PostgreSQL, Prometheus /metrics, потенантная изоляция, `npm run test:telemetry-metrics`).
-19. `D5.5.3` — Security events: auth, permissions, exports, destroy и secret access.
-20. Затем последовательно `D5.5.4` → `D5.6` → `R1` (Релизный контур v1.0); этап `10` заблокирован до выполнения `R1.1`–`R1.6`. P0-исправления по-прежнему могут прервать очередь.
+19. `D5.5.3` — [x] завершено (Security events: auth, permissions, exports, destroy и secret access: 5 категорий событий, append-only защита через триггеры SQLite/PostgreSQL, Zero-Secrets Leak Gate санитизатор, автоматическая корреляция correlation_id, интеграция с trace timeline и Prometheus metrics, npm run test:security-events).
+20. `D5.5.4` — Alert routing, deduplication и runbooks.
+21. Затем последовательно `D5.6` → `R1` (Релизный контур v1.0); этап `10` заблокирован до выполнения `R1.1`–`R1.6`. P0-исправления по-прежнему могут прервать очередь.
 
 ## Общий Definition of Done
 

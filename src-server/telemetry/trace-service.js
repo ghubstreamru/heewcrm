@@ -341,7 +341,53 @@ export async function getTraceTimeline({ client, clinicId, correlationId }) {
     // ai_runs table might not exist
   }
 
-  // 7. Sort all events chronologically (earliest first)
+  // 7. Query Security Events (security_events)
+  try {
+    const secSql = isPg
+      ? `SELECT * FROM security_events WHERE clinic_id = $1 AND correlation_id = $2 ORDER BY created_at ASC`
+      : `SELECT * FROM security_events WHERE clinic_id = ? AND correlation_id = ? ORDER BY created_at ASC`;
+
+    const secRows = await client.all(secSql, [tenantId, cleanCorrelationId]);
+    if (secRows && secRows.length > 0) {
+      subsystems.add('security');
+      for (const sec of secRows) {
+        if (sec.status === 'blocked' || sec.status === 'failure' || sec.severity === 'critical') {
+          hasErrors = true;
+        }
+        let parsedDetails = {};
+        if (sec.details_json) {
+          try {
+            parsedDetails = JSON.parse(sec.details_json);
+          } catch {
+            parsedDetails = { raw: sec.details_json };
+          }
+        }
+        events.push({
+          id: `sec_${sec.id}`,
+          subsystem: 'security',
+          type: 'security_event',
+          timestamp: sec.created_at ? new Date(sec.created_at).toISOString() : new Date().toISOString(),
+          level: sec.severity === 'critical' ? 'CRITICAL' : sec.severity === 'warning' ? 'WARNING' : 'INFO',
+          name: sec.event_type,
+          status: sec.status,
+          details: {
+            category: sec.event_category,
+            severity: sec.severity,
+            actorType: sec.actor_type,
+            ip: sec.ip_address,
+            userAgent: sec.user_agent,
+            accountId: sec.account_id,
+            membershipId: sec.membership_id,
+            ...parsedDetails,
+          },
+        });
+      }
+    }
+  } catch {
+    // security_events table might not exist
+  }
+
+  // 8. Sort all events chronologically (earliest first)
   events.sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
 
   const startedAt = events.length > 0 ? events[0].timestamp : null;

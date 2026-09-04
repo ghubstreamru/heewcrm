@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { renderReportExport } from "./report-export-formats.js";
+import { recordSecurityEvent } from "../security/security-events.js";
 
 const AGGREGATES = new Set(["count", "count_distinct", "sum", "avg", "min", "max"]);
 const NUMERIC_TYPES = new Set(["number", "money", "percent"]);
@@ -165,10 +166,25 @@ export async function initializeReportBuilder(db) {
 export function createReportBuilderService(db) {
   let timer = null;
   const adapterColumnsCache = new Map();
-  const audit = (actor, action, entityId, payload = {}) => db.run(
-    "INSERT INTO audit_log (clinic_id,account_id,membership_id,action,entity_type,entity_id,payload) VALUES (?,?,?,?,?,?,?)",
-    [actor.clinicId, actor.accountId, actor.membershipId, action, "report", String(entityId), JSON.stringify(payload)],
-  );
+  const audit = async (actor, action, entityId, payload = {}) => {
+    const runResult = await db.run(
+      "INSERT INTO audit_log (clinic_id,account_id,membership_id,action,entity_type,entity_id,payload) VALUES (?,?,?,?,?,?,?)",
+      [actor.clinicId, actor.accountId, actor.membershipId, action, "report", String(entityId), JSON.stringify(payload)],
+    );
+    if (action && (action.startsWith("report.export.") || action.startsWith("report.download_link."))) {
+      await recordSecurityEvent(db, {
+        clinicId: actor.clinicId,
+        accountId: actor.accountId,
+        membershipId: actor.membershipId,
+        category: "export",
+        type: action,
+        severity: "info",
+        status: "success",
+        details: { entityId, ...payload },
+      }).catch((err) => console.warn("[WARNING] Failed to record report export security event:", err.message));
+    }
+    return runResult;
+  };
   const schemaVersion = async (clinicId) => Number((await db.get("SELECT current_version FROM metadata_schema_versions WHERE clinic_id=?", [clinicId]))?.current_version || 1);
   const adapterColumns = async (code) => {
     const adapter = SYSTEM_ADAPTERS[code]; if (!adapter) return new Set();

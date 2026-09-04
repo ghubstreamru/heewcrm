@@ -45,6 +45,11 @@ import {
 } from "./src-server/metadata/field-definitions.js";
 import { initializeMetadataSecurityAudit } from "./src-server/metadata/security-audit.js";
 import {
+  initializeSecurityEventsSchema,
+  recordSecurityEvent,
+  getSecurityEvents,
+} from "./src-server/security/security-events.js";
+import {
   backfillClientCustomFields,
   createMigratedClientField,
   destroyMigratedClientField,
@@ -2784,6 +2789,7 @@ async function initDb() {
   }
   await initializeClientSchema();
   await initializeMetadataSecurityAudit(db);
+  await initializeSecurityEventsSchema(db);
   await initializeClientFieldMigration(db);
   await initializeRelationDefinitions(db);
   await initializeViewDefinitions(db);
@@ -3366,7 +3372,27 @@ const {
   requireSupportL2,
   requirePlatformStaff,
   requireClinicUser,
-} = createRoleGuards(requireSession);
+} = createRoleGuards(requireSession, {
+  onAccessDenied: (req, details) => {
+    recordSecurityEvent(db, {
+      clinicId: req.currentUser?.clinic_id || null,
+      accountId: req.currentUser?.account_id || null,
+      membershipId: req.currentUser?.id || null,
+      category: 'permission',
+      type: 'permission.denied',
+      severity: 'warning',
+      status: 'blocked',
+      actorType: req.currentUser ? 'user' : 'anonymous',
+      ip: req.ip || req.socket?.remoteAddress,
+      userAgent: req.headers?.['user-agent'],
+      details: {
+        ...details,
+        path: req.originalUrl || req.url,
+        method: req.method,
+      },
+    });
+  },
+});
 
 app.post(
   "/api/import-jobs",
@@ -3431,6 +3457,16 @@ app.post("/api/auth/login", async (req, res) => {
   }
 
   if (isLoginRateLimited(req)) {
+    recordSecurityEvent(db, {
+      category: "auth",
+      type: "auth.rate_limited",
+      severity: "warning",
+      status: "blocked",
+      actorType: "anonymous",
+      ip: req.ip || req.socket?.remoteAddress,
+      userAgent: req.headers["user-agent"],
+      details: { identifier: loginIdentifier },
+    });
     return res.status(429).json({
       error: "Слишком много попыток входа. Повторите через 15 минут.",
     });
@@ -3446,6 +3482,16 @@ app.post("/api/auth/login", async (req, res) => {
 
     if (matchedAccounts.length === 0) {
       recordFailedLogin(req);
+      recordSecurityEvent(db, {
+        category: "auth",
+        type: "auth.login.failed",
+        severity: "warning",
+        status: "failure",
+        actorType: "anonymous",
+        ip: req.ip || req.socket?.remoteAddress,
+        userAgent: req.headers["user-agent"],
+        details: { identifier: loginIdentifier, reason: "invalid_credentials" },
+      });
       return res
         .status(401)
         .json({ error: "Неверный email, телефон или пароль" });
@@ -3455,6 +3501,17 @@ app.post("/api/auth/login", async (req, res) => {
       (account) => account.is_banned !== 1,
     );
     if (activeAccounts.length === 0) {
+      recordSecurityEvent(db, {
+        accountId: matchedAccounts[0]?.id || null,
+        category: "auth",
+        type: "auth.login.blocked",
+        severity: "critical",
+        status: "blocked",
+        actorType: "user",
+        ip: req.ip || req.socket?.remoteAddress,
+        userAgent: req.headers["user-agent"],
+        details: { identifier: loginIdentifier, reason: "account_banned" },
+      });
       return res.status(403).json({ error: "Ваш аккаунт заблокирован" });
     }
 
@@ -3507,6 +3564,21 @@ app.post("/api/auth/login", async (req, res) => {
         memberships.map((membership) => membership.membership_id),
       );
       setSessionCookie(res, token);
+      recordSecurityEvent(db, {
+        accountId: activeAccounts[0].id,
+        category: "auth",
+        type: "auth.login.success",
+        severity: "info",
+        status: "success",
+        actorType: "user",
+        ip: req.ip || req.socket?.remoteAddress,
+        userAgent: req.headers["user-agent"],
+        details: {
+          identifier: loginIdentifier,
+          workspaceCount: memberships.length,
+          requiresWorkspaceSelection: true,
+        },
+      });
       return res.json({
         requiresWorkspaceSelection: true,
         workspaces: memberships.map(toPublicUser),
@@ -3519,6 +3591,23 @@ app.post("/api/auth/login", async (req, res) => {
       membership.membership_id,
     );
     setSessionCookie(res, token);
+    recordSecurityEvent(db, {
+      clinicId: membership.clinic_id,
+      accountId: membership.account_id,
+      membershipId: membership.membership_id,
+      category: "auth",
+      type: "auth.login.success",
+      severity: "info",
+      status: "success",
+      actorType: "user",
+      ip: req.ip || req.socket?.remoteAddress,
+      userAgent: req.headers["user-agent"],
+      details: {
+        identifier: loginIdentifier,
+        role: membership.role,
+        requiresWorkspaceSelection: false,
+      },
+    });
     res.json({ user: toPublicUser(membership) });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -3555,6 +3644,19 @@ app.post("/api/auth/select-workspace", async (req, res) => {
       "UPDATE sessions SET account_id = ?, membership_id = ?, pending_membership_ids = NULL WHERE id = ?",
       [membership.account_id, membership.membership_id, session.session_id],
     );
+    recordSecurityEvent(db, {
+      clinicId: membership.clinic_id,
+      accountId: membership.account_id,
+      membershipId: membership.membership_id,
+      category: "auth",
+      type: "auth.workspace.select",
+      severity: "info",
+      status: "success",
+      actorType: "user",
+      ip: req.ip || req.socket?.remoteAddress,
+      userAgent: req.headers["user-agent"],
+      details: { role: membership.role },
+    });
     res.json({ user: toPublicUser(membership) });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -3624,6 +3726,20 @@ app.post("/api/auth/switch-workspace", requireSession, async (req, res) => {
       [membership.membership_id, req.session.session_id],
     );
 
+    recordSecurityEvent(db, {
+      clinicId: membership.clinic_id,
+      accountId: membership.account_id,
+      membershipId: membership.membership_id,
+      category: "auth",
+      type: "auth.workspace.switch",
+      severity: "info",
+      status: "success",
+      actorType: "user",
+      ip: req.ip || req.socket?.remoteAddress,
+      userAgent: req.headers["user-agent"],
+      details: { role: membership.role, fromMembershipId: req.currentUser.id },
+    });
+
     res.json({ success: true, user: toPublicUser(membership) });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -3657,10 +3773,26 @@ app.get("/api/auth/session", async (req, res) => {
 
 app.all(["/api/auth/logout", "/logout"], async (req, res) => {
   const token = readCookie(req, SESSION_COOKIE);
-  if (token)
+  if (token) {
+    const session = await getSessionFromRequest(req).catch(() => null);
+    if (session) {
+      recordSecurityEvent(db, {
+        clinicId: session.clinic_id || null,
+        accountId: session.account_id || null,
+        membershipId: session.membership_id || null,
+        category: "auth",
+        type: "auth.logout",
+        severity: "info",
+        status: "success",
+        actorType: "user",
+        ip: req.ip || req.socket?.remoteAddress,
+        userAgent: req.headers["user-agent"],
+      });
+    }
     await db.run("DELETE FROM sessions WHERE token_hash = ?", [
       hashSessionToken(token),
     ]);
+  }
   clearSessionCookie(res);
   if (req.method === "GET") {
     return res.redirect(req.query.return_to || "/login");
@@ -4019,6 +4151,23 @@ app.post("/api/custom-objects/:code/lifecycle/:action", ...requireAnyPermission(
 app.get("/api/custom-objects/:code/export", requireClinicUser, async (req, res) => {
   const result = await customObjectService.exportObject(req.currentUser.clinic_id, req.params.code, customObjectActor(req), req.query.includeData === "true");
   if (!result || result.forbidden) return res.status(result ? 403 : 404).json({ error: result ? "Недостаточно прав" : "Объект не найден" });
+  recordSecurityEvent(db, {
+    clinicId: req.currentUser.clinic_id,
+    accountId: req.currentUser.account_id,
+    membershipId: req.currentUser.id,
+    category: "export",
+    type: "export.custom_object",
+    severity: "info",
+    status: "success",
+    actorType: "user",
+    ip: req.ip || req.socket?.remoteAddress,
+    userAgent: req.headers["user-agent"],
+    details: {
+      objectCode: req.params.code,
+      includeData: req.query.includeData === "true",
+      recordCount: result.records?.length || 0,
+    },
+  });
   res.setHeader("Content-Disposition", `attachment; filename=heew-${req.params.code}.json`);
   res.json(result);
 });
@@ -5274,6 +5423,42 @@ app.get(
         payload: JSON.parse(item.payload || "{}"),
       })),
     });
+  },
+);
+
+app.get(
+  "/api/clinic/security-events",
+  ...requireAnyPermission("audit.view", "clinic_settings.manage"),
+  async (req, res, next) => {
+    try {
+      const {
+        category,
+        severity,
+        status,
+        correlationId,
+        fromDate,
+        toDate,
+        limit,
+        offset,
+      } = req.query;
+
+      const result = await getSecurityEvents(db, {
+        clinicId: req.currentUser.clinic_id,
+        category: category ? String(category) : null,
+        severity: severity ? String(severity) : null,
+        status: status ? String(status) : null,
+        correlationId: correlationId ? String(correlationId) : null,
+        fromDate: fromDate ? String(fromDate) : null,
+        toDate: toDate ? String(toDate) : null,
+        limit: limit ? Number(limit) : 50,
+        offset: offset ? Number(offset) : 0,
+        isPlatformAdmin: false,
+      });
+
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
   },
 );
 
@@ -15048,6 +15233,45 @@ app.get("/api/admin/telemetry/traces/:correlationId", ...requireSupportL2, async
   }
 });
 
+app.get("/api/admin/telemetry/security-events", ...requireSupportL2, async (req, res, next) => {
+  try {
+    const {
+      clinicId,
+      category,
+      severity,
+      status,
+      correlationId,
+      fromDate,
+      toDate,
+      limit,
+      offset,
+      allClinics,
+    } = req.query;
+
+    const targetClinicId = clinicId !== undefined && clinicId !== "" && clinicId !== "null"
+      ? Number(clinicId)
+      : null;
+
+    const result = await getSecurityEvents(db, {
+      clinicId: targetClinicId,
+      category: category ? String(category) : null,
+      severity: severity ? String(severity) : null,
+      status: status ? String(status) : null,
+      correlationId: correlationId ? String(correlationId) : null,
+      fromDate: fromDate ? String(fromDate) : null,
+      toDate: toDate ? String(toDate) : null,
+      limit: limit ? Number(limit) : 50,
+      offset: offset ? Number(offset) : 0,
+      isPlatformAdmin: true,
+      allClinics: allClinics === "true" || targetClinicId === null,
+    });
+
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
 app.get("/api/admin/telemetry/alerts", ...requireSupportL2, async (_req, res) => {
   res.json(await evaluateSystemAlerts());
 });
@@ -15775,6 +15999,24 @@ app.post("/api/auth/impersonate/:id", requireSuperAdmin, async (req, res) => {
       [targetUser.account_id, targetUser.membership_id, req.session.session_id],
     );
 
+    recordSecurityEvent(db, {
+      clinicId: targetUser.clinic_id,
+      accountId: req.session.account_id,
+      membershipId: req.session.membership_id,
+      category: "auth",
+      type: "auth.impersonation.start",
+      severity: "warning",
+      status: "success",
+      actorType: "user",
+      ip: req.ip || req.socket?.remoteAddress,
+      userAgent: req.headers["user-agent"],
+      details: {
+        targetAccountId: targetUser.account_id,
+        targetMembershipId: targetUser.membership_id,
+        targetClinicId: targetUser.clinic_id,
+      },
+    });
+
     res.json({
       impersonated: true,
       user: toPublicUser(targetUser),
@@ -15818,6 +16060,24 @@ app.post("/api/auth/impersonate-clinic/:clinicId", requireSuperAdmin, async (req
       [targetUser.account_id, targetUser.membership_id, req.session.session_id]
     );
 
+    recordSecurityEvent(db, {
+      clinicId: targetUser.clinic_id,
+      accountId: req.session.account_id,
+      membershipId: req.session.membership_id,
+      category: "auth",
+      type: "auth.impersonation.start",
+      severity: "warning",
+      status: "success",
+      actorType: "user",
+      ip: req.ip || req.socket?.remoteAddress,
+      userAgent: req.headers["user-agent"],
+      details: {
+        targetAccountId: targetUser.account_id,
+        targetMembershipId: targetUser.membership_id,
+        targetClinicId: targetUser.clinic_id,
+      },
+    });
+
     res.json({
       impersonated: true,
       user: toPublicUser(targetUser),
@@ -15852,6 +16112,23 @@ app.post("/api/auth/stop-impersonation", requireSession, async (req, res) => {
      WHERE id = ?`,
     [req.session.session_id],
   );
+
+  recordSecurityEvent(db, {
+    clinicId: originalAdmin.clinic_id || null,
+    accountId: originalAdmin.account_id,
+    membershipId: originalAdmin.membership_id,
+    category: "auth",
+    type: "auth.impersonation.stop",
+    severity: "info",
+    status: "success",
+    actorType: "user",
+    ip: req.ip || req.socket?.remoteAddress,
+    userAgent: req.headers["user-agent"],
+    details: {
+      restoredAccountId: originalAdmin.account_id,
+    },
+  });
+
   res.json({ user: toPublicUser(originalAdmin) });
 });
 

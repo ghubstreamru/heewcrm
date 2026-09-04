@@ -405,6 +405,13 @@ export function recordAiTokenUsage({ clinicId, model, tokensUsed }) {
 }
 
 /**
+ * 6. Запись метрик событий безопасности (Security Events, D5.5.3)
+ */
+export function recordSecurityEventMetric({ category = 'auth', severity = 'info', status = 'success' } = {}) {
+  incrementCounter('heew_security_events_total', { category, severity, status });
+}
+
+/**
  * 6. Сбор метрик очередей из базы данных (SQLite & PostgreSQL)
  */
 export async function collectQueueMetrics(db, { clinicId = null } = {}) {
