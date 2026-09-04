@@ -1155,7 +1155,16 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
     - Реализована модульная система драйверов хранилища `src-server/storage/storage-driver.js`: `MemoryStorageDriver` для быстрых in-memory тестов и `LocalStorageDriver` с защитой от directory traversal (`..` path injection) и атомарной записью на диск.
     - Реализована поддержка `UPDATE SET` и условий `IS NULL` в `src-server/db/database-client.js` для полноценной dual-environment совместимости (SQLite и PostgreSQL).
     - Проверено: `npm run test:file-storage` — **7/7 контрактов (100%)** на SQLite и PostgreSQL, `npm run lint` — **0 ошибок**, `npm run build` — собран без ошибок (3995 модулей).
-  - [ ] `D5.2.2` Tenant paths/keys, signed URLs и encryption.
+  - [x] `D5.2.2` Tenant paths/keys, signed URLs и encryption.
+    - Реализована безопасная потенантная иерархия путей хранилища `generateTenantStoragePath` (`tenant_{clinicId}/{YYYY}/{MM}/{prefix}/{sha256}-{token}.{ext}`) и строгий валидатор `validateTenantStorageKey` с защитой от traversal и подмены префикса тенанта.
+    - Реализован модуль криптографии хранилища `src-server/storage/storage-crypto.js`:
+      - Потенантная деривация 256-битных AES-ключей через HKDF-SHA256 на базе мастер-ключа `HEEW_STORAGE_ENCRYPTION_KEY` и `clinic_id`.
+      - Прозрачное шифрование в покое (Encryption at Rest) по стандарту AES-256-GCM с заголовком формата `HEEW_ENC_V1`, 12-байтовым IV и 16-байтовым authentication tag.
+      - Криптографическая защита от межтенантного доступа: расшифровка данных тенанта А ключом тенанта Б гарантированно прерывается с ошибкой аутентификации тега.
+      - Одноразовые временные URL (HMAC-SHA256 Signed URLs) с ограничением по времени (TTL), действию (`download`/`upload`), изоляцией тенанта и защитой от timing-атак (`crypto.timingSafeEqual`).
+    - Схема `file_metadata` расширена колонками `is_encrypted` и `encryption_algo` с прозрачным дешифрованием при чтении в `getFileBinary`.
+    - Добавлен скрипт `"test:file-security": "node scripts/file-storage-security-smoke.mjs"` в `package.json`.
+    - Проверено: `npm run test:file-security` — **100% pass** на SQLite, PostgreSQL и physical LocalStorageDriver; `npm run test:file-storage` — **100% pass**; `npm run lint` — **0 ошибок / 0 новых предупреждений**; `npm run build` — собран без ошибок (3995 модулей).
   - [ ] `D5.2.3` MIME/size validation, quarantine и scan status.
   - [ ] `D5.2.4` Retention, legal hold и orphan cleanup.
 - [ ] `D5.3` Общая очередь jobs и планировщик.
@@ -1217,8 +1226,9 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
 3. `D5.1.3` — [x] завершено (Backup, transfer, verification и rollback rehearsal: снапшоты с SHA-256 манифестами, трансляция схемы и стриминг данных SQLite → PostgreSQL, 4 уровня верификации, репетиция отката, `npm run test:db-transfer`).
 4. `D5.1.4` — [x] завершено (Не совмещать database migration с первым включением workflow/AI: модуль `MigrationSafetyGate`, взаимное исключение активных фаз миграции и AI/Workflow, проверка дренажа очередей, `npm run test:migration-gate`).
 5. `D5.2.1` — [x] завершено (Metadata отдельно от binary object: единый реестр метаданных file_metadata, драйверы Memory/LocalStorage с защитой от traversal, SHA-256 сверка, изоляция тенантов и soft-delete, npm run test:file-storage).
-6. `D5.2.2` — Tenant paths/keys, signed URLs и encryption (генерация изолированных ключей тенанта, HMAC-подписанные одноразовые URL для скачивания/загрузки с TTL, шифрование на уровне хранилища).
-7. Затем последовательно `D5.2.3`–`D5.2.4` → `D5.3` (Общая очередь jobs) → `D5.4` → `D5.5` → `D5.6` → `R1` (Релизный контур v1.0); этап `10` заблокирован до выполнения `R1.1`–`R1.6`. P0-исправления по-прежнему могут прервать очередь.
+6. `D5.2.2` — [x] завершено (Tenant paths/keys, signed URLs и encryption: потенантные пути хранилища, валидация ключей, AES-256-GCM шифрование в покое, потенантная деривация HKDF-SHA256, HMAC-SHA256 signed URLs, npm run test:file-security).
+7. `D5.2.3` — MIME/size validation, quarantine и scan status (валидация magic bytes/MIME, квоты размера, сканирование на вирусы, перевод в quarantine/infected, блокировка выдачи инфицированных файлов).
+8. Затем последовательно `D5.2.4` (Retention, legal hold и orphan cleanup) → `D5.3` (Общая очередь jobs) → `D5.4` → `D5.5` → `D5.6` → `R1` (Релизный контур v1.0); этап `10` заблокирован до выполнения `R1.1`–`R1.6`. P0-исправления по-прежнему могут прервать очередь.
 
 ## Общий Definition of Done
 

@@ -1,8 +1,19 @@
 import crypto from 'node:crypto';
 import { DIALECTS } from '../db/dialect.js';
+import {
+  getStorageMasterKey,
+  deriveTenantKey,
+  encryptBuffer,
+  decryptBuffer,
+  isEncryptedBuffer,
+  generateSignedUrl,
+  verifySignedUrl,
+} from './storage-crypto.js';
 
 /**
  * Computes SHA-256 checksum of a buffer
+ * @param {Buffer|Uint8Array} buffer
+ * @returns {string} hex digest
  */
 export function computeBufferSha256(buffer) {
   const buf = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer);
@@ -11,6 +22,8 @@ export function computeBufferSha256(buffer) {
 
 /**
  * Sanitizes a file name for safe storage and presentation
+ * @param {string} name
+ * @returns {string} sanitized file name
  */
 export function sanitizeFileName(name) {
   if (!name || typeof name !== 'string') return 'unnamed_file';
@@ -28,17 +41,66 @@ export function sanitizeFileName(name) {
 }
 
 /**
- * Generates an isolated, structured storage key for an object
+ * Validates that a storage key belongs strictly to the given tenant
+ * Rejects directory traversal, backslashes, and cross-tenant paths
+ * @param {string} storageKey
+ * @param {number|string} clinicId
+ * @returns {boolean}
  */
-export function generateStorageKey(clinicId, sha256, fileName = '') {
-  const ext = fileName.includes('.') ? `.${fileName.split('.').pop().toLowerCase()}` : '';
-  const prefix = sha256.slice(0, 2);
-  const uniqueToken = crypto.randomBytes(4).toString('hex');
-  return `tenant_${clinicId}/${prefix}/${sha256}-${uniqueToken}${ext}`;
+export function validateTenantStorageKey(storageKey, clinicId) {
+  if (!storageKey || typeof storageKey !== 'string') {
+    throw new Error('[CRITICAL] Invalid or empty storage key provided');
+  }
+  if (!clinicId) {
+    throw new Error('[CRITICAL] clinicId is required for storage key tenant validation');
+  }
+
+  // Traversal & backslash defense
+  if (storageKey.includes('..') || storageKey.includes('\\')) {
+    throw new Error(`[CRITICAL] Directory traversal attempt detected in storage key: ${storageKey}`);
+  }
+
+  const normalized = storageKey.replace(/^\/+/, '');
+  const validPrefixes = [`tenant_${clinicId}/`, `tenants/${clinicId}/`];
+  const matchesPrefix = validPrefixes.some((p) => normalized.startsWith(p));
+
+  if (!matchesPrefix) {
+    throw new Error(
+      `[CRITICAL] Tenant path isolation violation: storage key "${storageKey}" does not belong to clinic ${clinicId}`
+    );
+  }
+
+  return true;
 }
 
 /**
- * Initializes the unified file_metadata schema
+ * Generates an isolated, structured storage key for an object partitioned by tenant and date
+ * @param {number|string} clinicId
+ * @param {string} sha256
+ * @param {string} [fileName='']
+ * @param {Date} [date=new Date()]
+ * @returns {string} tenant-scoped storage key
+ */
+export function generateTenantStoragePath({ clinicId, sha256, fileName = '', date = new Date() }) {
+  if (!clinicId) throw new Error('[CRITICAL] clinicId is required to generate tenant storage path');
+  const ext = fileName.includes('.') ? `.${fileName.split('.').pop().toLowerCase()}` : '';
+  const prefix = sha256.slice(0, 2);
+  const uniqueToken = crypto.randomBytes(4).toString('hex');
+  const year = date.getUTCFullYear();
+  const month = String(date.getUTCMonth() + 1).padStart(2, '0');
+
+  return `tenant_${clinicId}/${year}/${month}/${prefix}/${sha256}-${uniqueToken}${ext}`;
+}
+
+/**
+ * Backwards-compatible alias for generating tenant storage keys
+ */
+export function generateStorageKey(clinicId, sha256, fileName = '') {
+  return generateTenantStoragePath({ clinicId, sha256, fileName });
+}
+
+/**
+ * Initializes the unified file_metadata schema with support for encryption at rest
  * @param {import('../db/database-client.js').DatabaseClient} client
  */
 export async function initializeFileMetadataSchema(client) {
@@ -47,6 +109,8 @@ export async function initializeFileMetadataSchema(client) {
   const idType = isPg
     ? 'BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY'
     : 'INTEGER PRIMARY KEY AUTOINCREMENT';
+
+  const boolType = isPg ? 'BOOLEAN DEFAULT false' : 'BOOLEAN DEFAULT 0';
 
   await client.exec(`
     CREATE TABLE IF NOT EXISTS file_metadata (
@@ -62,6 +126,8 @@ export async function initializeFileMetadataSchema(client) {
       quarantine_reason TEXT DEFAULT '',
       linked_entity_type TEXT NOT NULL,
       linked_entity_id TEXT NOT NULL,
+      is_encrypted ${boolType},
+      encryption_algo TEXT,
       created_by_account_id INTEGER,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
       deleted_at DATETIME
@@ -75,7 +141,7 @@ export async function initializeFileMetadataSchema(client) {
 
 /**
  * Registers and stores a file with strict separation:
- * Binary payload -> StorageDriver
+ * Binary payload -> StorageDriver (optionally encrypted with AES-256-GCM)
  * Metadata -> file_metadata table
  */
 export async function registerFile({
@@ -88,6 +154,8 @@ export async function registerFile({
   linkedEntityId,
   createdByAccountId = null,
   driver,
+  encrypt = false,
+  masterKey = null,
 }) {
   if (!client) throw new Error('[CRITICAL] Database client is required');
   if (!driver) throw new Error('[CRITICAL] Storage driver is required');
@@ -98,23 +166,40 @@ export async function registerFile({
   const sizeBytes = buf.length;
   const sha256 = computeBufferSha256(buf);
   const cleanName = sanitizeFileName(fileName);
-  const storageKey = generateStorageKey(clinicId, sha256, cleanName);
+  const storageKey = generateTenantStoragePath({ clinicId, sha256, fileName: cleanName });
+
+  // Validate tenant isolation on the generated key
+  validateTenantStorageKey(storageKey, clinicId);
+
+  let payloadToWrite = buf;
+  let isEncrypted = false;
+  let encryptionAlgo = null;
+
+  if (encrypt) {
+    const key = masterKey || (await getStorageMasterKey());
+    const tenantKey = deriveTenantKey(clinicId, key);
+    payloadToWrite = encryptBuffer(buf, tenantKey);
+    isEncrypted = true;
+    encryptionAlgo = 'aes-256-gcm';
+  }
 
   // 1. Write binary payload to Object Storage Driver
-  await driver.putObject(storageKey, buf, {
+  await driver.putObject(storageKey, payloadToWrite, {
     fileName: cleanName,
     mimeType,
     clinicId,
     sha256,
+    isEncrypted,
+    encryptionAlgo,
   });
 
   // 2. Insert metadata record into relational DB (0 bytes of BLOB in database!)
   const isPg = client.dialect === DIALECTS.POSTGRES;
   const insertSql = isPg
-    ? `INSERT INTO file_metadata (clinic_id, storage_key, file_name, mime_type, size_bytes, sha256, storage_driver, scan_status, linked_entity_type, linked_entity_id, created_by_account_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id`
-    : `INSERT INTO file_metadata (clinic_id, storage_key, file_name, mime_type, size_bytes, sha256, storage_driver, scan_status, linked_entity_type, linked_entity_id, created_by_account_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+    ? `INSERT INTO file_metadata (clinic_id, storage_key, file_name, mime_type, size_bytes, sha256, storage_driver, scan_status, linked_entity_type, linked_entity_id, is_encrypted, encryption_algo, created_by_account_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING id`
+    : `INSERT INTO file_metadata (clinic_id, storage_key, file_name, mime_type, size_bytes, sha256, storage_driver, scan_status, linked_entity_type, linked_entity_id, is_encrypted, encryption_algo, created_by_account_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
 
   const params = [
     clinicId,
@@ -127,6 +212,8 @@ export async function registerFile({
     'clean',
     linkedEntityType,
     String(linkedEntityId),
+    isPg ? isEncrypted : isEncrypted ? 1 : 0,
+    encryptionAlgo,
     createdByAccountId,
   ];
 
@@ -145,6 +232,8 @@ export async function registerFile({
     scanStatus: 'clean',
     linkedEntityType,
     linkedEntityId: String(linkedEntityId),
+    isEncrypted,
+    encryptionAlgo,
     createdAt: new Date().toISOString(),
   };
 }
@@ -155,9 +244,9 @@ export async function registerFile({
 export async function getFileMetadata({ client, clinicId, fileId }) {
   const isPg = client.dialect === DIALECTS.POSTGRES;
   const sql = isPg
-    ? `SELECT id, clinic_id, storage_key, file_name, mime_type, size_bytes, sha256, storage_driver, scan_status, quarantine_reason, linked_entity_type, linked_entity_id, created_by_account_id, created_at, deleted_at
+    ? `SELECT id, clinic_id, storage_key, file_name, mime_type, size_bytes, sha256, storage_driver, scan_status, quarantine_reason, linked_entity_type, linked_entity_id, is_encrypted, encryption_algo, created_by_account_id, created_at, deleted_at
        FROM file_metadata WHERE clinic_id = $1 AND id = $2 AND deleted_at IS NULL`
-    : `SELECT id, clinic_id, storage_key, file_name, mime_type, size_bytes, sha256, storage_driver, scan_status, quarantine_reason, linked_entity_type, linked_entity_id, created_by_account_id, created_at, deleted_at
+    : `SELECT id, clinic_id, storage_key, file_name, mime_type, size_bytes, sha256, storage_driver, scan_status, quarantine_reason, linked_entity_type, linked_entity_id, is_encrypted, encryption_algo, created_by_account_id, created_at, deleted_at
        FROM file_metadata WHERE clinic_id = ? AND id = ? AND deleted_at IS NULL`;
 
   const row = await client.get(sql, [clinicId, fileId]);
@@ -165,21 +254,34 @@ export async function getFileMetadata({ client, clinicId, fileId }) {
 }
 
 /**
- * Retrieves binary payload from storage driver after verifying tenant access
+ * Retrieves binary payload from storage driver after verifying tenant access,
+ * transparently decrypting AES-256-GCM ciphertext when encrypted
  */
-export async function getFileBinary({ client, clinicId, fileId, driver }) {
+export async function getFileBinary({ client, clinicId, fileId, driver, masterKey = null }) {
   const metadata = await getFileMetadata({ client, clinicId, fileId });
   if (!metadata) {
     throw new Error(`[CRITICAL] File metadata not found or access denied for clinic ${clinicId}, fileId ${fileId}`);
   }
 
+  // Validate tenant key structure
+  validateTenantStorageKey(metadata.storage_key, clinicId);
+
   if (metadata.scan_status === 'quarantined' || metadata.scan_status === 'infected') {
     throw new Error(`[CRITICAL] File ${fileId} is in quarantine (${metadata.quarantine_reason || metadata.scan_status})`);
   }
 
-  const buffer = await driver.getObject(metadata.storage_key);
+  const rawBuffer = await driver.getObject(metadata.storage_key);
 
-  // Verify binary integrity
+  let buffer = rawBuffer;
+  const isEncrypted = Boolean(metadata.is_encrypted) || isEncryptedBuffer(rawBuffer);
+
+  if (isEncrypted) {
+    const key = masterKey || (await getStorageMasterKey());
+    const tenantKey = deriveTenantKey(clinicId, key);
+    buffer = decryptBuffer(rawBuffer, tenantKey);
+  }
+
+  // Verify plaintext binary integrity
   const actualSha256 = computeBufferSha256(buffer);
   if (actualSha256 !== metadata.sha256) {
     throw new Error(`[CRITICAL] Checksum mismatch for file ${fileId}! Expected: ${metadata.sha256}, actual: ${actualSha256}`);
@@ -197,10 +299,10 @@ export async function getFileBinary({ client, clinicId, fileId, driver }) {
 export async function listEntityFiles({ client, clinicId, linkedEntityType, linkedEntityId }) {
   const isPg = client.dialect === DIALECTS.POSTGRES;
   const sql = isPg
-    ? `SELECT id, clinic_id, storage_key, file_name, mime_type, size_bytes, sha256, storage_driver, scan_status, linked_entity_type, linked_entity_id, created_at
+    ? `SELECT id, clinic_id, storage_key, file_name, mime_type, size_bytes, sha256, storage_driver, scan_status, linked_entity_type, linked_entity_id, is_encrypted, encryption_algo, created_at
        FROM file_metadata WHERE clinic_id = $1 AND linked_entity_type = $2 AND linked_entity_id = $3 AND deleted_at IS NULL
        ORDER BY id DESC`
-    : `SELECT id, clinic_id, storage_key, file_name, mime_type, size_bytes, sha256, storage_driver, scan_status, linked_entity_type, linked_entity_id, created_at
+    : `SELECT id, clinic_id, storage_key, file_name, mime_type, size_bytes, sha256, storage_driver, scan_status, linked_entity_type, linked_entity_id, is_encrypted, encryption_algo, created_at
        FROM file_metadata WHERE clinic_id = ? AND linked_entity_type = ? AND linked_entity_id = ? AND deleted_at IS NULL
        ORDER BY id DESC`;
 
@@ -239,4 +341,55 @@ export async function deleteFile({ client, clinicId, fileId, driver, purge = fal
 
   await client.run(updateSql, [clinicId, fileId]);
   return true;
+}
+
+/**
+ * Generates an HMAC-SHA256 signed URL for authorized access to a file
+ */
+export async function createFileSignedUrl({
+  client,
+  clinicId,
+  fileId,
+  action = 'download',
+  expiresInSeconds = 900,
+  masterKey = null,
+}) {
+  const metadata = await getFileMetadata({ client, clinicId, fileId });
+  if (!metadata) {
+    throw new Error(`[CRITICAL] File metadata not found or access denied for clinic ${clinicId}, fileId ${fileId}`);
+  }
+
+  const key = masterKey || (await getStorageMasterKey());
+  return generateSignedUrl({
+    clinicId,
+    fileId: metadata.id,
+    storageKey: metadata.storage_key,
+    action,
+    expiresInSeconds,
+    secretKey: key,
+  });
+}
+
+/**
+ * Validates a signed URL for file access
+ */
+export async function verifyFileSignedUrl({
+  clinicId,
+  fileId,
+  storageKey,
+  action,
+  expires,
+  signature,
+  masterKey = null,
+}) {
+  const key = masterKey || (await getStorageMasterKey());
+  return verifySignedUrl({
+    clinicId,
+    fileId,
+    storageKey,
+    action,
+    expires,
+    signature,
+    secretKey: key,
+  });
 }

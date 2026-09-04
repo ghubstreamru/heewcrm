@@ -35,6 +35,7 @@
     "test:db-transfer": "node scripts/db-transfer-rehearsal-smoke.mjs",
     "test:migration-gate": "node scripts/migration-safety-gate-smoke.mjs",
     "test:file-storage": "node scripts/file-metadata-storage-smoke.mjs",
+    "test:file-security": "node scripts/file-storage-security-smoke.mjs",
     "test:clients": "node scripts/clients-smoke.mjs",
     "test:clients-metadata-write": "node scripts/clients-metadata-write-smoke.mjs",
     "test:clients-metadata-kill-switch": "node scripts/clients-metadata-kill-switch-smoke.mjs",
