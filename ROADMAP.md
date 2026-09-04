@@ -1231,7 +1231,12 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
     - Функция `verifyRestoredDatabase`: глубокая валидация `PRAGMA integrity_check` (SQLite) / схемы (PostgreSQL), потабличная сверка наличия таблиц и точных счётчиков строк с манифестом, проверка доступности сохранённых тенантов (`tenantsMatched`).
     - Отрицательные сценарии: повреждение зашифрованного контейнера (Tamper / Bit-flip) приводит к мгновенному криптографическому отказу до применения к БД, фиксации статуса `failed` в аудите и очистке артефактов.
     - Проверено: `npm run test:backup-restore` — 100% pass на обоих диалектах (SQLite и PostgreSQL).
-  - [ ] `D5.4.3` RPO/RTO и документированный drill.
+  - [x] `D5.4.3` RPO/RTO и документированный drill.
+    - Персистентная схема журнала DR-учений `dr_drills_log` (`drill_id`, `backup_id`, `status`, `actual_rpo_seconds`, `actual_rto_ms`, `rpo_sla_breached`, `rto_sla_breached`, `rpo_threshold_seconds`, `rto_threshold_ms`, `error_message`, `drill_report_json`, `conducted_at`).
+    - Модуль `src-server/backup/dr-drill-service.js`: функция `calculateCurrentRpo` вычисляет актуальный возраст последней валидной копии (`now - last_successful_backup_timestamp`).
+    - Функция `executeDisasterRecoveryDrill`: автоматический полный цикл планового учения катастрофоустойчивости (выборка актуальной копии, замер RPO, изолированное восстановление в песочницу `restoreToIsolatedSandbox`, замер RTO, сопоставление с SLA-порогами, фиксация отчёта).
+    - Интеграция с диспетчером SRE-алертов: выпуск предупреждения `[WARNING]` при деградации RPO/RTO (`status = 'sla_breached'`) и аварийного оповещения `[CRITICAL]` при сбое восстановления (`status = 'failed'`), строгий Zero-Emoji стандарт.
+    - Проверено: `npm run test:backup-dr-drill` — 100% pass на обоих диалектах (SQLite и PostgreSQL).
   - [ ] `D5.4.4` Backup metadata, files и secrets coordination.
 - [ ] `D5.5` Monitoring, tracing, security log и alerts.
   - [ ] `D5.5.1` Request/job/workflow trace correlation.
@@ -1291,8 +1296,9 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
 12. `D5.3.4` — [x] завершено (Job rate limits, concurrency caps, cron schedules и missed-run policy: схема `job_schedules`, timezone-aware cron парсер, политики `SKIP`/`RUN_ONCE`/`CATCH_UP`, `tickScheduler`, Fair Share потенантный параллелизм и per-job-type caps, скользящий rate limiter, `npm run test:job-scheduler`).
 13. `D5.4.1` — [x] завершено (Encrypted automated backups и retention tiers: контейнер `HEEW_BAK_V1` AES-256-GCM с Auth Tag и HKDF-SHA256 деривацией, персистентная схема `database_backups`, `createEncryptedBackup` с удалением незашифрованного снимка, `verifyBackupIntegrity` с защитой от повреждений, 5 уровней хранения `hourly`/`daily`/`weekly`/`monthly`/`archive`, автоматическая ротация `pruneExpiredBackups` с инвариантом `minimumBackupsToKeep >= 1`, `npm run test:backup-retention`).
 14. `D5.4.2` — [x] завершено (Restore в изолированную среду с integrity checks: схема `restore_verifications`, `restoreToIsolatedSandbox`, `verifyRestoredDatabase` со сверкой `PRAGMA integrity_check`, структуры таблиц, строк и тенантов с манифестом, Tamper Resistance, очистка песочницы, `npm run test:backup-restore`).
-15. `D5.4.3` — RPO/RTO и документированный drill (регулярные DR-учения, автоматический запуск тестового восстановления по расписанию, измерение метрик RPO/RTO и алерты при превышении порогов).
-16. Затем последовательно `D5.4.4` → `D5.5` → `D5.6` → `R1` (Релизный контур v1.0); этап `10` заблокирован до выполнения `R1.1`–`R1.6`. P0-исправления по-прежнему могут прервать очередь.
+15. `D5.4.3` — [x] завершено (RPO/RTO и документированный drill: схема `dr_drills_log`, `calculateCurrentRpo`, `executeDisasterRecoveryDrill` с замером RPO/RTO и сопоставлением с SLA, выпуск SRE-алертов `[CRITICAL]`/`[WARNING]`, Zero-Emoji стандарт, `npm run test:backup-dr-drill`).
+16. `D5.4.4` — Backup metadata, files и secrets coordination (координация согласованных снимков БД, файлов хранилища file_metadata и ключей/секретов шифрования, атомарность комплексного бэкапа).
+17. Затем последовательно `D5.5` → `D5.6` → `R1` (Релизный контур v1.0); этап `10` заблокирован до выполнения `R1.1`–`R1.6`. P0-исправления по-прежнему могут прервать очередь.
 
 ## Общий Definition of Done
 
