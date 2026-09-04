@@ -138,6 +138,16 @@ import {
   sendTestAlert,
 } from "./src-server/telemetry/alerts.js";
 import {
+  initializeAlertEngineSchema,
+  processAlert,
+  acknowledgeAlert,
+  resolveAlert,
+  getAlertHistory,
+  getAlertRulesList,
+  checkAlertEscalations,
+  ALERT_RUNBOOKS_CATALOG,
+} from "./src-server/telemetry/alert-engine.js";
+import {
   initializeWeeekConfig,
   getWeeekConfig,
   saveWeeekConfig,
@@ -15294,6 +15304,108 @@ app.post("/api/admin/telemetry/alerts/test", ...requireSuperAdmin, async (req, r
   }
 });
 
+// --- D5.5.4: Маршрутизация алертов, дедупликация и ранбуки ---
+app.get("/api/admin/telemetry/alerts/rules", ...requireSupportL2, async (_req, res, next) => {
+  try {
+    const list = await getAlertRulesList(db);
+    res.json(list);
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post("/api/admin/telemetry/alerts/rules", ...requireSuperAdmin, async (req, res, next) => {
+  try {
+    const { ruleCode, name, severity, category, clinicId, tier, channels, isActive } = req.body || {};
+    if (!ruleCode || !name || !severity || !category) {
+      return res.status(400).json({ error: "ruleCode, name, severity и category обязательны" });
+    }
+    const channelsJson = JSON.stringify(Array.isArray(channels) ? channels : ["loop"]);
+    await db.run(
+      `INSERT INTO alert_routing_rules (rule_code, name, severity, category, clinic_id, tier, channels_json, is_active, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+       ON CONFLICT(rule_code) DO UPDATE SET
+         name = excluded.name,
+         severity = excluded.severity,
+         category = excluded.category,
+         clinic_id = excluded.clinic_id,
+         tier = excluded.tier,
+         channels_json = excluded.channels_json,
+         is_active = excluded.is_active,
+         updated_at = CURRENT_TIMESTAMP`,
+      [
+        String(ruleCode).trim(),
+        String(name).trim(),
+        String(severity).trim(),
+        String(category).trim(),
+        clinicId ? Number(clinicId) : null,
+        tier || "L2",
+        channelsJson,
+        isActive !== false ? 1 : 0,
+      ]
+    );
+    res.json({ success: true, ruleCode });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get("/api/admin/telemetry/alerts/history", ...requireSupportL2, async (req, res, next) => {
+  try {
+    const { clinicId, status, severity, limit, offset } = req.query;
+    const history = await getAlertHistory(db, {
+      clinicId: clinicId ? Number(clinicId) : null,
+      status: status ? String(status) : null,
+      severity: severity ? String(severity) : null,
+      limit: limit ? Number(limit) : 50,
+      offset: offset ? Number(offset) : 0,
+    });
+    res.json(history);
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post("/api/admin/telemetry/alerts/:id/acknowledge", ...requireSupportL2, async (req, res, next) => {
+  try {
+    const alertId = Number(req.params.id);
+    const user = req.currentUser?.email || req.currentUser?.role || "OPERATOR";
+    const result = await acknowledgeAlert(db, alertId, { user });
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post("/api/admin/telemetry/alerts/:id/resolve", ...requireSupportL2, async (req, res, next) => {
+  try {
+    const alertId = Number(req.params.id);
+    const user = req.currentUser?.email || req.currentUser?.role || "OPERATOR";
+    const result = await resolveAlert(db, alertId, { user });
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get("/api/admin/telemetry/alerts/runbooks", ...requireSupportL2, async (_req, res) => {
+  res.json({ runbooks: Object.values(ALERT_RUNBOOKS_CATALOG) });
+});
+
+app.post("/api/admin/telemetry/alerts/evaluate", ...requireSupportL2, async (req, res, next) => {
+  try {
+    if (req.body?.ruleId) {
+      const customAlert = await processAlert(db, req.body);
+      return res.json({ success: true, alert: customAlert });
+    }
+    const summary = await evaluateSystemAlerts();
+    await checkAlertEscalations(db);
+    res.json({ success: true, evaluatedAt: new Date().toISOString(), summary });
+  } catch (err) {
+    next(err);
+  }
+});
+
 // --- Маршруты интеграции с WEEEK (Задачи и Постмортемы) ---
 app.get("/api/admin/integrations/weeek/config", ...requireSupportL2, (req, res) => {
   try {
@@ -16159,6 +16271,7 @@ initDb()
     // Инициализация конфигурации алертов и интеграции WEEEK из БД
     try {
       initializeAlertConfig(db);
+      initializeAlertEngineSchema(db);
       initializeWeeekConfig(db);
       initializeIncidentTable(db);
     } catch (err) {

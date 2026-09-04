@@ -58,6 +58,10 @@ let alertConfig = {
   customWebhookUrl: process.env.HEEW_ALERT_WEBHOOK_URL || '',
 };
 
+export function getAlertConfig() {
+  return { ...alertConfig };
+}
+
 const activeIncidents = new Map();
 
 /**

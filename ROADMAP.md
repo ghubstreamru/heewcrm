@@ -1244,7 +1244,7 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
     - Скоординированное восстановление `restoreCompositeBackupBundle`: декомпозиция и расшифровка в изолированную среду с обязательной 100% верификацией ссылочной целостности (наличие физических файлов в драйвере хранилища и побайтовая сверка контрольных сумм SHA-256 каждого файла).
     - Защита от повреждений и подделки (Tamper Resistance): криптографический отказ при модификации архива файлов или секретов до внесения изменений в хранилище или БД.
     - Проверено: `npm run test:backup-composite` — 100% pass на обоих диалектах (SQLite и PostgreSQL).
-- [ ] `D5.5` Monitoring, tracing, security log и alerts.
+- [x] `D5.5` Monitoring, tracing, security log и alerts.
   - [x] `D5.5.1` Request/job/workflow trace correlation.
     - Менеджер контекста трассировки `src-server/telemetry/trace-context.js` на базе `AsyncLocalStorage` (`node:async_hooks`): прозрачная передача сквозь асинхронные цепочки, промисы и таймеры (`traceId`, `correlationId`, `spanId`, `parentSpanId`, `clinicId`, `accountId`, `source`).
     - Поддержка стандартов W3C TraceContext: функции парсинга и генерации заголовка `traceparent` (`parseTraceparent`, `formatTraceparent`), совместимость с `X-Correlation-ID`, `X-Trace-ID`, `X-Request-ID`.
@@ -1277,7 +1277,18 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
       - `secret_access`: чтение, добавление и отзыв HTTP-секретов в `src-server/workflows/workflow-engine.js` (`loadSecret`, `createSecret`, `deactivateSecret`).
     - API endpoints: `GET /api/admin/telemetry/security-events` (L2 support) и `GET /api/clinic/security-events` (clinic admin с правами `audit.view` / `clinic_settings.manage`) со строгой изоляцией тенантов.
     - Проверено: `npm run test:security-events` — 100% pass на обоих диалектах (SQLite и PostgreSQL).
-  - [ ] `D5.5.4` Alert routing, deduplication и runbooks.
+  - [x] `D5.5.4` Alert routing, deduplication и runbooks.
+    - Движок маршрутизации и дедупликации `src-server/telemetry/alert-engine.js`:
+      - Многоуровневая матрица маршрутизации: L1 Helpdesk (`billing`, `reports`), L2 Support (`jobs`, `workflows`, `ai`), L3 SRE (`system`, `security`, `database`, `http`) с настраиваемыми каналами (`loop`, `ntfy`, `weeek`, `custom_webhook`) и поддержкой потенантных правил в `alert_routing_rules`.
+      - Дедупликация и защита от шторма алертов (Alert Flood Protection): детерминированный SHA-256 фингерпринт по `ruleId::category::clinicId::resource`, скользящее окно кулдауна (300с) со сверткой повторных срабатываний в инкремент `occurrence_count` и фиксацией `last_fired_at` в `alert_history` без спама в каналы.
+      - Защита от дребезга (Anti-Flapping Detection): скользящее 5-минутное окно переходов состояний (`firing` ↔ `resolved`). При 3+ флипах статус переводится во `flapping`, уведомления блокируются до стабилизации системы.
+      - Интерактивные ранбуки (Actionable Runbooks Deep-Linking): каталог `ALERT_RUNBOOKS_CATALOG` с прямой привязкой каждого системного правила к статье базы знаний (`/backoffice2?tab=wiki&article=runbook-...`), CLI-командам немедленной диагностики (`pm2 logs`, `sqlite3 ... wal_checkpoint`, `node scripts/dlq-reclaim.mjs`) и 1-Click действиям устранения.
+      - Автоматическая эскалация (Auto-Escalation): периодический контроль зависших алертов `checkAlertEscalations` с автоматическим повышением приоритета L2 → L3 SRE при отсутствии квитирования более 15 минут с фиксацией в `alert_escalations`.
+      - Двухдиалектные персистентные схемы (SQLite и PostgreSQL): `alert_routing_rules`, `alert_history`, `alert_escalations` с индексами быстрого поиска.
+      - Полный жизненный цикл оператора: перевод статусов `firing`/`flapping` → `acknowledged` → `resolved` с фиксацией оператора, времени и длительности инцидента.
+      - Эндпоинты в `server.js`: управление правилами `GET/POST /api/admin/telemetry/alerts/rules`, журнал `GET /api/admin/telemetry/alerts/history` (с пагинацией и tenant isolation), квитирование `POST /api/admin/telemetry/alerts/:id/acknowledge`, закрытие `POST /api/admin/telemetry/alerts/:id/resolve`, каталог ранбуков `GET /api/admin/telemetry/alerts/runbooks`, вызов оценки `POST /api/admin/telemetry/alerts/evaluate`.
+      - Метрики Prometheus: `heew_alerts_total`, `heew_alerts_deduplicated_total`, `heew_alerts_flapping_total`, `heew_alerts_routed_total`.
+    - Проверено: `npm run test:alert-routing` — 100% pass на обоих диалектах (SQLite и PostgreSQL).
 - [ ] `D5.6` Политика retention и экспорт данных клиники.
   - [ ] `D5.6.1` Retention classes для medical, finance, audit, files и AI logs.
   - [ ] `D5.6.2` Legal hold и запрет очистки связанных данных.
@@ -1334,9 +1345,10 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
 15. `D5.4.3` — [x] завершено (RPO/RTO и документированный drill: схема `dr_drills_log`, `calculateCurrentRpo`, `executeDisasterRecoveryDrill` с замером RPO/RTO и сопоставлением с SLA, выпуск SRE-алертов `[CRITICAL]`/`[WARNING]`, Zero-Emoji стандарт, `npm run test:backup-dr-drill`).
 16. `D5.4.4` — [x] завершено (Backup metadata, files и secrets coordination: схема composite_backups, createCompositeBackupBundle, restoreCompositeBackupBundle с валидацией 100% ссылочной целостности файлов и БД, Tamper Resistance, npm run test:backup-composite).
 17. `D5.5.1` — [x] завершено (Request/job/workflow trace correlation: AsyncLocalStorage контекст, W3C traceparent, автоматическое наследование в logger, job_queue, DLQ, workflow, AI и audit_log, сервис getTraceTimeline с потенантной изоляцией, npm run test:trace-correlation).
+18. `D5.5.2` — [x] завершено (Error rate, latency, queue depth и resource metrics: 4 столпа телеметрии, персистентный сбор метрик очередей, Prometheus /metrics формат, tenant isolation, npm run test:telemetry-metrics).
 19. `D5.5.3` — [x] завершено (Security events: auth, permissions, exports, destroy и secret access: 5 категорий событий, append-only защита через триггеры SQLite/PostgreSQL, Zero-Secrets Leak Gate санитизатор, автоматическая корреляция correlation_id, интеграция с trace timeline и Prometheus metrics, npm run test:security-events).
-20. `D5.5.4` — Alert routing, deduplication и runbooks.
-21. Затем последовательно `D5.6` → `R1` (Релизный контур v1.0); этап `10` заблокирован до выполнения `R1.1`–`R1.6`. P0-исправления по-прежнему могут прервать очередь.
+20. `D5.5.4` — [x] завершено (Alert routing, deduplication и runbooks: матрица маршрутизации L1/L2/L3, дедупликация 300с кулдаун, anti-flapping защита от дребезга, интерактивные ранбуки и CLI-диагностика, автоэскалация L2→L3, схемы SQLite/PostgreSQL, npm run test:alert-routing).
+21. Затем последовательно `D5.6` (Политика retention и экспорт данных клиники) → `R1` (Релизный контур v1.0); этап `10` заблокирован до выполнения `R1.1`–`R1.6`. P0-исправления по-прежнему могут прервать очередь.
 
 ## Общий Definition of Done
 

@@ -412,6 +412,25 @@ export function recordSecurityEventMetric({ category = 'auth', severity = 'info'
 }
 
 /**
+ * 7. Запись метрик алертов, маршрутизации и дедупликации (D5.5.4)
+ */
+export function recordAlertFiredMetric({ severity = 'warning', status = 'firing' } = {}) {
+  incrementCounter('heew_alerts_total', { severity, status });
+}
+
+export function recordAlertDeduplicatedMetric({ ruleId = 'unknown' } = {}) {
+  incrementCounter('heew_alerts_deduplicated_total', { rule_id: ruleId });
+}
+
+export function recordAlertFlappingMetric({ ruleId = 'unknown' } = {}) {
+  incrementCounter('heew_alerts_flapping_total', { rule_id: ruleId });
+}
+
+export function recordAlertRoutedMetric({ channel = 'loop', tier = 'L2' } = {}) {
+  incrementCounter('heew_alerts_routed_total', { channel, tier });
+}
+
+/**
  * 6. Сбор метрик очередей из базы данных (SQLite & PostgreSQL)
  */
 export async function collectQueueMetrics(db, { clinicId = null } = {}) {
