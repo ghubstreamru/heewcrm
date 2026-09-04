@@ -244,6 +244,10 @@ export class PostgresDatabaseClient extends DatabaseClient {
               row[col] = params[paramIdx];
             } else if (rawVal.startsWith("'") && rawVal.endsWith("'")) {
               row[col] = rawVal.slice(1, -1);
+            } else if (rawVal.toLowerCase() === 'true') {
+              row[col] = true;
+            } else if (rawVal.toLowerCase() === 'false') {
+              row[col] = false;
             } else if (!isNaN(rawVal)) {
               row[col] = Number(rawVal);
             } else if (rawVal.toUpperCase() === 'NULL') {

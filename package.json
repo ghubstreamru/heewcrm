@@ -37,6 +37,7 @@
     "test:file-storage": "node scripts/file-metadata-storage-smoke.mjs",
     "test:file-security": "node scripts/file-storage-security-smoke.mjs",
     "test:file-quarantine": "node scripts/file-storage-validation-quarantine-smoke.mjs",
+    "test:file-retention": "node scripts/file-storage-retention-smoke.mjs",
     "test:clients": "node scripts/clients-smoke.mjs",
     "test:clients-metadata-write": "node scripts/clients-metadata-write-smoke.mjs",
     "test:clients-metadata-kill-switch": "node scripts/clients-metadata-kill-switch-smoke.mjs",

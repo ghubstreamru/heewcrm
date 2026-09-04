@@ -1148,7 +1148,7 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
         7. Доступность глобального синглтона.
       - Добавлен скрипт `"test:migration-gate": "node scripts/migration-safety-gate-smoke.mjs"` в `package.json`.
       - Проверено: `npm run test:migration-gate` — **7/7 контрактов (100%)**, `npm run test:db-transfer` — **100% pass**, `npm run test:dual-env` — **10/10**, `npm run test:sql-inventory` — **14/14**, `npm run lint` — **0 ошибок / 0 предупреждений в новом коде**, `npm run build` — собран без ошибок (3995 модулей). Строго соблюдены Zero-Emoji Standard и Schema Verification Mandate.
-- [ ] `D5.2` Объектное файловое хранилище, antivirus и quotas.
+- [x] `D5.2` Объектное файловое хранилище, antivirus и quotas.
   - [x] `D5.2.1` Metadata отдельно от binary object.
     - Архитектурное разделение: бинарные данные (BLOB / Base64 Data URL) изолированы от реляционных таблиц БД во избежание раздувания размера таблиц, блокировок и деградации производительности SQLite/PostgreSQL.
     - Реализован реестр метаданных `src-server/storage/file-metadata-service.js` с таблицей `file_metadata`: `id`, `clinic_id`, `storage_key`, `file_name`, `mime_type`, `size_bytes`, `sha256`, `storage_driver`, `scan_status`, `linked_entity_type`, `linked_entity_id`, soft-delete `deleted_at`, audit-метки `created_at`/`created_by`.
@@ -1178,7 +1178,15 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
       - Безопасная блокировка: файлы в карантине (`infected`/`quarantined`) физически не отдаются через `getFileBinary` и для них запрещён выпуск Signed URLs.
     - Добавлен скрипт `"test:file-quarantine": "node scripts/file-storage-validation-quarantine-smoke.mjs"` в `package.json`.
     - Проверено: `npm run test:file-quarantine` — **100% pass** на SQLite и PostgreSQL; регрессионные тесты `npm run test:file-storage` и `npm run test:file-security` — **100% pass**; `npm run lint` — **0 ошибок / 0 новых предупреждений**; `npm run build` — собран без ошибок (3995 модулей).
-  - [ ] `D5.2.4` Retention, legal hold и orphan cleanup.
+  - [x] `D5.2.4` Retention, legal hold и orphan cleanup.
+    - Типизированные классы хранения в схеме `file_metadata`: `retention_class` (`medical`, `financial`, `operational`, `ephemeral`) и срок действия `retention_until`.
+    - Инвариант Legal Hold: при активном `is_legal_hold` файл строго защищён от любого удаления (мягкого `deleted_at`, физического `purge` или фонового retention). Попытки удаления блокируются с ошибкой `[CRITICAL] File is under legal hold: deletion prohibited`.
+    - Реализованы функции `applyLegalHold` и `releaseLegalHold` с аудитом инициатора и причины.
+    - Реализован сервис жизненного цикла `src-server/storage/file-retention-service.js`:
+      - `purgeExpiredEphemeralFiles`: очистка просроченных эфемерных файлов с пропуском файлов под Legal Hold и формированием Impact Report.
+      - `cleanupDanglingStorageObjects`: сканирование и удаление бесхозных бинарных объектов из хранилища (драйвер `listObjects`), не зарегистрированных в `file_metadata`, с поддержкой grace period и dryRun.
+    - Добавлен скрипт `"test:file-retention": "node scripts/file-storage-retention-smoke.mjs"` в `package.json`.
+    - Проверено: `npm run test:file-retention` — **100% pass** на SQLite, PostgreSQL и LocalStorageDriver; все 4 теста хранилища (`test:file-storage`, `test:file-security`, `test:file-quarantine`, `test:file-retention`) — **100% pass**; `npm run lint` — **0 ошибок / 0 новых предупреждений**; `npm run build` — собран без ошибок (3995 модулей).
 - [ ] `D5.3` Общая очередь jobs и планировщик.
   - [ ] `D5.3.1` Job status, priority, attempts, progress и cancellation.
   - [ ] `D5.3.2` Tenant fairness и concurrency limits.
@@ -1240,8 +1248,9 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
 5. `D5.2.1` — [x] завершено (Metadata отдельно от binary object: единый реестр метаданных file_metadata, драйверы Memory/LocalStorage с защитой от traversal, SHA-256 сверка, изоляция тенантов и soft-delete, npm run test:file-storage).
 6. `D5.2.2` — [x] завершено (Tenant paths/keys, signed URLs и encryption: потенантные пути хранилища, валидация ключей, AES-256-GCM шифрование в покое, потенантная деривация HKDF-SHA256, HMAC-SHA256 signed URLs, npm run test:file-security).
 7. `D5.2.3` — [x] завершено (MIME/size validation, quarantine и scan status: детекция magic bytes, блокировка исполняемых файлов PE/ELF, проверка лимитов и квот, EICAR антивирус, карантин и блокировка ссылок, npm run test:file-quarantine).
-8. `D5.2.4` — Retention, legal hold и orphan cleanup (классы хранения, блокировка очистки при legal hold, обнаружение и безопасная очистка orphan файлов, не привязанных к записям).
-9. Затем последовательно `D5.3` (Общая очередь jobs) → `D5.4` → `D5.5` → `D5.6` → `R1` (Релизный контур v1.0); этап `10` заблокирован до выполнения `R1.1`–`R1.6`. P0-исправления по-прежнему могут прервать очередь.
+8. `D5.2.4` — [x] завершено (Retention, legal hold и orphan cleanup: типизированные классы хранения medical/financial/operational/ephemeral, абсолютный запрет удаления при legal hold, очистка просроченных файлов и dangling storage objects, npm run test:file-retention).
+9. `D5.3.1` — Job status, priority, attempts, progress и cancellation (общая очередь фоновых задач, статусы pending/running/completed/failed/canceled, приоритеты, прогресс и graceful отмена).
+10. Затем последовательно `D5.3.2`–`D5.3.4` → `D5.4` → `D5.5` → `D5.6` → `R1` (Релизный контур v1.0); этап `10` заблокирован до выполнения `R1.1`–`R1.6`. P0-исправления по-прежнему могут прервать очередь.
 
 ## Общий Definition of Done
 

@@ -29,6 +29,10 @@ export class StorageDriver {
   async getObjectStats(_storageKey) {
     throw new Error('Method getObjectStats() must be implemented');
   }
+
+  async listObjects(_prefix = '') {
+    throw new Error('Method listObjects() must be implemented');
+  }
 }
 
 /**
@@ -78,6 +82,21 @@ export class MemoryStorageDriver extends StorageDriver {
       sha256: item.sha256,
       createdAt: item.createdAt,
     };
+  }
+
+  async listObjects(prefix = '') {
+    const results = [];
+    for (const [key, item] of this.objects.entries()) {
+      if (!prefix || key.startsWith(prefix)) {
+        results.push({
+          storageKey: key,
+          size: item.size,
+          sha256: item.sha256,
+          createdAt: item.createdAt,
+        });
+      }
+    }
+    return results;
   }
 
   clear() {
@@ -159,13 +178,40 @@ export class LocalStorageDriver extends StorageDriver {
     const stats = fs.statSync(filePath);
     const buf = fs.readFileSync(filePath);
     const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
-
     return {
       storageKey,
       size: stats.size,
       sha256,
       createdAt: stats.birthtime.toISOString(),
     };
+  }
+
+  async listObjects(prefix = '') {
+    const results = [];
+    const walk = (currentDir, relPrefix = '') => {
+      if (!fs.existsSync(currentDir)) return;
+      const entries = fs.readdirSync(currentDir, { withFileTypes: true });
+      for (const entry of entries) {
+        const fullPath = path.join(currentDir, entry.name);
+        const relKey = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+        if (entry.isDirectory()) {
+          walk(fullPath, relKey);
+        } else if (entry.isFile()) {
+          if (entry.name.includes('.tmp-')) continue;
+          const normalizedKey = relKey.replace(/\\/g, '/');
+          if (!prefix || normalizedKey.startsWith(prefix)) {
+            const stats = fs.statSync(fullPath);
+            results.push({
+              storageKey: normalizedKey,
+              size: stats.size,
+              createdAt: stats.birthtime.toISOString(),
+            });
+          }
+        }
+      }
+    };
+    walk(this.rootDir);
+    return results;
   }
 }
 

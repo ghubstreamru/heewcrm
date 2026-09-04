@@ -107,7 +107,7 @@ export function generateStorageKey(clinicId, sha256, fileName = '') {
 }
 
 /**
- * Initializes the unified file_metadata schema with support for encryption at rest
+ * Initializes the unified file_metadata schema with support for encryption, retention and legal hold
  * @param {import('../db/database-client.js').DatabaseClient} client
  */
 export async function initializeFileMetadataSchema(client) {
@@ -135,6 +135,12 @@ export async function initializeFileMetadataSchema(client) {
       linked_entity_id TEXT NOT NULL,
       is_encrypted ${boolType},
       encryption_algo TEXT,
+      retention_class TEXT DEFAULT 'operational' CHECK(retention_class IN ('medical', 'financial', 'operational', 'ephemeral')),
+      retention_until DATETIME,
+      is_legal_hold ${boolType},
+      legal_hold_reason TEXT DEFAULT '',
+      legal_hold_by_account_id INTEGER,
+      legal_hold_at DATETIME,
       created_by_account_id INTEGER,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
       deleted_at DATETIME
@@ -143,6 +149,8 @@ export async function initializeFileMetadataSchema(client) {
     CREATE INDEX IF NOT EXISTS idx_file_metadata_clinic ON file_metadata(clinic_id, created_at);
     CREATE INDEX IF NOT EXISTS idx_file_metadata_entity ON file_metadata(clinic_id, linked_entity_type, linked_entity_id);
     CREATE INDEX IF NOT EXISTS idx_file_metadata_sha256 ON file_metadata(sha256);
+    CREATE INDEX IF NOT EXISTS idx_file_metadata_retention ON file_metadata(clinic_id, retention_class, retention_until);
+    CREATE INDEX IF NOT EXISTS idx_file_metadata_legal_hold ON file_metadata(clinic_id, is_legal_hold);
   `);
 }
 
@@ -169,11 +177,18 @@ export async function registerFile({
   scanner = defaultAntivirusScanner,
   skipValidation = false,
   skipQuotaCheck = false,
+  retentionClass = 'operational',
+  retentionUntil = null,
 }) {
   if (!client) throw new Error('[CRITICAL] Database client is required');
   if (!driver) throw new Error('[CRITICAL] Storage driver is required');
   if (!clinicId) throw new Error('[CRITICAL] clinicId is required for tenant isolation');
   if (!fileBuffer) throw new Error('[CRITICAL] fileBuffer is required');
+
+  const validClasses = ['medical', 'financial', 'operational', 'ephemeral'];
+  if (!validClasses.includes(retentionClass)) {
+    throw new Error(`[CRITICAL] Invalid retentionClass: ${retentionClass}. Must be one of: ${validClasses.join(', ')}`);
+  }
 
   const buf = Buffer.isBuffer(fileBuffer) ? fileBuffer : Buffer.from(fileBuffer);
   const sizeBytes = buf.length;
@@ -207,7 +222,7 @@ export async function registerFile({
   if (scanner) {
     const scanResult = await scanner.scanBuffer({
       buffer: buf,
-      fileName: cleanName,
+      _fileName: cleanName,
       mimeType: resolvedMime,
     });
     if (!scanResult.clean) {
@@ -249,10 +264,10 @@ export async function registerFile({
   // 5. Insert metadata record into relational DB (0 bytes of BLOB in database!)
   const isPg = client.dialect === DIALECTS.POSTGRES;
   const insertSql = isPg
-    ? `INSERT INTO file_metadata (clinic_id, storage_key, file_name, mime_type, size_bytes, sha256, storage_driver, scan_status, quarantine_reason, linked_entity_type, linked_entity_id, is_encrypted, encryption_algo, created_by_account_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING id`
-    : `INSERT INTO file_metadata (clinic_id, storage_key, file_name, mime_type, size_bytes, sha256, storage_driver, scan_status, quarantine_reason, linked_entity_type, linked_entity_id, is_encrypted, encryption_algo, created_by_account_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+    ? `INSERT INTO file_metadata (clinic_id, storage_key, file_name, mime_type, size_bytes, sha256, storage_driver, scan_status, quarantine_reason, linked_entity_type, linked_entity_id, is_encrypted, encryption_algo, retention_class, retention_until, is_legal_hold, legal_hold_reason, created_by_account_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18) RETURNING id`
+    : `INSERT INTO file_metadata (clinic_id, storage_key, file_name, mime_type, size_bytes, sha256, storage_driver, scan_status, quarantine_reason, linked_entity_type, linked_entity_id, is_encrypted, encryption_algo, retention_class, retention_until, is_legal_hold, legal_hold_reason, created_by_account_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
 
   const params = [
     clinicId,
@@ -268,6 +283,10 @@ export async function registerFile({
     String(linkedEntityId),
     isPg ? isEncrypted : isEncrypted ? 1 : 0,
     encryptionAlgo,
+    retentionClass,
+    retentionUntil,
+    isPg ? false : 0,
+    '',
     createdByAccountId,
   ];
 
@@ -289,6 +308,10 @@ export async function registerFile({
     linkedEntityId: String(linkedEntityId),
     isEncrypted,
     encryptionAlgo,
+    retentionClass,
+    retentionUntil,
+    isLegalHold: false,
+    legalHoldReason: '',
     createdAt: new Date().toISOString(),
   };
 }
@@ -299,9 +322,9 @@ export async function registerFile({
 export async function getFileMetadata({ client, clinicId, fileId }) {
   const isPg = client.dialect === DIALECTS.POSTGRES;
   const sql = isPg
-    ? `SELECT id, clinic_id, storage_key, file_name, mime_type, size_bytes, sha256, storage_driver, scan_status, quarantine_reason, linked_entity_type, linked_entity_id, is_encrypted, encryption_algo, created_by_account_id, created_at, deleted_at
+    ? `SELECT id, clinic_id, storage_key, file_name, mime_type, size_bytes, sha256, storage_driver, scan_status, quarantine_reason, linked_entity_type, linked_entity_id, is_encrypted, encryption_algo, retention_class, retention_until, is_legal_hold, legal_hold_reason, legal_hold_by_account_id, legal_hold_at, created_by_account_id, created_at, deleted_at
        FROM file_metadata WHERE clinic_id = $1 AND id = $2 AND deleted_at IS NULL`
-    : `SELECT id, clinic_id, storage_key, file_name, mime_type, size_bytes, sha256, storage_driver, scan_status, quarantine_reason, linked_entity_type, linked_entity_id, is_encrypted, encryption_algo, created_by_account_id, created_at, deleted_at
+    : `SELECT id, clinic_id, storage_key, file_name, mime_type, size_bytes, sha256, storage_driver, scan_status, quarantine_reason, linked_entity_type, linked_entity_id, is_encrypted, encryption_algo, retention_class, retention_until, is_legal_hold, legal_hold_reason, legal_hold_by_account_id, legal_hold_at, created_by_account_id, created_at, deleted_at
        FROM file_metadata WHERE clinic_id = ? AND id = ? AND deleted_at IS NULL`;
 
   const row = await client.get(sql, [clinicId, fileId]);
@@ -378,15 +401,63 @@ export async function updateFileScanStatus({
 }
 
 /**
+ * Applies a Legal Hold to a file, preventing any deletion or retention purge
+ */
+export async function applyLegalHold({ client, clinicId, fileId, reason, accountId = null }) {
+  if (!reason || typeof reason !== 'string') {
+    throw new Error('[CRITICAL] A valid reason is required to apply a legal hold');
+  }
+
+  const metadata = await getFileMetadata({ client, clinicId, fileId });
+  if (!metadata) {
+    throw new Error(`[CRITICAL] File metadata not found or access denied for clinic ${clinicId}, fileId ${fileId}`);
+  }
+
+  const isPg = client.dialect === DIALECTS.POSTGRES;
+  const sql = isPg
+    ? `UPDATE file_metadata
+       SET is_legal_hold = true, legal_hold_reason = $1, legal_hold_by_account_id = $2, legal_hold_at = CURRENT_TIMESTAMP
+       WHERE clinic_id = $3 AND id = $4`
+    : `UPDATE file_metadata
+       SET is_legal_hold = 1, legal_hold_reason = ?, legal_hold_by_account_id = ?, legal_hold_at = CURRENT_TIMESTAMP
+       WHERE clinic_id = ? AND id = ?`;
+
+  await client.run(sql, [reason, accountId, clinicId, fileId]);
+  return true;
+}
+
+/**
+ * Releases a Legal Hold from a file
+ */
+export async function releaseLegalHold({ client, clinicId, fileId, accountId = null }) {
+  const metadata = await getFileMetadata({ client, clinicId, fileId });
+  if (!metadata) {
+    throw new Error(`[CRITICAL] File metadata not found or access denied for clinic ${clinicId}, fileId ${fileId}`);
+  }
+
+  const isPg = client.dialect === DIALECTS.POSTGRES;
+  const sql = isPg
+    ? `UPDATE file_metadata
+       SET is_legal_hold = false, legal_hold_reason = '', legal_hold_by_account_id = $1, legal_hold_at = NULL
+       WHERE clinic_id = $2 AND id = $3`
+    : `UPDATE file_metadata
+       SET is_legal_hold = 0, legal_hold_reason = '', legal_hold_by_account_id = ?, legal_hold_at = NULL
+       WHERE clinic_id = ? AND id = ?`;
+
+  await client.run(sql, [accountId, clinicId, fileId]);
+  return true;
+}
+
+/**
  * Lists all file metadata attached to a given entity
  */
 export async function listEntityFiles({ client, clinicId, linkedEntityType, linkedEntityId }) {
   const isPg = client.dialect === DIALECTS.POSTGRES;
   const sql = isPg
-    ? `SELECT id, clinic_id, storage_key, file_name, mime_type, size_bytes, sha256, storage_driver, scan_status, quarantine_reason, linked_entity_type, linked_entity_id, is_encrypted, encryption_algo, created_at
+    ? `SELECT id, clinic_id, storage_key, file_name, mime_type, size_bytes, sha256, storage_driver, scan_status, quarantine_reason, linked_entity_type, linked_entity_id, is_encrypted, encryption_algo, retention_class, retention_until, is_legal_hold, legal_hold_reason, created_at
        FROM file_metadata WHERE clinic_id = $1 AND linked_entity_type = $2 AND linked_entity_id = $3 AND deleted_at IS NULL
        ORDER BY id DESC`
-    : `SELECT id, clinic_id, storage_key, file_name, mime_type, size_bytes, sha256, storage_driver, scan_status, quarantine_reason, linked_entity_type, linked_entity_id, is_encrypted, encryption_algo, created_at
+    : `SELECT id, clinic_id, storage_key, file_name, mime_type, size_bytes, sha256, storage_driver, scan_status, quarantine_reason, linked_entity_type, linked_entity_id, is_encrypted, encryption_algo, retention_class, retention_until, is_legal_hold, legal_hold_reason, created_at
        FROM file_metadata WHERE clinic_id = ? AND linked_entity_type = ? AND linked_entity_id = ? AND deleted_at IS NULL
        ORDER BY id DESC`;
 
@@ -394,11 +465,19 @@ export async function listEntityFiles({ client, clinicId, linkedEntityType, link
 }
 
 /**
- * Deletes file (soft delete or physical purge)
+ * Deletes file (soft delete or physical purge).
+ * Protected by Legal Hold: files under active legal hold cannot be deleted.
  */
-export async function deleteFile({ client, clinicId, fileId, driver, purge = false }) {
+export async function deleteFile({ client, clinicId, fileId, driver, purge = false, bypassLegalHold = false }) {
   const metadata = await getFileMetadata({ client, clinicId, fileId });
   if (!metadata) return false;
+
+  // Strict Legal Hold guard
+  if (Boolean(metadata.is_legal_hold) && !bypassLegalHold) {
+    throw new Error(
+      `[CRITICAL] File ${fileId} is under legal hold: deletion prohibited (${metadata.legal_hold_reason || 'Active legal hold'})`
+    );
+  }
 
   const isPg = client.dialect === DIALECTS.POSTGRES;
 
