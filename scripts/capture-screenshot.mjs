@@ -5,16 +5,27 @@ import path from 'node:path';
 
 export async function capturePageScreenshot(urlPath, outputPath = 'C:\\Users\\heew\\AppData\\Local\\Temp\\crm_screen.png', actionCode = '') {
   // 1. Login
-  const loginRes = await fetch('http://127.0.0.1:5000/api/auth/login', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ identifier: 'owner@ibolit.ru', password: 'owner123' })
-  });
-  const rawCookie = loginRes.headers.get('set-cookie');
-  if (!rawCookie) throw new Error('No cookie returned from login');
-  const cookieMatch = rawCookie.match(/^([^=]+)=([^;]+)/);
-  const cookieName = cookieMatch[1];
-  const cookieValue = cookieMatch[2];
+  let cookieName = '';
+  let cookieValue = '';
+  if (process.env.SCREENSHOT_SKIP_LOGIN !== '1') {
+    const loginRes = await fetch('http://127.0.0.1:5000/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        identifier: process.env.SCREENSHOT_LOGIN_IDENTIFIER || 'owner@ibolit.ru',
+        password: process.env.SCREENSHOT_LOGIN_PASSWORD || 'owner123',
+      })
+    });
+    const rawCookie = loginRes.headers.get('set-cookie');
+    if (!rawCookie) throw new Error('No cookie returned from login');
+    try {
+      const loginBody = await loginRes.clone().json();
+      console.log('Screenshot login role:', loginBody?.user?.role, '| name:', loginBody?.user?.name);
+    } catch { /* non-JSON login response */ }
+    const cookieMatch = rawCookie.match(/^([^=]+)=([^;]+)/);
+    cookieName = cookieMatch[1];
+    cookieValue = cookieMatch[2];
+  }
 
   // 2. Launch Edge headless
   const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'edge-shot-'));
@@ -25,7 +36,7 @@ export async function capturePageScreenshot(urlPath, outputPath = 'C:\\Users\\he
     '--disable-gpu',
     '--remote-debugging-port=' + port,
     '--user-data-dir=' + tmpDir,
-    '--window-size=1920,1080',
+    '--window-size=' + (process.env.SCREENSHOT_WIDTH || '1920') + ',' + (process.env.SCREENSHOT_HEIGHT || '1080'),
     'about:blank'
   ]);
 
@@ -84,21 +95,23 @@ export async function capturePageScreenshot(urlPath, outputPath = 'C:\\Users\\he
     await sendPage('Network.enable');
     await sendPage('Page.enable');
 
-    await sendPage('Network.setCookie', {
+    if (cookieName) await sendPage('Network.setCookie', {
       name: cookieName,
       value: cookieValue,
-      domain: 'localhost',
-      path: '/'
+      url: 'http://localhost:5173/'
     });
 
     const targetUrl = 'http://localhost:5173' + urlPath;
     await sendPage('Page.navigate', { url: targetUrl });
     await sendPage('Runtime.enable');
 
+    const readyExpression = process.env.SCREENSHOT_EXPECT_AUTH === '1'
+      ? 'Boolean(document.querySelector("h1") && (document.body.innerText.includes("Как поживают") || document.body.innerText.includes("Профиль питомца")))'
+      : 'Boolean(document.querySelector("h1") && !document.body.innerText.includes("Проверяем сессию..."))';
     for (let i = 0; i < 50; i++) {
       await new Promise(r => setTimeout(r, 200));
       const evalRes = await sendPage('Runtime.evaluate', {
-        expression: 'Boolean(document.querySelector("h1") && !document.body.innerText.includes("Проверяем сессию..."))'
+        expression: readyExpression
       });
       if (evalRes?.result?.value === true) {
         break;
@@ -107,12 +120,30 @@ export async function capturePageScreenshot(urlPath, outputPath = 'C:\\Users\\he
     await new Promise(r => setTimeout(r, 800));
 
     if (actionCode) {
-      await sendPage('Runtime.evaluate', { expression: actionCode });
-      await new Promise(r => setTimeout(r, 1200));
+      const evalAction = await sendPage('Runtime.evaluate', {
+        expression: `(async () => { ${actionCode} })()`,
+        awaitPromise: true,
+        returnByValue: true,
+      });
+      if (evalAction?.exceptionDetails) {
+        console.error('actionCode exception:', evalAction.exceptionDetails);
+      }
+      await new Promise(r => setTimeout(r, 600));
     }
 
     const shot = await sendPage('Page.captureScreenshot', { format: 'png' });
     await writeFile(outputPath, Buffer.from(shot.data, 'base64'));
+
+    const stateRes = await sendPage('Runtime.evaluate', {
+      expression: 'JSON.stringify({url: location.href, h1: (document.querySelector("h1")||{}).innerText || "", scrollW: document.documentElement.scrollWidth, clientW: document.documentElement.clientWidth, scrollbars: document.querySelectorAll("*").length})',
+      returnByValue: true
+    });
+    try {
+      const state = JSON.parse(stateRes?.result?.value || '{}');
+      state.pageOverflow = (state.scrollW || 0) > (state.clientW || 0);
+      delete state.scrollbars;
+      console.log('Screenshot page state:', JSON.stringify(state));
+    } catch { /* state dump is best-effort */ }
 
     ws.close();
     pageWs.close();

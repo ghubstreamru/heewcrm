@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ArrowRight,
+  Calendar,
   ExternalLink,
   LayoutGrid,
+  Mail,
   MessageSquareText,
   PhoneCall,
   Plug,
@@ -18,8 +20,10 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { AiModelsSettingsPage } from "@/components/settings/ai-models-settings-page";
 import { TelephonyPage } from "@/components/telephony/telephony-page";
 import { UnisenderSettings } from "@/components/settings/unisender-settings";
+import { ClinicSmtpSettingsCard } from "@/components/settings/clinic-smtp-settings-card";
+import { ClinicBookingSettingsCard } from "@/components/settings/clinic-booking-settings-card";
 
-type IntegrationTab = "overview" | "unisender" | "mango" | "ai";
+type IntegrationTab = "overview" | "unisender" | "mango" | "ai" | "smtp" | "booking";
 
 interface UnisenderStatus {
   provider: string;
@@ -348,6 +352,22 @@ export function IntegrationsSettingsPage({
               <span className="size-1.5 rounded-full bg-purple-500" />
             </TabsTrigger>
           )}
+
+          <TabsTrigger
+            value="smtp"
+            className="flex items-center gap-2 rounded-md px-3.5 py-1.5 text-xs font-medium"
+          >
+            <Mail className="size-4" />
+            Почта (SMTP)
+          </TabsTrigger>
+
+          <TabsTrigger
+            value="booking"
+            className="flex items-center gap-2 rounded-md px-3.5 py-1.5 text-xs font-medium"
+          >
+            <Calendar className="size-4" />
+            Онлайн-запись
+          </TabsTrigger>
         </TabsList>
 
         {/* Tab 1: Overview & Catalog */}
@@ -697,6 +717,16 @@ export function IntegrationsSettingsPage({
             <AiModelsSettingsPage />
           </TabsContent>
         )}
+
+        {/* Tab 5: SMTP */}
+        <TabsContent value="smtp" className="mt-0">
+          <ClinicSmtpSettingsCard />
+        </TabsContent>
+
+        {/* Tab 6: Online Booking */}
+        <TabsContent value="booking" className="mt-0">
+          <ClinicBookingSettingsCard />
+        </TabsContent>
       </Tabs>
     </div>
   );

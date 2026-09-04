@@ -231,6 +231,7 @@ function PetCard({ petId, navigate }: { petId: number; navigate: Navigate }) {
   const nextVaccination = data.vaccinations.filter((item) => item.nextDueAt).sort((left, right) => String(left.nextDueAt).localeCompare(String(right.nextDueAt)))[0];
   const tabs = [
     { id: "overview", label: layout?.tabs[0]?.label || "Обзор" },
+    { id: "diary", label: "Дневник" },
     { id: "timeline", label: `История ${data.timeline.length}` },
     { id: "visits", label: `Приёмы ${data.appointments.length}` },
     { id: "medicine", label: `Медицина ${data.medicalRecords.length}` },
@@ -289,6 +290,7 @@ function PetCard({ petId, navigate }: { petId: number; navigate: Navigate }) {
       </div>}
     >
       {tab === "overview" && <div className="space-y-4"><ClinicalPetHeader summary={data.clinicalSummary} sticky={false} /><SmartAlerts data={data} /><Overview data={data} /></div>}
+      {tab === "diary" && <PetDiaryCRMTab petId={pet.id} />}
       {tab === "timeline" && <Timeline petId={pet.id} items={data.timeline} canWrite={canWrite} navigate={navigate} onCommented={load} />}
       {tab === "visits" && <VisitsTab appointments={data.appointments} navigate={navigate} />}
       {tab === "medicine" && <div className="space-y-4"><Medicine data={data} navigate={navigate} /><PetAnamnesisEditor petId={pet.id} petType={pet.type} initial={data.anamnesis} canWrite={canWrite} onSaved={load} /><VaccinesTab vaccinations={data.vaccinations} /></div>}
@@ -570,6 +572,118 @@ function Medicine({ data, navigate }: { data: DetailResponse; navigate: Navigate
           {!data.clinicalSummary.prescriptions.length && <Empty text="Активных назначений нет" />}
         </div>
       </Panel>
+    </div>
+  );
+}
+
+/* ───────────────────── Diary CRM Tab (D4.6) ───────────────────── */
+
+function PetDiaryCRMTab({ petId }: { petId: number }) {
+  const [data, setData] = useState<any>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      setLoading(true);
+      setError(null);
+      const res = await api<any>(`/api/clinical/pets/${petId}/diary-summary`);
+      setData(res);
+    } catch (err: any) {
+      setError(err.message || "Не удалось загрузить данные дневника");
+    } finally {
+      setLoading(false);
+    }
+  }, [petId]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  if (loading) return <Empty text="Загружаем записи дневника владельца…" />;
+  if (error) return <div className="p-4 text-sm text-destructive">{error}</div>;
+
+  const compliance = data?.compliance;
+  const recentAlerts = data?.recentAlerts || [];
+  const weightHistory = data?.weightHistory || [];
+
+  return (
+    <div className="space-y-6">
+      <div className="grid gap-4 sm:grid-cols-3">
+        <div className="rounded-xl border bg-card p-4">
+          <p className="text-xs font-medium text-muted-foreground">Соблюдение назначений (30 дней)</p>
+          <div className="mt-1 flex items-baseline gap-2">
+            <span className="text-2xl font-bold">
+              {compliance?.complianceRate != null ? `${compliance.complianceRate}%` : "—"}
+            </span>
+            <span className="text-xs text-muted-foreground">
+              {compliance ? `${compliance.takenCount} из ${compliance.totalLogged} доз` : ""}
+            </span>
+          </div>
+        </div>
+
+        <div className="rounded-xl border bg-card p-4">
+          <p className="text-xs font-medium text-muted-foreground">Пропусков терапии</p>
+          <p className="mt-1 text-2xl font-bold">
+            {compliance?.skippedCount || 0}
+          </p>
+        </div>
+
+        <div className="rounded-xl border bg-card p-4">
+          <p className="text-xs font-medium text-muted-foreground">Побочных реакций на препараты</p>
+          <p className={cn("mt-1 text-2xl font-bold", (compliance?.adverseCount || 0) > 0 ? "text-destructive" : "")}>
+            {compliance?.adverseCount || 0}
+          </p>
+        </div>
+      </div>
+
+      <div className="grid gap-5 xl:grid-cols-2">
+        <Panel title="Тревожные отметки владельца">
+          {recentAlerts.length > 0 ? (
+            <div className="space-y-2.5">
+              {recentAlerts.map((alert: any) => (
+                <div
+                  key={alert.id}
+                  className={cn(
+                    "rounded-xl border p-3.5 text-sm",
+                    alert.triageLevel === "urgent" ? "border-red-200 bg-red-50/50 dark:bg-red-950/20" : "border-amber-200 bg-amber-50/50 dark:bg-amber-950/20"
+                  )}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className={cn(
+                      "rounded px-2 py-0.5 text-xs font-bold",
+                      alert.triageLevel === "urgent" ? "bg-red-100 text-red-800" : "bg-amber-100 text-amber-800"
+                    )}>
+                      {alert.triageLevel === "urgent" ? "[CRITICAL]" : "[ATTENTION]"}
+                    </span>
+                    <span className="text-xs text-muted-foreground">{date(alert.entryDate)}</span>
+                  </div>
+                  {alert.notes && <p className="mt-2 text-xs leading-relaxed text-foreground">{alert.notes}</p>}
+                </div>
+              ))}
+            </div>
+          ) : (
+            <Empty text="Тревожных симптомов за последнее время не зафиксировано" />
+          )}
+        </Panel>
+
+        <Panel title="Динамика веса (по замерам владельца)">
+          {weightHistory.length > 0 ? (
+            <div className="space-y-2">
+              <div className="divide-y rounded-lg border">
+                {weightHistory.slice(-6).map((item: any, idx: number) => (
+                  <div key={idx} className="flex items-center justify-between p-2.5 text-xs">
+                    <span className="text-muted-foreground">{date(item.date)}</span>
+                    <span className="font-bold">{item.weight} кг</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <Empty text="Замеров веса в дневнике пока нет" />
+          )}
+        </Panel>
+      </div>
     </div>
   );
 }

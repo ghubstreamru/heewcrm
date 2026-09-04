@@ -73,6 +73,7 @@ import { useAuth } from "@/context/auth-context";
 import { formatClinicDate } from "@/lib/clinic-time";
 import { petAgeLabel } from "@/components/medical/clinical-pet-header";
 import { TaskCreateDialog } from "@/components/tasks/task-create-dialog";
+import { ClientPortalAccessCard } from "@/components/clients/client-portal-access-card";
 import { RecordContextSection, RecordFact, RecordWorkspace } from "@/components/ui/record-workspace";
 import { domainLabel } from "@/lib/domain-labels";
 import { DATA_TYPE_LABELS, metadataLabel } from "@/lib/metadata-labels";
@@ -3078,6 +3079,14 @@ function ClientDetails({
             <RecordFact label="Email" value={client.email || "Не указан"} />
             <RecordFact label="Предпочтение" value={{ phone: "Телефон", email: "Email", messenger: "Мессенджер", any: "Любой" }[client.preferredContact]} />
           </RecordContextSection>
+
+          <ClientPortalAccessCard
+            clientId={client.id}
+            clientFullName={client.fullName}
+            clientEmail={client.email}
+            clientPhone={client.phone}
+            canManage={canManage}
+          />
 
           <RecordContextSection title={`Питомцы · ${pets.length}`} action={canManage ? <Button size="sm" variant="ghost" onClick={() => { setEditingPet(null); setPetDialogOpen(true); }}><Plus />Добавить</Button> : undefined}>
             <div className="space-y-2">

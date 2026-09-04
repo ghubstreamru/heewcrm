@@ -1,18 +1,26 @@
-import React from 'react';
+import React, { Suspense, lazy } from 'react';
 import { AuthProvider, useAuth } from '@/context/auth-context';
 import { LoginForm } from '@/components/auth/login-form';
 import { SuperAdminDashboard } from '@/components/dashboard/super-admin';
 import { OwnerDashboard } from '@/components/dashboard/owner-dashboard';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle, CardFooter } from '@/components/ui/card';
 import { Toaster } from '@/components/ui/sonner';
-import { User as UserIcon } from 'lucide-react';
+import { PawPrint } from 'lucide-react';
+
+// Портал владельца лениво подгружается только для роли client —
+// так библиотека анимаций motion не попадает в общий бандл CRM.
+const OwnerPortalPage = lazy(() => import('@/components/portal/owner-portal-page').then((m) => ({ default: m.OwnerPortalPage })));
+const PortalActivationPage = lazy(() => import('@/components/portal/portal-activation-page').then((m) => ({ default: m.PortalActivationPage })));
+
+// Нормализация пути: убирает trailing slash, никогда не возвращает пустую строку
+const normPath = (p: string): string => p.replace(/\/+$/, '') || '/';
 
 // Определение текущего портала по пути URL
+// ВАЖНО: использовать startsWith (не ===) — точное сравнение ломается от trailing slash
 const getPortalType = (): 'admin' | 'client' | 'clinic' => {
-  const path = window.location.pathname;
+  const path = normPath(window.location.pathname);
   if (path === '/backoffice2') return 'admin';
-  if (path === '/client-portal') return 'client';
+  if (path.startsWith('/client-portal')) return 'client';
   return 'clinic'; // Путь '/' или любой другой — для владельцев и врачей
 };
 
@@ -22,8 +30,6 @@ const AppContent: React.FC = () => {
     isAuthLoading,
     isImpersonating,
     stopImpersonation,
-    logout,
-    settings,
     isPlatformStaff,
     availableWorkspaces,
     switchWorkspace,
@@ -38,6 +44,7 @@ const AppContent: React.FC = () => {
   // Автоматический редирект и синхронизация URL в зависимости от роли пользователя
   React.useEffect(() => {
     if (!user || isAuthLoading || isImpersonating) return;
+    if (window.location.pathname.startsWith('/portal/activate')) return;
 
     const currentPath = window.location.pathname;
     let targetPath = '/';
@@ -49,12 +56,22 @@ const AppContent: React.FC = () => {
       targetPath = '/';
     }
 
-    if (currentPath !== targetPath) {
+    const isClientPortalPath = user.role === 'client' && currentPath.startsWith('/client-portal');
+    if (currentPath !== targetPath && !isClientPortalPath) {
       const isParamRelevant = currentPath === targetPath;
       const nextSearch = isParamRelevant ? window.location.search : '';
       window.history.replaceState(null, '', targetPath + nextSearch);
     }
   }, [user, isAuthLoading, isImpersonating]);
+
+  // Страница самостоятельной активации кабинета владельца
+  if (window.location.pathname.startsWith('/portal/activate')) {
+    return (
+      <Suspense fallback={<div className="flex min-h-screen items-center justify-center bg-background text-sm text-muted-foreground">Загрузка формы активации...</div>}>
+        <PortalActivationPage />
+      </Suspense>
+    );
+  }
 
   if (isAuthLoading) {
     return (
@@ -129,50 +146,18 @@ const AppContent: React.FC = () => {
   // 2. Портал клиентов клиники
   if (user.role === 'client') {
     return (
-      <div className="min-h-screen bg-background flex flex-col">
-        <header className="border-b border-border/40 bg-card px-6 py-4 flex justify-between items-center shadow-sm">
-          <div className="flex items-center gap-3">
-            <img src="/favicon.svg" alt="" className="h-10 w-auto shrink-0" />
-            <div>
-              <h1 className="text-lg font-bold text-foreground leading-tight">
-                {settings?.platform_name || 'Heew'}
-              </h1>
-              <p className="text-xs text-muted-foreground font-medium uppercase tracking-wider">Кабинет клиента клиники</p>
+      <Suspense
+        fallback={
+          <div className="flex min-h-screen items-center justify-center bg-[#f7f7f4] text-[#17191c]">
+            <div className="flex flex-col items-center gap-3 text-muted-foreground">
+              <PawPrint className="size-8" />
+              <span className="text-sm">Открываем кабинет…</span>
             </div>
           </div>
-          <Button variant="outline" onClick={logout} className="border-destructive/20 text-destructive hover:bg-destructive/10">
-            Выйти
-          </Button>
-        </header>
-
-        <main className="flex-grow flex items-center justify-center p-4 bg-radial from-muted/50 to-background animate-fade-in">
-          <Card className="w-full max-w-lg border-border/50 shadow-lg text-center bg-card/90">
-            <CardHeader className="space-y-2">
-              <div className="inline-flex justify-center items-center w-16 h-16 rounded-full bg-primary/10 border border-primary/20 mx-auto shadow-sm">
-                <UserIcon className="size-8 text-primary" />
-              </div>
-              <CardTitle className="text-2xl font-bold">{user.name}</CardTitle>
-              <CardDescription className="text-sm">{workspaceLabel}</CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              <div className="p-4 rounded-xl border border-border/30 bg-muted/20">
-                <p className="text-sm font-semibold text-muted-foreground uppercase tracking-wider mb-1">
-                  Личный кабинет
-                </p>
-                <p className="text-lg font-bold text-primary">{roleNames[user.role] || user.role}</p>
-              </div>
-              <p className="text-sm text-muted-foreground px-4">
-                Электронная медицинская карта, история визитов и назначения ваших питомцев в клинике {workspaceLabel}.
-              </p>
-            </CardContent>
-            <CardFooter className="flex justify-center border-t border-border/40 bg-muted/20 px-6 py-4 rounded-b-xl">
-              <Button onClick={logout} variant="destructive" className="font-semibold active:scale-[0.98]">
-                Выйти из аккаунта
-              </Button>
-            </CardFooter>
-          </Card>
-        </main>
-      </div>
+        }
+      >
+        <OwnerPortalPage />
+      </Suspense>
     );
   }
 

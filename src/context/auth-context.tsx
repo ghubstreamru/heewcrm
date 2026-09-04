@@ -173,7 +173,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const finishLogin = async (nextUser: User) => {
     setUser(nextUser);
     await fetchWorkspaces();
-    toast.success(`Добро пожаловать, ${nextUser.name}!`);
   };
 
   // Обычный вход по email или телефону

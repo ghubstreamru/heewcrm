@@ -133,6 +133,7 @@ export function MedicalRecordDetail({
     name: "",
     details: "",
   });
+  const [diarySummary, setDiarySummary] = useState<any>(null);
   const open = useCallback(async (id: number) => {
     setDetailLoading(true);
     setDetailError("");
@@ -140,7 +141,16 @@ export function MedicalRecordDetail({
     setLegalEnvelope(null);
     setLegalError("");
     try {
-      setDetail(await api<Detail>(`/api/medical-records/${id}`));
+      const rec = await api<Detail>(`/api/medical-records/${id}`);
+      setDetail(rec);
+      if (rec.record?.petId) {
+        try {
+          const ds = await api<any>(`/api/clinical/pets/${rec.record.petId}/diary-summary`);
+          setDiarySummary(ds);
+        } catch {
+          setDiarySummary(null);
+        }
+      }
       if (user?.permissions.includes("document_signatures.view")) {
         try {
           setLegalEnvelope(await api<LegalEnvelope>(`/api/legal-documents/medical_record/${id}`));
@@ -613,6 +623,58 @@ export function MedicalRecordDetail({
               </div>
             </div>
           )}
+          {/* Виджет домашнего дневника и комплаенса (D4.6) */}
+          {diarySummary && (diarySummary.compliance?.totalLogged > 0 || diarySummary.recentAlerts?.length > 0) && (
+            <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/5 p-4 text-sm space-y-3">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <HeartPulse className="size-4 text-emerald-600 dark:text-emerald-400" />
+                  <span className="font-semibold text-foreground">Домашний мониторинг и соблюдение назначений</span>
+                </div>
+                {diarySummary.compliance?.complianceRate != null && (
+                  <span className={cn(
+                    "rounded-full px-2.5 py-0.5 text-xs font-semibold",
+                    diarySummary.compliance.complianceRate >= 80
+                      ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-400"
+                      : "bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-400"
+                  )}>
+                    Комплаенс: {diarySummary.compliance.complianceRate}%
+                  </span>
+                )}
+              </div>
+
+              <div className="grid gap-2 sm:grid-cols-3 text-xs">
+                <div className="rounded-lg bg-background/60 p-2 border">
+                  <span className="text-muted-foreground">Принято доз:</span>
+                  <p className="font-semibold mt-0.5">{diarySummary.compliance?.takenCount || 0} из {diarySummary.compliance?.totalLogged || 0}</p>
+                </div>
+                <div className="rounded-lg bg-background/60 p-2 border">
+                  <span className="text-muted-foreground">Пропусков:</span>
+                  <p className="font-semibold mt-0.5">{diarySummary.compliance?.skippedCount || 0}</p>
+                </div>
+                <div className="rounded-lg bg-background/60 p-2 border">
+                  <span className="text-muted-foreground">Побочных реакций:</span>
+                  <p className={cn("font-semibold mt-0.5", diarySummary.compliance?.adverseCount > 0 ? "text-red-600" : "")}>
+                    {diarySummary.compliance?.adverseCount || 0}
+                  </p>
+                </div>
+              </div>
+
+              {diarySummary.recentAlerts?.length > 0 && (
+                <div className="border-t border-emerald-500/20 pt-2 space-y-1">
+                  <p className="text-xs font-medium text-amber-800 dark:text-amber-400">
+                    Тревожные отметки владельца за последнее время:
+                  </p>
+                  {diarySummary.recentAlerts.slice(0, 2).map((alert: any) => (
+                    <p key={alert.id} className="text-xs text-muted-foreground">
+                      • {date(alert.entryDate)}: {alert.notes || "Зафиксированы тревожные симптомы"}
+                    </p>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           <Info title="Жалобы и анамнез" icon={MessageSquareText} text={detail.record.complaint} />
           <Info title="Объективный осмотр" icon={Stethoscope} text={detail.record.description} />
           <Section title="Диагнозы" icon={ClipboardList}>

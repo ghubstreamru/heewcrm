@@ -10,9 +10,13 @@ import { toast } from 'sonner';
 import {
   ArrowLeft,
   ArrowRight,
+  Eye,
+  EyeOff,
   Lock,
   Mail,
-  Plus
+  PawPrint,
+  Plus,
+  ShieldCheck,
 } from 'lucide-react';
 
 interface LoginFormProps {
@@ -72,6 +76,10 @@ export const LoginForm: React.FC<LoginFormProps> = ({ portalType }) => {
   const copy = portalCopy[portalType];
   const platformName = settings?.platform_name || 'Heew';
   const allowRegistration = settings?.allow_owner_registration === 'true' && portalType === 'clinic';
+
+  if (portalType === 'client') {
+    return <ClientLoginForm />;
+  }
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -252,3 +260,67 @@ export const LoginForm: React.FC<LoginFormProps> = ({ portalType }) => {
     </main>
   );
 };
+
+function ClientLoginForm() {
+  const { login } = useAuth();
+  const [identifier, setIdentifier] = useState('');
+  const [password, setPassword] = useState('');
+  const [isLoading, setIsLoading] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
+  const [error, setError] = useState('');
+  const [isOpening, setIsOpening] = useState(false);
+
+  const handleSubmit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!identifier.trim() || !password) {
+      setError('Введите телефон или email и пароль.');
+      return;
+    }
+    setError('');
+    setIsLoading(true);
+    const result = await login(identifier.trim(), password);
+    if (result.status === 'authenticated') setIsOpening(true);
+    else {
+      setIsLoading(false);
+      setError('Не удалось войти. Проверьте данные и попробуйте ещё раз.');
+    }
+  };
+
+  return (
+    <main className="owner-login h-[100svh] min-h-[600px] overflow-hidden bg-[#f6f5f1] text-[#17191c]">
+      <div className="grid h-full lg:grid-cols-[minmax(360px,.94fr)_minmax(520px,1.06fr)]">
+        <section className="owner-login-hero relative hidden overflow-hidden bg-[#e1d5f5] lg:block">
+          <img src={loginDog} alt="" className="absolute inset-0 size-full object-cover object-[58%_center] mix-blend-multiply opacity-90" />
+          <div className="absolute inset-0 bg-gradient-to-t from-[#30263e]/85 via-transparent to-[#e1d5f5]/20" />
+          <div className="relative flex min-h-screen flex-col justify-between p-10 xl:p-14">
+            <div className="flex items-center gap-3 text-white"><div className="flex size-10 items-center justify-center rounded-2xl bg-white/90 text-[#24272a]"><PawPrint className="size-5" /></div><span className="text-xl font-semibold tracking-tight">Heew</span></div>
+            <div className="max-w-md text-white"><p className="mb-4 text-xs font-semibold uppercase tracking-[.2em] text-white/70">Heew Care</p><h1 className="text-5xl font-semibold leading-[1.03] tracking-[-.04em] xl:text-6xl">Здоровье питомца всегда рядом</h1><p className="mt-6 max-w-sm text-base leading-7 text-white/75">Записи, назначения и важные документы в одном спокойном пространстве.</p></div>
+          </div>
+        </section>
+
+        <section className="flex min-h-screen flex-col lg:justify-center">
+          <div className="owner-login-mobile-hero relative h-[30svh] min-h-[185px] max-h-[245px] overflow-hidden bg-[#ffe5a6] lg:hidden">
+            <img src={loginDog} alt="" className="absolute inset-0 size-full object-cover object-[58%_center] mix-blend-multiply opacity-90" />
+            <div className="absolute inset-0 bg-gradient-to-b from-transparent via-transparent to-[#f6f5f1]" />
+            <div className="relative flex items-center gap-3 p-5"><div className="flex size-9 items-center justify-center rounded-xl bg-white/90 text-[#24272a]"><PawPrint className="size-5" /></div><span className="text-lg font-semibold">Heew</span></div>
+          </div>
+          <div className="owner-login-form-wrap relative z-10 -mt-8 min-h-0 flex-1 rounded-t-[32px] bg-[#f6f5f1] px-5 pb-4 pt-6 sm:mx-auto sm:w-full sm:max-w-[520px] sm:px-8 lg:mt-0 lg:flex-none lg:max-w-[500px] lg:px-10 lg:py-0 xl:max-w-[560px] xl:px-14">
+            <div className="owner-login-stagger">
+              <div className="mb-10 hidden items-center gap-3 lg:flex"><div className="flex size-10 items-center justify-center rounded-2xl bg-[#202326] text-white"><PawPrint className="size-5" /></div><span className="text-xl font-semibold tracking-tight">Heew</span></div>
+              <p className="text-xs font-semibold uppercase tracking-[.2em] text-[#766d82]">Кабинет владельца</p>
+              <h2 className="mt-3 text-4xl font-semibold leading-tight tracking-[-.04em] sm:text-5xl">Войти в Heew</h2>
+              <p className="mt-3 max-w-md text-sm leading-6 text-muted-foreground">История здоровья и записи ваших питомцев в одном месте.</p>
+              <form onSubmit={handleSubmit} className="mt-6 space-y-4" noValidate>
+                <div className="space-y-1.5"><Label htmlFor="owner-identifier" className="text-sm font-medium text-[#303337]">Телефон или email</Label><div className="relative"><Mail className="pointer-events-none absolute left-4 top-1/2 size-5 -translate-y-1/2 text-[#8b8490]" /><Input id="owner-identifier" value={identifier} onChange={(event) => setIdentifier(event.target.value)} placeholder="name@example.com" autoComplete="username" disabled={isLoading} className="h-13 rounded-2xl border-black/10 bg-white pl-12 text-base shadow-none focus-visible:ring-[#8c78b5]" /></div></div>
+                <div className="space-y-1.5"><Label htmlFor="owner-password" className="text-sm font-medium text-[#303337]">Пароль</Label><div className="relative"><Lock className="pointer-events-none absolute left-4 top-1/2 size-5 -translate-y-1/2 text-[#8b8490]" /><Input id="owner-password" value={password} onChange={(event) => setPassword(event.target.value)} type={showPassword ? 'text' : 'password'} placeholder="Введите пароль" autoComplete="current-password" disabled={isLoading} className="h-13 rounded-2xl border-black/10 bg-white pl-12 pr-12 text-base shadow-none focus-visible:ring-[#8c78b5]" /><button type="button" aria-label={showPassword ? 'Скрыть пароль' : 'Показать пароль'} onClick={() => setShowPassword((value) => !value)} className="absolute right-3 top-1/2 flex size-10 -translate-y-1/2 items-center justify-center rounded-xl text-[#8b8490] hover:bg-black/5 hover:text-[#303337]">{showPassword ? <EyeOff className="size-5" /> : <Eye className="size-5" />}</button></div></div>
+                {error && <div role="alert" className="rounded-2xl border border-[#d99a9a]/50 bg-[#fff0ef] px-4 py-3 text-sm leading-5 text-[#8b3434]">{error}</div>}
+                <Button type="submit" disabled={isLoading || isOpening} className="h-13 w-full rounded-full bg-[#202326] text-base font-semibold text-white shadow-[0_10px_24px_rgba(32,35,38,.16)] transition hover:bg-[#303438] hover:shadow-[0_12px_28px_rgba(32,35,38,.22)] active:scale-[.99]">{isOpening ? 'Открываем кабинет…' : isLoading ? 'Проверяем данные…' : 'Войти в Heew'}{!isLoading && !isOpening && <ArrowRight className="size-5" />}</Button>
+              </form>
+              <div className="mt-5 flex items-start gap-3 border-t border-black/8 pt-4 text-xs leading-5 text-muted-foreground"><ShieldCheck className="mt-0.5 size-4 shrink-0 text-[#766d82]" /><span>Данные питомцев доступны только подтверждённым владельцам и членам семьи.</span></div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+  );
+}

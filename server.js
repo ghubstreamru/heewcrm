@@ -194,6 +194,26 @@ import {
   registerClientOperationsRoutes,
 } from "./src-server/engagement/client-operations.js";
 import {
+  initializeOwnerPortal,
+  registerOwnerPortalRoutes,
+} from "./src-server/portal/owner-portal.js";
+import {
+  initializePortalAccessSchema,
+  registerPortalAccessRoutes,
+} from "./src-server/portal/portal-access-service.js";
+import {
+  initializeSmtpSchema,
+  registerSmtpRoutes,
+} from "./src-server/mail/smtp-service.js";
+import {
+  initializeBookingSchema,
+  registerBookingRoutes,
+} from "./src-server/portal/portal-booking-service.js";
+import {
+  initializeDiarySchema,
+  registerDiaryRoutes,
+} from "./src-server/portal/portal-diary-service.js";
+import {
   initializeReception,
   registerReceptionRoutes,
 } from "./src-server/reception/reception.js";
@@ -2756,6 +2776,11 @@ async function initDb() {
   await initializeWorkflowEngine(db);
   await initializeAiPlatform(db);
   await initializeClientOperations(db);
+  await initializeOwnerPortal(db);
+  await initializePortalAccessSchema(db);
+  await initializeSmtpSchema(db);
+  await initializeBookingSchema(db);
+  await initializeDiarySchema(db);
   await initializeReception(db);
   await initializeCopilot(db);
   await initializeClinicalEpisodes(db);
@@ -2837,6 +2862,11 @@ async function initDb() {
   });
   registerReportBuilderRoutes({ app, service: reportBuilderService, requirePermission });
   registerClientOperationsRoutes({ app, db, requirePermission });
+  registerOwnerPortalRoutes({ app, db, requireSession });
+  registerPortalAccessRoutes({ app, db, requireClinicUser, createSession, setSessionCookie });
+  registerSmtpRoutes({ app, db, requireClinicUser });
+  registerBookingRoutes({ app, db, requireSession, requireClinicUser });
+  registerDiaryRoutes({ app, db, requireSession, requirePermission });
   registerReceptionRoutes({ app, db, requirePermission });
   registerClinicalEpisodeRoutes({ app, db, requirePermission });
   registerEncounterOrderRoutes({ app, db, requirePermission, publishRecordEvent: publishWorkflowRecordEvent });
