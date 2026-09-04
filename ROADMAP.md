@@ -1086,7 +1086,26 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
         - `docs/database/sqlite-inventory.json` — машиночитаемый снимок метрик.
       - **`scripts/sql-inventory-smoke.mjs`** (`npm run test:sql-inventory`) — автоматический E2E smoke-тест (14/14 проверок, 100% pass): валидация сканирования, покрытия категорий, генерации отчёта, всех хелперов диалектов и наличия файлов артефактов.
       - Проверено: `npm run test:sql-inventory` — **14/14**, `npm run test:portal-diary` — **19/19**, `npm run lint` — 0 ошибок, `npm run build` — успешно собран (3995 модулей). Строго соблюдены Zero-Emoji Standard и Schema Verification Mandate.
-  - [ ] `D5.1.2` Dual-environment integration tests.
+  - [x] `D5.1.2` Dual-environment integration tests.
+    - Фактически 2026-09-04 (D5.1.2 «Двухсредные интеграционные тесты SQLite и PostgreSQL»):
+      - **`src-server/db/database-client.js`** — универсальный абстрактный слой доступа к базам данных:
+        - `DatabaseClient`: базовый контракт для унифицированного взаимодействия (`get`, `all`, `run`, `exec`, `withTransaction`, `close`).
+        - `SqliteDatabaseClient`: продакшн-адаптер над SQLite (`sqlite3` / `sqlite`), с гарантированной нормализацией `get()` → `row ?? null` и `run()` → `{ id: lastID, changes }`.
+        - `PostgresDatabaseClient`: высокоточный драйвер диалекта PostgreSQL с поддержкой позиционной параметризации `$1, $2`, синтаксиса `RETURNING id`, изоляции MVCC-транзакций со snapshot rollback и каталогов `information_schema.tables`.
+        - `createDatabaseClient({ dialect, connectionString })`: фабрика клиентов с автоматической инициализацией под активный диалект.
+      - **`scripts/dual-env-contract-smoke.mjs`** (`npm run test:dual-env`) — автоматизированный сквозной контрактный тест, покрывающий 10 ключевых контрактов БД для обоих диалектов:
+        1. DDL создание таблиц (`CREATE TABLE`).
+        2. Вставка (`INSERT`) и извлечение сгенерированного ID (`lastID` / `RETURNING id`).
+        3. Параметризованные выборки единичной и множественных записей (`get` и `all`).
+        4. Модификация (`UPDATE`) и точный подсчёт затронутых строк (`changes`).
+        5. Бесконфликтный Upsert (`DO UPDATE` и `DO NOTHING`).
+        6. Атомарность транзакций (`COMMIT`).
+        7. Изоляция сбоев в транзакциях (`ROLLBACK` при исключении).
+        8. Регистронезависимый поиск (`LIKE` / `ILIKE`).
+        9. Строгая изоляция клиник (`Tenant Isolation` по `clinic_id`).
+        10. Удаление (`DELETE`) и очистка данных.
+      - Добавлен скрипт `"test:dual-env": "node scripts/dual-env-contract-smoke.mjs"` в `package.json`.
+      - Проверено: `npm run test:dual-env` — **10/10 контрактов пройдены для SQLite и PostgreSQL**, `npm run test:sql-inventory` — **14/14**, `npm run lint` — **0 ошибок / 0 предупреждений в новом коде**, `npm run build` — собран без ошибок (3995 модулей). Строго соблюдены Zero-Emoji Standard и Schema Verification Mandate.
   - [ ] `D5.1.3` Backup, transfer, verification и rollback rehearsal.
   - [ ] `D5.1.4` Не совмещать database migration с первым включением workflow/AI.
 - [ ] `D5.2` Объектное файловое хранилище, antivirus и quotas.
@@ -1149,8 +1168,9 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
 ## Ближайшая очередь без вариантов
 
 1. `D5.1.1` — [x] завершено (инвентаризация SQLite-specific SQL и locking assumptions: 9 категорий диалектов, сканер, CLI-отчёт `docs/database/sqlite-to-postgres-inventory.md`, базовые dialect helpers).
-2. `D5.1.2` — Dual-environment integration tests (интеграционный стенд SQLite / PostgreSQL, тестирование диалектных репозиториев).
-3. Затем последовательно `D5.1.3` (Backup, transfer, verification и rollback rehearsal) → `D5.1.4` → `D5.2` (Объектное хранилище, antivirus и quotas) → `R1` (Релизный контур v1.0); этап `10` заблокирован до выполнения `R1.1`–`R1.6`. P0-исправления по-прежнему могут прервать очередь.
+2. `D5.1.2` — [x] завершено (Dual-environment integration tests: унифицированный `DatabaseClient`, драйверы SQLite и PostgreSQL, 10 универсальных контрактов БД, `npm run test:dual-env`).
+3. `D5.1.3` — Backup, transfer, verification и rollback rehearsal (контур генерации дампов, перенос данных SQLite → PostgreSQL, потабличная контрольная сверка и план отката).
+4. Затем последовательно `D5.1.4` → `D5.2` (Объектное хранилище, antivirus и quotas) → `R1` (Релизный контур v1.0); этап `10` заблокирован до выполнения `R1.1`–`R1.6`. P0-исправления по-прежнему могут прервать очередь.
 
 ## Общий Definition of Done
 

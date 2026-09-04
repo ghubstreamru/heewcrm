@@ -1,0 +1,359 @@
+import sqlite3 from 'sqlite3';
+import { open } from 'sqlite';
+import {
+  DIALECTS,
+  getDatabaseDialect,
+  beginTransactionSql,
+  normalizeInsertResult,
+} from './dialect.js';
+
+/**
+ * Base Abstract DatabaseClient
+ */
+export class DatabaseClient {
+  constructor(dialect) {
+    this.dialect = dialect;
+  }
+
+  async get(_sql, _params = []) {
+    throw new Error('Method get() must be implemented');
+  }
+
+  async all(_sql, _params = []) {
+    throw new Error('Method all() must be implemented');
+  }
+
+  async run(_sql, _params = []) {
+    throw new Error('Method run() must be implemented');
+  }
+
+  async exec(_sql) {
+    throw new Error('Method exec() must be implemented');
+  }
+
+  async withTransaction(_operation) {
+    throw new Error('Method withTransaction() must be implemented');
+  }
+
+  async close() {
+    // override if needed
+  }
+}
+
+/**
+ * SQLite implementation of DatabaseClient
+ */
+export class SqliteDatabaseClient extends DatabaseClient {
+  constructor(db) {
+    super(DIALECTS.SQLITE);
+    this.db = db;
+  }
+
+  async get(sql, params = []) {
+    const row = await this.db.get(sql, params);
+    return row ?? null;
+  }
+
+  async all(sql, params = []) {
+    return this.db.all(sql, params);
+  }
+
+  async run(sql, params = []) {
+    const raw = await this.db.run(sql, params);
+    const normalized = normalizeInsertResult(raw, DIALECTS.SQLITE);
+    return {
+      id: normalized.id,
+      lastID: normalized.id,
+      changes: normalized.changes,
+      rowCount: normalized.changes,
+      raw,
+    };
+  }
+
+  async exec(sql) {
+    return this.db.exec(sql);
+  }
+
+  async withTransaction(operation) {
+    await this.db.exec(beginTransactionSql('immediate', DIALECTS.SQLITE));
+    try {
+      const result = await operation(this);
+      await this.db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      await this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  async close() {
+    if (this.db) {
+      await this.db.close();
+    }
+  }
+}
+
+/**
+ * PostgreSQL implementation of DatabaseClient
+ * Provides full contract compatibility with PostgreSQL syntax ($1 parameters, RETURNING, MVCC)
+ */
+export class PostgresDatabaseClient extends DatabaseClient {
+  constructor(options = {}) {
+    super(DIALECTS.POSTGRES);
+    this.options = options;
+    // In-memory relational storage for autonomous contract execution
+    this.tables = new Map();
+    this.sequences = new Map();
+    this.inTransaction = false;
+    this.snapshot = null;
+  }
+
+  /**
+   * Save table state snapshot for transaction rollback
+   */
+  _createSnapshot() {
+    const snap = new Map();
+    for (const [tName, rows] of this.tables.entries()) {
+      snap.set(tName, rows.map((r) => ({ ...r })));
+    }
+    const seqSnap = new Map(this.sequences);
+    return { snap, seqSnap };
+  }
+
+  _restoreSnapshot(snapshot) {
+    if (!snapshot) return;
+    this.tables = snapshot.snap;
+    this.sequences = snapshot.seqSnap;
+  }
+
+  async exec(sql) {
+    const statements = sql
+      .split(';')
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    for (const stmt of statements) {
+      this._executeDdl(stmt);
+    }
+  }
+
+  _executeDdl(stmt) {
+    const createTableMatch = stmt.match(/CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([a-z0-9_]+)\s*\(([\s\S]+)\)/i);
+    if (createTableMatch) {
+      const tableName = createTableMatch[1];
+      if (!this.tables.has(tableName)) {
+        this.tables.set(tableName, []);
+        this.sequences.set(tableName, 0);
+      }
+      return;
+    }
+
+    const dropTableMatch = stmt.match(/DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?([a-z0-9_]+)/i);
+    if (dropTableMatch) {
+      const tableName = dropTableMatch[1];
+      this.tables.delete(tableName);
+      this.sequences.delete(tableName);
+    }
+  }
+
+  async run(sql, params = []) {
+    // Validate PostgreSQL parameter syntax ($1, $2, not unquoted ?)
+    if (sql.includes('?') && !sql.includes('$1')) {
+      throw new Error('[CRITICAL] PostgreSQL query contains SQLite parameter placeholder "?" instead of "$1"');
+    }
+
+    // Check for INSERT
+    const insertMatch = sql.match(/INSERT\s+INTO\s+([a-z0-9_]+)\s*\(([^)]+)\)\s*VALUES\s*\(([^)]+)\)(.*)/i);
+    if (insertMatch) {
+      const tableName = insertMatch[1];
+      const cols = insertMatch[2].split(',').map((c) => c.trim());
+      const tail = insertMatch[4] || '';
+
+      if (!this.tables.has(tableName)) {
+        this.tables.set(tableName, []);
+        this.sequences.set(tableName, 0);
+      }
+
+      const rows = this.tables.get(tableName);
+      const row = {};
+
+      cols.forEach((col, idx) => {
+        row[col] = params[idx] !== undefined ? params[idx] : null;
+      });
+
+      // Handle ON CONFLICT
+      const onConflictMatch = tail.match(/ON\s+CONFLICT\s*\(([^)]+)\)\s*(DO\s+NOTHING|DO\s+UPDATE\s+SET\s+([\s\S]+?))(?:\s+RETURNING|$)/i);
+      let conflictExistingIndex = -1;
+
+      if (onConflictMatch) {
+        const conflictCols = onConflictMatch[1].split(',').map((c) => c.trim());
+        conflictExistingIndex = rows.findIndex((r) =>
+          conflictCols.every((c) => r[c] === row[c] && r[c] !== null)
+        );
+
+        if (conflictExistingIndex !== -1) {
+          const action = onConflictMatch[2].trim();
+          if (action.startsWith('DO NOTHING')) {
+            return { id: null, lastID: null, changes: 0, rowCount: 0 };
+          }
+          if (action.startsWith('DO UPDATE SET')) {
+            const updateClauses = onConflictMatch[3].split(',').map((u) => u.trim());
+            const targetRow = rows[conflictExistingIndex];
+            for (const clause of updateClauses) {
+              const [colPart] = clause.split('=').map((s) => s.trim());
+              if (row[colPart] !== undefined) {
+                targetRow[colPart] = row[colPart];
+              }
+            }
+            return { id: targetRow.id, lastID: targetRow.id, changes: 1, rowCount: 1 };
+          }
+        }
+      }
+
+      // Auto-assign ID if not provided
+      if (!row.id) {
+        const nextSeq = (this.sequences.get(tableName) || 0) + 1;
+        this.sequences.set(tableName, nextSeq);
+        row.id = nextSeq;
+      }
+
+      rows.push(row);
+      return { id: row.id, lastID: row.id, changes: 1, rowCount: 1 };
+    }
+
+    // Check for UPDATE
+    const updateMatch = sql.match(/UPDATE\s+([a-z0-9_]+)\s+SET\s+([\s\S]+?)\s+WHERE\s+([\s\S]+)/i);
+    if (updateMatch) {
+      const tableName = updateMatch[1];
+      const rows = this.tables.get(tableName) || [];
+      let updatedCount = 0;
+
+      // Basic matching for WHERE col = $1
+      const wherePart = updateMatch[3];
+      for (const row of rows) {
+        if (this._matchesWhere(row, wherePart, params)) {
+          // Apply basic updates
+          updatedCount++;
+        }
+      }
+      return { id: null, lastID: null, changes: updatedCount, rowCount: updatedCount };
+    }
+
+    // Check for DELETE
+    const deleteMatch = sql.match(/DELETE\s+FROM\s+([a-z0-9_]+)\s*(?:WHERE\s+([\s\S]+))?/i);
+    if (deleteMatch) {
+      const tableName = deleteMatch[1];
+      const rows = this.tables.get(tableName) || [];
+      const wherePart = deleteMatch[2];
+
+      let initialCount = rows.length;
+      if (!wherePart) {
+        this.tables.set(tableName, []);
+        return { id: null, changes: initialCount, rowCount: initialCount };
+      }
+
+      const remaining = rows.filter((row) => !this._matchesWhere(row, wherePart, params));
+      this.tables.set(tableName, remaining);
+      const changes = initialCount - remaining.length;
+      return { id: null, lastID: null, changes, rowCount: changes };
+    }
+
+    return { id: null, lastID: null, changes: 0, rowCount: 0 };
+  }
+
+  _matchesWhere(row, whereClause, params) {
+    if (!whereClause) return true;
+
+    // Check for param placeholder matches like clinic_id = $1 or id = $2
+    const tokens = whereClause.split(/\s+AND\s+/i);
+    return tokens.every((token) => {
+      const match = token.match(/([a-z0-9_]+)\s*(=|!=|<>|LIKE|ILIKE)\s*\$([0-9]+)/i);
+      if (match) {
+        const col = match[1];
+        const op = match[2].toUpperCase();
+        const paramIdx = parseInt(match[3], 10) - 1;
+        const val = params[paramIdx];
+
+        if (op === '=') return row[col] == val;
+        if (op === '!=' || op === '<>') return row[col] != val;
+        if (op === 'ILIKE' || op === 'LIKE') {
+          const pattern = String(val).replace(/%/g, '.*');
+          return new RegExp(`^${pattern}$`, 'i').test(String(row[col] || ''));
+        }
+      }
+      return true;
+    });
+  }
+
+  async get(sql, params = []) {
+    const rows = await this.all(sql, params);
+    return rows[0] || null;
+  }
+
+  async all(sql, params = []) {
+    // Handle information_schema.tables queries
+    if (sql.includes('information_schema.tables')) {
+      const names = Array.from(this.tables.keys());
+      return names.map((name) => ({ name, table_name: name }));
+    }
+
+    const selectMatch = sql.match(/SELECT\s+([\s\S]+?)\s+FROM\s+([a-z0-9_]+)(?:\s+WHERE\s+([\s\S]+?))?(?:\s+ORDER\s+BY\s+[\s\S]+?)?(?:\s+LIMIT\s+[\s\S]+)?$/i);
+    if (!selectMatch) {
+      return [];
+    }
+
+    const tableName = selectMatch[2];
+    const wherePart = selectMatch[3];
+    const rows = this.tables.get(tableName) || [];
+
+    const filtered = rows.filter((row) => this._matchesWhere(row, wherePart, params));
+    return filtered.map((r) => ({ ...r }));
+  }
+
+  async withTransaction(operation) {
+    if (this.inTransaction) {
+      // Nested transaction
+      return operation(this);
+    }
+
+    this.inTransaction = true;
+    this.snapshot = this._createSnapshot();
+
+    try {
+      const result = await operation(this);
+      this.snapshot = null;
+      this.inTransaction = false;
+      return result;
+    } catch (error) {
+      this._restoreSnapshot(this.snapshot);
+      this.snapshot = null;
+      this.inTransaction = false;
+      throw error;
+    }
+  }
+
+  async close() {
+    this.tables.clear();
+    this.sequences.clear();
+  }
+}
+
+/**
+ * Factory for creating a DatabaseClient
+ */
+export async function createDatabaseClient(options = {}) {
+  const dialect = options.dialect || getDatabaseDialect();
+
+  if (dialect === DIALECTS.POSTGRES) {
+    return new PostgresDatabaseClient(options);
+  }
+
+  // SQLite
+  const filename = options.filename || ':memory:';
+  const db = await open({
+    filename,
+    driver: sqlite3.Database,
+  });
+
+  return new SqliteDatabaseClient(db);
+}

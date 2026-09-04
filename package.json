@@ -31,6 +31,7 @@
     "test:portal-booking": "node scripts/portal-booking-smoke.mjs",
     "test:portal-diary": "node scripts/portal-diary-smoke.mjs",
     "test:sql-inventory": "node scripts/sql-inventory-smoke.mjs",
+    "test:dual-env": "node scripts/dual-env-contract-smoke.mjs",
     "test:clients": "node scripts/clients-smoke.mjs",
     "test:clients-metadata-write": "node scripts/clients-metadata-write-smoke.mjs",
     "test:clients-metadata-kill-switch": "node scripts/clients-metadata-kill-switch-smoke.mjs",
