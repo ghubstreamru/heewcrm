@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  Activity, AlertTriangle, CalendarDays,
+  Activity, AlertTriangle, CalendarDays, Camera,
   FileText, HeartPulse, Archive, Download, ExternalLink, Paperclip,
   PawPrint, Search, Upload, UserRound, Video, Stethoscope, Clock, Syringe, Pencil,
 } from "lucide-react";
@@ -659,6 +659,26 @@ function PetDiaryCRMTab({ petId }: { petId: number }) {
                     <span className="text-xs text-muted-foreground">{date(alert.entryDate)}</span>
                   </div>
                   {alert.notes && <p className="mt-2 text-xs leading-relaxed text-foreground">{alert.notes}</p>}
+                  {alert.attachments && alert.attachments.length > 0 && (
+                    <div className="mt-2.5 flex flex-wrap gap-2">
+                      {alert.attachments.map((att: any) => (
+                        <a
+                          key={att.id}
+                          href={att.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="group inline-flex items-center gap-1.5 rounded-lg border bg-background/80 px-2.5 py-1 text-xs font-medium hover:bg-muted transition-colors shadow-2xs"
+                        >
+                          {att.mediaType === "video" ? (
+                            <Video className="size-3.5 text-blue-600" />
+                          ) : (
+                            <Camera className="size-3.5 text-emerald-600" />
+                          )}
+                          <span className="truncate max-w-[150px]">{att.fileName}</span>
+                        </a>
+                      ))}
+                    </div>
+                  )}
                 </div>
               ))}
             </div>

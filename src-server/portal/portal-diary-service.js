@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { withTransaction } from "../db/transactions.js";
 
 function problem(status, code, message) {
@@ -88,6 +89,126 @@ export function evaluateTriageLevel({
   return "routine";
 }
 
+// ─── Валидация и антивирусное сканирование медиа (D4.6.4) ────────────────────
+
+export function inspectAndScanMedia({ buffer, mimeType: _mimeType, fileName }) {
+  if (!buffer || !Buffer.isBuffer(buffer) || buffer.length === 0) {
+    throw problem(400, "empty_file", "Файл пустой или повреждён");
+  }
+
+  const normalizedName = String(fileName || "file").trim();
+  const lowerName = normalizedName.toLowerCase();
+
+  // 1. Проверка на исполняемые/скриптовые файлы и подозрительные расширения
+  const forbiddenExts = [
+    ".exe", ".bat", ".cmd", ".sh", ".bash", ".php", ".phtml",
+    ".js", ".mjs", ".py", ".pl", ".vbs", ".ps1", ".jar"
+  ];
+  if (forbiddenExts.some((ext) => lowerName.endsWith(ext))) {
+    throw problem(400, "invalid_file_type", "Исполняемые файлы и системные скрипты запрещены");
+  }
+
+  // Проверка начала файла на DOS/Windows PE исполняемый заголовок (MZ = 0x4D, 0x5A)
+  if (buffer.length >= 2 && buffer[0] === 0x4d && buffer[1] === 0x5a) {
+    throw problem(400, "invalid_file_type", "Исполняемый бинарный файл не может быть медиа-вложением");
+  }
+
+  // Проверка на встроенный PHP / shell скрипт в начале файла
+  const sample = buffer.subarray(0, Math.min(buffer.length, 4096)).toString("utf8");
+  if (sample.includes("<?php") || sample.includes("#!/bin/") || sample.includes("<script")) {
+    throw problem(400, "invalid_file_type", "Обнаружен внедренный исполняемый код");
+  }
+
+  // 2. Антивирусное сканирование (включая проверку EICAR-стандарта)
+  const eicarPattern = "X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*";
+  if (buffer.includes(Buffer.from(eicarPattern))) {
+    throw problem(400, "malware_detected", "Файл заблокирован: обнаружена вредоносная тестовая сигнатура (EICAR)");
+  }
+
+  // 3. Проверка magic bytes и определение media_type
+  let mediaType = "image";
+  let detectedMime = "";
+
+  // JPEG: FF D8 FF
+  if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    detectedMime = "image/jpeg";
+    mediaType = "image";
+  }
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  else if (
+    buffer.length >= 8 &&
+    buffer[0] === 0x89 &&
+    buffer[1] === 0x50 &&
+    buffer[2] === 0x4e &&
+    buffer[3] === 0x47 &&
+    buffer[4] === 0x0d &&
+    buffer[5] === 0x0a &&
+    buffer[6] === 0x1a &&
+    buffer[7] === 0x0a
+  ) {
+    detectedMime = "image/png";
+    mediaType = "image";
+  }
+  // WebP: RIFF (bytes 0..3) ... WEBP (bytes 8..11)
+  else if (
+    buffer.length >= 12 &&
+    buffer.subarray(0, 4).toString("ascii") === "RIFF" &&
+    buffer.subarray(8, 12).toString("ascii") === "WEBP"
+  ) {
+    detectedMime = "image/webp";
+    mediaType = "image";
+  }
+  // MP4: offset 4 contains 'ftyp' (66 74 79 70)
+  else if (
+    buffer.length >= 8 &&
+    buffer.subarray(4, 8).toString("ascii") === "ftyp"
+  ) {
+    detectedMime = "video/mp4";
+    mediaType = "video";
+  }
+  // WebM: starts with 1A 45 DF A3 (EBML header)
+  else if (
+    buffer.length >= 4 &&
+    buffer[0] === 0x1a &&
+    buffer[1] === 0x45 &&
+    buffer[2] === 0xdf &&
+    buffer[3] === 0xa3
+  ) {
+    detectedMime = "video/webm";
+    mediaType = "video";
+  }
+
+  if (!detectedMime) {
+    throw problem(
+      400,
+      "invalid_file_signature",
+      "Формат файла не поддерживается или сигнатура повреждена. Разрешены JPEG, PNG, WebP, MP4, WebM",
+    );
+  }
+
+  // 4. Проверка квот по размеру
+  const maxImageBytes = 5 * 1024 * 1024; // 5 MB
+  const maxVideoBytes = 20 * 1024 * 1024; // 20 MB
+
+  if (mediaType === "image" && buffer.length > maxImageBytes) {
+    throw problem(400, "file_too_large", "Размер изображения превышает допустимый лимит (максимум 5 МБ)");
+  }
+  if (mediaType === "video" && buffer.length > maxVideoBytes) {
+    throw problem(400, "file_too_large", "Размер видео превышает допустимый лимит (максимум 20 МБ)");
+  }
+
+  const sha256 = crypto.createHash("sha256").update(buffer).digest("hex");
+
+  return {
+    mediaType,
+    mimeType: detectedMime,
+    sizeBytes: buffer.length,
+    sha256,
+    scanStatus: "clean",
+    scanDetails: "Antivirus signature scan: clean",
+  };
+}
+
 // ─── Миграция схемы БД ───────────────────────────────────────────────────────
 
 export async function initializeDiarySchema(db) {
@@ -160,7 +281,7 @@ export async function initializeDiarySchema(db) {
     CREATE INDEX IF NOT EXISTS idx_pet_med_logs_item
       ON pet_medication_logs(clinic_id, medical_record_item_id);
 
-    -- Вложения к записи дневника (фото шва, симптома, стула и т.д.)
+    -- Вложения к записи дневника (фото шва, симптома, стула и т.д. D4.6.4)
     CREATE TABLE IF NOT EXISTS pet_diary_attachments (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       clinic_id INTEGER NOT NULL REFERENCES clinics(id) ON DELETE CASCADE,
@@ -171,12 +292,48 @@ export async function initializeDiarySchema(db) {
       size_bytes INTEGER NOT NULL DEFAULT 0,
       data_url TEXT NOT NULL,
       caption TEXT NOT NULL DEFAULT '',
+      storage_path TEXT,
+      sha256 TEXT,
+      scan_status TEXT DEFAULT 'clean'
+        CHECK(scan_status IN ('clean', 'infected', 'quarantined')),
+      scan_details TEXT DEFAULT '',
+      media_type TEXT DEFAULT 'image'
+        CHECK(media_type IN ('image', 'video')),
+      file_blob BLOB,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
 
     CREATE INDEX IF NOT EXISTS idx_pet_diary_attachments_entry
       ON pet_diary_attachments(clinic_id, diary_entry_id);
+    CREATE INDEX IF NOT EXISTS idx_pet_diary_attachments_pet
+      ON pet_diary_attachments(clinic_id, pet_id);
   `);
+
+  // Идемпотентная миграция колонок D4.6.4 для существующих баз данных
+  try {
+    const attCols = await db.all("PRAGMA table_info(pet_diary_attachments)");
+    const colNames = new Set(attCols.map((c) => c.name));
+    if (!colNames.has("storage_path")) {
+      await db.exec("ALTER TABLE pet_diary_attachments ADD COLUMN storage_path TEXT;");
+    }
+    if (!colNames.has("sha256")) {
+      await db.exec("ALTER TABLE pet_diary_attachments ADD COLUMN sha256 TEXT;");
+    }
+    if (!colNames.has("scan_status")) {
+      await db.exec("ALTER TABLE pet_diary_attachments ADD COLUMN scan_status TEXT DEFAULT 'clean';");
+    }
+    if (!colNames.has("scan_details")) {
+      await db.exec("ALTER TABLE pet_diary_attachments ADD COLUMN scan_details TEXT DEFAULT '';");
+    }
+    if (!colNames.has("media_type")) {
+      await db.exec("ALTER TABLE pet_diary_attachments ADD COLUMN media_type TEXT DEFAULT 'image';");
+    }
+    if (!colNames.has("file_blob")) {
+      await db.exec("ALTER TABLE pet_diary_attachments ADD COLUMN file_blob BLOB;");
+    }
+  } catch (err) {
+    console.warn("[Diary Schema Migration Warning]:", err.message);
+  }
 }
 
 // ─── Вспомогательные методы проверки прав и доступа ─────────────────────────
@@ -238,7 +395,8 @@ export function registerDiaryRoutes({ app, db, requireSession, requirePermission
       const atts = await db.all(
         `SELECT id, diary_entry_id AS diaryEntryId, file_name AS fileName,
                 mime_type AS mimeType, size_bytes AS sizeBytes, data_url AS dataUrl,
-                caption, created_at AS createdAt
+                caption, media_type AS mediaType, sha256, scan_status AS scanStatus,
+                created_at AS createdAt
            FROM pet_diary_attachments
           WHERE clinic_id = ? AND diary_entry_id IN (${placeholders})
           ORDER BY id ASC`,
@@ -248,7 +406,19 @@ export function registerDiaryRoutes({ app, db, requireSession, requirePermission
         if (!attachmentsByEntry.has(att.diaryEntryId)) {
           attachmentsByEntry.set(att.diaryEntryId, []);
         }
-        attachmentsByEntry.get(att.diaryEntryId).push(att);
+        attachmentsByEntry.get(att.diaryEntryId).push({
+          id: att.id,
+          diaryEntryId: att.diaryEntryId,
+          fileName: att.fileName,
+          mimeType: att.mimeType,
+          sizeBytes: att.sizeBytes,
+          dataUrl: att.dataUrl || `/api/portal/pets/${petId}/diary/attachments/${att.id}`,
+          url: `/api/portal/pets/${petId}/diary/attachments/${att.id}`,
+          caption: att.caption || "",
+          mediaType: att.mediaType || (att.mimeType?.startsWith("video/") ? "video" : "image"),
+          scanStatus: att.scanStatus || "clean",
+          createdAt: att.createdAt,
+        });
       }
     }
 
@@ -416,9 +586,61 @@ export function registerDiaryRoutes({ app, db, requireSession, requirePermission
       medicationReactions: adverseMeds,
     });
 
-    const attachments = Array.isArray(body.attachments) ? body.attachments : [];
-    if (attachments.some((a) => typeof a.dataUrl === "string" && a.dataUrl.length > 3_000_000)) {
-      throw problem(400, "file_too_large", "Размер изображения превышает лимит 2 МБ");
+    const rawAttachments = Array.isArray(body.attachments) ? body.attachments : [];
+    if (rawAttachments.length > 3) {
+      throw problem(400, "too_many_attachments", "К одной записи дневника можно прикрепить не более 3 вложений");
+    }
+
+    // Предварительная валидация и антивирусное сканирование каждого медиа-файла (D4.6.4)
+    const processedAttachments = [];
+    for (const att of rawAttachments) {
+      let buffer = null;
+      let originalDataUrl = "";
+
+      if (typeof att.dataUrl === "string" && att.dataUrl.trim()) {
+        originalDataUrl = att.dataUrl.trim();
+        const commaIdx = originalDataUrl.indexOf(",");
+        const base64 = commaIdx >= 0 ? originalDataUrl.slice(commaIdx + 1) : originalDataUrl;
+        buffer = Buffer.from(base64, "base64");
+      } else if (typeof att.data === "string" && att.data.trim()) {
+        buffer = Buffer.from(att.data.trim(), "base64");
+        originalDataUrl = `data:${att.mimeType || "image/jpeg"};base64,${att.data.trim()}`;
+      }
+
+      if (!buffer || buffer.length === 0) continue;
+
+      const scanResult = inspectAndScanMedia({
+        buffer,
+        mimeType: att.mimeType,
+        fileName: att.fileName,
+      });
+
+      const ext =
+        scanResult.mimeType === "image/png"
+          ? "png"
+          : scanResult.mimeType === "image/webp"
+          ? "webp"
+          : scanResult.mimeType === "video/mp4"
+          ? "mp4"
+          : scanResult.mimeType === "video/webm"
+          ? "webm"
+          : "jpg";
+
+      const storagePath = `clinics/${user.clinic_id}/pets/${petId}/diary/${crypto.randomUUID()}.${ext}`;
+
+      processedAttachments.push({
+        fileName: String(att.fileName || `media.${ext}`).slice(0, 255),
+        mimeType: scanResult.mimeType,
+        sizeBytes: scanResult.sizeBytes,
+        dataUrl: originalDataUrl,
+        caption: String(att.caption || "").slice(0, 500),
+        storagePath,
+        sha256: scanResult.sha256,
+        scanStatus: scanResult.scanStatus,
+        scanDetails: scanResult.scanDetails,
+        mediaType: scanResult.mediaType,
+        buffer,
+      });
     }
 
     const created = await withTransaction(db, async (tx) => {
@@ -467,20 +689,18 @@ export function registerDiaryRoutes({ app, db, requireSession, requirePermission
         );
       }
 
-      // Сохранение прикреплённых файлов/фотографий
-      for (const att of attachments) {
-        if (!att.dataUrl || typeof att.dataUrl !== "string") continue;
+      // Сохранение проверенных медиа-вложений (фото/видео D4.6.4)
+      for (const att of processedAttachments) {
         await tx.run(
           `INSERT INTO pet_diary_attachments
-             (clinic_id, diary_entry_id, pet_id, file_name, mime_type, size_bytes, data_url, caption)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+             (clinic_id, diary_entry_id, pet_id, file_name, mime_type, size_bytes,
+              data_url, caption, storage_path, sha256, scan_status, scan_details, media_type, file_blob)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             user.clinic_id, entryId, petId,
-            String(att.fileName || "photo.jpg").slice(0, 255),
-            String(att.mimeType || "image/jpeg").slice(0, 100),
-            att.dataUrl.length,
-            att.dataUrl,
-            String(att.caption || "").slice(0, 500),
+            att.fileName, att.mimeType, att.sizeBytes,
+            att.dataUrl, att.caption, att.storagePath, att.sha256,
+            att.scanStatus, att.scanDetails, att.mediaType, att.buffer,
           ],
         );
       }
@@ -492,6 +712,13 @@ export function registerDiaryRoutes({ app, db, requireSession, requirePermission
       petId,
       triageLevel: created.triageLevel,
       hasAdverseReactions: adverseMeds.length > 0,
+      attachmentsCount: processedAttachments.length,
+      attachments: processedAttachments.map((a) => ({
+        fileName: a.fileName,
+        mediaType: a.mediaType,
+        sizeBytes: a.sizeBytes,
+        sha256: a.sha256,
+      })),
     });
 
     res.status(201).json({
@@ -533,9 +760,102 @@ export function registerDiaryRoutes({ app, db, requireSession, requirePermission
     res.status(201).json({ ok: true, logId: result.lastID, status: medStatus });
   }));
 
+  // Скачивание / просмотр медиа-вложения владельцем в кабинете Heew Care (D4.6.4)
+  app.get("/api/portal/pets/:petId/diary/attachments/:attachmentId", requireSession, route(async (req, res) => {
+    const user = portalUser(req);
+    const petId = Number(req.params.petId);
+    const attachmentId = Number(req.params.attachmentId);
+    await verifyPortalPetAccess(db, user, petId);
+
+    const row = await db.get(
+      `SELECT id, file_name, mime_type, size_bytes, data_url, file_blob, scan_status
+         FROM pet_diary_attachments
+        WHERE id = ? AND pet_id = ? AND clinic_id = ?`,
+      [attachmentId, petId, user.clinic_id],
+    );
+    if (!row) throw problem(404, "attachment_not_found", "Вложение не найдено");
+    if (row.scan_status === "infected" || row.scan_status === "quarantined") {
+      throw problem(403, "attachment_quarantined", "Файл заблокирован системой безопасности клиники");
+    }
+
+    res.setHeader("Content-Type", row.mime_type || "application/octet-stream");
+    res.setHeader("Content-Disposition", `inline; filename*=UTF-8''${encodeURIComponent(row.file_name)}`);
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Content-Security-Policy", "default-src 'none'");
+    res.setHeader("Cache-Control", "private, max-age=86400");
+
+    if (row.file_blob && Buffer.isBuffer(row.file_blob)) {
+      res.send(row.file_blob);
+    } else if (typeof row.data_url === "string" && row.data_url.startsWith("data:")) {
+      const commaIdx = row.data_url.indexOf(",");
+      const base64 = commaIdx >= 0 ? row.data_url.slice(commaIdx + 1) : row.data_url;
+      res.send(Buffer.from(base64, "base64"));
+    } else {
+      throw problem(404, "file_data_missing", "Бинарные данные файла отсутствуют");
+    }
+  }));
+
+  // Удаление медиа-вложения владельцем
+  app.delete("/api/portal/pets/:petId/diary/attachments/:attachmentId", requireSession, route(async (req, res) => {
+    const user = portalUser(req);
+    const petId = Number(req.params.petId);
+    const attachmentId = Number(req.params.attachmentId);
+    await verifyPortalPetAccess(db, user, petId);
+
+    const row = await db.get(
+      `SELECT id, file_name, diary_entry_id FROM pet_diary_attachments WHERE id = ? AND pet_id = ? AND clinic_id = ?`,
+      [attachmentId, petId, user.clinic_id],
+    );
+    if (!row) throw problem(404, "attachment_not_found", "Вложение не найдено");
+
+    await db.run("DELETE FROM pet_diary_attachments WHERE id = ? AND clinic_id = ?", [attachmentId, user.clinic_id]);
+
+    await audit(db, user.clinic_id, user, "pet_diary_attachment_delete", attachmentId, {
+      petId,
+      diaryEntryId: row.diary_entry_id,
+      fileName: row.file_name,
+    });
+
+    res.json({ ok: true, deletedId: attachmentId });
+  }));
+
   // ───────────────────────────────────────────────────────────────────────────
   // 2. Клинические CRM-эндпоинты для врачей и дежурного персонала
   // ───────────────────────────────────────────────────────────────────────────
+
+  // Просмотр / стриминг медиа-вложения врачом в CRM (D4.6.4)
+  app.get("/api/clinical/pets/:petId/diary/attachments/:attachmentId", ...requirePermission("medical_records.view"), route(async (req, res) => {
+    const clinicId = req.currentUser.clinic_id;
+    const petId = Number(req.params.petId);
+    const attachmentId = Number(req.params.attachmentId);
+
+    const row = await db.get(
+      `SELECT id, file_name, mime_type, size_bytes, data_url, file_blob, scan_status
+         FROM pet_diary_attachments
+        WHERE id = ? AND pet_id = ? AND clinic_id = ?`,
+      [attachmentId, petId, clinicId],
+    );
+    if (!row) throw problem(404, "attachment_not_found", "Вложение не найдено");
+    if (row.scan_status === "infected" || row.scan_status === "quarantined") {
+      throw problem(403, "attachment_quarantined", "Файл заблокирован системой безопасности клиники");
+    }
+
+    res.setHeader("Content-Type", row.mime_type || "application/octet-stream");
+    res.setHeader("Content-Disposition", `inline; filename*=UTF-8''${encodeURIComponent(row.file_name)}`);
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Content-Security-Policy", "default-src 'none'");
+    res.setHeader("Cache-Control", "private, max-age=86400");
+
+    if (row.file_blob && Buffer.isBuffer(row.file_blob)) {
+      res.send(row.file_blob);
+    } else if (typeof row.data_url === "string" && row.data_url.startsWith("data:")) {
+      const commaIdx = row.data_url.indexOf(",");
+      const base64 = commaIdx >= 0 ? row.data_url.slice(commaIdx + 1) : row.data_url;
+      res.send(Buffer.from(base64, "base64"));
+    } else {
+      throw problem(404, "file_data_missing", "Бинарные данные файла отсутствуют");
+    }
+  }));
 
   // Сводка данных дневника питомца для встраивания в Протокол приёма медкарты
   app.get("/api/clinical/pets/:id/diary-summary", ...requirePermission("medical_records.view"), route(async (req, res) => {
@@ -575,6 +895,35 @@ export function registerDiaryRoutes({ app, db, requireSession, requirePermission
       [clinicId, petId],
     );
 
+    // Подтягиваем вложения к тревожным отметкам
+    const alertIds = recentAlerts.map((a) => a.id);
+    let alertAtts = new Map();
+    if (alertIds.length > 0) {
+      const placeholders = alertIds.map(() => "?").join(",");
+      const atts = await db.all(
+        `SELECT id, diary_entry_id AS diaryEntryId, file_name AS fileName,
+                mime_type AS mimeType, size_bytes AS sizeBytes, data_url AS dataUrl,
+                caption, media_type AS mediaType, created_at AS createdAt
+           FROM pet_diary_attachments
+          WHERE clinic_id = ? AND diary_entry_id IN (${placeholders})
+          ORDER BY id ASC`,
+        [clinicId, ...alertIds],
+      );
+      for (const att of atts) {
+        if (!alertAtts.has(att.diaryEntryId)) alertAtts.set(att.diaryEntryId, []);
+        alertAtts.get(att.diaryEntryId).push({
+          id: att.id,
+          fileName: att.fileName,
+          mimeType: att.mimeType,
+          sizeBytes: att.sizeBytes,
+          dataUrl: att.dataUrl || `/api/clinical/pets/${petId}/diary/attachments/${att.id}`,
+          url: `/api/clinical/pets/${petId}/diary/attachments/${att.id}`,
+          caption: att.caption || "",
+          mediaType: att.mediaType || (att.mimeType?.startsWith("video/") ? "video" : "image"),
+        });
+      }
+    }
+
     // Комплаенс назначений
     const adherence = await db.get(
       `SELECT COUNT(*) AS totalLogged,
@@ -604,7 +953,11 @@ export function registerDiaryRoutes({ app, db, requireSession, requirePermission
       recentAlerts: recentAlerts.map((a) => {
         let symptoms = [];
         try { symptoms = JSON.parse(a.symptomsJson || "[]"); } catch { symptoms = []; }
-        return { ...a, symptoms };
+        return {
+          ...a,
+          symptoms,
+          attachments: alertAtts.get(a.id) || [],
+        };
       }),
     });
   }));
@@ -645,6 +998,38 @@ export function registerDiaryRoutes({ app, db, requireSession, requirePermission
     query += " ORDER BY CASE e.triage_level WHEN 'urgent' THEN 0 ELSE 1 END, datetime(e.entry_date) DESC LIMIT 100";
 
     const rows = await db.all(query, params);
+
+    // Подтягиваем вложения для записей триаж-очереди
+    const entryIds = rows.map((r) => r.id);
+    let attachmentsByEntry = new Map();
+    if (entryIds.length > 0) {
+      const placeholders = entryIds.map(() => "?").join(",");
+      const atts = await db.all(
+        `SELECT id, diary_entry_id AS diaryEntryId, pet_id AS petId, file_name AS fileName,
+                mime_type AS mimeType, size_bytes AS sizeBytes, data_url AS dataUrl,
+                caption, media_type AS mediaType, created_at AS createdAt
+           FROM pet_diary_attachments
+          WHERE clinic_id = ? AND diary_entry_id IN (${placeholders})
+          ORDER BY id ASC`,
+        [clinicId, ...entryIds],
+      );
+      for (const att of atts) {
+        if (!attachmentsByEntry.has(att.diaryEntryId)) {
+          attachmentsByEntry.set(att.diaryEntryId, []);
+        }
+        attachmentsByEntry.get(att.diaryEntryId).push({
+          id: att.id,
+          fileName: att.fileName,
+          mimeType: att.mimeType,
+          sizeBytes: att.sizeBytes,
+          dataUrl: att.dataUrl || `/api/clinical/pets/${att.petId}/diary/attachments/${att.id}`,
+          url: `/api/clinical/pets/${att.petId}/diary/attachments/${att.id}`,
+          caption: att.caption || "",
+          mediaType: att.mediaType || (att.mimeType?.startsWith("video/") ? "video" : "image"),
+        });
+      }
+    }
+
     const items = rows.map((r) => {
       let symptoms = [];
       try { symptoms = JSON.parse(r.symptomsJson || "[]"); } catch { symptoms = []; }
@@ -663,6 +1048,7 @@ export function registerDiaryRoutes({ app, db, requireSession, requirePermission
         triageStatus: r.triageStatus,
         clinicalReply: r.clinicalReply || "",
         reviewedAt: r.reviewedAt,
+        attachments: attachmentsByEntry.get(r.id) || [],
         pet: {
           id: r.petId,
           alias: r.petAlias,

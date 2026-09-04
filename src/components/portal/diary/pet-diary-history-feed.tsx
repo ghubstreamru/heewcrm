@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { motion, AnimatePresence } from "motion/react";
 import {
   AlertCircle,
@@ -5,8 +6,10 @@ import {
   CheckCircle2,
   Clock,
   MessageSquare,
+  Play,
   RefreshCw,
   Stethoscope,
+  X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { cardGestures } from "../portal-motion";
@@ -56,6 +59,13 @@ export function PetDiaryHistoryFeed({
   onRefresh,
   loading,
 }: PetDiaryHistoryFeedProps) {
+  const [lightboxItem, setLightboxItem] = useState<{
+    url: string;
+    mediaType: "image" | "video";
+    caption?: string;
+    fileName?: string;
+  } | null>(null);
+
   // Последние 14 дней для визуальной ленты (гарантированная сетка без скроллбара)
   const now = new Date();
   const last14Days = Array.from({ length: 14 }).map((_, i) => {
@@ -336,6 +346,67 @@ export function PetDiaryHistoryFeed({
                       </div>
                     )}
 
+                    {/* Вложения фото и видео */}
+                    {entry.attachments && entry.attachments.length > 0 && (
+                      <div className="pt-2">
+                        <span className="text-[11px] font-extrabold uppercase tracking-wider text-stone-500 block mb-2">
+                          Фото и видео ({entry.attachments.length}):
+                        </span>
+                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                          {entry.attachments.map((att, idx) => {
+                            const mediaSrc = att.url || att.dataUrl || "";
+                            const isVideo =
+                              att.mediaType === "video" ||
+                              att.mimeType?.startsWith("video");
+                            return (
+                              <button
+                                key={idx}
+                                type="button"
+                                onClick={() =>
+                                  setLightboxItem({
+                                    url: mediaSrc,
+                                    mediaType: isVideo ? "video" : "image",
+                                    caption: att.caption,
+                                    fileName: att.fileName,
+                                  })
+                                }
+                                className="group relative aspect-video w-full rounded-2xl overflow-hidden bg-stone-900 border border-stone-200 text-left focus:outline-hidden hover:opacity-95 transition-all shadow-2xs"
+                              >
+                                {isVideo ? (
+                                  <>
+                                    <video
+                                      src={mediaSrc}
+                                      className="w-full h-full object-cover"
+                                      preload="metadata"
+                                    />
+                                    <div className="absolute inset-0 bg-stone-950/30 group-hover:bg-stone-950/20 flex items-center justify-center transition-colors">
+                                      <div className="size-9 rounded-full bg-stone-900/80 text-white flex items-center justify-center backdrop-blur-xs group-hover:scale-110 transition-transform">
+                                        <Play className="size-4 fill-white ml-0.5" />
+                                      </div>
+                                    </div>
+                                  </>
+                                ) : (
+                                  <img
+                                    src={mediaSrc}
+                                    alt={att.caption || att.fileName}
+                                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                                  />
+                                )}
+
+                                {Boolean(att.caption) && (
+                                  <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-stone-950/80 via-stone-950/40 to-transparent p-2 pt-4">
+                                    <p className="text-[11px] font-medium text-white line-clamp-1">
+                                      {att.caption}
+                                    </p>
+                                  </div>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
                     {/* Ответ врача клиники */}
                     {entry.clinicalReply && (
                       <div className="mt-3 rounded-2xl bg-emerald-50/80 border border-emerald-200/70 p-4 text-xs text-emerald-950">
@@ -355,6 +426,63 @@ export function PetDiaryHistoryFeed({
           </AnimatePresence>
         </div>
       )}
+
+      {/* Полноэкранный просмотр медиа (Lightbox) */}
+      <AnimatePresence>
+        {lightboxItem && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.2 }}
+            onClick={() => setLightboxItem(null)}
+            className="fixed inset-0 z-50 bg-stone-950/90 backdrop-blur-md flex flex-col items-center justify-center p-4 sm:p-6"
+          >
+            {/* Кнопка закрытия */}
+            <button
+              type="button"
+              onClick={() => setLightboxItem(null)}
+              className="absolute top-4 right-4 sm:top-6 sm:right-6 size-11 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition-colors focus:outline-hidden"
+              title="Закрыть"
+            >
+              <X className="size-6" />
+            </button>
+
+            {/* Медиа-контейнер */}
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="relative max-w-4xl max-h-[80vh] flex flex-col items-center justify-center"
+            >
+              {lightboxItem.mediaType === "video" ? (
+                <video
+                  src={lightboxItem.url}
+                  controls
+                  autoPlay
+                  className="max-h-[75vh] max-w-full rounded-2xl shadow-2xl bg-black"
+                />
+              ) : (
+                <img
+                  src={lightboxItem.url}
+                  alt={lightboxItem.fileName || "Медиа"}
+                  className="max-h-[75vh] max-w-full rounded-2xl object-contain shadow-2xl"
+                />
+              )}
+
+              {/* Подпись к медиа */}
+              {(lightboxItem.caption || lightboxItem.fileName) && (
+                <div className="mt-4 text-center max-w-xl px-4 py-2 rounded-xl bg-stone-900/80 backdrop-blur-xs text-white">
+                  {lightboxItem.caption && (
+                    <p className="text-sm font-semibold">{lightboxItem.caption}</p>
+                  )}
+                  {lightboxItem.fileName && (
+                    <p className="text-xs text-stone-400 mt-0.5">{lightboxItem.fileName}</p>
+                  )}
+                </div>
+              )}
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

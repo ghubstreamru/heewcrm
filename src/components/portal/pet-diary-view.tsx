@@ -3,7 +3,10 @@ import { Loader2 } from "lucide-react";
 import { PetDiaryHeader } from "./diary/pet-diary-header";
 import { PetDiaryHeroCard } from "./diary/pet-diary-hero-card";
 import { PetDiaryMedicationCard } from "./diary/pet-diary-medication-card";
-import { PetDiaryCheckinSheet } from "./diary/pet-diary-checkin-sheet";
+import {
+  PetDiaryCheckinSheet,
+  type NewDiaryAttachment,
+} from "./diary/pet-diary-checkin-sheet";
 import { PetDiaryHistoryFeed } from "./diary/pet-diary-history-feed";
 import type {
   DiaryData,
@@ -57,6 +60,7 @@ export function PetDiaryView({
   const [weight, setWeight] = useState("");
   const [temperature, setTemperature] = useState("");
   const [respiratoryRate, setRespiratoryRate] = useState("");
+  const [attachments, setAttachments] = useState<NewDiaryAttachment[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [submittingMedication, setSubmittingMedication] = useState<string | null>(null);
 
@@ -160,6 +164,7 @@ export function PetDiaryView({
   // Переключение активного питомца
   const handleSelectPet = (id: number) => {
     setActivePetId(id);
+    setAttachments([]);
     onSelectPet?.(id);
   };
 
@@ -220,6 +225,12 @@ export function PetDiaryView({
         weight: weight ? parseFloat(weight) : undefined,
         temperature: temperature ? parseFloat(temperature) : undefined,
         respiratoryRate: respiratoryRate ? parseInt(respiratoryRate, 10) : undefined,
+        attachments: attachments.map((a) => ({
+          fileName: a.fileName,
+          mimeType: a.mimeType,
+          dataUrl: a.dataUrl,
+          caption: a.caption || "",
+        })),
       };
 
       const res = await fetch(`/api/portal/pets/${activePetId}/diary`, {
@@ -235,6 +246,7 @@ export function PetDiaryView({
         throw new Error("Не удалось сохранить отметку");
       }
 
+      setAttachments([]);
       setIsCheckinOpen(false);
       await fetchDiaryData(activePetId);
     } catch (err) {
@@ -311,7 +323,10 @@ export function PetDiaryView({
       {/* 4. Фокусный модал/bottom-sheet для чекина самочувствия */}
       <PetDiaryCheckinSheet
         isOpen={isCheckinOpen}
-        onClose={() => setIsCheckinOpen(false)}
+        onClose={() => {
+          setIsCheckinOpen(false);
+          setAttachments([]);
+        }}
         petAlias={currentPetItem.alias}
         selectedCondition={selectedCondition}
         setSelectedCondition={setSelectedCondition}
@@ -332,6 +347,8 @@ export function PetDiaryView({
         setTemperature={setTemperature}
         respiratoryRate={respiratoryRate}
         setRespiratoryRate={setRespiratoryRate}
+        attachments={attachments}
+        setAttachments={setAttachments}
         onSaveCheckin={handleSaveCheckin}
         submitting={submitting}
         isEditing={Boolean(todayEntry)}

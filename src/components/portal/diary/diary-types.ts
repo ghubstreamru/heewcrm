@@ -1,3 +1,17 @@
+export type DiaryAttachment = {
+  id: number;
+  diaryEntryId?: number;
+  dataUrl?: string;
+  url?: string;
+  fileName: string;
+  mimeType?: string;
+  sizeBytes?: number;
+  caption?: string;
+  mediaType?: "image" | "video";
+  scanStatus?: "clean" | "infected" | "quarantined";
+  createdAt?: string;
+};
+
 export type DiaryEntry = {
   id: number;
   entryDate: string;
@@ -15,7 +29,7 @@ export type DiaryEntry = {
   clinicalReply?: string;
   reviewedAt?: string | null;
   reviewerName?: string | null;
-  attachments: Array<{ id: number; dataUrl: string; fileName: string; caption?: string }>;
+  attachments: DiaryAttachment[];
   medicationLogs: Array<{
     id: number;
     medicationName: string;

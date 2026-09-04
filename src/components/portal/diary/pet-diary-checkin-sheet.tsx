@@ -1,10 +1,14 @@
+import { useState } from "react";
 import { motion, AnimatePresence } from "motion/react";
 import {
   AlertCircle,
+  Camera,
   CheckCircle2,
   Loader2,
   Sparkles,
   Sun,
+  Upload,
+  Video,
   X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -18,6 +22,15 @@ import {
   SIMPLE_SYMPTOMS,
   WATER_OPTIONS,
 } from "./diary-types";
+
+export interface NewDiaryAttachment {
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  dataUrl: string;
+  caption?: string;
+  mediaType: "image" | "video";
+}
 
 interface PetDiaryCheckinSheetProps {
   isOpen: boolean;
@@ -46,6 +59,8 @@ interface PetDiaryCheckinSheetProps {
   water?: string;
   setWater?: (val: string) => void;
   setSelectedSymptoms?: (syms: string[]) => void;
+  attachments?: NewDiaryAttachment[];
+  setAttachments?: React.Dispatch<React.SetStateAction<NewDiaryAttachment[]>>;
 }
 
 export function PetDiaryCheckinSheet({
@@ -75,7 +90,80 @@ export function PetDiaryCheckinSheet({
   submitting,
   isEditing,
   defaultPetWeight,
+  attachments = [],
+  setAttachments,
 }: PetDiaryCheckinSheetProps) {
+  const [fileError, setFileError] = useState<string | null>(null);
+
+  const handleFiles = (files: FileList | null) => {
+    if (!files || files.length === 0 || !setAttachments) return;
+    setFileError(null);
+
+    const currentCount = attachments.length;
+    const remainingSlots = 3 - currentCount;
+    if (remainingSlots <= 0) {
+      setFileError("К одной записи можно прикрепить не более 3 файлов");
+      return;
+    }
+
+    const filesToProcess = Array.from(files).slice(0, remainingSlots);
+
+    for (const file of filesToProcess) {
+      const isVideo =
+        file.type.startsWith("video/") ||
+        file.name.toLowerCase().endsWith(".mp4") ||
+        file.name.toLowerCase().endsWith(".webm");
+      const isImage =
+        file.type.startsWith("image/") ||
+        file.name.toLowerCase().endsWith(".jpg") ||
+        file.name.toLowerCase().endsWith(".jpeg") ||
+        file.name.toLowerCase().endsWith(".png") ||
+        file.name.toLowerCase().endsWith(".webp");
+
+      if (!isImage && !isVideo) {
+        setFileError("Разрешены только фотографии (JPEG, PNG, WebP) и видео (MP4, WebM)");
+        continue;
+      }
+
+      if (isImage && file.size > 5 * 1024 * 1024) {
+        setFileError(`Файл «${file.name}» превышает лимит 5 МБ`);
+        continue;
+      }
+      if (isVideo && file.size > 20 * 1024 * 1024) {
+        setFileError(`Файл «${file.name}» превышает лимит 20 МБ`);
+        continue;
+      }
+
+      const reader = new FileReader();
+      reader.onload = (e) => {
+        const dataUrl = e.target?.result as string;
+        if (!dataUrl) return;
+        setAttachments((prev) => [
+          ...prev,
+          {
+            fileName: file.name,
+            mimeType: file.type || (isVideo ? "video/mp4" : "image/jpeg"),
+            sizeBytes: file.size,
+            dataUrl,
+            caption: "",
+            mediaType: isVideo ? "video" : "image",
+          },
+        ]);
+      };
+      reader.readAsDataURL(file);
+    }
+  };
+
+  const removeAttachment = (idx: number) => {
+    setAttachments?.((prev) => prev.filter((_, i) => i !== idx));
+  };
+
+  const updateAttachmentCaption = (idx: number, caption: string) => {
+    setAttachments?.((prev) =>
+      prev.map((item, i) => (i === idx ? { ...item, caption } : item)),
+    );
+  };
+
   if (!isOpen) return null;
 
   const isHealthyFlow = selectedCondition === "normal" || selectedCondition === "sluggish";
@@ -438,6 +526,121 @@ export function PetDiaryCheckinSheet({
                 </div>
               </motion.div>
             )}
+
+            {/* Вложения фото и видео */}
+            <div className="mt-6 pt-5 border-t border-stone-100">
+              <div className="flex items-center justify-between mb-3">
+                <div>
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-stone-700 flex items-center gap-1.5">
+                    <Camera className="size-3.5 text-stone-500" />
+                    Фото и видео симптомов
+                  </h4>
+                  <p className="text-xs text-stone-600 mt-0.5">
+                    До 3 файлов (фото до 5 МБ, видео до 20 МБ) для врача клиники
+                  </p>
+                </div>
+                <span className="text-xs font-semibold text-stone-500 bg-stone-100 px-2.5 py-1 rounded-full">
+                  {attachments.length} из 3
+                </span>
+              </div>
+
+              {/* Ошибка валидации файла */}
+              {fileError && (
+                <div className="mb-3 p-3 rounded-xl bg-rose-50 border border-rose-200 flex items-center gap-2 text-xs font-medium text-rose-700">
+                  <AlertCircle className="size-4 shrink-0 text-rose-600" />
+                  <span>{fileError}</span>
+                </div>
+              )}
+
+              {/* Список прикрепленных файлов и кнопка добавления */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                {attachments.map((item, idx) => (
+                  <div
+                    key={idx}
+                    className="relative group bg-stone-50 border border-stone-200 rounded-2xl p-2 flex flex-col gap-2 overflow-hidden shadow-2xs"
+                  >
+                    <div className="relative aspect-video w-full rounded-xl overflow-hidden bg-stone-900 flex items-center justify-center">
+                      {item.mediaType === "video" ? (
+                        <>
+                          <video
+                            src={item.dataUrl}
+                            className="w-full h-full object-cover"
+                            preload="metadata"
+                            controls={false}
+                          />
+                          <div className="absolute inset-0 bg-stone-950/30 flex items-center justify-center pointer-events-none">
+                            <div className="size-8 rounded-full bg-stone-900/80 text-white flex items-center justify-center backdrop-blur-xs">
+                              <Video className="size-4" />
+                            </div>
+                          </div>
+                        </>
+                      ) : (
+                        <img
+                          src={item.dataUrl}
+                          alt={item.fileName}
+                          className="w-full h-full object-cover"
+                        />
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => removeAttachment(idx)}
+                        className="absolute top-1.5 right-1.5 size-7 rounded-full bg-stone-900/80 hover:bg-stone-900 text-white flex items-center justify-center shadow-sm transition-all focus:outline-hidden"
+                        title="Удалить файл"
+                      >
+                        <X className="size-3.5" />
+                      </button>
+                    </div>
+
+                    <div className="flex-1 flex flex-col justify-between">
+                      <p className="text-[11px] font-medium text-stone-600 truncate mb-1">
+                        {item.fileName}
+                      </p>
+                      <Input
+                        value={item.caption || ""}
+                        onChange={(e) => updateAttachmentCaption(idx, e.target.value)}
+                        placeholder="Комментарий (необязательно)"
+                        className="h-8 text-xs rounded-lg bg-white border-stone-200 px-2 text-stone-800 placeholder:text-stone-400"
+                      />
+                    </div>
+                  </div>
+                ))}
+
+                {/* Дропзона добавления файла */}
+                {attachments.length < 3 && (
+                  <label
+                    className={cn(
+                      "flex flex-col items-center justify-center gap-2 p-4 rounded-2xl border-2 border-dashed border-stone-200 hover:border-stone-300 hover:bg-stone-50/60 cursor-pointer transition-all text-center min-h-[120px]",
+                      attachments.length === 0 && "sm:col-span-3 py-6",
+                    )}
+                  >
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp,video/mp4,video/webm"
+                      multiple
+                      className="hidden"
+                      onChange={(e) => {
+                        if (e.target.files && e.target.files.length > 0) {
+                          handleFiles(e.target.files);
+                          e.target.value = "";
+                        }
+                      }}
+                    />
+                    <div className="size-10 rounded-full bg-stone-100 flex items-center justify-center text-stone-600 group-hover:bg-stone-200 transition-colors">
+                      <Upload className="size-5" />
+                    </div>
+                    <div>
+                      <span className="text-xs font-bold text-stone-800">
+                        Прикрепить фото или видео
+                      </span>
+                      <p className="text-[11px] text-stone-600 mt-0.5">
+                        Нажмите для выбора или перетащите файл
+                      </p>
+                    </div>
+                  </label>
+                )}
+              </div>
+            </div>
           </div>
 
           {/* НИЖНЯЯ ПАНЕЛЬ ДЕЙСТВИЙ */}
