@@ -1217,7 +1217,7 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
     - Concurrency Caps & Fair Share: потенантные лимиты активных задач (`maxPerClinic`), per-job-type квоты (`maxPerType`) и глобальные лимиты (`maxGlobal`) с защитой от голодания очередей сторонних клиник.
     - Rate Limiting (`checkJobRateLimit`): скользящее окно частоты создания задач.
     - Проверено: `npm run test:job-scheduler` — 100% pass на обоих диалектах (SQLite и PostgreSQL).
-- [ ] `D5.4` Backup, проверяемое restore и disaster recovery drill.
+- [x] `D5.4` Backup, проверяемое restore и disaster recovery drill.
   - [x] `D5.4.1` Encrypted automated backups и retention tiers.
     - Криптографический контейнер `HEEW_BAK_V1`: аутентифицированное шифрование AES-256-GCM с 12-байтным IV и 16-байтным Authentication Tag, безопасная деривация ключей через HKDF-SHA256 (`src-server/backup/backup-crypto.js`).
     - Модуль `src-server/backup/backup-service.js`: персистентная схема `database_backups` для SQLite и PostgreSQL (`backup_id`, `tier`, `status`, `plain_checksum_sha256`, `encrypted_checksum_sha256`, `size_bytes`, `expires_at`, `manifest_json`).
@@ -1237,7 +1237,13 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
     - Функция `executeDisasterRecoveryDrill`: автоматический полный цикл планового учения катастрофоустойчивости (выборка актуальной копии, замер RPO, изолированное восстановление в песочницу `restoreToIsolatedSandbox`, замер RTO, сопоставление с SLA-порогами, фиксация отчёта).
     - Интеграция с диспетчером SRE-алертов: выпуск предупреждения `[WARNING]` при деградации RPO/RTO (`status = 'sla_breached'`) и аварийного оповещения `[CRITICAL]` при сбое восстановления (`status = 'failed'`), строгий Zero-Emoji стандарт.
     - Проверено: `npm run test:backup-dr-drill` — 100% pass на обоих диалектах (SQLite и PostgreSQL).
-  - [ ] `D5.4.4` Backup metadata, files и secrets coordination.
+  - [x] `D5.4.4` Backup metadata, files и secrets coordination.
+    - Персистентная схема `composite_backups` для SQLite и PostgreSQL (`bundle_id`, `database_backup_id`, `status`, `files_count`, `files_archive_sha256`, `secrets_envelope_sha256`, `bundle_manifest_json`, `created_at`).
+    - Модуль `src-server/backup/composite-backup-service.js`: атомарное создание комплексного архива `createCompositeBackupBundle` (скоординированный снимок базы данных, зашифрованный архив бинарных файлов хранилища `file_metadata` и зашифрованный конверт конфигурации/секретов окружения с раздельными ключами HKDF).
+    - Пре-валидация ссылочной целостности файлов и метаданных: автоматическое выявление расхождений (`missingFilesCount`) между записями реестра `file_metadata` и фактическими блоками хранилища перед формированием архива.
+    - Скоординированное восстановление `restoreCompositeBackupBundle`: декомпозиция и расшифровка в изолированную среду с обязательной 100% верификацией ссылочной целостности (наличие физических файлов в драйвере хранилища и побайтовая сверка контрольных сумм SHA-256 каждого файла).
+    - Защита от повреждений и подделки (Tamper Resistance): криптографический отказ при модификации архива файлов или секретов до внесения изменений в хранилище или БД.
+    - Проверено: `npm run test:backup-composite` — 100% pass на обоих диалектах (SQLite и PostgreSQL).
 - [ ] `D5.5` Monitoring, tracing, security log и alerts.
   - [ ] `D5.5.1` Request/job/workflow trace correlation.
   - [ ] `D5.5.2` Error rate, latency, queue depth и resource metrics.
@@ -1297,8 +1303,9 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
 13. `D5.4.1` — [x] завершено (Encrypted automated backups и retention tiers: контейнер `HEEW_BAK_V1` AES-256-GCM с Auth Tag и HKDF-SHA256 деривацией, персистентная схема `database_backups`, `createEncryptedBackup` с удалением незашифрованного снимка, `verifyBackupIntegrity` с защитой от повреждений, 5 уровней хранения `hourly`/`daily`/`weekly`/`monthly`/`archive`, автоматическая ротация `pruneExpiredBackups` с инвариантом `minimumBackupsToKeep >= 1`, `npm run test:backup-retention`).
 14. `D5.4.2` — [x] завершено (Restore в изолированную среду с integrity checks: схема `restore_verifications`, `restoreToIsolatedSandbox`, `verifyRestoredDatabase` со сверкой `PRAGMA integrity_check`, структуры таблиц, строк и тенантов с манифестом, Tamper Resistance, очистка песочницы, `npm run test:backup-restore`).
 15. `D5.4.3` — [x] завершено (RPO/RTO и документированный drill: схема `dr_drills_log`, `calculateCurrentRpo`, `executeDisasterRecoveryDrill` с замером RPO/RTO и сопоставлением с SLA, выпуск SRE-алертов `[CRITICAL]`/`[WARNING]`, Zero-Emoji стандарт, `npm run test:backup-dr-drill`).
-16. `D5.4.4` — Backup metadata, files и secrets coordination (координация согласованных снимков БД, файлов хранилища file_metadata и ключей/секретов шифрования, атомарность комплексного бэкапа).
-17. Затем последовательно `D5.5` → `D5.6` → `R1` (Релизный контур v1.0); этап `10` заблокирован до выполнения `R1.1`–`R1.6`. P0-исправления по-прежнему могут прервать очередь.
+16. `D5.4.4` — [x] завершено (Backup metadata, files и secrets coordination: схема composite_backups, createCompositeBackupBundle, restoreCompositeBackupBundle с валидацией 100% ссылочной целостности файлов и БД, Tamper Resistance, npm run test:backup-composite).
+17. `D5.5.1` — Request/job/workflow trace correlation (сквозная трассировка HTTP-запросов, фоновых задач worker и шагов workflow через единый correlation/trace ID).
+18. Затем последовательно `D5.5.2` → `D5.5.3` → `D5.5.4` → `D5.6` → `R1` (Релизный контур v1.0); этап `10` заблокирован до выполнения `R1.1`–`R1.6`. P0-исправления по-прежнему могут прервать очередь.
 
 ## Общий Definition of Done
 
