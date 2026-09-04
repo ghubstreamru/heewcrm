@@ -1129,8 +1129,25 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
         - Фаза 4: Имитация аварийного прерывания процесса, очистка целевой среды и откат к снапшоту.
         - Фаза 5: Подтверждение идентичности исходного состояния эталону по SHA-256 и строкам.
       - **`scripts/db-transfer-rehearsal-smoke.mjs`** (`npm run test:db-transfer`) — E2E-тест на репрезентативной многоклиничной базе (7 таблиц ядра CRM, 2 клиники, врачи, клиенты, питомцы, приёмы, медкарты, счета):
-        - Проверены: `npm run test:db-transfer` — **100% pass (все 5 фаз и 4 уровня верификации)**, `npm run test:dual-env` — **10/10 контрактов**, `npm run test:sql-inventory` — **14/14**, `npm run lint` — **0 ошибок / 0 предупреждений в новом коде**, `npm run build` — собран без ошибок (3995 модулей). Строго соблюдены Zero-Emoji Standard и Schema Verification Mandate.
-  - [ ] `D5.1.4` Не совмещать database migration с первым включением workflow/AI.
+  - [x] `D5.1.4` Не совмещать database migration с первым включением workflow/AI.
+    - Фактически 2026-09-04 (D5.1.4 «Архитектурный гейт изоляции миграции базы данных от Workflow и AI»):
+      - **`src-server/db/migration-safety-gate.js`** — модуль взаимного исключения и безопасности переключения (Safety Gate):
+        - Фазы миграции: `IDLE`, `PREPARING`, `TRANSFERRING`, `VERIFYING`, `CUTOVER`, `COMPLETED`, `ROLLED_BACK`.
+        - `canInitiateMigrationCutover`: валидирует quiescence-инвариант — блокирует старт cutover-фазы миграции при наличии активных/очередных задач Workflow (`queued`/`running`) или выполняющихся запросов AI Copilot/Agents с кодом 409 Conflict до полного завершения очередей.
+        - `canExecuteWorkflow`: запрещает запуск любых автоматизаций Workflow во время активных фаз миграции (`PREPARING`, `TRANSFERRING`, `VERIFYING`, `CUTOVER`), предотвращая состояние гонки и сайд-эффекты на незавершённой схеме.
+        - `canExecuteAiAgent`: блокирует автономные мутирующие инструменты AI Copilot и агентов во время активных фаз миграции.
+        - `canToggleFeatureFlag`: запрещает первое включение фиче-флагов `workflow_*` и `ai_*` во время миграции БД (требует завершения и стабилизации инфраструктуры перед релизом функциональных подсистем).
+        - `globalMigrationSafetyGate`: глобальный runtime-синглтон для оркестрации серверных контуров.
+      - **`scripts/migration-safety-gate-smoke.mjs`** (`npm run test:migration-gate`) — автоматический E2E smoke-тест (7/7 контрактов, 100% pass):
+        1. Исходное состояние `IDLE`.
+        2. Взаимное исключение в фазах `PREPARING`, `TRANSFERRING`, `VERIFYING`, `CUTOVER`.
+        3. Блокировка старта Cutover при активных задачах Workflow до дренажа.
+        4. Блокировка старта Cutover при активных AI-сессиях до завершения.
+        5. Независимое последовательное включение после фазы `COMPLETED`.
+        6. Безопасность состояния при откате (`ROLLED_BACK`).
+        7. Доступность глобального синглтона.
+      - Добавлен скрипт `"test:migration-gate": "node scripts/migration-safety-gate-smoke.mjs"` в `package.json`.
+      - Проверено: `npm run test:migration-gate` — **7/7 контрактов (100%)**, `npm run test:db-transfer` — **100% pass**, `npm run test:dual-env` — **10/10**, `npm run test:sql-inventory` — **14/14**, `npm run lint` — **0 ошибок / 0 предупреждений в новом коде**, `npm run build` — собран без ошибок (3995 модулей). Строго соблюдены Zero-Emoji Standard и Schema Verification Mandate.
 - [ ] `D5.2` Объектное файловое хранилище, antivirus и quotas.
   - [ ] `D5.2.1` Metadata отдельно от binary object.
   - [ ] `D5.2.2` Tenant paths/keys, signed URLs и encryption.
@@ -1193,8 +1210,9 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
 1. `D5.1.1` — [x] завершено (инвентаризация SQLite-specific SQL и locking assumptions: 9 категорий диалектов, сканер, CLI-отчёт `docs/database/sqlite-to-postgres-inventory.md`, базовые dialect helpers).
 2. `D5.1.2` — [x] завершено (Dual-environment integration tests: унифицированный `DatabaseClient`, драйверы SQLite и PostgreSQL, 10 универсальных контрактов БД, `npm run test:dual-env`).
 3. `D5.1.3` — [x] завершено (Backup, transfer, verification и rollback rehearsal: снапшоты с SHA-256 манифестами, трансляция схемы и стриминг данных SQLite → PostgreSQL, 4 уровня верификации, репетиция отката, `npm run test:db-transfer`).
-4. `D5.1.4` — Не совмещать database migration с первым включением workflow/AI (изоляция фаз миграции от фиче-релизов, архитектурный гейт).
-5. Затем последовательно `D5.2` (Объектное хранилище, antivirus и quotas) → `R1` (Релизный контур v1.0); этап `10` заблокирован до выполнения `R1.1`–`R1.6`. P0-исправления по-прежнему могут прервать очередь.
+4. `D5.1.4` — [x] завершено (Не совмещать database migration с первым включением workflow/AI: модуль `MigrationSafetyGate`, взаимное исключение активных фаз миграции и AI/Workflow, проверка дренажа очередей, `npm run test:migration-gate`).
+5. `D5.2.1` — Metadata отдельно от binary object (модель хранения метаданных файлов, связь с записями и отделение от бинарных блобов).
+6. Затем последовательно `D5.2.2`–`D5.2.4` → `D5.3` (Общая очередь jobs) → `D5.4` → `D5.5` → `D5.6` → `R1` (Релизный контур v1.0); этап `10` заблокирован до выполнения `R1.1`–`R1.6`. P0-исправления по-прежнему могут прервать очередь.
 
 ## Общий Definition of Done
 
