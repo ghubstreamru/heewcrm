@@ -34,6 +34,7 @@
     "test:dual-env": "node scripts/dual-env-contract-smoke.mjs",
     "test:db-transfer": "node scripts/db-transfer-rehearsal-smoke.mjs",
     "test:migration-gate": "node scripts/migration-safety-gate-smoke.mjs",
+    "test:file-storage": "node scripts/file-metadata-storage-smoke.mjs",
     "test:clients": "node scripts/clients-smoke.mjs",
     "test:clients-metadata-write": "node scripts/clients-metadata-write-smoke.mjs",
     "test:clients-metadata-kill-switch": "node scripts/clients-metadata-kill-switch-smoke.mjs",

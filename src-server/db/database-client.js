@@ -226,13 +226,30 @@ export class PostgresDatabaseClient extends DatabaseClient {
     if (updateMatch) {
       const tableName = updateMatch[1];
       const rows = this.tables.get(tableName) || [];
+      const setPart = updateMatch[2];
+      const wherePart = updateMatch[3];
+      const setClauses = setPart.split(',').map((s) => s.trim());
+
       let updatedCount = 0;
 
-      // Basic matching for WHERE col = $1
-      const wherePart = updateMatch[3];
       for (const row of rows) {
         if (this._matchesWhere(row, wherePart, params)) {
-          // Apply basic updates
+          for (const clause of setClauses) {
+            const [rawCol, rawVal] = clause.split('=').map((s) => s.trim());
+            const col = rawCol.replace(/"/g, '');
+            if (rawVal.toUpperCase() === 'CURRENT_TIMESTAMP' || rawVal.toUpperCase() === 'NOW()') {
+              row[col] = new Date().toISOString();
+            } else if (rawVal.startsWith('$')) {
+              const paramIdx = parseInt(rawVal.slice(1), 10) - 1;
+              row[col] = params[paramIdx];
+            } else if (rawVal.startsWith("'") && rawVal.endsWith("'")) {
+              row[col] = rawVal.slice(1, -1);
+            } else if (!isNaN(rawVal)) {
+              row[col] = Number(rawVal);
+            } else if (rawVal.toUpperCase() === 'NULL') {
+              row[col] = null;
+            }
+          }
           updatedCount++;
         }
       }
@@ -272,6 +289,12 @@ export class PostgresDatabaseClient extends DatabaseClient {
       if (isNotNullMatch) {
         const col = isNotNullMatch[1];
         return row[col] !== null && row[col] !== undefined;
+      }
+
+      const isNullMatch = cleanToken.match(/(?:")?([a-z0-9_]+)(?:")?\s+IS\s+NULL/i);
+      if (isNullMatch) {
+        const col = isNullMatch[1];
+        return row[col] === null || row[col] === undefined;
       }
 
       const match = cleanToken.match(/(?:")?([a-z0-9_]+)(?:")?\s*(=|!=|<>|LIKE|ILIKE)\s*\$([0-9]+)/i);

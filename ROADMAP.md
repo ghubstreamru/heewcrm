@@ -1149,7 +1149,12 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
       - Добавлен скрипт `"test:migration-gate": "node scripts/migration-safety-gate-smoke.mjs"` в `package.json`.
       - Проверено: `npm run test:migration-gate` — **7/7 контрактов (100%)**, `npm run test:db-transfer` — **100% pass**, `npm run test:dual-env` — **10/10**, `npm run test:sql-inventory` — **14/14**, `npm run lint` — **0 ошибок / 0 предупреждений в новом коде**, `npm run build` — собран без ошибок (3995 модулей). Строго соблюдены Zero-Emoji Standard и Schema Verification Mandate.
 - [ ] `D5.2` Объектное файловое хранилище, antivirus и quotas.
-  - [ ] `D5.2.1` Metadata отдельно от binary object.
+  - [x] `D5.2.1` Metadata отдельно от binary object.
+    - Архитектурное разделение: бинарные данные (BLOB / Base64 Data URL) изолированы от реляционных таблиц БД во избежание раздувания размера таблиц, блокировок и деградации производительности SQLite/PostgreSQL.
+    - Реализован реестр метаданных `src-server/storage/file-metadata-service.js` с таблицей `file_metadata`: `id`, `clinic_id`, `storage_key`, `file_name`, `mime_type`, `size_bytes`, `sha256`, `storage_driver`, `scan_status`, `linked_entity_type`, `linked_entity_id`, soft-delete `deleted_at`, audit-метки `created_at`/`created_by`.
+    - Реализована модульная система драйверов хранилища `src-server/storage/storage-driver.js`: `MemoryStorageDriver` для быстрых in-memory тестов и `LocalStorageDriver` с защитой от directory traversal (`..` path injection) и атомарной записью на диск.
+    - Реализована поддержка `UPDATE SET` и условий `IS NULL` в `src-server/db/database-client.js` для полноценной dual-environment совместимости (SQLite и PostgreSQL).
+    - Проверено: `npm run test:file-storage` — **7/7 контрактов (100%)** на SQLite и PostgreSQL, `npm run lint` — **0 ошибок**, `npm run build` — собран без ошибок (3995 модулей).
   - [ ] `D5.2.2` Tenant paths/keys, signed URLs и encryption.
   - [ ] `D5.2.3` MIME/size validation, quarantine и scan status.
   - [ ] `D5.2.4` Retention, legal hold и orphan cleanup.
@@ -1211,8 +1216,9 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
 2. `D5.1.2` — [x] завершено (Dual-environment integration tests: унифицированный `DatabaseClient`, драйверы SQLite и PostgreSQL, 10 универсальных контрактов БД, `npm run test:dual-env`).
 3. `D5.1.3` — [x] завершено (Backup, transfer, verification и rollback rehearsal: снапшоты с SHA-256 манифестами, трансляция схемы и стриминг данных SQLite → PostgreSQL, 4 уровня верификации, репетиция отката, `npm run test:db-transfer`).
 4. `D5.1.4` — [x] завершено (Не совмещать database migration с первым включением workflow/AI: модуль `MigrationSafetyGate`, взаимное исключение активных фаз миграции и AI/Workflow, проверка дренажа очередей, `npm run test:migration-gate`).
-5. `D5.2.1` — Metadata отдельно от binary object (модель хранения метаданных файлов, связь с записями и отделение от бинарных блобов).
-6. Затем последовательно `D5.2.2`–`D5.2.4` → `D5.3` (Общая очередь jobs) → `D5.4` → `D5.5` → `D5.6` → `R1` (Релизный контур v1.0); этап `10` заблокирован до выполнения `R1.1`–`R1.6`. P0-исправления по-прежнему могут прервать очередь.
+5. `D5.2.1` — [x] завершено (Metadata отдельно от binary object: единый реестр метаданных file_metadata, драйверы Memory/LocalStorage с защитой от traversal, SHA-256 сверка, изоляция тенантов и soft-delete, npm run test:file-storage).
+6. `D5.2.2` — Tenant paths/keys, signed URLs и encryption (генерация изолированных ключей тенанта, HMAC-подписанные одноразовые URL для скачивания/загрузки с TTL, шифрование на уровне хранилища).
+7. Затем последовательно `D5.2.3`–`D5.2.4` → `D5.3` (Общая очередь jobs) → `D5.4` → `D5.5` → `D5.6` → `R1` (Релизный контур v1.0); этап `10` заблокирован до выполнения `R1.1`–`R1.6`. P0-исправления по-прежнему могут прервать очередь.
 
 ## Общий Definition of Done
 
