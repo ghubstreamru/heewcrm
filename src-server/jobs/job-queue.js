@@ -1,4 +1,6 @@
+import crypto from 'node:crypto';
 import { DIALECTS } from '../db/dialect.js';
+import { getCorrelationId } from '../telemetry/trace-context.js';
 import {
   isPoisonPill,
   moveToDeadLetterQueue,
@@ -77,6 +79,8 @@ export function normalizeJobRow(row) {
     startedAt: row.started_at || null,
     completedAt: row.completed_at || null,
     createdByAccountId: row.created_by_account_id || null,
+    correlationId: row.correlation_id || null,
+    parentJobId: row.parent_job_id || null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -116,6 +120,8 @@ export async function initializeJobQueueSchema(client) {
       started_at DATETIME DEFAULT NULL,
       completed_at DATETIME DEFAULT NULL,
       created_by_account_id INTEGER DEFAULT NULL,
+      correlation_id TEXT DEFAULT NULL,
+      parent_job_id INTEGER DEFAULT NULL,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
       updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
@@ -124,7 +130,19 @@ export async function initializeJobQueueSchema(client) {
     CREATE INDEX IF NOT EXISTS idx_job_queue_tenant ON job_queue(clinic_id, status);
     CREATE INDEX IF NOT EXISTS idx_job_queue_idempotency ON job_queue(clinic_id, idempotency_key);
     CREATE INDEX IF NOT EXISTS idx_job_queue_cleanup ON job_queue(status, completed_at);
+    CREATE INDEX IF NOT EXISTS idx_job_queue_correlation ON job_queue(clinic_id, correlation_id);
   `);
+
+  try {
+    await client.exec(`ALTER TABLE job_queue ADD COLUMN correlation_id TEXT DEFAULT NULL`);
+  } catch {
+    // Column may already exist
+  }
+  try {
+    await client.exec(`ALTER TABLE job_queue ADD COLUMN parent_job_id INTEGER DEFAULT NULL`);
+  } catch {
+    // Column may already exist
+  }
 }
 
 /**
@@ -140,11 +158,15 @@ export async function enqueueJob({
   scheduledFor = null,
   idempotencyKey = null,
   accountId = null,
+  correlationId = null,
+  parentJobId = null,
 }) {
   if (!client) throw new Error('[CRITICAL] Database client is required');
   if (!clinicId) throw new Error('[CRITICAL] clinicId is required for tenant isolation');
   if (!jobType || typeof jobType !== 'string') throw new Error('[CRITICAL] jobType must be a non-empty string');
 
+  const resolvedCorrelationId = String(correlationId || getCorrelationId() || crypto.randomUUID());
+  const resolvedParentJobId = parentJobId !== null && parentJobId !== undefined ? Number(parentJobId) : null;
   const parsedPriority = Math.max(PRIORITY.MIN, Math.min(PRIORITY.MAX, Math.round(Number(priority) || PRIORITY.DEFAULT)));
   const parsedMaxAttempts = Math.max(1, Math.round(Number(maxAttempts) || 3));
   const isPg = client.dialect === DIALECTS.POSTGRES;
@@ -168,14 +190,14 @@ export async function enqueueJob({
         clinic_id, job_type, payload, status, priority, attempts, max_attempts,
         progress_percent, progress_message, result_payload, last_error, idempotency_key,
         cancellation_requested, cancel_reason, locked_by, locked_at, scheduled_for,
-        started_at, completed_at, created_by_account_id
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)`
+        started_at, completed_at, created_by_account_id, correlation_id, parent_job_id
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)`
     : `INSERT INTO job_queue (
         clinic_id, job_type, payload, status, priority, attempts, max_attempts,
         progress_percent, progress_message, result_payload, last_error, idempotency_key,
         cancellation_requested, cancel_reason, locked_by, locked_at, scheduled_for,
-        started_at, completed_at, created_by_account_id
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+        started_at, completed_at, created_by_account_id, correlation_id, parent_job_id
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
 
   const params = [
     clinicId,
@@ -198,6 +220,8 @@ export async function enqueueJob({
     null,
     null,
     accountId || null,
+    resolvedCorrelationId,
+    resolvedParentJobId,
   ];
 
   const res = await client.run(insertSql, params);

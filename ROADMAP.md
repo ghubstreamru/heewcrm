@@ -1245,7 +1245,15 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
     - Защита от повреждений и подделки (Tamper Resistance): криптографический отказ при модификации архива файлов или секретов до внесения изменений в хранилище или БД.
     - Проверено: `npm run test:backup-composite` — 100% pass на обоих диалектах (SQLite и PostgreSQL).
 - [ ] `D5.5` Monitoring, tracing, security log и alerts.
-  - [ ] `D5.5.1` Request/job/workflow trace correlation.
+  - [x] `D5.5.1` Request/job/workflow trace correlation.
+    - Менеджер контекста трассировки `src-server/telemetry/trace-context.js` на базе `AsyncLocalStorage` (`node:async_hooks`): прозрачная передача сквозь асинхронные цепочки, промисы и таймеры (`traceId`, `correlationId`, `spanId`, `parentSpanId`, `clinicId`, `accountId`, `source`).
+    - Поддержка стандартов W3C TraceContext: функции парсинга и генерации заголовка `traceparent` (`parseTraceparent`, `formatTraceparent`), совместимость с `X-Correlation-ID`, `X-Trace-ID`, `X-Request-ID`.
+    - Автоматическое наследование контекста структурированным логгером (`src-server/telemetry/logger.js`): автоматическая привязка `correlationId`, `clinicId` и `traceId` ко всем записям логов, фильтрация по `correlationId` в `queryLogs`.
+    - Персистентное хранение `correlation_id` в фоновых задачах (`job_queue` и `job_dead_letter_queue`): автоматическое наследование при постановке в очередь (`enqueueJob`), сохранение `correlation_id` при изоляции сбойных задач в DLQ (`moveToDeadLetterQueue`).
+    - Сквозная трассировка в исполнителях бизнес-логики: воркеры фоновых задач, шаги автоматизаций (`workflow_runs` и `workflow_run_steps`), вызовы AI-агентов (`ai_runs`) и записи аудита (`audit_log`) связываются единым неизменяемым `correlation_id`.
+    - Сервис инспекции и агрегации распределённых трейсов `src-server/telemetry/trace-service.js`: метод `getTraceTimeline` объединяет HTTP-логи, задачи, DLQ, workflow, AI и аудит в единый строго хронологический таймлайн с абсолютной изоляцией тенантов (Tenant Isolation).
+    - API инспекции трейсов: эндпоинт `GET /api/admin/telemetry/traces/:correlationId` с разграничением прав.
+    - Проверено: `npm run test:trace-correlation` — 100% pass на обоих диалектах (SQLite и PostgreSQL).
   - [ ] `D5.5.2` Error rate, latency, queue depth и resource metrics.
   - [ ] `D5.5.3` Security events: auth, permissions, exports, destroy и secret access.
   - [ ] `D5.5.4` Alert routing, deduplication и runbooks.
@@ -1304,8 +1312,9 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
 14. `D5.4.2` — [x] завершено (Restore в изолированную среду с integrity checks: схема `restore_verifications`, `restoreToIsolatedSandbox`, `verifyRestoredDatabase` со сверкой `PRAGMA integrity_check`, структуры таблиц, строк и тенантов с манифестом, Tamper Resistance, очистка песочницы, `npm run test:backup-restore`).
 15. `D5.4.3` — [x] завершено (RPO/RTO и документированный drill: схема `dr_drills_log`, `calculateCurrentRpo`, `executeDisasterRecoveryDrill` с замером RPO/RTO и сопоставлением с SLA, выпуск SRE-алертов `[CRITICAL]`/`[WARNING]`, Zero-Emoji стандарт, `npm run test:backup-dr-drill`).
 16. `D5.4.4` — [x] завершено (Backup metadata, files и secrets coordination: схема composite_backups, createCompositeBackupBundle, restoreCompositeBackupBundle с валидацией 100% ссылочной целостности файлов и БД, Tamper Resistance, npm run test:backup-composite).
-17. `D5.5.1` — Request/job/workflow trace correlation (сквозная трассировка HTTP-запросов, фоновых задач worker и шагов workflow через единый correlation/trace ID).
-18. Затем последовательно `D5.5.2` → `D5.5.3` → `D5.5.4` → `D5.6` → `R1` (Релизный контур v1.0); этап `10` заблокирован до выполнения `R1.1`–`R1.6`. P0-исправления по-прежнему могут прервать очередь.
+17. `D5.5.1` — [x] завершено (Request/job/workflow trace correlation: AsyncLocalStorage контекст, W3C traceparent, автоматическое наследование в logger, job_queue, DLQ, workflow, AI и audit_log, сервис getTraceTimeline с потенантной изоляцией, npm run test:trace-correlation).
+18. `D5.5.2` — Error rate, latency, queue depth и resource metrics.
+19. Затем последовательно `D5.5.3` → `D5.5.4` → `D5.6` → `R1` (Релизный контур v1.0); этап `10` заблокирован до выполнения `R1.1`–`R1.6`. P0-исправления по-прежнему могут прервать очередь.
 
 ## Общий Definition of Done
 

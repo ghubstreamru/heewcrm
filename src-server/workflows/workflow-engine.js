@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import dns from "node:dns/promises";
 import net from "node:net";
+import { getCorrelationId, runWithTrace } from "../telemetry/trace-context.js";
 import { normalizeWorkflowGraph, WORKFLOW_SAFE_RERUN_NODE_TYPES } from "./workflow-graph.js";
 
 const RUN_STATUSES = new Set(["queued", "running", "waiting", "paused", "cancelled", "succeeded", "failed"]);
@@ -299,7 +300,7 @@ export function createWorkflowEngine(db, options = {}) {
     if (depth > MAX_EVENT_DEPTH) throw problem("Workflow loop protection: превышена глубина", 409);
     const runId = crypto.randomUUID();
     const key = String(idempotencyKey || crypto.randomUUID()).slice(0, 240);
-    const correlation = String(correlationId || crypto.randomUUID()).slice(0, 120);
+    const correlation = String(correlationId || getCorrelationId() || crypto.randomUUID()).slice(0, 120);
     try {
       await db.run(
         `INSERT INTO workflow_runs
@@ -450,52 +451,59 @@ export function createWorkflowEngine(db, options = {}) {
   }
 
   async function executeRun(row, { simulate = false, startNodeId = null } = {}) {
-    const version = await db.get("SELECT * FROM workflow_versions WHERE clinic_id = ? AND id = ?", [row.clinic_id, row.workflow_version_id]);
-    if (!version) throw problem("Workflow version для run не найдена", 409);
-    const graph = normalizeWorkflowGraph(parseJson(version.definition_json, {}), { strict: true });
-    const nodes = new Map(graph.nodes.map((node) => [node.id, node]));
-    const roots = graph.nodes.filter((node) => !graph.edges.some((edge) => edge.target === node.id));
-    let state = parseJson(row.context_json, null);
-    if (!state?.queue) state = { queue: [{ nodeId: startNodeId || row.start_node_id || roots[0].id, iterationKey: "", item: null }], steps: {} };
-    const trigger = parseJson(row.input_json, {});
-    while (state.queue.length) {
-      const latest = await db.get("SELECT status FROM workflow_runs WHERE id = ?", [row.id]);
-      if (latest.status === "paused" || latest.status === "cancelled") return;
-      const current = state.queue.shift();
-      const node = nodes.get(current.nodeId);
-      if (!node) continue;
-      const context = { trigger, steps: state.steps, item: current.item };
-      const output = await runNode(row, node, context, { simulate, iterationKey: current.iterationKey });
-      state.steps[node.id] = { output };
-      let outgoing = graph.edges.filter((edge) => edge.source === node.id);
-      if (node.type === "branch" || node.type === "filter") outgoing = outgoing.filter((edge) => edge.sourceHandle === String(Boolean(output.matched)));
-      if (node.type === "iterator") {
-        const itemEdge = outgoing.find((edge) => edge.sourceHandle === "item");
-        const doneEdge = outgoing.find((edge) => edge.sourceHandle === "done");
-        if (doneEdge) state.queue.push({ nodeId: doneEdge.target, iterationKey: current.iterationKey, item: current.item });
-        if (itemEdge) output.items.slice().reverse().forEach((item, index) => state.queue.unshift({ nodeId: itemEdge.target, iterationKey: `${current.iterationKey}${index}`, item }));
-        outgoing = [];
-      }
-      if (node.type === "delay" && !simulate && Number(output.delaySeconds) > 0) {
+    return runWithTrace({
+      correlationId: row.correlation_id || row.correlationId,
+      clinicId: row.clinic_id || row.clinicId,
+      source: "workflow",
+      metadata: { runId: row.id },
+    }, async () => {
+      const version = await db.get("SELECT * FROM workflow_versions WHERE clinic_id = ? AND id = ?", [row.clinic_id, row.workflow_version_id]);
+      if (!version) throw problem("Workflow version для run не найдена", 409);
+      const graph = normalizeWorkflowGraph(parseJson(version.definition_json, {}), { strict: true });
+      const nodes = new Map(graph.nodes.map((node) => [node.id, node]));
+      const roots = graph.nodes.filter((node) => !graph.edges.some((edge) => edge.target === node.id));
+      let state = parseJson(row.context_json, null);
+      if (!state?.queue) state = { queue: [{ nodeId: startNodeId || row.start_node_id || roots[0].id, iterationKey: "", item: null }], steps: {} };
+      const trigger = parseJson(row.input_json, {});
+      while (state.queue.length) {
+        const latest = await db.get("SELECT status FROM workflow_runs WHERE id = ?", [row.id]);
+        if (latest.status === "paused" || latest.status === "cancelled") return;
+        const current = state.queue.shift();
+        const node = nodes.get(current.nodeId);
+        if (!node) continue;
+        const context = { trigger, steps: state.steps, item: current.item };
+        const output = await runNode(row, node, context, { simulate, iterationKey: current.iterationKey });
+        state.steps[node.id] = { output };
+        let outgoing = graph.edges.filter((edge) => edge.source === node.id);
+        if (node.type === "branch" || node.type === "filter") outgoing = outgoing.filter((edge) => edge.sourceHandle === String(Boolean(output.matched)));
+        if (node.type === "iterator") {
+          const itemEdge = outgoing.find((edge) => edge.sourceHandle === "item");
+          const doneEdge = outgoing.find((edge) => edge.sourceHandle === "done");
+          if (doneEdge) state.queue.push({ nodeId: doneEdge.target, iterationKey: current.iterationKey, item: current.item });
+          if (itemEdge) output.items.slice().reverse().forEach((item, index) => state.queue.unshift({ nodeId: itemEdge.target, iterationKey: `${current.iterationKey}${index}`, item }));
+          outgoing = [];
+        }
+        if (node.type === "delay" && !simulate && Number(output.delaySeconds) > 0) {
+          outgoing.forEach((edge) => state.queue.push({ nodeId: edge.target, iterationKey: current.iterationKey, item: current.item }));
+          await db.run(
+            "UPDATE workflow_runs SET status = 'waiting', context_json = ?, next_attempt_at = datetime('now', ?), updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            [json(state), `+${Number(output.delaySeconds)} seconds`, row.id],
+          );
+          return;
+        }
         outgoing.forEach((edge) => state.queue.push({ nodeId: edge.target, iterationKey: current.iterationKey, item: current.item }));
-        await db.run(
-          "UPDATE workflow_runs SET status = 'waiting', context_json = ?, next_attempt_at = datetime('now', ?), updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-          [json(state), `+${Number(output.delaySeconds)} seconds`, row.id],
-        );
-        return;
+        if (node.type === "human_approval" && !simulate) {
+          state.pendingApproval = { nodeId: node.id, scope: output.scope, title: output.title };
+          await db.run("UPDATE workflow_runs SET status='paused',context_json=?,updated_at=CURRENT_TIMESTAMP WHERE id=?", [json(state), row.id]);
+          return;
+        }
+        await db.run("UPDATE workflow_runs SET context_json = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?", [json(state), row.id]);
       }
-      outgoing.forEach((edge) => state.queue.push({ nodeId: edge.target, iterationKey: current.iterationKey, item: current.item }));
-      if (node.type === "human_approval" && !simulate) {
-        state.pendingApproval = { nodeId: node.id, scope: output.scope, title: output.title };
-        await db.run("UPDATE workflow_runs SET status='paused',context_json=?,updated_at=CURRENT_TIMESTAMP WHERE id=?", [json(state), row.id]);
-        return;
-      }
-      await db.run("UPDATE workflow_runs SET context_json = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?", [json(state), row.id]);
-    }
-    await db.run(
-      "UPDATE workflow_runs SET status = 'succeeded', output_json = ?, context_json = ?, finished_at = CURRENT_TIMESTAMP, next_attempt_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-      [json(state.steps), json(state), row.id],
-    );
+      await db.run(
+        "UPDATE workflow_runs SET status = 'succeeded', output_json = ?, context_json = ?, finished_at = CURRENT_TIMESTAMP, next_attempt_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+        [json(state.steps), json(state), row.id],
+      );
+    });
   }
 
   async function processQueue() {

@@ -54,6 +54,7 @@ export function normalizeDlqRow(row) {
     attempts: Number(row.attempts || 1),
     workerId: row.worker_id || null,
     poisonSeverity: row.poison_severity || POISON_SEVERITY.HIGH,
+    correlationId: row.correlation_id || null,
     isolatedAt: row.isolated_at,
     replayStatus: row.replay_status,
     replayedJobId: row.replayed_job_id || null,
@@ -212,13 +213,21 @@ export async function initializeDeadLetterQueueSchema(client) {
       replayed_job_id INTEGER DEFAULT NULL,
       replayed_at DATETIME DEFAULT NULL,
       replayed_by_account_id INTEGER DEFAULT NULL,
-      resolution_notes TEXT DEFAULT ''
+      resolution_notes TEXT DEFAULT '',
+      correlation_id TEXT DEFAULT NULL
     );
 
     CREATE INDEX IF NOT EXISTS idx_dlq_clinic ON job_dead_letter_queue(clinic_id, isolated_at);
     CREATE INDEX IF NOT EXISTS idx_dlq_status ON job_dead_letter_queue(replay_status, poison_severity);
     CREATE INDEX IF NOT EXISTS idx_dlq_original_job ON job_dead_letter_queue(original_job_id);
+    CREATE INDEX IF NOT EXISTS idx_dlq_correlation ON job_dead_letter_queue(clinic_id, correlation_id);
   `);
+
+  try {
+    await client.exec(`ALTER TABLE job_dead_letter_queue ADD COLUMN correlation_id TEXT DEFAULT NULL`);
+  } catch {
+    // Column may already exist
+  }
 }
 
 /**
@@ -265,16 +274,18 @@ export async function moveToDeadLetterQueue({
     : `UPDATE job_queue SET status = 'failed', last_error = ?, completed_at = CURRENT_TIMESTAMP, locked_by = NULL, locked_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?`;
   await client.run(updateSql, [errorStr, jobId]);
 
+  const correlationId = rawJob.correlation_id || null;
+
   // 3. Insert into job_dead_letter_queue
   const insertSql = isPg
     ? `INSERT INTO job_dead_letter_queue (
         original_job_id, clinic_id, job_type, payload, failure_reason, error_details,
-        attempts, worker_id, poison_severity, replay_status
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`
+        attempts, worker_id, poison_severity, replay_status, correlation_id
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`
     : `INSERT INTO job_dead_letter_queue (
         original_job_id, clinic_id, job_type, payload, failure_reason, error_details,
-        attempts, worker_id, poison_severity, replay_status
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+        attempts, worker_id, poison_severity, replay_status, correlation_id
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
 
   const insertParams = [
     jobId,
@@ -287,6 +298,7 @@ export async function moveToDeadLetterQueue({
     workerId || rawJob.locked_by || null,
     poisonSeverity,
     DLQ_REPLAY_STATUS.UNRESOLVED,
+    correlationId,
   ];
 
   const insertRes = await client.run(insertSql, insertParams);

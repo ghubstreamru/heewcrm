@@ -121,6 +121,12 @@ import {
   queryLogs,
 } from "./src-server/telemetry/logger.js";
 import {
+  runWithTrace,
+} from "./src-server/telemetry/trace-context.js";
+import {
+  getTraceTimeline,
+} from "./src-server/telemetry/trace-service.js";
+import {
   evaluateSystemAlerts,
   initializeAlertConfig,
   saveAlertChannelsConfig,
@@ -405,7 +411,15 @@ app.use((req, res, next) => {
     }
   });
 
-  next();
+  runWithTrace({
+    correlationId,
+    clinicId: req.session?.clinic_id || null,
+    accountId: req.session?.account_id || null,
+    source: 'http',
+    metadata: { method: req.method, path: req.path },
+  }, () => {
+    next();
+  });
 });
 app.use(express.json({
   limit: "36mb",
@@ -1528,8 +1542,11 @@ async function initializeClientSchema() {
       entity_type TEXT NOT NULL,
       entity_id INTEGER,
       payload TEXT DEFAULT '{}',
+      correlation_id TEXT DEFAULT NULL,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
+
+    CREATE INDEX IF NOT EXISTS idx_audit_log_correlation ON audit_log(clinic_id, correlation_id);
 
     CREATE TABLE IF NOT EXISTS clinic_print_settings (
       clinic_id INTEGER PRIMARY KEY REFERENCES clinics(id) ON DELETE CASCADE,
@@ -14993,6 +15010,31 @@ app.get("/api/admin/telemetry/logs/stream", ...requireSupportL2, async (req, res
   res.flushHeaders?.();
 
   subscribeToLogStream(res);
+});
+
+app.get("/api/admin/telemetry/traces/:correlationId", ...requireSupportL2, async (req, res, next) => {
+  try {
+    const correlationId = req.params.correlationId;
+    const isSuperAdmin = req.currentUser?.is_super_admin;
+    const clinicId = (isSuperAdmin && req.query.clinicId) ? req.query.clinicId : (req.currentUser?.clinic_id || 1);
+
+    const client = {
+      dialect: 'sqlite',
+      all: (sql, params) => db.all(sql, params),
+      get: (sql, params) => db.get(sql, params),
+      run: (sql, params) => db.run(sql, params),
+      exec: (sql) => db.exec(sql),
+    };
+
+    const timeline = await getTraceTimeline({
+      client,
+      clinicId: Number(clinicId),
+      correlationId,
+    });
+    res.json(timeline);
+  } catch (err) {
+    next(err);
+  }
 });
 
 app.get("/api/admin/telemetry/alerts", ...requireSupportL2, async (_req, res) => {

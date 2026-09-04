@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { withTransaction } from "../db/transactions.js";
 import { recordAiTokenUsage } from "../telemetry/metrics.js";
+import { getCorrelationId } from "../telemetry/trace-context.js";
 
 const PROVIDERS = Object.freeze({
   openai: { label: "OpenAI", baseUrl: "https://api.openai.com/v1" },
@@ -396,7 +397,7 @@ export function createAiPlatform(db, { fetchImpl = fetch } = {}) {
     const reserveCredits = Math.max(1, model.estimatedCredits * 2);
     const pending = await db.get("SELECT COALESCE(SUM(CASE WHEN entry_type='reserve' THEN credits WHEN entry_type='release' THEN credits ELSE 0 END),0) value FROM ai_credit_ledger WHERE clinic_id=? AND created_at>=date('now','start of month')", [clinicId]);
     if (settings.usedCredits + Number(pending.value) + reserveCredits > settings.monthlyCreditLimit) throw problem(402, "ai_budget_exhausted", "Месячный лимит AI credits исчерпан");
-    const runId = crypto.randomUUID(); const correlationId = input.correlationId || crypto.randomUUID();
+    const runId = crypto.randomUUID(); const correlationId = input.correlationId || getCorrelationId() || crypto.randomUUID();
     await db.run(`INSERT INTO ai_runs (id,clinic_id,account_id,membership_id,agent_id,model_id,purpose,status,input_records_json,sources_json,input_redacted,correlation_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`, [runId, clinicId, actor.accountId, actor.membershipId, input.agentId || null, model.id, purpose, "running", JSON.stringify(context.sources.map((s) => ({ object: s.object, id: s.recordId }))), JSON.stringify(context.sources), redact(prompt), correlationId]);
     await db.run("INSERT INTO ai_credit_ledger (id,clinic_id,run_id,entry_type,credits,idempotency_key) VALUES (?,?,?,?,?,?)", [crypto.randomUUID(),clinicId,runId,"reserve",reserveCredits,`reserve:${runId}`]);
     try {
@@ -423,7 +424,7 @@ export function createAiPlatform(db, { fetchImpl = fetch } = {}) {
     const form=new FormData(); form.append("file",new Blob([audio],{type:mimeType}),`recording.${mimeType.split("/")[1].replace("mpeg","mp3")}`); form.append("model",row.model_id); form.append("language","ru");
     const response=await fetchImpl(`${row.base_url}/audio/transcriptions`,{method:"POST",headers:{authorization:`Bearer ${decrypt(row.secret_encrypted,row.provider_id)}`},body:form}); const payload=await response.json().catch(()=>({}));
     if(!response.ok) throw problem(502,"transcription_provider_error",`Сервис распознавания ответил ${response.status}`); const transcript=String(payload.text||"").trim().slice(0,20000); if(!transcript) throw problem(502,"empty_transcript","Сервис не вернул распознанный текст");
-    const runId=crypto.randomUUID(); const credits=1; await withTransaction(db,async(tx)=>{await tx.run(`INSERT INTO ai_runs (id,clinic_id,account_id,membership_id,model_id,purpose,status,input_records_json,sources_json,input_redacted,output_redacted,input_tokens,output_tokens,cost_micro_usd,credits,correlation_id,finished_at) VALUES (?,?,?,?,?,'transcription','succeeded','[]','[]','[audio deleted]',?,0,0,0,?,?,CURRENT_TIMESTAMP)`,[runId,actor.clinicId,actor.accountId,actor.membershipId,model.id,redact(transcript),credits,crypto.randomUUID()]);await tx.run("INSERT INTO ai_credit_ledger (id,clinic_id,run_id,entry_type,credits,idempotency_key) VALUES (?,?,?,?,?,?)",[crypto.randomUUID(),actor.clinicId,runId,"usage",credits,`usage:${runId}`]);});
+    const runId=crypto.randomUUID(); const credits=1; const correlationId = input.correlationId || getCorrelationId() || crypto.randomUUID(); await withTransaction(db,async(tx)=>{await tx.run(`INSERT INTO ai_runs (id,clinic_id,account_id,membership_id,model_id,purpose,status,input_records_json,sources_json,input_redacted,output_redacted,input_tokens,output_tokens,cost_micro_usd,credits,correlation_id,finished_at) VALUES (?,?,?,?,?,'transcription','succeeded','[]','[]','[audio deleted]',?,0,0,0,?,?,CURRENT_TIMESTAMP)`,[runId,actor.clinicId,actor.accountId,actor.membershipId,model.id,redact(transcript),credits,correlationId]);await tx.run("INSERT INTO ai_credit_ledger (id,clinic_id,run_id,entry_type,credits,idempotency_key) VALUES (?,?,?,?,?,?)",[crypto.randomUUID(),actor.clinicId,runId,"usage",credits,`usage:${runId}`]);});
     return {runId,transcript,model:{id:model.id,name:model.name},usage:{inputTokens:0,outputTokens:0,credits}};
   }
   async function clinicalDraft(input, actor) {

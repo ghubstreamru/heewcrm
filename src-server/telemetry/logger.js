@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { getTraceContext } from './trace-context.js';
 
 /**
  * Enterprise Structured Logger & Loki-compatible Streamer for Heew CRM
@@ -30,6 +31,15 @@ const sseSubscribers = new Set();
 export function emitLog(levelNumber, message, context = {}) {
   const timestamp = new Date().toISOString();
   const level = LEVEL_NAMES[levelNumber] || 'INFO';
+  const activeTrace = getTraceContext();
+
+  const correlationId = context.correlationId || activeTrace?.correlationId || null;
+  const clinicId = context.clinicId !== undefined && context.clinicId !== null
+    ? context.clinicId
+    : (activeTrace?.clinicId || null);
+  const accountId = context.accountId !== undefined && context.accountId !== null
+    ? context.accountId
+    : (activeTrace?.accountId || null);
 
   const entry = {
     id: crypto.randomUUID(),
@@ -38,10 +48,14 @@ export function emitLog(levelNumber, message, context = {}) {
     levelNumber,
     message: String(message || ''),
     service: context.service || 'crm-api',
-    clinicId: context.clinicId || null,
+    clinicId,
     subdomain: context.subdomain || null,
-    accountId: context.accountId || null,
-    correlationId: context.correlationId || null,
+    accountId,
+    correlationId,
+    traceId: context.traceId || activeTrace?.traceId || correlationId,
+    spanId: context.spanId || activeTrace?.spanId || null,
+    parentSpanId: context.parentSpanId || activeTrace?.parentSpanId || null,
+    source: context.source || activeTrace?.source || 'system',
     durationMs: context.durationMs !== undefined ? Number(context.durationMs) : null,
     http: context.http || null,
     error: context.error ? {
@@ -49,7 +63,10 @@ export function emitLog(levelNumber, message, context = {}) {
       message: context.error.message || String(context.error),
       stack: context.error.stack || null,
     } : null,
-    metadata: context.metadata || {},
+    metadata: {
+      ...(activeTrace?.metadata || {}),
+      ...(context.metadata || {}),
+    },
   };
 
   // 1. Сохранение в кольцевой буфер памяти
@@ -111,6 +128,7 @@ export function subscribeToLogStream(res) {
 export function queryLogs({
   level = 'ALL',
   clinicId = null,
+  correlationId = null,
   search = '',
   limit = 100,
   offset = 0,
@@ -124,6 +142,10 @@ export function queryLogs({
 
   if (clinicId) {
     filtered = filtered.filter((l) => String(l.clinicId) === String(clinicId));
+  }
+
+  if (correlationId) {
+    filtered = filtered.filter((l) => l.correlationId && String(l.correlationId) === String(correlationId));
   }
 
   if (search && search.trim()) {

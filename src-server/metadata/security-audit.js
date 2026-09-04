@@ -1,3 +1,5 @@
+import { getCorrelationId } from "../telemetry/trace-context.js";
+
 const METADATA_AUDIT_ACTIONS = Object.freeze([
   "create",
   "update",
@@ -41,9 +43,18 @@ export function normalizeMetadataAuditContext(clinicId, context) {
 }
 
 export async function initializeMetadataSecurityAudit(db) {
+  try {
+    await db.exec('ALTER TABLE audit_log ADD COLUMN correlation_id TEXT DEFAULT NULL');
+  } catch {
+    // Column may already exist
+  }
+
   await db.exec(`
     CREATE INDEX IF NOT EXISTS idx_audit_log_metadata_entity
       ON audit_log(clinic_id, entity_type, entity_id, id DESC);
+
+    CREATE INDEX IF NOT EXISTS idx_audit_log_correlation
+      ON audit_log(clinic_id, correlation_id);
 
     CREATE TRIGGER IF NOT EXISTS trg_audit_log_append_only_update
     BEFORE UPDATE ON audit_log
@@ -95,10 +106,11 @@ export async function writeMetadataSecurityAudit(
     after,
   };
   if (impact !== undefined) payload.impact = impact;
+  const correlationId = context.correlationId || getCorrelationId() || null;
   await db.run(
     `INSERT INTO audit_log
-       (clinic_id, account_id, membership_id, action, entity_type, entity_id, payload)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+       (clinic_id, account_id, membership_id, action, entity_type, entity_id, payload, correlation_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       context.clinicId,
       context.accountId,
@@ -107,6 +119,7 @@ export async function writeMetadataSecurityAudit(
       entityType,
       entityId,
       JSON.stringify(payload),
+      correlationId,
     ],
   );
 }
