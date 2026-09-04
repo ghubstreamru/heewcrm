@@ -1061,7 +1061,31 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
 ### D5 — надежность платформы
 
 - [ ] `D5.1` PostgreSQL migration strategy до роста динамических данных.
-  - [ ] `D5.1.1` Инвентаризация SQLite-specific SQL и locking assumptions.
+  - [x] `D5.1.1` Инвентаризация SQLite-specific SQL и locking assumptions.
+    - Фактически 2026-09-04 (D5.1.1 «Инвентаризация SQLite-specific SQL и Locking Assumptions»):
+      - **`src-server/db/dialect-inventory.js`** — модульный статический анализатор и сканер диалектных особенностей кодовой базы:
+        - Классификация по 9 категориям:
+          1. `AUTOINCREMENT` (133 вхождения, P1) — замена на `BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY` / `BIGSERIAL`.
+          2. `lastID` / `last_insert_rowid` (277 вхождений, P0) — замена на `INSERT ... RETURNING id` и чтение `res.rows[0].id`.
+          3. `INSERT OR REPLACE` / `INSERT OR IGNORE` (57 вхождений, P0) — замена на `INSERT INTO ... ON CONFLICT (cols) DO UPDATE SET ...` / `DO NOTHING`.
+          4. `PRAGMA` (83 вхождения, P1) — замена на `information_schema`, системные каталоги (`pg_tables`) и параметры сессии (`SET ...`).
+          5. Функции даты и времени (`strftime`, `datetime`, `date('now')`, `julianday`) (270 вхождений, P1) — замена на `NOW()`, `CURRENT_TIMESTAMP`, `to_char()`, `INTERVAL`.
+          6. Функции JSON (`json_extract`, `json_group_array`, `json_array`, `json_object`, `json_each`) (89 вхождений, P1) — замена на `->`, `->>`, `jsonb_agg()`, `jsonb_build_object()`.
+          7. Регистронезависимость (`COLLATE NOCASE`, `LIKE`) (14 вхождений, P2) — замена на `ILIKE`, `CITEXT` или функциональные индексы `LOWER(col)`.
+          8. Системные каталоги схемы (`sqlite_master`, `sqlite_schema`) (19 вхождений, P1) — замена на `information_schema.tables`.
+          9. Блокировки и транзакции (`BEGIN IMMEDIATE`, `SQLITE_BUSY`, WAL checkpointing) (23 вхождения, P0) — замена однопоточного сериализатора на MVCC (PostgreSQL `READ COMMITTED`), `BEGIN` и пессимистичные блокировки строк `SELECT ... FOR UPDATE`.
+      - **`src-server/db/dialect.js`** — базовый слой диалектной абстракции СУБД:
+        - Детекция активного драйвера (`getDatabaseDialect()`, `isSqlite()`, `isPostgres()`) по `DB_DIALECT` / `DATABASE_URL`.
+        - Генераторы кросс-БД выражений: `sqlNow()`, `sqlCurrentTimestamp()`, `sqlDateFormat(col, fmt)`, `sqlJsonExtract(col, path)`, `sqlIlike(col, placeholder)`, `sqlBooleanLiteral(val)`.
+        - `beginTransactionSql(mode)`: возвращает `BEGIN IMMEDIATE` для SQLite и `BEGIN` для PostgreSQL.
+        - `buildUpsertQuery({ table, columns, conflictColumns, updateColumns, returningColumns })`: построение валидных запросов вставки с обработкой конфликтов под оба диалекта.
+        - `normalizeInsertResult(rawResult)`: унификация извлечения `{ id, changes }` из ответов драйверов `sqlite3` и `pg`.
+        - `getTableNamesQuery()`: абстрагирует опрос схемы БД.
+      - **`scripts/db-sql-inventory.mjs`** (`npm run db:inventory`) — CLI-утилита инвентаризации: сканирует 167 файлов за ~160 мс, выводит ASCII-матрицу в консоль и генерирует артефакты:
+        - `docs/database/sqlite-to-postgres-inventory.md` — подробный технический отчёт с описанием моделей блокировок, сводной матрицей критичности и таблицей всех вхождений с номерами строк.
+        - `docs/database/sqlite-inventory.json` — машиночитаемый снимок метрик.
+      - **`scripts/sql-inventory-smoke.mjs`** (`npm run test:sql-inventory`) — автоматический E2E smoke-тест (14/14 проверок, 100% pass): валидация сканирования, покрытия категорий, генерации отчёта, всех хелперов диалектов и наличия файлов артефактов.
+      - Проверено: `npm run test:sql-inventory` — **14/14**, `npm run test:portal-diary` — **19/19**, `npm run lint` — 0 ошибок, `npm run build` — успешно собран (3995 модулей). Строго соблюдены Zero-Emoji Standard и Schema Verification Mandate.
   - [ ] `D5.1.2` Dual-environment integration tests.
   - [ ] `D5.1.3` Backup, transfer, verification и rollback rehearsal.
   - [ ] `D5.1.4` Не совмещать database migration с первым включением workflow/AI.
@@ -1124,9 +1148,9 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
 
 ## Ближайшая очередь без вариантов
 
-1. `D4.6.4` — [x] завершено (медиа tenant-scoped, antivirus-scanned и auditable в домашнем дневнике питомца: фото и видео с сигнатурным сканированием, квотами, tenant isolation, стримингом и CRM-триажем).
-2. `D5.1` — PostgreSQL migration strategy до роста динамических данных: `D5.1.1` Инвентаризация SQLite-specific SQL и locking assumptions.
-3. Затем последовательно `D5.2` (Объектное хранилище, antivirus и quotas) → `R1` (Релизный контур v1.0); этап `10` заблокирован до выполнения `R1.1`–`R1.6`. P0-исправления по-прежнему могут прервать очередь.
+1. `D5.1.1` — [x] завершено (инвентаризация SQLite-specific SQL и locking assumptions: 9 категорий диалектов, сканер, CLI-отчёт `docs/database/sqlite-to-postgres-inventory.md`, базовые dialect helpers).
+2. `D5.1.2` — Dual-environment integration tests (интеграционный стенд SQLite / PostgreSQL, тестирование диалектных репозиториев).
+3. Затем последовательно `D5.1.3` (Backup, transfer, verification и rollback rehearsal) → `D5.1.4` → `D5.2` (Объектное хранилище, antivirus и quotas) → `R1` (Релизный контур v1.0); этап `10` заблокирован до выполнения `R1.1`–`R1.6`. P0-исправления по-прежнему могут прервать очередь.
 
 ## Общий Definition of Done
 
