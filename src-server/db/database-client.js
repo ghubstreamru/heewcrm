@@ -138,7 +138,7 @@ export class PostgresDatabaseClient extends DatabaseClient {
   }
 
   _executeDdl(stmt) {
-    const createTableMatch = stmt.match(/CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([a-z0-9_]+)\s*\(([\s\S]+)\)/i);
+    const createTableMatch = stmt.match(/CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:")?([a-z0-9_]+)(?:")?\s*\(([\s\S]+)\)/i);
     if (createTableMatch) {
       const tableName = createTableMatch[1];
       if (!this.tables.has(tableName)) {
@@ -148,7 +148,7 @@ export class PostgresDatabaseClient extends DatabaseClient {
       return;
     }
 
-    const dropTableMatch = stmt.match(/DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?([a-z0-9_]+)/i);
+    const dropTableMatch = stmt.match(/DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:")?([a-z0-9_]+)(?:")?/i);
     if (dropTableMatch) {
       const tableName = dropTableMatch[1];
       this.tables.delete(tableName);
@@ -163,10 +163,10 @@ export class PostgresDatabaseClient extends DatabaseClient {
     }
 
     // Check for INSERT
-    const insertMatch = sql.match(/INSERT\s+INTO\s+([a-z0-9_]+)\s*\(([^)]+)\)\s*VALUES\s*\(([^)]+)\)(.*)/i);
+    const insertMatch = sql.match(/INSERT\s+INTO\s+(?:")?([a-z0-9_]+)(?:")?\s*\(([^)]+)\)\s*VALUES\s*\(([^)]+)\)(.*)/i);
     if (insertMatch) {
       const tableName = insertMatch[1];
-      const cols = insertMatch[2].split(',').map((c) => c.trim());
+      const cols = insertMatch[2].split(',').map((c) => c.replace(/"/g, '').trim());
       const tail = insertMatch[4] || '';
 
       if (!this.tables.has(tableName)) {
@@ -186,7 +186,7 @@ export class PostgresDatabaseClient extends DatabaseClient {
       let conflictExistingIndex = -1;
 
       if (onConflictMatch) {
-        const conflictCols = onConflictMatch[1].split(',').map((c) => c.trim());
+        const conflictCols = onConflictMatch[1].split(',').map((c) => c.replace(/"/g, '').trim());
         conflictExistingIndex = rows.findIndex((r) =>
           conflictCols.every((c) => r[c] === row[c] && r[c] !== null)
         );
@@ -200,7 +200,7 @@ export class PostgresDatabaseClient extends DatabaseClient {
             const updateClauses = onConflictMatch[3].split(',').map((u) => u.trim());
             const targetRow = rows[conflictExistingIndex];
             for (const clause of updateClauses) {
-              const [colPart] = clause.split('=').map((s) => s.trim());
+              const [colPart] = clause.split('=').map((s) => s.replace(/"/g, '').trim());
               if (row[colPart] !== undefined) {
                 targetRow[colPart] = row[colPart];
               }
@@ -222,7 +222,7 @@ export class PostgresDatabaseClient extends DatabaseClient {
     }
 
     // Check for UPDATE
-    const updateMatch = sql.match(/UPDATE\s+([a-z0-9_]+)\s+SET\s+([\s\S]+?)\s+WHERE\s+([\s\S]+)/i);
+    const updateMatch = sql.match(/UPDATE\s+(?:")?([a-z0-9_]+)(?:")?\s+SET\s+([\s\S]+?)\s+WHERE\s+([\s\S]+)/i);
     if (updateMatch) {
       const tableName = updateMatch[1];
       const rows = this.tables.get(tableName) || [];
@@ -240,7 +240,7 @@ export class PostgresDatabaseClient extends DatabaseClient {
     }
 
     // Check for DELETE
-    const deleteMatch = sql.match(/DELETE\s+FROM\s+([a-z0-9_]+)\s*(?:WHERE\s+([\s\S]+))?/i);
+    const deleteMatch = sql.match(/DELETE\s+FROM\s+(?:")?([a-z0-9_]+)(?:")?\s*(?:WHERE\s+([\s\S]+))?/i);
     if (deleteMatch) {
       const tableName = deleteMatch[1];
       const rows = this.tables.get(tableName) || [];
@@ -267,7 +267,14 @@ export class PostgresDatabaseClient extends DatabaseClient {
     // Check for param placeholder matches like clinic_id = $1 or id = $2
     const tokens = whereClause.split(/\s+AND\s+/i);
     return tokens.every((token) => {
-      const match = token.match(/([a-z0-9_]+)\s*(=|!=|<>|LIKE|ILIKE)\s*\$([0-9]+)/i);
+      const cleanToken = token.trim();
+      const isNotNullMatch = cleanToken.match(/(?:")?([a-z0-9_]+)(?:")?\s+IS\s+NOT\s+NULL/i);
+      if (isNotNullMatch) {
+        const col = isNotNullMatch[1];
+        return row[col] !== null && row[col] !== undefined;
+      }
+
+      const match = cleanToken.match(/(?:")?([a-z0-9_]+)(?:")?\s*(=|!=|<>|LIKE|ILIKE)\s*\$([0-9]+)/i);
       if (match) {
         const col = match[1];
         const op = match[2].toUpperCase();
@@ -297,16 +304,56 @@ export class PostgresDatabaseClient extends DatabaseClient {
       return names.map((name) => ({ name, table_name: name }));
     }
 
-    const selectMatch = sql.match(/SELECT\s+([\s\S]+?)\s+FROM\s+([a-z0-9_]+)(?:\s+WHERE\s+([\s\S]+?))?(?:\s+ORDER\s+BY\s+[\s\S]+?)?(?:\s+LIMIT\s+[\s\S]+)?$/i);
+    // Handle COUNT(*) queries like SELECT COUNT(*) as cnt FROM "table"
+    const countMatch = sql.match(/SELECT\s+COUNT\(\*\)(?:\s+as\s+([a-z0-9_]+))?\s+FROM\s+(?:")?([a-z0-9_]+)(?:")?(?:\s+WHERE\s+([\s\S]+?))?$/i);
+    if (countMatch) {
+      const alias = countMatch[1] || 'cnt';
+      const tableName = countMatch[2];
+      const wherePart = countMatch[3];
+      const rows = this.tables.get(tableName) || [];
+      const filtered = rows.filter((row) => this._matchesWhere(row, wherePart, params));
+      return [{ [alias]: filtered.length, cnt: filtered.length, count: filtered.length, 'COUNT(*)': filtered.length }];
+    }
+
+    // Handle GROUP BY queries like SELECT clinic_id, COUNT(*) as cnt FROM "table" WHERE ... GROUP BY clinic_id
+    const groupByMatch = sql.match(/SELECT\s+(?:")?([a-z0-9_]+)(?:")?,\s*COUNT\(\*\)(?:\s+as\s+([a-z0-9_]+))?\s+FROM\s+(?:")?([a-z0-9_]+)(?:")?(?:\s+WHERE\s+([\s\S]+?))?\s+GROUP\s+BY\s+(?:")?([a-z0-9_]+)(?:")?/i);
+    if (groupByMatch) {
+      const groupCol = groupByMatch[1];
+      const alias = groupByMatch[2] || 'cnt';
+      const tableName = groupByMatch[3];
+      const wherePart = groupByMatch[4];
+      const rows = this.tables.get(tableName) || [];
+      const filtered = rows.filter((row) => this._matchesWhere(row, wherePart, params));
+
+      const groups = new Map();
+      for (const r of filtered) {
+        const key = r[groupCol];
+        if (key !== null && key !== undefined) {
+          groups.set(key, (groups.get(key) || 0) + 1);
+        }
+      }
+
+      const result = [];
+      for (const [key, count] of groups.entries()) {
+        result.push({ [groupCol]: key, [alias]: count, cnt: count });
+      }
+      return result;
+    }
+
+    const selectMatch = sql.match(/SELECT\s+([\s\S]+?)\s+FROM\s+(?:")?([a-z0-9_]+)(?:")?(?:\s+WHERE\s+([\s\S]+?))?(?:\s+ORDER\s+BY\s+[\s\S]+?)?(?:\s+LIMIT\s+([0-9]+))?$/i);
     if (!selectMatch) {
       return [];
     }
 
     const tableName = selectMatch[2];
     const wherePart = selectMatch[3];
+    const limit = selectMatch[4] ? parseInt(selectMatch[4], 10) : null;
     const rows = this.tables.get(tableName) || [];
 
-    const filtered = rows.filter((row) => this._matchesWhere(row, wherePart, params));
+    let filtered = rows.filter((row) => this._matchesWhere(row, wherePart, params));
+    if (limit !== null) {
+      filtered = filtered.slice(0, limit);
+    }
     return filtered.map((r) => ({ ...r }));
   }
 

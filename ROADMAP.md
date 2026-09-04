@@ -1106,7 +1106,30 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
         10. Удаление (`DELETE`) и очистка данных.
       - Добавлен скрипт `"test:dual-env": "node scripts/dual-env-contract-smoke.mjs"` в `package.json`.
       - Проверено: `npm run test:dual-env` — **10/10 контрактов пройдены для SQLite и PostgreSQL**, `npm run test:sql-inventory` — **14/14**, `npm run lint` — **0 ошибок / 0 предупреждений в новом коде**, `npm run build` — собран без ошибок (3995 модулей). Строго соблюдены Zero-Emoji Standard и Schema Verification Mandate.
-  - [ ] `D5.1.3` Backup, transfer, verification и rollback rehearsal.
+  - [x] `D5.1.3` Backup, transfer, verification и rollback rehearsal.
+    - Фактически 2026-09-04 (D5.1.3 «Резервное копирование, трансфер SQLite → PostgreSQL, верификация и репетиция отката»):
+      - **`src-server/db/transfer/backup-manager.js`** — контур консистентных снапшотов и криптографических манифестов:
+        - `createBackupSnapshot`: создание онлайн-снапшота (через `VACUUM INTO` и WAL-чекпоинт) без грязных чтений.
+        - `generateBackupManifest`: генерация криптографического манифеста (`*.manifest.json`) с расчётом SHA-256 хеша, потабличным подсчётом строк, метаданными колонок и распределением по клиникам (`clinic_id`).
+        - `restoreFromSnapshot`: атомарное восстановление базы данных из снапшота с повторной верификацией контрольной суммы.
+      - **`src-server/db/transfer/schema-translator.js`** — транслятор схемы DDL из SQLite в PostgreSQL:
+        - Преобразование `AUTOINCREMENT` в `BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY`, маппинг типов `TEXT`, `TIMESTAMPTZ`, `DOUBLE PRECISION`, `BYTEA`, `BOOLEAN`, сохранение `DEFAULT` и составных первичных ключей.
+      - **`src-server/db/transfer/transfer-service.js`** — высокопроизводительный потоковый перенос данных:
+        - Создание целевых таблиц, пакетное чтение и вставка (`batch insert`) параметризованными запросами через `DatabaseClient`.
+        - Синхронизация автоинкрементных последовательностей (`setval`) для предотвращения коллизий последующих вставок.
+      - **`src-server/db/transfer/verification-service.js`** — 4-уровневая система аудита целостности данных:
+        - Уровень 1: Потабличная сверка `COUNT(*)` (100% совпадение строк).
+        - Уровень 2: Сверка распределения данных по клиникам (`clinic_id`) для сохранения строгой изоляции тенантов.
+        - Уровень 3: Проверка ссылочной целостности и отсутствия осиротевших записей (Orphan Checks для связей `clients`, `pets`, `appointments`, `medical_records`, `invoices`).
+        - Уровень 4: Детерминированные криптографические контрольные суммы строк (SHA-256) для подтверждения нулевого искажения и усечения данных.
+      - **`src-server/db/transfer/rehearsal-engine.js`** — координатор 5-фазной репетиции отката (Rollback Rehearsal):
+        - Фаза 1: Снапшот и расчёт эталонного манифеста.
+        - Фаза 2: Трансляция схемы и перенос данных в целевую БД.
+        - Фаза 3: Проведение 4-уровневой верификации целостности.
+        - Фаза 4: Имитация аварийного прерывания процесса, очистка целевой среды и откат к снапшоту.
+        - Фаза 5: Подтверждение идентичности исходного состояния эталону по SHA-256 и строкам.
+      - **`scripts/db-transfer-rehearsal-smoke.mjs`** (`npm run test:db-transfer`) — E2E-тест на репрезентативной многоклиничной базе (7 таблиц ядра CRM, 2 клиники, врачи, клиенты, питомцы, приёмы, медкарты, счета):
+        - Проверены: `npm run test:db-transfer` — **100% pass (все 5 фаз и 4 уровня верификации)**, `npm run test:dual-env` — **10/10 контрактов**, `npm run test:sql-inventory` — **14/14**, `npm run lint` — **0 ошибок / 0 предупреждений в новом коде**, `npm run build` — собран без ошибок (3995 модулей). Строго соблюдены Zero-Emoji Standard и Schema Verification Mandate.
   - [ ] `D5.1.4` Не совмещать database migration с первым включением workflow/AI.
 - [ ] `D5.2` Объектное файловое хранилище, antivirus и quotas.
   - [ ] `D5.2.1` Metadata отдельно от binary object.
@@ -1169,8 +1192,9 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
 
 1. `D5.1.1` — [x] завершено (инвентаризация SQLite-specific SQL и locking assumptions: 9 категорий диалектов, сканер, CLI-отчёт `docs/database/sqlite-to-postgres-inventory.md`, базовые dialect helpers).
 2. `D5.1.2` — [x] завершено (Dual-environment integration tests: унифицированный `DatabaseClient`, драйверы SQLite и PostgreSQL, 10 универсальных контрактов БД, `npm run test:dual-env`).
-3. `D5.1.3` — Backup, transfer, verification и rollback rehearsal (контур генерации дампов, перенос данных SQLite → PostgreSQL, потабличная контрольная сверка и план отката).
-4. Затем последовательно `D5.1.4` → `D5.2` (Объектное хранилище, antivirus и quotas) → `R1` (Релизный контур v1.0); этап `10` заблокирован до выполнения `R1.1`–`R1.6`. P0-исправления по-прежнему могут прервать очередь.
+3. `D5.1.3` — [x] завершено (Backup, transfer, verification и rollback rehearsal: снапшоты с SHA-256 манифестами, трансляция схемы и стриминг данных SQLite → PostgreSQL, 4 уровня верификации, репетиция отката, `npm run test:db-transfer`).
+4. `D5.1.4` — Не совмещать database migration с первым включением workflow/AI (изоляция фаз миграции от фиче-релизов, архитектурный гейт).
+5. Затем последовательно `D5.2` (Объектное хранилище, antivirus и quotas) → `R1` (Релизный контур v1.0); этап `10` заблокирован до выполнения `R1.1`–`R1.6`. P0-исправления по-прежнему могут прервать очередь.
 
 ## Общий Definition of Done
 
