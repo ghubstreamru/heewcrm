@@ -9,6 +9,13 @@ import {
   generateSignedUrl,
   verifySignedUrl,
 } from './storage-crypto.js';
+import {
+  validateFileContent,
+  checkTenantQuota,
+} from './file-validator.js';
+import {
+  defaultAntivirusScanner,
+} from './antivirus-scanner.js';
 
 /**
  * Computes SHA-256 checksum of a buffer
@@ -143,6 +150,7 @@ export async function initializeFileMetadataSchema(client) {
  * Registers and stores a file with strict separation:
  * Binary payload -> StorageDriver (optionally encrypted with AES-256-GCM)
  * Metadata -> file_metadata table
+ * Includes Magic Bytes validation, size limit checks, tenant quota enforcement, and malware scanning
  */
 export async function registerFile({
   client,
@@ -156,6 +164,11 @@ export async function registerFile({
   driver,
   encrypt = false,
   masterKey = null,
+  maxSizeBytes = 50 * 1024 * 1024,
+  maxQuotaBytes = 10 * 1024 * 1024 * 1024,
+  scanner = defaultAntivirusScanner,
+  skipValidation = false,
+  skipQuotaCheck = false,
 }) {
   if (!client) throw new Error('[CRITICAL] Database client is required');
   if (!driver) throw new Error('[CRITICAL] Storage driver is required');
@@ -164,8 +177,46 @@ export async function registerFile({
 
   const buf = Buffer.isBuffer(fileBuffer) ? fileBuffer : Buffer.from(fileBuffer);
   const sizeBytes = buf.length;
-  const sha256 = computeBufferSha256(buf);
   const cleanName = sanitizeFileName(fileName);
+
+  // 1. Validate file content (magic bytes, dangerous executables, size limit)
+  let resolvedMime = mimeType;
+  if (!skipValidation) {
+    const validation = validateFileContent({
+      buffer: buf,
+      fileName: cleanName,
+      declaredMime: mimeType,
+      maxSizeBytes,
+    });
+    resolvedMime = validation.resolvedMime;
+  }
+
+  // 2. Check tenant storage quota
+  if (!skipQuotaCheck) {
+    await checkTenantQuota({
+      client,
+      clinicId,
+      newSizeBytes: sizeBytes,
+      maxQuotaBytes,
+    });
+  }
+
+  // 3. Scan for malware / virus signatures
+  let scanStatus = 'clean';
+  let quarantineReason = '';
+  if (scanner) {
+    const scanResult = await scanner.scanBuffer({
+      buffer: buf,
+      fileName: cleanName,
+      mimeType: resolvedMime,
+    });
+    if (!scanResult.clean) {
+      scanStatus = 'infected';
+      quarantineReason = scanResult.threatName || 'Malware detected';
+    }
+  }
+
+  const sha256 = computeBufferSha256(buf);
   const storageKey = generateTenantStoragePath({ clinicId, sha256, fileName: cleanName });
 
   // Validate tenant isolation on the generated key
@@ -183,33 +234,36 @@ export async function registerFile({
     encryptionAlgo = 'aes-256-gcm';
   }
 
-  // 1. Write binary payload to Object Storage Driver
+  // 4. Write binary payload to Object Storage Driver
   await driver.putObject(storageKey, payloadToWrite, {
     fileName: cleanName,
-    mimeType,
+    mimeType: resolvedMime,
     clinicId,
     sha256,
     isEncrypted,
     encryptionAlgo,
+    scanStatus,
+    quarantineReason,
   });
 
-  // 2. Insert metadata record into relational DB (0 bytes of BLOB in database!)
+  // 5. Insert metadata record into relational DB (0 bytes of BLOB in database!)
   const isPg = client.dialect === DIALECTS.POSTGRES;
   const insertSql = isPg
-    ? `INSERT INTO file_metadata (clinic_id, storage_key, file_name, mime_type, size_bytes, sha256, storage_driver, scan_status, linked_entity_type, linked_entity_id, is_encrypted, encryption_algo, created_by_account_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING id`
-    : `INSERT INTO file_metadata (clinic_id, storage_key, file_name, mime_type, size_bytes, sha256, storage_driver, scan_status, linked_entity_type, linked_entity_id, is_encrypted, encryption_algo, created_by_account_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+    ? `INSERT INTO file_metadata (clinic_id, storage_key, file_name, mime_type, size_bytes, sha256, storage_driver, scan_status, quarantine_reason, linked_entity_type, linked_entity_id, is_encrypted, encryption_algo, created_by_account_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING id`
+    : `INSERT INTO file_metadata (clinic_id, storage_key, file_name, mime_type, size_bytes, sha256, storage_driver, scan_status, quarantine_reason, linked_entity_type, linked_entity_id, is_encrypted, encryption_algo, created_by_account_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
 
   const params = [
     clinicId,
     storageKey,
     cleanName,
-    mimeType,
+    resolvedMime,
     sizeBytes,
     sha256,
     driver.driverName || 'local',
-    'clean',
+    scanStatus,
+    quarantineReason,
     linkedEntityType,
     String(linkedEntityId),
     isPg ? isEncrypted : isEncrypted ? 1 : 0,
@@ -225,11 +279,12 @@ export async function registerFile({
     clinicId,
     storageKey,
     fileName: cleanName,
-    mimeType,
+    mimeType: resolvedMime,
     sizeBytes,
     sha256,
     storageDriver: driver.driverName || 'local',
-    scanStatus: 'clean',
+    scanStatus,
+    quarantineReason,
     linkedEntityType,
     linkedEntityId: String(linkedEntityId),
     isEncrypted,
@@ -255,7 +310,8 @@ export async function getFileMetadata({ client, clinicId, fileId }) {
 
 /**
  * Retrieves binary payload from storage driver after verifying tenant access,
- * transparently decrypting AES-256-GCM ciphertext when encrypted
+ * transparently decrypting AES-256-GCM ciphertext when encrypted.
+ * Blocks quarantined or infected files immediately.
  */
 export async function getFileBinary({ client, clinicId, fileId, driver, masterKey = null }) {
   const metadata = await getFileMetadata({ client, clinicId, fileId });
@@ -266,8 +322,11 @@ export async function getFileBinary({ client, clinicId, fileId, driver, masterKe
   // Validate tenant key structure
   validateTenantStorageKey(metadata.storage_key, clinicId);
 
+  // Quarantine & infection guard
   if (metadata.scan_status === 'quarantined' || metadata.scan_status === 'infected') {
-    throw new Error(`[CRITICAL] File ${fileId} is in quarantine (${metadata.quarantine_reason || metadata.scan_status})`);
+    throw new Error(
+      `[CRITICAL] File ${fileId} is in quarantine (${metadata.quarantine_reason || metadata.scan_status}). Access is strictly prohibited.`
+    );
   }
 
   const rawBuffer = await driver.getObject(metadata.storage_key);
@@ -294,15 +353,40 @@ export async function getFileBinary({ client, clinicId, fileId, driver, masterKe
 }
 
 /**
+ * Updates scan status and quarantine reason for a file
+ * Used by background scanner jobs and external antivirus engines
+ */
+export async function updateFileScanStatus({
+  client,
+  clinicId,
+  fileId,
+  scanStatus,
+  quarantineReason = '',
+}) {
+  const allowedStatuses = ['clean', 'pending', 'infected', 'quarantined'];
+  if (!allowedStatuses.includes(scanStatus)) {
+    throw new Error(`[CRITICAL] Invalid scan status: ${scanStatus}. Must be one of: ${allowedStatuses.join(', ')}`);
+  }
+
+  const isPg = client.dialect === DIALECTS.POSTGRES;
+  const sql = isPg
+    ? `UPDATE file_metadata SET scan_status = $1, quarantine_reason = $2 WHERE clinic_id = $3 AND id = $4`
+    : `UPDATE file_metadata SET scan_status = ?, quarantine_reason = ? WHERE clinic_id = ? AND id = ?`;
+
+  await client.run(sql, [scanStatus, quarantineReason, clinicId, fileId]);
+  return true;
+}
+
+/**
  * Lists all file metadata attached to a given entity
  */
 export async function listEntityFiles({ client, clinicId, linkedEntityType, linkedEntityId }) {
   const isPg = client.dialect === DIALECTS.POSTGRES;
   const sql = isPg
-    ? `SELECT id, clinic_id, storage_key, file_name, mime_type, size_bytes, sha256, storage_driver, scan_status, linked_entity_type, linked_entity_id, is_encrypted, encryption_algo, created_at
+    ? `SELECT id, clinic_id, storage_key, file_name, mime_type, size_bytes, sha256, storage_driver, scan_status, quarantine_reason, linked_entity_type, linked_entity_id, is_encrypted, encryption_algo, created_at
        FROM file_metadata WHERE clinic_id = $1 AND linked_entity_type = $2 AND linked_entity_id = $3 AND deleted_at IS NULL
        ORDER BY id DESC`
-    : `SELECT id, clinic_id, storage_key, file_name, mime_type, size_bytes, sha256, storage_driver, scan_status, linked_entity_type, linked_entity_id, is_encrypted, encryption_algo, created_at
+    : `SELECT id, clinic_id, storage_key, file_name, mime_type, size_bytes, sha256, storage_driver, scan_status, quarantine_reason, linked_entity_type, linked_entity_id, is_encrypted, encryption_algo, created_at
        FROM file_metadata WHERE clinic_id = ? AND linked_entity_type = ? AND linked_entity_id = ? AND deleted_at IS NULL
        ORDER BY id DESC`;
 
@@ -344,7 +428,8 @@ export async function deleteFile({ client, clinicId, fileId, driver, purge = fal
 }
 
 /**
- * Generates an HMAC-SHA256 signed URL for authorized access to a file
+ * Generates an HMAC-SHA256 signed URL for authorized access to a file.
+ * Rejects quarantined or infected files.
  */
 export async function createFileSignedUrl({
   client,
@@ -357,6 +442,12 @@ export async function createFileSignedUrl({
   const metadata = await getFileMetadata({ client, clinicId, fileId });
   if (!metadata) {
     throw new Error(`[CRITICAL] File metadata not found or access denied for clinic ${clinicId}, fileId ${fileId}`);
+  }
+
+  if (metadata.scan_status === 'quarantined' || metadata.scan_status === 'infected') {
+    throw new Error(
+      `[CRITICAL] Cannot generate signed URL for quarantined file ${fileId} (${metadata.quarantine_reason || metadata.scan_status})`
+    );
   }
 
   const key = masterKey || (await getStorageMasterKey());

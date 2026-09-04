@@ -1165,7 +1165,19 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
     - Схема `file_metadata` расширена колонками `is_encrypted` и `encryption_algo` с прозрачным дешифрованием при чтении в `getFileBinary`.
     - Добавлен скрипт `"test:file-security": "node scripts/file-storage-security-smoke.mjs"` в `package.json`.
     - Проверено: `npm run test:file-security` — **100% pass** на SQLite, PostgreSQL и physical LocalStorageDriver; `npm run test:file-storage` — **100% pass**; `npm run lint` — **0 ошибок / 0 новых предупреждений**; `npm run build` — собран без ошибок (3995 модулей).
-  - [ ] `D5.2.3` MIME/size validation, quarantine и scan status.
+  - [x] `D5.2.3` MIME/size validation, quarantine и scan status.
+    - Реализован валидатор файлов `src-server/storage/file-validator.js`:
+      - Проверка подлинности форматов по сигнатурам (Magic Bytes): PDF, PNG, JPEG, GIF, WebP, DICOM (`DICM`), ZIP/OpenXML, UTF-8 text/json/csv.
+      - Безусловная блокировка опасных исполняемых файлов: Windows PE (`MZ`), Linux ELF (`\x7fELF`), Mach-O, скриптов (`#!/`) и опасных расширений.
+      - Проверка лимита максимального размера отдельного файла.
+      - Проверка суммарной дисковой квоты тенанта (`checkTenantQuota`) с атомарным подсчётом `SUM(size_bytes)`.
+    - Реализован антивирусный модуль `src-server/storage/antivirus-scanner.js`:
+      - Детекция сигнатур угроз (стандартный тестовый вирус EICAR, эвристический анализ polyglot файлов с внедрёнными PE-заголовками).
+      - Автоматическое присвоение статуса `scan_status = 'infected'` и фиксация `quarantine_reason`.
+      - Функция `updateFileScanStatus` для административного снятия с карантина или обновления статусов внешними сканерами.
+      - Безопасная блокировка: файлы в карантине (`infected`/`quarantined`) физически не отдаются через `getFileBinary` и для них запрещён выпуск Signed URLs.
+    - Добавлен скрипт `"test:file-quarantine": "node scripts/file-storage-validation-quarantine-smoke.mjs"` в `package.json`.
+    - Проверено: `npm run test:file-quarantine` — **100% pass** на SQLite и PostgreSQL; регрессионные тесты `npm run test:file-storage` и `npm run test:file-security` — **100% pass**; `npm run lint` — **0 ошибок / 0 новых предупреждений**; `npm run build` — собран без ошибок (3995 модулей).
   - [ ] `D5.2.4` Retention, legal hold и orphan cleanup.
 - [ ] `D5.3` Общая очередь jobs и планировщик.
   - [ ] `D5.3.1` Job status, priority, attempts, progress и cancellation.
@@ -1227,8 +1239,9 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
 4. `D5.1.4` — [x] завершено (Не совмещать database migration с первым включением workflow/AI: модуль `MigrationSafetyGate`, взаимное исключение активных фаз миграции и AI/Workflow, проверка дренажа очередей, `npm run test:migration-gate`).
 5. `D5.2.1` — [x] завершено (Metadata отдельно от binary object: единый реестр метаданных file_metadata, драйверы Memory/LocalStorage с защитой от traversal, SHA-256 сверка, изоляция тенантов и soft-delete, npm run test:file-storage).
 6. `D5.2.2` — [x] завершено (Tenant paths/keys, signed URLs и encryption: потенантные пути хранилища, валидация ключей, AES-256-GCM шифрование в покое, потенантная деривация HKDF-SHA256, HMAC-SHA256 signed URLs, npm run test:file-security).
-7. `D5.2.3` — MIME/size validation, quarantine и scan status (валидация magic bytes/MIME, квоты размера, сканирование на вирусы, перевод в quarantine/infected, блокировка выдачи инфицированных файлов).
-8. Затем последовательно `D5.2.4` (Retention, legal hold и orphan cleanup) → `D5.3` (Общая очередь jobs) → `D5.4` → `D5.5` → `D5.6` → `R1` (Релизный контур v1.0); этап `10` заблокирован до выполнения `R1.1`–`R1.6`. P0-исправления по-прежнему могут прервать очередь.
+7. `D5.2.3` — [x] завершено (MIME/size validation, quarantine и scan status: детекция magic bytes, блокировка исполняемых файлов PE/ELF, проверка лимитов и квот, EICAR антивирус, карантин и блокировка ссылок, npm run test:file-quarantine).
+8. `D5.2.4` — Retention, legal hold и orphan cleanup (классы хранения, блокировка очистки при legal hold, обнаружение и безопасная очистка orphan файлов, не привязанных к записям).
+9. Затем последовательно `D5.3` (Общая очередь jobs) → `D5.4` → `D5.5` → `D5.6` → `R1` (Релизный контур v1.0); этап `10` заблокирован до выполнения `R1.1`–`R1.6`. P0-исправления по-прежнему могут прервать очередь.
 
 ## Общий Definition of Done
 

@@ -338,6 +338,19 @@ export class PostgresDatabaseClient extends DatabaseClient {
       return [{ [alias]: filtered.length, cnt: filtered.length, count: filtered.length, 'COUNT(*)': filtered.length }];
     }
 
+    // Handle SUM queries like SELECT COALESCE(SUM(col), 0) as alias FROM "table" WHERE ...
+    const sumMatch = sql.match(/SELECT\s+(?:COALESCE\()?SUM\((?:")?([a-z0-9_]+)(?:")?\)(?:,\s*0\))?(?:\s+as\s+([a-z0-9_]+))?\s+FROM\s+(?:")?([a-z0-9_]+)(?:")?(?:\s+WHERE\s+([\s\S]+?))?$/i);
+    if (sumMatch) {
+      const sumCol = sumMatch[1];
+      const alias = sumMatch[2] || 'total_bytes';
+      const tableName = sumMatch[3];
+      const wherePart = sumMatch[4];
+      const rows = this.tables.get(tableName) || [];
+      const filtered = rows.filter((row) => this._matchesWhere(row, wherePart, params));
+      const total = filtered.reduce((acc, row) => acc + Number(row[sumCol] || 0), 0);
+      return [{ [alias]: total, total_bytes: total, sum: total }];
+    }
+
     // Handle GROUP BY queries like SELECT clinic_id, COUNT(*) as cnt FROM "table" WHERE ... GROUP BY clinic_id
     const groupByMatch = sql.match(/SELECT\s+(?:")?([a-z0-9_]+)(?:")?,\s*COUNT\(\*\)(?:\s+as\s+([a-z0-9_]+))?\s+FROM\s+(?:")?([a-z0-9_]+)(?:")?(?:\s+WHERE\s+([\s\S]+?))?\s+GROUP\s+BY\s+(?:")?([a-z0-9_]+)(?:")?/i);
     if (groupByMatch) {
