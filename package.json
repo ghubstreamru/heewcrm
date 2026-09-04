@@ -39,6 +39,7 @@
     "test:file-quarantine": "node scripts/file-storage-validation-quarantine-smoke.mjs",
     "test:file-retention": "node scripts/file-storage-retention-smoke.mjs",
     "test:jobs": "node scripts/job-queue-smoke.mjs",
+    "test:jobs-dlq": "node scripts/job-queue-dlq-smoke.mjs",
     "test:clients": "node scripts/clients-smoke.mjs",
     "test:clients-metadata-write": "node scripts/clients-metadata-write-smoke.mjs",
     "test:clients-metadata-kill-switch": "node scripts/clients-metadata-kill-switch-smoke.mjs",

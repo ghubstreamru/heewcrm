@@ -1250,8 +1250,9 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
 7. `D5.2.3` — [x] завершено (MIME/size validation, quarantine и scan status: детекция magic bytes, блокировка исполняемых файлов PE/ELF, проверка лимитов и квот, EICAR антивирус, карантин и блокировка ссылок, npm run test:file-quarantine).
 8. `D5.2.4` — [x] завершено (Retention, legal hold и orphan cleanup: типизированные классы хранения medical/financial/operational/ephemeral, абсолютный запрет удаления при legal hold, очистка просроченных файлов и dangling storage objects, npm run test:file-retention).
 9. `D5.3.1` — [x] завершено (Job status, priority, attempts, progress и cancellation: персистентная схема `job_queue` для SQLite и PostgreSQL, приоритетная выборка 1..100 `ORDER BY priority DESC, id ASC`, учёт попыток и экспоненциальный retry backoff, репортинг прогресса 0..100%, немедленная и graceful отмена, потенантная изоляция и идемпотентность, `npm run test:jobs`).
-10. `D5.3.2` — Dead letter queue, poison pill isolation, alert integration (изоляция ядовитых задач, отдельная DLQ-очередь, SRE-алерты).
-11. Затем последовательно `D5.3.3`–`D5.3.4` → `D5.4` → `D5.5` → `D5.6` → `R1` (Релизный контур v1.0); этап `10` заблокирован до выполнения `R1.1`–`R1.6`. P0-исправления по-прежнему могут прервать очередь.
+10. `D5.3.2` — [x] завершено (Dead letter queue, poison pill isolation, alert integration: персистентная схема `job_dead_letter_queue` для SQLite и PostgreSQL, мгновенная изоляция ядовитых задач без лишних retry, перенос после исчерпания попыток, SRE-алерты через Loop.ru/Ntfy со строгими бейджами `[CRITICAL]`/`[WARNING]`, Zero-Emoji стандарт, Replay/Discard управление и JobCircuitBreaker от каскадных сбоев, `npm run test:jobs-dlq`).
+11. `D5.3.3` — Distributed worker locking и graceful shutdown (распределённые блокировки задач, heartbeat воркеров, перехват зависших задач после сбоя узла, graceful shutdown).
+12. Затем последовательно `D5.3.4` → `D5.4` → `D5.5` → `D5.6` → `R1` (Релизный контур v1.0); этап `10` заблокирован до выполнения `R1.1`–`R1.6`. P0-исправления по-прежнему могут прервать очередь.
 
 ## Общий Definition of Done
 

@@ -1,4 +1,10 @@
 import { DIALECTS } from '../db/dialect.js';
+import {
+  isPoisonPill,
+  moveToDeadLetterQueue,
+  FAILURE_REASON,
+  POISON_SEVERITY,
+} from './dead-letter-queue.js';
 
 /**
  * Enterprise Job Queue
@@ -376,6 +382,8 @@ export async function failJob({
   error,
   retryDelayMs = null,
   clinicId = null,
+  autoDlq = false,
+  alertDispatcher = null,
 }) {
   if (!client) throw new Error('[CRITICAL] Database client is required');
   if (!jobId) throw new Error('[CRITICAL] jobId is required');
@@ -396,6 +404,28 @@ export async function failJob({
 
   const errorStr = error instanceof Error ? `${error.message}\n${error.stack || ''}`.trim() : String(error);
   const nextAttempts = (currentJob.attempts || 0) + 1;
+
+  // Check for immediate poison pill condition
+  const poisonCheck = isPoisonPill(error, currentJob);
+  if (autoDlq && poisonCheck.isPoison && poisonCheck.reason !== FAILURE_REASON.EXHAUSTED_MAX_ATTEMPTS) {
+    const dlqRecord = await moveToDeadLetterQueue({
+      client,
+      jobId,
+      clinicId,
+      failureReason: poisonCheck.reason,
+      errorDetails: errorStr,
+      poisonSeverity: poisonCheck.severity,
+      alertDispatcher,
+    });
+    return {
+      status: JOB_STATUS.FAILED,
+      attempts: nextAttempts,
+      maxAttempts: currentJob.maxAttempts,
+      finalError: errorStr,
+      isPoisonPill: true,
+      dlq: dlqRecord,
+    };
+  }
 
   if (nextAttempts < currentJob.maxAttempts) {
     // Exponential backoff: 1s, 2s, 4s, 8s... capped at 60s
@@ -425,11 +455,25 @@ export async function failJob({
 
   await client.run(failSql, [nextAttempts, errorStr, jobId]);
 
+  let dlqRecord = null;
+  if (autoDlq) {
+    dlqRecord = await moveToDeadLetterQueue({
+      client,
+      jobId,
+      clinicId,
+      failureReason: FAILURE_REASON.EXHAUSTED_MAX_ATTEMPTS,
+      errorDetails: errorStr,
+      poisonSeverity: POISON_SEVERITY.HIGH,
+      alertDispatcher,
+    });
+  }
+
   return {
     status: JOB_STATUS.FAILED,
     attempts: nextAttempts,
     maxAttempts: currentJob.maxAttempts,
     finalError: errorStr,
+    dlq: dlqRecord,
   };
 }
 
@@ -556,3 +600,19 @@ export async function listJobs({
   const rows = await client.all(sql, params);
   return (rows || []).map(normalizeJobRow);
 }
+
+// Re-export Dead Letter Queue functionality for unified entry point
+export {
+  initializeDeadLetterQueueSchema,
+  moveToDeadLetterQueue,
+  replayDeadLetterJob,
+  discardDeadLetterJob,
+  getDeadLetterJob,
+  listDeadLetterJobs,
+  isPoisonPill,
+  JobCircuitBreaker,
+  globalJobCircuitBreaker,
+  DLQ_REPLAY_STATUS,
+  POISON_SEVERITY,
+  FAILURE_REASON,
+} from './dead-letter-queue.js';
