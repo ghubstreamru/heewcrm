@@ -14980,12 +14980,23 @@ app.get("/metrics", async (req, res) => {
     }
   }
   res.setHeader("Content-Type", "text/plain; version=0.0.4; charset=utf-8");
-  res.send(await renderPrometheusMetrics());
+  res.send(await renderPrometheusMetrics(db));
 });
 
 // --- Маршруты встроенной телеметрии (Observability, Loki Logs, Alerts) ---
-app.get("/api/admin/telemetry/metrics", ...requireSupportL2, async (_req, res) => {
-  res.json(await getMetricsSummary());
+app.get("/api/admin/telemetry/metrics", ...requireSupportL2, async (req, res, next) => {
+  try {
+    const isSuperAdmin = Boolean(req.currentUser?.is_super_admin);
+    const requestedClinicId = req.query.clinicId ? Number(req.query.clinicId) : null;
+    const clinicId = isSuperAdmin
+      ? requestedClinicId
+      : (req.currentUser?.clinic_id || null);
+
+    const summary = await getMetricsSummary(db, { clinicId });
+    res.json(summary);
+  } catch (err) {
+    next(err);
+  }
 });
 
 app.get("/api/admin/telemetry/domain-metrics", ...requireSupportL2, async (_req, res) => {

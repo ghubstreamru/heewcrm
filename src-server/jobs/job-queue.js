@@ -7,6 +7,7 @@ import {
   FAILURE_REASON,
   POISON_SEVERITY,
 } from './dead-letter-queue.js';
+import { recordJobExecution } from '../telemetry/metrics.js';
 
 /**
  * Enterprise Job Queue
@@ -431,6 +432,17 @@ export async function completeJob({
 
   await client.run(updateSql, [resultStr, jobId]);
 
+  const durationSec = currentJob.startedAt
+    ? Math.max(0, (Date.now() - new Date(currentJob.startedAt).getTime()) / 1000)
+    : (currentJob.lockedAt ? Math.max(0, (Date.now() - new Date(currentJob.lockedAt).getTime()) / 1000) : 0);
+
+  recordJobExecution({
+    jobType: currentJob.jobType,
+    status: 'completed',
+    durationSec,
+    clinicId: currentJob.clinicId,
+  });
+
   return getJob({ client, jobId, clinicId });
 }
 
@@ -465,10 +477,19 @@ export async function failJob({
 
   const errorStr = error instanceof Error ? `${error.message}\n${error.stack || ''}`.trim() : String(error);
   const nextAttempts = (currentJob.attempts || 0) + 1;
+  const durationSec = currentJob.startedAt
+    ? Math.max(0, (Date.now() - new Date(currentJob.startedAt).getTime()) / 1000)
+    : (currentJob.lockedAt ? Math.max(0, (Date.now() - new Date(currentJob.lockedAt).getTime()) / 1000) : 0);
 
   // Check for immediate poison pill condition
   const poisonCheck = isPoisonPill(error, currentJob);
   if (autoDlq && poisonCheck.isPoison && poisonCheck.reason !== FAILURE_REASON.EXHAUSTED_MAX_ATTEMPTS) {
+    recordJobExecution({
+      jobType: currentJob.jobType,
+      status: 'failed',
+      durationSec,
+      clinicId: currentJob.clinicId,
+    });
     const dlqRecord = await moveToDeadLetterQueue({
       client,
       jobId,
@@ -499,6 +520,13 @@ export async function failJob({
 
     await client.run(retrySql, [nextAttempts, errorStr, scheduledFor, jobId]);
 
+    recordJobExecution({
+      jobType: currentJob.jobType,
+      status: 'retrying',
+      durationSec,
+      clinicId: currentJob.clinicId,
+    });
+
     return {
       status: JOB_STATUS.RETRYING,
       attempts: nextAttempts,
@@ -515,6 +543,13 @@ export async function failJob({
     : `UPDATE job_queue SET status = 'failed', attempts = ?, last_error = ?, completed_at = CURRENT_TIMESTAMP, locked_by = NULL, locked_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?`;
 
   await client.run(failSql, [nextAttempts, errorStr, jobId]);
+
+  recordJobExecution({
+    jobType: currentJob.jobType,
+    status: 'failed',
+    durationSec,
+    clinicId: currentJob.clinicId,
+  });
 
   let dlqRecord = null;
   if (autoDlq) {

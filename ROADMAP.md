@@ -1254,7 +1254,16 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
     - Сервис инспекции и агрегации распределённых трейсов `src-server/telemetry/trace-service.js`: метод `getTraceTimeline` объединяет HTTP-логи, задачи, DLQ, workflow, AI и аудит в единый строго хронологический таймлайн с абсолютной изоляцией тенантов (Tenant Isolation).
     - API инспекции трейсов: эндпоинт `GET /api/admin/telemetry/traces/:correlationId` с разграничением прав.
     - Проверено: `npm run test:trace-correlation` — 100% pass на обоих диалектах (SQLite и PostgreSQL).
-  - [ ] `D5.5.2` Error rate, latency, queue depth и resource metrics.
+  - [x] `D5.5.2` Error rate, latency, queue depth и resource metrics.
+    - Реализованы 4 столпа телеметрии в едином движке `src-server/telemetry/metrics.js`:
+      - Error Rate: дифференцированный учёт HTTP-кодов (2xx, 3xx, 4xx, 5xx), глобальные и потенантные доли ошибок, рейтинг сбойных маршрутов (top failing routes), сбои фоновых задач (`heew_job_failures_total`), автоматизаций workflow (`heew_workflow_step_errors_total`) и вызовов AI (`heew_ai_failures_total`).
+      - Latency: расчёт квантилей P50, P90, P95, P99 и гистограмм для HTTP API, времени выполнения SQL-запросов (с разбивкой на предупреждения >100ms и критические >500ms через `recordDbQuery`), длительности задач по типам (`recordJobExecution`), шагов и прогонов workflow (`recordWorkflowStepExecution`, `recordWorkflowRunExecution`), задержки обработки и генерации токенов AI (`recordAiExecution`).
+      - Queue Depth & Lag: персистентный сбор глубин очередей `job_queue` по статусам (`pending`, `running`, `retrying`, `completed`, `failed`, `canceled`), замер лага ожидания старейшей задачи (`queueWaitLagSeconds`), глубина Dead Letter Queue (`dlqCount`), число изолированных poison pills, активные воркеры (`activeWorkersCount`) и активные прогоны workflow (`activeWorkflowRuns`).
+      - Resource Metrics: дифференциальный замер процента CPU процесса (`calculateCpuUsagePercent` на базе дельт `process.cpuUsage()`), мониторинг Event Loop Lag и Event Loop Utilization (`perf_hooks.eventLoopUtilization`), детализированная разбивка памяти (RSS, Heap Used, Heap Total, External, ArrayBuffers, Heap utilization ratio), метрики хоста (Load Averages, Core Count, Host Memory) и размеры БД/WAL SQLite.
+    - Экспорт метрик: официальный Prometheus Exposition Format (`renderPrometheusMetrics` на `/metrics`) с бакетами гистограмм, `# HELP` и `# TYPE`, а также JSON API панели управления (`getMetricsSummary` на `GET /api/admin/telemetry/metrics`).
+    - Строгая потенантная изоляция (Tenant Isolation): `collectQueueMetrics` и `getMetricsSummary` фильтруют очереди, лаги и ошибки строго по `clinic_id`.
+    - 100% обратная совместимость с подсистемой SRE-алертов (`src-server/telemetry/alerts.js`).
+    - Проверено: `npm run test:telemetry-metrics` — 100% pass на обоих диалектах (SQLite и PostgreSQL).
   - [ ] `D5.5.3` Security events: auth, permissions, exports, destroy и secret access.
   - [ ] `D5.5.4` Alert routing, deduplication и runbooks.
 - [ ] `D5.6` Политика retention и экспорт данных клиники.
@@ -1313,8 +1322,9 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
 15. `D5.4.3` — [x] завершено (RPO/RTO и документированный drill: схема `dr_drills_log`, `calculateCurrentRpo`, `executeDisasterRecoveryDrill` с замером RPO/RTO и сопоставлением с SLA, выпуск SRE-алертов `[CRITICAL]`/`[WARNING]`, Zero-Emoji стандарт, `npm run test:backup-dr-drill`).
 16. `D5.4.4` — [x] завершено (Backup metadata, files и secrets coordination: схема composite_backups, createCompositeBackupBundle, restoreCompositeBackupBundle с валидацией 100% ссылочной целостности файлов и БД, Tamper Resistance, npm run test:backup-composite).
 17. `D5.5.1` — [x] завершено (Request/job/workflow trace correlation: AsyncLocalStorage контекст, W3C traceparent, автоматическое наследование в logger, job_queue, DLQ, workflow, AI и audit_log, сервис getTraceTimeline с потенантной изоляцией, npm run test:trace-correlation).
-18. `D5.5.2` — Error rate, latency, queue depth и resource metrics.
-19. Затем последовательно `D5.5.3` → `D5.5.4` → `D5.6` → `R1` (Релизный контур v1.0); этап `10` заблокирован до выполнения `R1.1`–`R1.6`. P0-исправления по-прежнему могут прервать очередь.
+18. `D5.5.2` — [x] завершено (Error rate, latency, queue depth и resource metrics: 4 столпа телеметрии, дифференциальный CPU %, Event Loop Lag и ELU, сбор глубин очередей и лага ожидания с SQLite/PostgreSQL, Prometheus /metrics, потенантная изоляция, `npm run test:telemetry-metrics`).
+19. `D5.5.3` — Security events: auth, permissions, exports, destroy и secret access.
+20. Затем последовательно `D5.5.4` → `D5.6` → `R1` (Релизный контур v1.0); этап `10` заблокирован до выполнения `R1.1`–`R1.6`. P0-исправления по-прежнему могут прервать очередь.
 
 ## Общий Definition of Done
 

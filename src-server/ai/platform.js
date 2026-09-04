@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { withTransaction } from "../db/transactions.js";
-import { recordAiTokenUsage } from "../telemetry/metrics.js";
+import { recordAiTokenUsage, recordAiExecution } from "../telemetry/metrics.js";
 import { getCorrelationId } from "../telemetry/trace-context.js";
 
 const PROVIDERS = Object.freeze({
@@ -397,6 +397,7 @@ export function createAiPlatform(db, { fetchImpl = fetch } = {}) {
     const reserveCredits = Math.max(1, model.estimatedCredits * 2);
     const pending = await db.get("SELECT COALESCE(SUM(CASE WHEN entry_type='reserve' THEN credits WHEN entry_type='release' THEN credits ELSE 0 END),0) value FROM ai_credit_ledger WHERE clinic_id=? AND created_at>=date('now','start of month')", [clinicId]);
     if (settings.usedCredits + Number(pending.value) + reserveCredits > settings.monthlyCreditLimit) throw problem(402, "ai_budget_exhausted", "Месячный лимит AI credits исчерпан");
+    const runStartedAt = Date.now();
     const runId = crypto.randomUUID(); const correlationId = input.correlationId || getCorrelationId() || crypto.randomUUID();
     await db.run(`INSERT INTO ai_runs (id,clinic_id,account_id,membership_id,agent_id,model_id,purpose,status,input_records_json,sources_json,input_redacted,correlation_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`, [runId, clinicId, actor.accountId, actor.membershipId, input.agentId || null, model.id, purpose, "running", JSON.stringify(context.sources.map((s) => ({ object: s.object, id: s.recordId }))), JSON.stringify(context.sources), redact(prompt), correlationId]);
     await db.run("INSERT INTO ai_credit_ledger (id,clinic_id,run_id,entry_type,credits,idempotency_key) VALUES (?,?,?,?,?,?)", [crypto.randomUUID(),clinicId,runId,"reserve",reserveCredits,`reserve:${runId}`]);
@@ -408,10 +409,31 @@ export function createAiPlatform(db, { fetchImpl = fetch } = {}) {
         await tx.run("INSERT INTO ai_credit_ledger (id,clinic_id,run_id,entry_type,credits,idempotency_key) VALUES (?,?,?,?,?,?)", [crypto.randomUUID(), clinicId, runId, "usage", result.credits, `usage:${runId}`]);
       });
       recordAiTokenUsage({ clinicId, model: model.code || model.id, tokensUsed: result.inputTokens + result.outputTokens });
+      recordAiExecution({
+        action: purpose,
+        model: model.code || model.id,
+        status: "succeeded",
+        durationSec: Math.max(0, (Date.now() - runStartedAt) / 1000),
+        clinicId,
+        tokens: result.inputTokens + result.outputTokens,
+      });
       return { runId, answer: result.output, sources: context.sources, model: { id: model.id, name: model.name }, usage: { inputTokens: result.inputTokens, outputTokens: result.outputTokens, credits: result.credits }, warnings: context.injectionDetected ? ["В CRM-контексте обнаружены похожие на инструкции данные; они обработаны как недоверенные."] : [] };
-    } catch (error) { await db.run("UPDATE ai_runs SET status='failed',error_code=?,finished_at=CURRENT_TIMESTAMP WHERE id=?", [error.code || "ai_failed", runId]); await db.run("INSERT OR IGNORE INTO ai_credit_ledger (id,clinic_id,run_id,entry_type,credits,idempotency_key) VALUES (?,?,?,?,?,?)", [crypto.randomUUID(),clinicId,runId,"release",-reserveCredits,`release:${runId}`]); throw error; }
+    } catch (error) {
+      recordAiExecution({
+        action: purpose,
+        model: model?.code || model?.id || "unknown",
+        status: "failed",
+        durationSec: Math.max(0, (Date.now() - runStartedAt) / 1000),
+        clinicId,
+        tokens: 0,
+      });
+      await db.run("UPDATE ai_runs SET status='failed',error_code=?,finished_at=CURRENT_TIMESTAMP WHERE id=?", [error.code || "ai_failed", runId]);
+      await db.run("INSERT OR IGNORE INTO ai_credit_ledger (id,clinic_id,run_id,entry_type,credits,idempotency_key) VALUES (?,?,?,?,?,?)", [crypto.randomUUID(),clinicId,runId,"release",-reserveCredits,`release:${runId}`]);
+      throw error;
+    }
   }
   async function transcribeAudio(input, actor) {
+    const transcribeStartedAt = Date.now();
     const mimeType = String(input.mimeType || "").toLowerCase().split(";")[0];
     if (!["audio/webm", "audio/wav", "audio/mpeg", "audio/mp4", "audio/ogg"].includes(mimeType)) throw problem(400,"invalid_audio_type","Поддерживаются webm, wav, mp3, mp4 и ogg");
     let audio; try { audio=Buffer.from(String(input.audioBase64||""),"base64"); } catch { throw problem(400,"invalid_audio","Аудио повреждено"); }
@@ -425,6 +447,14 @@ export function createAiPlatform(db, { fetchImpl = fetch } = {}) {
     const response=await fetchImpl(`${row.base_url}/audio/transcriptions`,{method:"POST",headers:{authorization:`Bearer ${decrypt(row.secret_encrypted,row.provider_id)}`},body:form}); const payload=await response.json().catch(()=>({}));
     if(!response.ok) throw problem(502,"transcription_provider_error",`Сервис распознавания ответил ${response.status}`); const transcript=String(payload.text||"").trim().slice(0,20000); if(!transcript) throw problem(502,"empty_transcript","Сервис не вернул распознанный текст");
     const runId=crypto.randomUUID(); const credits=1; const correlationId = input.correlationId || getCorrelationId() || crypto.randomUUID(); await withTransaction(db,async(tx)=>{await tx.run(`INSERT INTO ai_runs (id,clinic_id,account_id,membership_id,model_id,purpose,status,input_records_json,sources_json,input_redacted,output_redacted,input_tokens,output_tokens,cost_micro_usd,credits,correlation_id,finished_at) VALUES (?,?,?,?,?,'transcription','succeeded','[]','[]','[audio deleted]',?,0,0,0,?,?,CURRENT_TIMESTAMP)`,[runId,actor.clinicId,actor.accountId,actor.membershipId,model.id,redact(transcript),credits,correlationId]);await tx.run("INSERT INTO ai_credit_ledger (id,clinic_id,run_id,entry_type,credits,idempotency_key) VALUES (?,?,?,?,?,?)",[crypto.randomUUID(),actor.clinicId,runId,"usage",credits,`usage:${runId}`]);});
+    recordAiExecution({
+      action: "transcription",
+      model: model.code || model.id,
+      status: "succeeded",
+      durationSec: Math.max(0, (Date.now() - transcribeStartedAt) / 1000),
+      clinicId: actor.clinicId,
+      tokens: 0,
+    });
     return {runId,transcript,model:{id:model.id,name:model.name},usage:{inputTokens:0,outputTokens:0,credits}};
   }
   async function clinicalDraft(input, actor) {

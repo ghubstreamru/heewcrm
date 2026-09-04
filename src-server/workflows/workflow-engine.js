@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import dns from "node:dns/promises";
 import net from "node:net";
 import { getCorrelationId, runWithTrace } from "../telemetry/trace-context.js";
+import { recordWorkflowStepExecution, recordWorkflowRunExecution } from "../telemetry/metrics.js";
 import { normalizeWorkflowGraph, WORKFLOW_SAFE_RERUN_NODE_TYPES } from "./workflow-graph.js";
 
 const RUN_STATUSES = new Set(["queued", "running", "waiting", "paused", "cancelled", "succeeded", "failed"]);
@@ -391,6 +392,7 @@ export function createWorkflowEngine(db, options = {}) {
       );
     }
     let output;
+    const nodeStartedAt = Date.now();
     try {
       if (simulate && ["search_record", "create_record", "update_record", "create_task", "notification", "message_draft", "http_request", "ai_action"].includes(node.type)) {
         output = { simulated: true, type: node.type, input: rendered };
@@ -443,9 +445,21 @@ export function createWorkflowEngine(db, options = {}) {
         "UPDATE workflow_run_steps SET status = ?, output_json = ?, finished_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
         [simulate ? "simulated" : "succeeded", json(output), stepId],
       );
+      recordWorkflowStepExecution({
+        nodeType: node.type,
+        status: simulate ? 'simulated' : 'succeeded',
+        durationSec: Math.max(0, (Date.now() - nodeStartedAt) / 1000),
+        clinicId: run.clinic_id,
+      });
       return output;
     } catch (error) {
       await db.run("UPDATE workflow_run_steps SET status = 'failed', error_message = ?, finished_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = ?", [String(error.message).slice(0, 1000), stepId]);
+      recordWorkflowStepExecution({
+        nodeType: node.type,
+        status: 'failed',
+        durationSec: Math.max(0, (Date.now() - nodeStartedAt) / 1000),
+        clinicId: run.clinic_id,
+      });
       throw error;
     }
   }
@@ -503,6 +517,11 @@ export function createWorkflowEngine(db, options = {}) {
         "UPDATE workflow_runs SET status = 'succeeded', output_json = ?, context_json = ?, finished_at = CURRENT_TIMESTAMP, next_attempt_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
         [json(state.steps), json(state), row.id],
       );
+      recordWorkflowRunExecution({
+        status: 'succeeded',
+        durationSec: Math.max(0, (Date.now() - new Date(row.started_at || row.created_at || Date.now()).getTime()) / 1000),
+        clinicId: row.clinic_id,
+      });
     });
   }
 
@@ -523,6 +542,11 @@ export function createWorkflowEngine(db, options = {}) {
             await db.run("UPDATE workflow_runs SET status = 'queued', error_message = ?, next_attempt_at = datetime('now', ?), updated_at = CURRENT_TIMESTAMP WHERE id = ?", [String(error.message).slice(0, 1000), `+${RETRY_DELAYS_SECONDS[attempt - 1]} seconds`, claimed.id]);
           } else {
             await db.run("UPDATE workflow_runs SET status = 'failed', error_message = ?, finished_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = ?", [String(error.message).slice(0, 1000), claimed.id]);
+            recordWorkflowRunExecution({
+              status: 'failed',
+              durationSec: Math.max(0, (Date.now() - new Date(claimed.started_at || claimed.created_at || Date.now()).getTime()) / 1000),
+              clinicId: claimed.clinic_id,
+            });
           }
         }
       }

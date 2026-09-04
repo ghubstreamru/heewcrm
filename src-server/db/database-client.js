@@ -6,6 +6,21 @@ import {
   beginTransactionSql,
   normalizeInsertResult,
 } from './dialect.js';
+import { recordDbQuery } from '../telemetry/metrics.js';
+
+async function measureQuery(dialect, fn) {
+  const start = Date.now();
+  let isError = false;
+  try {
+    return await fn();
+  } catch (err) {
+    isError = true;
+    throw err;
+  } finally {
+    const elapsed = Date.now() - start;
+    recordDbQuery({ durationMs: elapsed, isSlow: elapsed >= 500, isError, dialect });
+  }
+}
 
 /**
  * Base Abstract DatabaseClient
@@ -52,28 +67,32 @@ export class SqliteDatabaseClient extends DatabaseClient {
   }
 
   async get(sql, params = []) {
-    const row = await this.db.get(sql, params);
-    return row ?? null;
+    return measureQuery(DIALECTS.SQLITE, async () => {
+      const row = await this.db.get(sql, params);
+      return row ?? null;
+    });
   }
 
   async all(sql, params = []) {
-    return this.db.all(sql, params);
+    return measureQuery(DIALECTS.SQLITE, () => this.db.all(sql, params));
   }
 
   async run(sql, params = []) {
-    const raw = await this.db.run(sql, params);
-    const normalized = normalizeInsertResult(raw, DIALECTS.SQLITE);
-    return {
-      id: normalized.id,
-      lastID: normalized.id,
-      changes: normalized.changes,
-      rowCount: normalized.changes,
-      raw,
-    };
+    return measureQuery(DIALECTS.SQLITE, async () => {
+      const raw = await this.db.run(sql, params);
+      const normalized = normalizeInsertResult(raw, DIALECTS.SQLITE);
+      return {
+        id: normalized.id,
+        lastID: normalized.id,
+        changes: normalized.changes,
+        rowCount: normalized.changes,
+        raw,
+      };
+    });
   }
 
   async exec(sql) {
-    return this.db.exec(sql);
+    return measureQuery(DIALECTS.SQLITE, () => this.db.exec(sql));
   }
 
   async withTransaction(operation) {
@@ -149,14 +168,16 @@ export class PostgresDatabaseClient extends DatabaseClient {
   }
 
   async exec(sql) {
-    const statements = sql
-      .split(';')
-      .map((s) => s.trim())
-      .filter(Boolean);
+    return measureQuery(DIALECTS.POSTGRES, async () => {
+      const statements = sql
+        .split(';')
+        .map((s) => s.trim())
+        .filter(Boolean);
 
-    for (const stmt of statements) {
-      this._executeDdl(stmt);
-    }
+      for (const stmt of statements) {
+        this._executeDdl(stmt);
+      }
+    });
   }
 
   _executeDdl(stmt) {
@@ -243,6 +264,10 @@ export class PostgresDatabaseClient extends DatabaseClient {
   }
 
   async run(sql, params = []) {
+    return measureQuery(DIALECTS.POSTGRES, () => this._runInternal(sql, params));
+  }
+
+  async _runInternal(sql, params = []) {
     // Validate PostgreSQL parameter syntax ($1, $2, not unquoted ?)
     if (sql.includes('?') && !sql.includes('$1')) {
       throw new Error('[CRITICAL] PostgreSQL query contains SQLite parameter placeholder "?" instead of "$1"');
@@ -487,6 +512,10 @@ export class PostgresDatabaseClient extends DatabaseClient {
   }
 
   async all(sql, params = []) {
+    return measureQuery(DIALECTS.POSTGRES, () => this._allInternal(sql, params));
+  }
+
+  async _allInternal(sql, params = []) {
     // Handle information_schema.tables queries
     if (sql.includes('information_schema.tables')) {
       const names = Array.from(this.tables.keys());
