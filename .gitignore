@@ -12,6 +12,7 @@ dist
 dist-ssr
 *.local
 .heew-integration-key
+.heew-backup-key
 auth.mjs
 .env
 .env.*

@@ -42,6 +42,7 @@
     "test:jobs-dlq": "node scripts/job-queue-dlq-smoke.mjs",
     "test:worker-locking": "node scripts/worker-locking-smoke.mjs",
     "test:job-scheduler": "node scripts/job-scheduler-smoke.mjs",
+    "test:backup-retention": "node scripts/backup-retention-smoke.mjs",
     "test:clients": "node scripts/clients-smoke.mjs",
     "test:clients-metadata-write": "node scripts/clients-metadata-write-smoke.mjs",
     "test:clients-metadata-kill-switch": "node scripts/clients-metadata-kill-switch-smoke.mjs",

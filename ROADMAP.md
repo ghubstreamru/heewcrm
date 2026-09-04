@@ -1218,7 +1218,14 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
     - Rate Limiting (`checkJobRateLimit`): скользящее окно частоты создания задач.
     - Проверено: `npm run test:job-scheduler` — 100% pass на обоих диалектах (SQLite и PostgreSQL).
 - [ ] `D5.4` Backup, проверяемое restore и disaster recovery drill.
-  - [ ] `D5.4.1` Encrypted automated backups и retention tiers.
+  - [x] `D5.4.1` Encrypted automated backups и retention tiers.
+    - Криптографический контейнер `HEEW_BAK_V1`: аутентифицированное шифрование AES-256-GCM с 12-байтным IV и 16-байтным Authentication Tag, безопасная деривация ключей через HKDF-SHA256 (`src-server/backup/backup-crypto.js`).
+    - Модуль `src-server/backup/backup-service.js`: персистентная схема `database_backups` для SQLite и PostgreSQL (`backup_id`, `tier`, `status`, `plain_checksum_sha256`, `encrypted_checksum_sha256`, `size_bytes`, `expires_at`, `manifest_json`).
+    - Создание шифрованных снимков БД (`createEncryptedBackup`) с генерацией криптографического манифеста и немедленным безопасным удалением исходного незашифрованного снимка.
+    - Верификация целостности (`verifyBackupIntegrity`): сверка двойных контрольных сумм SHA-256 и проверка криптографического Auth Tag с защитой от повреждения или подделки данных (Tamper Resistance).
+    - Многоуровневое хранение (`BACKUP_TIERS`): `hourly` (24 часа), `daily` (30 дней), `weekly` (12 недель), `monthly` (12 месяцев), `archive` (5 лет).
+    - Автоматическая ротация (`pruneExpiredBackups`) с неснижаемым защитным инвариантом (`minimumBackupsToKeep >= 1`), исключающим удаление последней рабочей резервной копии даже при сбое системных часов или расписания.
+    - Проверено: `npm run test:backup-retention` — 100% pass на обоих диалектах (SQLite и PostgreSQL).
   - [ ] `D5.4.2` Restore в изолированную среду с integrity checks.
   - [ ] `D5.4.3` RPO/RTO и документированный drill.
   - [ ] `D5.4.4` Backup metadata, files и secrets coordination.
@@ -1278,8 +1285,9 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
 10. `D5.3.2` — [x] завершено (Dead letter queue, poison pill isolation, alert integration: персистентная схема `job_dead_letter_queue` для SQLite и PostgreSQL, мгновенная изоляция ядовитых задач без лишних retry, перенос после исчерпания попыток, SRE-алерты через Loop.ru/Ntfy со строгими бейджами `[CRITICAL]`/`[WARNING]`, Zero-Emoji стандарт, Replay/Discard управление и JobCircuitBreaker от каскадных сбоев, `npm run test:jobs-dlq`).
 11. `D5.3.3` — [x] завершено (Distributed worker locking и graceful shutdown: схема `worker_heartbeats`, регистрация и heartbeat воркеров, продление аренды `renewJobLock`, обнаружение и перехват брошенных задач `reclaimStalledJobs` с возвратом в `retrying` или изоляцией в DLQ, `GracefulShutdownManager` с режимом `draining`, взаимное исключение при конкурентном захвате, `npm run test:worker-locking`).
 12. `D5.3.4` — [x] завершено (Job rate limits, concurrency caps, cron schedules и missed-run policy: схема `job_schedules`, timezone-aware cron парсер, политики `SKIP`/`RUN_ONCE`/`CATCH_UP`, `tickScheduler`, Fair Share потенантный параллелизм и per-job-type caps, скользящий rate limiter, `npm run test:job-scheduler`).
-13. `D5.4.1` — Encrypted automated backups и retention tiers (автоматизированные шифрованные бэкапы, уровни хранения, планирование и верификация целостности).
-14. Затем последовательно `D5.4.2` → `D5.4.3` → `D5.4.4` → `D5.5` → `D5.6` → `R1` (Релизный контур v1.0); этап `10` заблокирован до выполнения `R1.1`–`R1.6`. P0-исправления по-прежнему могут прервать очередь.
+13. `D5.4.1` — [x] завершено (Encrypted automated backups и retention tiers: контейнер `HEEW_BAK_V1` AES-256-GCM с Auth Tag и HKDF-SHA256 деривацией, персистентная схема `database_backups`, `createEncryptedBackup` с удалением незашифрованного снимка, `verifyBackupIntegrity` с защитой от повреждений, 5 уровней хранения `hourly`/`daily`/`weekly`/`monthly`/`archive`, автоматическая ротация `pruneExpiredBackups` с инвариантом `minimumBackupsToKeep >= 1`, `npm run test:backup-retention`).
+14. `D5.4.2` — Restore в изолированную среду с integrity checks (верификация контрольных сумм и структуры перед восстановлением, тестовое развертывание в isolated staging, validation checks).
+15. Затем последовательно `D5.4.3` → `D5.4.4` → `D5.5` → `D5.6` → `R1` (Релизный контур v1.0); этап `10` заблокирован до выполнения `R1.1`–`R1.6`. P0-исправления по-прежнему могут прервать очередь.
 
 ## Общий Definition of Done
 
