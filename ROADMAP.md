@@ -1225,8 +1225,12 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
     - Верификация целостности (`verifyBackupIntegrity`): сверка двойных контрольных сумм SHA-256 и проверка криптографического Auth Tag с защитой от повреждения или подделки данных (Tamper Resistance).
     - Многоуровневое хранение (`BACKUP_TIERS`): `hourly` (24 часа), `daily` (30 дней), `weekly` (12 недель), `monthly` (12 месяцев), `archive` (5 лет).
     - Автоматическая ротация (`pruneExpiredBackups`) с неснижаемым защитным инвариантом (`minimumBackupsToKeep >= 1`), исключающим удаление последней рабочей резервной копии даже при сбое системных часов или расписания.
-    - Проверено: `npm run test:backup-retention` — 100% pass на обоих диалектах (SQLite и PostgreSQL).
-  - [ ] `D5.4.2` Restore в изолированную среду с integrity checks.
+  - [x] `D5.4.2` Restore в изолированную среду с integrity checks.
+    - Персистентная схема аудита проверок `restore_verifications` (`verification_id`, `backup_id`, `status`, `target_environment`, `duration_ms`, `integrity_check_passed`, `schema_check_passed`, `row_counts_matched`, `tenants_matched`, `error_message`, `verification_details_json`).
+    - Модуль `src-server/backup/restore-service.js`: функция `restoreToIsolatedSandbox` выполняет предварительную проверку Auth Tag и контрольных сумм контейнера, потоковую расшифровку во временную песочницу, изолированный запуск клиента БД и автоматическую очистку артефактов (`cleanupAfter`).
+    - Функция `verifyRestoredDatabase`: глубокая валидация `PRAGMA integrity_check` (SQLite) / схемы (PostgreSQL), потабличная сверка наличия таблиц и точных счётчиков строк с манифестом, проверка доступности сохранённых тенантов (`tenantsMatched`).
+    - Отрицательные сценарии: повреждение зашифрованного контейнера (Tamper / Bit-flip) приводит к мгновенному криптографическому отказу до применения к БД, фиксации статуса `failed` в аудите и очистке артефактов.
+    - Проверено: `npm run test:backup-restore` — 100% pass на обоих диалектах (SQLite и PostgreSQL).
   - [ ] `D5.4.3` RPO/RTO и документированный drill.
   - [ ] `D5.4.4` Backup metadata, files и secrets coordination.
 - [ ] `D5.5` Monitoring, tracing, security log и alerts.
@@ -1286,8 +1290,9 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
 11. `D5.3.3` — [x] завершено (Distributed worker locking и graceful shutdown: схема `worker_heartbeats`, регистрация и heartbeat воркеров, продление аренды `renewJobLock`, обнаружение и перехват брошенных задач `reclaimStalledJobs` с возвратом в `retrying` или изоляцией в DLQ, `GracefulShutdownManager` с режимом `draining`, взаимное исключение при конкурентном захвате, `npm run test:worker-locking`).
 12. `D5.3.4` — [x] завершено (Job rate limits, concurrency caps, cron schedules и missed-run policy: схема `job_schedules`, timezone-aware cron парсер, политики `SKIP`/`RUN_ONCE`/`CATCH_UP`, `tickScheduler`, Fair Share потенантный параллелизм и per-job-type caps, скользящий rate limiter, `npm run test:job-scheduler`).
 13. `D5.4.1` — [x] завершено (Encrypted automated backups и retention tiers: контейнер `HEEW_BAK_V1` AES-256-GCM с Auth Tag и HKDF-SHA256 деривацией, персистентная схема `database_backups`, `createEncryptedBackup` с удалением незашифрованного снимка, `verifyBackupIntegrity` с защитой от повреждений, 5 уровней хранения `hourly`/`daily`/`weekly`/`monthly`/`archive`, автоматическая ротация `pruneExpiredBackups` с инвариантом `minimumBackupsToKeep >= 1`, `npm run test:backup-retention`).
-14. `D5.4.2` — Restore в изолированную среду с integrity checks (верификация контрольных сумм и структуры перед восстановлением, тестовое развертывание в isolated staging, validation checks).
-15. Затем последовательно `D5.4.3` → `D5.4.4` → `D5.5` → `D5.6` → `R1` (Релизный контур v1.0); этап `10` заблокирован до выполнения `R1.1`–`R1.6`. P0-исправления по-прежнему могут прервать очередь.
+14. `D5.4.2` — [x] завершено (Restore в изолированную среду с integrity checks: схема `restore_verifications`, `restoreToIsolatedSandbox`, `verifyRestoredDatabase` со сверкой `PRAGMA integrity_check`, структуры таблиц, строк и тенантов с манифестом, Tamper Resistance, очистка песочницы, `npm run test:backup-restore`).
+15. `D5.4.3` — RPO/RTO и документированный drill (регулярные DR-учения, автоматический запуск тестового восстановления по расписанию, измерение метрик RPO/RTO и алерты при превышении порогов).
+16. Затем последовательно `D5.4.4` → `D5.5` → `D5.6` → `R1` (Релизный контур v1.0); этап `10` заблокирован до выполнения `R1.1`–`R1.6`. P0-исправления по-прежнему могут прервать очередь.
 
 ## Общий Definition of Done
 
