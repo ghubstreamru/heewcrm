@@ -616,3 +616,14 @@ export {
   POISON_SEVERITY,
   FAILURE_REASON,
 } from './dead-letter-queue.js';
+
+// Re-export Distributed Worker Locking & Graceful Shutdown functionality
+export {
+  initializeWorkerLockingSchema,
+  registerWorker,
+  sendWorkerHeartbeat,
+  renewJobLock,
+  reclaimStalledJobs,
+  GracefulShutdownManager,
+  WORKER_STATUS,
+} from './worker-locking.js';

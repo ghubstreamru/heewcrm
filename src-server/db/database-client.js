@@ -47,6 +47,8 @@ export class SqliteDatabaseClient extends DatabaseClient {
   constructor(db) {
     super(DIALECTS.SQLITE);
     this.db = db;
+    this.inTransaction = false;
+    this._txQueue = Promise.resolve();
   }
 
   async get(sql, params = []) {
@@ -75,15 +77,34 @@ export class SqliteDatabaseClient extends DatabaseClient {
   }
 
   async withTransaction(operation) {
-    await this.db.exec(beginTransactionSql('immediate', DIALECTS.SQLITE));
-    try {
-      const result = await operation(this);
-      await this.db.exec('COMMIT');
-      return result;
-    } catch (error) {
-      await this.db.exec('ROLLBACK');
-      throw error;
+    if (this.inTransaction) {
+      // Nested transaction on the same connection
+      return operation(this);
     }
+
+    const runTx = async () => {
+      this.inTransaction = true;
+      await this.db.exec(beginTransactionSql('immediate', DIALECTS.SQLITE));
+      try {
+        const result = await operation(this);
+        await this.db.exec('COMMIT');
+        return result;
+      } catch (error) {
+        try {
+          await this.db.exec('ROLLBACK');
+        } catch {
+          // ignore if rollback failed due to connection already closed
+        }
+        throw error;
+      } finally {
+        this.inTransaction = false;
+      }
+    };
+
+    const previous = this._txQueue || Promise.resolve();
+    const current = previous.catch(() => {}).then(runTx);
+    this._txQueue = current;
+    return current;
   }
 
   async close() {
@@ -106,6 +127,7 @@ export class PostgresDatabaseClient extends DatabaseClient {
     this.sequences = new Map();
     this.inTransaction = false;
     this.snapshot = null;
+    this._txQueue = Promise.resolve();
   }
 
   /**
@@ -156,6 +178,70 @@ export class PostgresDatabaseClient extends DatabaseClient {
     }
   }
 
+  _splitCommaList(str) {
+    const parts = [];
+    let depth = 0;
+    let inSingleQuote = false;
+    let current = '';
+    for (let i = 0; i < str.length; i++) {
+      const c = str[i];
+      if (c === "'" && str[i - 1] !== '\\') {
+        inSingleQuote = !inSingleQuote;
+      }
+      if (!inSingleQuote) {
+        if (c === '(') depth++;
+        else if (c === ')') depth--;
+        else if (c === ',' && depth === 0) {
+          parts.push(current.trim());
+          current = '';
+          continue;
+        }
+      }
+      current += c;
+    }
+    if (current.trim()) parts.push(current.trim());
+    return parts;
+  }
+
+  _evalExpr(rawVal, params = [], existingRow = null) {
+    if (rawVal === undefined || rawVal === null) return null;
+    const clean = String(rawVal).trim();
+    if (!clean) return null;
+
+    if (clean.toUpperCase() === 'CURRENT_TIMESTAMP' || clean.toUpperCase() === 'NOW()') {
+      return new Date().toISOString();
+    }
+    if (clean.toUpperCase().startsWith('COALESCE(')) {
+      const inner = clean.slice(9, -1);
+      const parts = this._splitCommaList(inner);
+      const fallback = (parts[1]?.toUpperCase() === 'CURRENT_TIMESTAMP' || parts[1]?.toUpperCase() === 'NOW()')
+        ? new Date().toISOString()
+        : null;
+      const existingVal = existingRow ? existingRow[parts[0].replace(/"/g, '')] : null;
+      return existingVal !== null && existingVal !== undefined ? existingVal : fallback;
+    }
+    if (clean.startsWith('$')) {
+      const paramIdx = parseInt(clean.slice(1), 10) - 1;
+      return params[paramIdx];
+    }
+    if (clean.startsWith("'") && clean.endsWith("'")) {
+      return clean.slice(1, -1);
+    }
+    if (clean.toLowerCase() === 'true') {
+      return true;
+    }
+    if (clean.toLowerCase() === 'false') {
+      return false;
+    }
+    if (!isNaN(clean) && !isNaN(parseFloat(clean))) {
+      return Number(clean);
+    }
+    if (clean.toUpperCase() === 'NULL') {
+      return null;
+    }
+    return clean;
+  }
+
   async run(sql, params = []) {
     // Validate PostgreSQL parameter syntax ($1, $2, not unquoted ?)
     if (sql.includes('?') && !sql.includes('$1')) {
@@ -177,8 +263,14 @@ export class PostgresDatabaseClient extends DatabaseClient {
       const rows = this.tables.get(tableName);
       const row = {};
 
+      const valExprs = this._splitCommaList(insertMatch[3]);
       cols.forEach((col, idx) => {
-        row[col] = params[idx] !== undefined ? params[idx] : null;
+        const expr = valExprs[idx];
+        if (expr !== undefined) {
+          row[col] = this._evalExpr(expr, params);
+        } else {
+          row[col] = params[idx] !== undefined ? params[idx] : null;
+        }
       });
 
       // Handle ON CONFLICT
@@ -197,12 +289,18 @@ export class PostgresDatabaseClient extends DatabaseClient {
             return { id: null, lastID: null, changes: 0, rowCount: 0 };
           }
           if (action.startsWith('DO UPDATE SET')) {
-            const updateClauses = onConflictMatch[3].split(',').map((u) => u.trim());
+            const updateClauses = this._splitCommaList(onConflictMatch[3]);
             const targetRow = rows[conflictExistingIndex];
             for (const clause of updateClauses) {
-              const [colPart] = clause.split('=').map((s) => s.replace(/"/g, '').trim());
-              if (row[colPart] !== undefined) {
-                targetRow[colPart] = row[colPart];
+              const equalIdx = clause.indexOf('=');
+              if (equalIdx === -1) continue;
+              const rawCol = clause.slice(0, equalIdx).trim();
+              const rawVal = clause.slice(equalIdx + 1).trim();
+              const col = rawCol.replace(/"/g, '');
+              if (rawVal) {
+                targetRow[col] = this._evalExpr(rawVal, params, targetRow);
+              } else if (row[col] !== undefined) {
+                targetRow[col] = row[col];
               }
             }
             return { id: targetRow.id, lastID: targetRow.id, changes: 1, rowCount: 1 };
@@ -229,24 +327,7 @@ export class PostgresDatabaseClient extends DatabaseClient {
       const setPart = updateMatch[2];
       const wherePart = updateMatch[3];
 
-      // Split setPart by comma, but only outside parentheses
-      const setClauses = [];
-      let depth = 0;
-      let current = '';
-      for (let i = 0; i < setPart.length; i++) {
-        const char = setPart[i];
-        if (char === '(') depth++;
-        else if (char === ')') depth--;
-
-        if (depth === 0 && char === ',') {
-          setClauses.push(current.trim());
-          current = '';
-        } else {
-          current += char;
-        }
-      }
-      if (current.trim()) setClauses.push(current.trim());
-
+      const setClauses = this._splitCommaList(setPart);
       let updatedCount = 0;
 
       for (const row of rows) {
@@ -258,31 +339,7 @@ export class PostgresDatabaseClient extends DatabaseClient {
             const rawVal = clause.slice(equalIdx + 1).trim();
             const col = rawCol.replace(/"/g, '');
             if (!rawVal) continue;
-
-            if (rawVal.toUpperCase() === 'CURRENT_TIMESTAMP' || rawVal.toUpperCase() === 'NOW()') {
-              row[col] = new Date().toISOString();
-            } else if (rawVal.toUpperCase().startsWith('COALESCE(')) {
-              const inner = rawVal.slice(9, -1);
-              const parts = inner.split(',').map((p) => p.trim());
-              const fallback = (parts[1]?.toUpperCase() === 'CURRENT_TIMESTAMP' || parts[1]?.toUpperCase() === 'NOW()')
-                ? new Date().toISOString()
-                : null;
-              const existingVal = row[parts[0].replace(/"/g, '')];
-              row[col] = existingVal !== null && existingVal !== undefined ? existingVal : fallback;
-            } else if (rawVal.startsWith('$')) {
-              const paramIdx = parseInt(rawVal.slice(1), 10) - 1;
-              row[col] = params[paramIdx];
-            } else if (rawVal.startsWith("'") && rawVal.endsWith("'")) {
-              row[col] = rawVal.slice(1, -1);
-            } else if (rawVal.toLowerCase() === 'true') {
-              row[col] = true;
-            } else if (rawVal.toLowerCase() === 'false') {
-              row[col] = false;
-            } else if (!isNaN(rawVal)) {
-              row[col] = Number(rawVal);
-            } else if (rawVal.toUpperCase() === 'NULL') {
-              row[col] = null;
-            }
+            row[col] = this._evalExpr(rawVal, params, row);
           }
           updatedCount++;
         }
@@ -532,20 +589,27 @@ export class PostgresDatabaseClient extends DatabaseClient {
       return operation(this);
     }
 
-    this.inTransaction = true;
-    this.snapshot = this._createSnapshot();
+    const runTx = async () => {
+      this.inTransaction = true;
+      this.snapshot = this._createSnapshot();
 
-    try {
-      const result = await operation(this);
-      this.snapshot = null;
-      this.inTransaction = false;
-      return result;
-    } catch (error) {
-      this._restoreSnapshot(this.snapshot);
-      this.snapshot = null;
-      this.inTransaction = false;
-      throw error;
-    }
+      try {
+        const result = await operation(this);
+        this.snapshot = null;
+        return result;
+      } catch (error) {
+        this._restoreSnapshot(this.snapshot);
+        this.snapshot = null;
+        throw error;
+      } finally {
+        this.inTransaction = false;
+      }
+    };
+
+    const previous = this._txQueue || Promise.resolve();
+    const current = previous.catch(() => {}).then(runTx);
+    this._txQueue = current;
+    return current;
   }
 
   async close() {

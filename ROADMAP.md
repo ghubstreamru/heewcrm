@@ -1188,10 +1188,28 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
     - Добавлен скрипт `"test:file-retention": "node scripts/file-storage-retention-smoke.mjs"` в `package.json`.
     - Проверено: `npm run test:file-retention` — **100% pass** на SQLite, PostgreSQL и LocalStorageDriver; все 4 теста хранилища (`test:file-storage`, `test:file-security`, `test:file-quarantine`, `test:file-retention`) — **100% pass**; `npm run lint` — **0 ошибок / 0 новых предупреждений**; `npm run build` — собран без ошибок (3995 модулей).
 - [ ] `D5.3` Общая очередь jobs и планировщик.
-  - [ ] `D5.3.1` Job status, priority, attempts, progress и cancellation.
-  - [ ] `D5.3.2` Tenant fairness и concurrency limits.
-  - [ ] `D5.3.3` Idempotency и dead-letter handling.
-  - [ ] `D5.3.4` Schedule timezone и missed-run policy.
+  - [x] `D5.3.1` Job status, priority, attempts, progress и cancellation.
+    - Персистентная схема `job_queue` для SQLite и PostgreSQL с полями приоритета (1..100), статусов (pending, running, completed, failed, retrying, cancelled), прогресса (progress_stage, progress_percent), попыток и таймаутов.
+    - Атомарный захват задач `claimNextJob` с поддержкой сортировки по приоритетам и ID.
+    - Экспоненциальный retry backoff и обработка завершения.
+    - Механизмы отмены: немедленная (pending) и graceful cancellation token (running).
+    - Идемпотентность по `idempotency_key` и строгая потенантная изоляция `clinic_id`.
+    - Проверено: `npm run test:jobs` — 100% pass на обоих диалектах.
+  - [x] `D5.3.2` Dead letter queue, poison pill isolation, alert integration.
+    - Персистентная схема `job_dead_letter_queue` для SQLite и PostgreSQL с изоляцией ядовитых задач (`failureReason = POISON_PILL`) без лишних retry.
+    - Интеграция с диспетчером SRE-алертов: строгие бейджи `[CRITICAL]` и `[WARNING]`, Zero-Emoji стандарт, автоэскалация инцидентов.
+    - Операции Replay (повторный запуск с модификацией payload) и Discard (списание с аудитом).
+    - `JobCircuitBreaker` для защиты от каскадных отказов.
+    - Проверено: `npm run test:jobs-dlq` — 100% pass на обоих диалектах.
+  - [x] `D5.3.3` Distributed worker locking и graceful shutdown.
+    - Персистентная схема `worker_heartbeats` (`worker_id`, `hostname`, `pid`, `status`, `active_jobs_count`, `last_heartbeat_at`, `started_at`, `stopped_at`) для SQLite и PostgreSQL.
+    - Регистрация воркеров (`registerWorker`) и периодические пульсы (`sendWorkerHeartbeat`).
+    - Продление блокировки (`renewJobLock`): безопасное продление аренды только воркером-владельцем задачи, защита от перехвата чужих блокировок.
+    - Перехват зависших задач (`reclaimStalledJobs`): выявление просроченных блокировок и упавших узлов (`status = 'dead'` / прекращение heartbeat), безопасный возврат в `retrying` или автоматическая изоляция в Dead Letter Queue (`failureReason = 'ORPHANED_WORKER_CRASH'`) при исчерпании `max_attempts`.
+    - Менеджер плавного завершения (`GracefulShutdownManager`): перевод воркера в режим `draining`, блокировка захвата новых задач, дожидание завершения in-flight операций, откат зависших задач в `retrying` при превышении таймаута и перевод узла в `status = 'stopped'`.
+    - Взаимное исключение (Mutual Exclusion): атомарная сериализация транзакций и защита от гонок при конкурентном захвате несколькими воркерами.
+    - Проверено: `npm run test:worker-locking` — 100% pass на обоих диалектах.
+  - [ ] `D5.3.4` Job rate limits, concurrency caps, cron schedules и missed-run policy.
 - [ ] `D5.4` Backup, проверяемое restore и disaster recovery drill.
   - [ ] `D5.4.1` Encrypted automated backups и retention tiers.
   - [ ] `D5.4.2` Restore в изолированную среду с integrity checks.
@@ -1251,8 +1269,9 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
 8. `D5.2.4` — [x] завершено (Retention, legal hold и orphan cleanup: типизированные классы хранения medical/financial/operational/ephemeral, абсолютный запрет удаления при legal hold, очистка просроченных файлов и dangling storage objects, npm run test:file-retention).
 9. `D5.3.1` — [x] завершено (Job status, priority, attempts, progress и cancellation: персистентная схема `job_queue` для SQLite и PostgreSQL, приоритетная выборка 1..100 `ORDER BY priority DESC, id ASC`, учёт попыток и экспоненциальный retry backoff, репортинг прогресса 0..100%, немедленная и graceful отмена, потенантная изоляция и идемпотентность, `npm run test:jobs`).
 10. `D5.3.2` — [x] завершено (Dead letter queue, poison pill isolation, alert integration: персистентная схема `job_dead_letter_queue` для SQLite и PostgreSQL, мгновенная изоляция ядовитых задач без лишних retry, перенос после исчерпания попыток, SRE-алерты через Loop.ru/Ntfy со строгими бейджами `[CRITICAL]`/`[WARNING]`, Zero-Emoji стандарт, Replay/Discard управление и JobCircuitBreaker от каскадных сбоев, `npm run test:jobs-dlq`).
-11. `D5.3.3` — Distributed worker locking и graceful shutdown (распределённые блокировки задач, heartbeat воркеров, перехват зависших задач после сбоя узла, graceful shutdown).
-12. Затем последовательно `D5.3.4` → `D5.4` → `D5.5` → `D5.6` → `R1` (Релизный контур v1.0); этап `10` заблокирован до выполнения `R1.1`–`R1.6`. P0-исправления по-прежнему могут прервать очередь.
+11. `D5.3.3` — [x] завершено (Distributed worker locking и graceful shutdown: схема `worker_heartbeats`, регистрация и heartbeat воркеров, продление аренды `renewJobLock`, обнаружение и перехват брошенных задач `reclaimStalledJobs` с возвратом в `retrying` или изоляцией в DLQ, `GracefulShutdownManager` с режимом `draining`, взаимное исключение при конкурентном захвате, `npm run test:worker-locking`).
+12. `D5.3.4` — Job rate limits, concurrency caps, cron schedules и missed-run policy (потенантные и глобальные лимиты параллелизма, планировщик периодических задач с учётом таймзон и политики пропущенных запусков).
+13. Затем последовательно `D5.4` → `D5.5` → `D5.6` → `R1` (Релизный контур v1.0); этап `10` заблокирован до выполнения `R1.1`–`R1.6`. P0-исправления по-прежнему могут прервать очередь.
 
 ## Общий Definition of Done
 
