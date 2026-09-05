@@ -10,13 +10,13 @@ export async function initializeExtensionResources(db) {
     "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'clinic_extension_resources'"
   );
 
-  if (tableSql && !tableSql.sql.includes("'server_function'")) {
+  if (tableSql && (!tableSql.sql.includes("'server_function'") || !tableSql.sql.includes("'command_action'") || !tableSql.sql.includes("'ui_widget'"))) {
     await db.exec(`
       CREATE TABLE clinic_extension_resources_new (
         id TEXT PRIMARY KEY,
         clinic_id INTEGER NOT NULL REFERENCES clinics(id) ON DELETE CASCADE,
         extension_id TEXT NOT NULL REFERENCES platform_extensions(id) ON DELETE CASCADE,
-        resource_type TEXT NOT NULL CHECK (resource_type IN ('object', 'field', 'relation', 'view', 'layout', 'workflow', 'widget', 'server_function')),
+        resource_type TEXT NOT NULL CHECK (resource_type IN ('object', 'field', 'relation', 'view', 'layout', 'workflow', 'widget', 'ui_widget', 'server_function', 'command_action')),
         resource_id TEXT NOT NULL,
         resource_code TEXT NOT NULL,
         status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'deactivated')),
@@ -41,7 +41,7 @@ export async function initializeExtensionResources(db) {
         id TEXT PRIMARY KEY,
         clinic_id INTEGER NOT NULL REFERENCES clinics(id) ON DELETE CASCADE,
         extension_id TEXT NOT NULL REFERENCES platform_extensions(id) ON DELETE CASCADE,
-        resource_type TEXT NOT NULL CHECK (resource_type IN ('object', 'field', 'relation', 'view', 'layout', 'workflow', 'widget', 'server_function')),
+        resource_type TEXT NOT NULL CHECK (resource_type IN ('object', 'field', 'relation', 'view', 'layout', 'workflow', 'widget', 'ui_widget', 'server_function', 'command_action')),
         resource_id TEXT NOT NULL,
         resource_code TEXT NOT NULL,
         status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'deactivated')),
@@ -412,6 +412,24 @@ export async function installExtensionDeclarations(db, { clinicId, extensionId, 
     for (const fnDecl of declarations.serverFunctions) {
       if (fnDecl.name) {
         await trackResource("server_function", `fn_${fnDecl.name}`, fnDecl.name);
+      }
+    }
+  }
+
+  // 7. UI-виджеты (uiWidgets)
+  if (declarations.uiWidgets && Array.isArray(declarations.uiWidgets)) {
+    for (const wDecl of declarations.uiWidgets) {
+      if (wDecl.id) {
+        await trackResource("widget", `widget_${wDecl.id}`, wDecl.id);
+      }
+    }
+  }
+
+  // 8. Командные действия (commandActions)
+  if (declarations.commandActions && Array.isArray(declarations.commandActions)) {
+    for (const aDecl of declarations.commandActions) {
+      if (aDecl.id) {
+        await trackResource("command_action", `action_${aDecl.id}`, aDecl.id);
       }
     }
   }

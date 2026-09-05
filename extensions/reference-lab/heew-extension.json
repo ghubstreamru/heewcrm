@@ -73,10 +73,42 @@
     "uiWidgets": [
       {
         "id": "appointment_lab_panel",
-        "targetView": "appointment.details",
+        "name": "Лабораторные анализы",
         "title": "Лабораторные анализы",
-        "placement": "tab",
-        "icon": "flask-conical"
+        "target": "record_tab",
+        "targetObject": "appointment",
+        "entry": "widgets/lab-panel.html",
+        "icon": "flask-conical",
+        "minHeight": 260,
+        "permissionsRequired": ["medical_records.view"]
+      }
+    ],
+    "commandActions": [
+      {
+        "id": "send_sample_to_lab",
+        "name": "Отправить пробу в лабораторию",
+        "title": "Отправить пробу в лабораторию",
+        "icon": "flask-conical",
+        "target": "record",
+        "targetObject": "appointment",
+        "actionType": "server_function",
+        "handler": {
+          "functionName": "receiveLabResults"
+        },
+        "permissionsRequired": ["medical_records.write"]
+      },
+      {
+        "id": "open_lab_quick_order",
+        "name": "Бланк направления ВетЮнион",
+        "title": "Бланк направления ВетЮнион",
+        "icon": "flask-conical",
+        "target": "record",
+        "targetObject": "appointment",
+        "actionType": "open_widget",
+        "handler": {
+          "widgetId": "appointment_lab_panel"
+        },
+        "permissionsRequired": ["medical_records.view"]
       }
     ],
     "workflows": [

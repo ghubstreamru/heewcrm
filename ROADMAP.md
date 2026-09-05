@@ -583,7 +583,14 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
   - Добавлены эндпоинты инспекции: список запусков `GET /api/extensions/:id/functions/runs` и детали запуска `GET /api/extensions/:id/functions/runs/:runId`.
   - В эталонном пакете `ru.vetunion.lab-integration` реализованы 3 серверные функции: `receiveLabResults` (HTTP), `syncPendingReferrals` (Schedule) и `onReferralCreated` (Record).
   - Пройден расширенный E2E-аудит `scripts/r1-extension-audit.mjs` (`npm run test:r1-extension`): 123 проверки по 21 сьюту (100% PASS).
-- [ ] `10.4` Sandboxed UI widgets и command actions.
+- [x] `10.4` Sandboxed UI widgets и command actions.
+  - Реализован контейнер песочницы iframe с атрибутами `sandbox="allow-scripts allow-forms"` (без `allow-same-origin`, исключая доступ к DOM хоста, кукам и localStorage) и двусторонний типизированный мост `window.HeewExtensionBridge` (postMessage: auto-resize, toasts, trigger function, navigation, refresh).
+  - Внедрено наследование темы оформления: инъекция CSS-переменных Heew CRM (`--bg-background`, `--text-foreground`, `--primary`, `--border-color`, радиусы и шрифты) и CSP-заголовков безопасности (`default-src 'self' data: blob: 'unsafe-inline'`, `X-Frame-Options: SAMEORIGIN`, `X-Content-Type-Options: nosniff`).
+  - Валидатор `src-server/extensions/extension-validator.js` проверяет декларации `uiWidgets` (`record_tab`, `record_card`, `dashboard`, `modal`) и `commandActions` (`server_function`, `open_widget`, `link`) с валидацией требуемых прав.
+  - Создан сервис UI-компонентов расширений `src-server/extensions/extension-ui-service.js` с изоляцией тенантов, маршрутами `GET /api/extensions/widgets`, `GET /api/extensions/actions`, `GET /api/extensions/:id/widgets/:widgetId/frame`, `POST /api/extensions/:id/actions/:actionId/execute`, `GET /api/extensions/:id/assets/*assetPath`.
+  - Во фронтенде интегрированы `ExtensionWidgetFrame`, `ExtensionCommandDialog`, хуки `useExtensionWidgets` и `useExtensionActions`, динамические вкладки и контекстные действия расширений в карточке приема `AppointmentCardPage`.
+  - В эталонном пакете `ru.vetunion.lab-integration` добавлены виджет `appointment_lab_panel` (`extensions/reference-lab/widgets/lab-panel.html`) и действия `send_sample_to_lab`, `open_lab_quick_order`.
+  - Пройден расширенный E2E-аудит `scripts/r1-extension-audit.mjs` (`npm run test:r1-extension`): 170 проверок по 27 сьютам (100% PASS).
 - [ ] `10.5` OAuth connections и безопасное хранилище secrets.
 - [ ] `10.6` Install, upgrade, data migration, rollback и uninstall hooks.
 - [ ] `10.7` Подписанные пакеты, внутренний каталог и review permissions.

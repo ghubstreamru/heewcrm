@@ -24,25 +24,64 @@ function problem(status, code, message) {
  * Инициализация схем журнала запусков серверных функций и изолированного KV-хранилища
  */
 export async function initializeServerFunctions(db) {
+  const tableSql = await db.get(
+    "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'clinic_extension_function_runs'"
+  );
+
+  if (tableSql && !tableSql.sql.includes("'action'")) {
+    await db.exec(`
+      CREATE TABLE clinic_extension_function_runs_new (
+        id TEXT PRIMARY KEY,
+        clinic_id INTEGER NOT NULL REFERENCES clinics(id) ON DELETE CASCADE,
+        extension_id TEXT NOT NULL REFERENCES platform_extensions(id) ON DELETE CASCADE,
+        function_name TEXT NOT NULL,
+        trigger_type TEXT NOT NULL CHECK(trigger_type IN ('http', 'schedule', 'record', 'action')),
+        trigger_payload_json TEXT NOT NULL DEFAULT '{}',
+        status TEXT NOT NULL CHECK(status IN ('success', 'failed', 'timed_out')),
+        duration_ms INTEGER NOT NULL DEFAULT 0,
+        result_json TEXT,
+        error_message TEXT,
+        logs_json TEXT NOT NULL DEFAULT '[]',
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+
+      INSERT INTO clinic_extension_function_runs_new (
+        id, clinic_id, extension_id, function_name, trigger_type, trigger_payload_json,
+        status, duration_ms, result_json, error_message, logs_json, created_at
+      )
+      SELECT id, clinic_id, extension_id, function_name, trigger_type, trigger_payload_json,
+        status, duration_ms, result_json, error_message, logs_json, created_at
+      FROM clinic_extension_function_runs;
+
+      DROP TABLE clinic_extension_function_runs;
+      ALTER TABLE clinic_extension_function_runs_new RENAME TO clinic_extension_function_runs;
+
+      CREATE INDEX IF NOT EXISTS idx_extension_function_runs_lookup
+        ON clinic_extension_function_runs(clinic_id, extension_id, function_name, created_at DESC);
+    `);
+  } else {
+    await db.exec(`
+      CREATE TABLE IF NOT EXISTS clinic_extension_function_runs (
+        id TEXT PRIMARY KEY,
+        clinic_id INTEGER NOT NULL REFERENCES clinics(id) ON DELETE CASCADE,
+        extension_id TEXT NOT NULL REFERENCES platform_extensions(id) ON DELETE CASCADE,
+        function_name TEXT NOT NULL,
+        trigger_type TEXT NOT NULL CHECK(trigger_type IN ('http', 'schedule', 'record', 'action')),
+        trigger_payload_json TEXT NOT NULL DEFAULT '{}',
+        status TEXT NOT NULL CHECK(status IN ('success', 'failed', 'timed_out')),
+        duration_ms INTEGER NOT NULL DEFAULT 0,
+        result_json TEXT,
+        error_message TEXT,
+        logs_json TEXT NOT NULL DEFAULT '[]',
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_extension_function_runs_lookup
+        ON clinic_extension_function_runs(clinic_id, extension_id, function_name, created_at DESC);
+    `);
+  }
+
   await db.exec(`
-    CREATE TABLE IF NOT EXISTS clinic_extension_function_runs (
-      id TEXT PRIMARY KEY,
-      clinic_id INTEGER NOT NULL REFERENCES clinics(id) ON DELETE CASCADE,
-      extension_id TEXT NOT NULL REFERENCES platform_extensions(id) ON DELETE CASCADE,
-      function_name TEXT NOT NULL,
-      trigger_type TEXT NOT NULL CHECK(trigger_type IN ('http', 'schedule', 'record')),
-      trigger_payload_json TEXT NOT NULL DEFAULT '{}',
-      status TEXT NOT NULL CHECK(status IN ('success', 'failed', 'timed_out')),
-      duration_ms INTEGER NOT NULL DEFAULT 0,
-      result_json TEXT,
-      error_message TEXT,
-      logs_json TEXT NOT NULL DEFAULT '[]',
-      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
-    );
-
-    CREATE INDEX IF NOT EXISTS idx_extension_function_runs_lookup
-      ON clinic_extension_function_runs(clinic_id, extension_id, function_name, created_at DESC);
-
     CREATE TABLE IF NOT EXISTS clinic_extension_storage (
       clinic_id INTEGER NOT NULL REFERENCES clinics(id) ON DELETE CASCADE,
       extension_id TEXT NOT NULL REFERENCES platform_extensions(id) ON DELETE CASCADE,

@@ -199,6 +199,100 @@ export function validateExtensionManifest(manifest) {
     }
   }
 
+  // Валидация UI-виджетов (uiWidgets)
+  if (declarations.uiWidgets) {
+    if (!Array.isArray(declarations.uiWidgets)) {
+      errors.push("Секция 'uiWidgets' должна быть массивом");
+    } else {
+      for (const w of declarations.uiWidgets) {
+        if (!w.id || !/^[a-z0-9_-]+$/i.test(w.id)) {
+          errors.push(`Некорректный идентификатор виджета: '${w?.id}'`);
+        }
+        const title = w.title || w.name;
+        if (!title || typeof title !== "string") {
+          errors.push(`Виджет '${w?.id}' должен содержать заголовок 'title' или 'name'`);
+        }
+        const target = w.target || (w.placement === "tab" ? "record_tab" : w.placement);
+        if (!target || !["record_tab", "record_card", "dashboard", "modal"].includes(target)) {
+          errors.push(`Недопустимое место размещения виджета '${w?.id}': '${w?.target || w?.placement}'`);
+        }
+        if (!w.entry && !w.html) {
+          errors.push(`Виджет '${w?.id}' должен содержать точку входа 'entry' или 'html'`);
+        }
+        if (w.minHeight !== undefined) {
+          const h = Number(w.minHeight);
+          if (!Number.isFinite(h) || h < 50 || h > 2000) {
+            errors.push(`Высота minHeight виджета '${w?.id}' должна быть в диапазоне от 50 до 2000 px`);
+          }
+        }
+        if (w.permissionsRequired) {
+          if (!Array.isArray(w.permissionsRequired)) {
+            errors.push(`Права permissionsRequired виджета '${w?.id}' должны быть массивом`);
+          } else {
+            for (const p of w.permissionsRequired) {
+              if (FORBIDDEN_EXTENSION_PERMISSIONS.has(p)) {
+                errors.push(`Виджет '${w?.id}' не может запрашивать защищенное право '${p}'`);
+              }
+              if (!ALL_CATALOG_PERMISSIONS.has(p)) {
+                errors.push(`Запрашиваемое виджетом '${w?.id}' право '${p}' не существует в каталоге платформы`);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Валидация командных действий (commandActions)
+  if (declarations.commandActions) {
+    if (!Array.isArray(declarations.commandActions)) {
+      errors.push("Секция 'commandActions' должна быть массивом");
+    } else {
+      for (const a of declarations.commandActions) {
+        if (!a.id || !/^[a-z0-9_-]+$/i.test(a.id)) {
+          errors.push(`Некорректный идентификатор командного действия: '${a?.id}'`);
+        }
+        const title = a.title || a.name;
+        if (!title || typeof title !== "string") {
+          errors.push(`Действие '${a?.id}' должно содержать наименование 'title' или 'name'`);
+        }
+        if (!a.target || !["record", "global"].includes(a.target)) {
+          errors.push(`Недопустимый target действия '${a?.id}': '${a?.target}' (ожидается 'record' или 'global')`);
+        }
+        if (a.target === "record" && !a.targetObject) {
+          errors.push(`Для контекстного действия записи '${a?.id}' обязательно поле 'targetObject'`);
+        }
+        if (!a.actionType || !["server_function", "open_widget", "link"].includes(a.actionType)) {
+          errors.push(`Недопустимый actionType действия '${a?.id}': '${a?.actionType}'`);
+        }
+        if (!a.handler || typeof a.handler !== "object") {
+          errors.push(`Действие '${a?.id}' должно содержать объект 'handler'`);
+        } else {
+          if (a.actionType === "server_function" && !a.handler.functionName) {
+            errors.push(`Для действия типа server_function '${a?.id}' обязательно указание handler.functionName`);
+          }
+          if (a.actionType === "open_widget" && !a.handler.widgetId) {
+            errors.push(`Для действия типа open_widget '${a?.id}' обязательно указание handler.widgetId`);
+          }
+        }
+        if (a.permissionsRequired) {
+          if (!Array.isArray(a.permissionsRequired)) {
+            errors.push(`Права permissionsRequired действия '${a?.id}' должны быть массивом`);
+          } else {
+            for (const p of a.permissionsRequired) {
+              if (FORBIDDEN_EXTENSION_PERMISSIONS.has(p)) {
+                errors.push(`Действие '${a?.id}' не может запрашивать защищенное право '${p}'`);
+              }
+              if (!ALL_CATALOG_PERMISSIONS.has(p)) {
+                errors.push(`Запрашиваемое действием '${a?.id}' право '${p}' не существует в каталоге платформы`);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
   if (declarations.settingsSchema && typeof declarations.settingsSchema !== "object") {
     errors.push("Поле 'settingsSchema' должно быть объектом JSON Schema");
   }

@@ -58,6 +58,9 @@ import {
 } from "@/components/medical/clinical-pet-header";
 import { ClinicalRichEditor } from "@/components/medical/clinical-rich-editor";
 import { ClinicalEpisodePanel } from "@/components/medical/clinical-episode-panel";
+import { ExtensionWidgetFrame } from "@/components/extensions/extension-widget-frame";
+import { ExtensionCommandDialog, type ExtensionWidgetModalState } from "@/components/extensions/extension-command-dialog";
+import { useExtensionWidgets, useExtensionActions } from "@/components/extensions/use-extensions";
 import { animalTypeLabel } from "@/components/clients/animal-type-data";
 import { AnimalTypeIcon } from "@/components/clients/animal-type-icon";
 import { AppointmentReservationDialog } from "@/components/inventory/appointment-reservation-dialog";
@@ -91,7 +94,8 @@ type CardTab =
   | "pet"
   | "episode"
   | "finance"
-  | "history";
+  | "history"
+  | string;
 
 interface PetOption {
   id: number;
@@ -692,6 +696,20 @@ export function AppointmentCardPage({
     useState(false);
   const [declinedAutoCancel, setDeclinedAutoCancel] = useState(false);
 
+  const { widgets: extensionWidgets } = useExtensionWidgets({
+    target: "record_tab",
+    targetObject: "appointment",
+  });
+  const { actions: extensionActions, executeAction } = useExtensionActions({
+    target: "record",
+    targetObject: "appointment",
+  });
+  const [extensionModalState, setExtensionModalState] = useState<ExtensionWidgetModalState>({
+    isOpen: false,
+    widget: null,
+    title: "",
+  });
+
   const canViewWorkspace = Boolean(user?.permissions.includes("medical_records.view"));
   const canWriteWorkspace = Boolean(user?.permissions.includes("medical_records.write"));
   const canViewEpisode = Boolean(user?.permissions.includes("clinical_episodes.view"));
@@ -1187,9 +1205,12 @@ export function AppointmentCardPage({
       if (canViewEpisode) result.push({ id: "episode", label: "Эпизод" });
       if (canViewFinance) result.push({ id: "finance", label: "Финансы" });
       result.push({ id: "history", label: "История" });
+      for (const extWidget of extensionWidgets) {
+        result.push({ id: `ext_${extWidget.id}`, label: extWidget.title });
+      }
     }
     return result;
-  }, [isNew, canViewWorkspace, canViewEpisode, canViewFinance]);
+  }, [isNew, canViewWorkspace, canViewEpisode, canViewFinance, extensionWidgets]);
 
   const historyEvents = useMemo(() => {
     const events: Array<{
@@ -2200,6 +2221,45 @@ export function AppointmentCardPage({
             Сохранить изменения
           </Button>
         )}
+      {!isNew &&
+        appointment &&
+        extensionActions.map((extAction) => (
+          <Button
+            key={extAction.id}
+            variant="outline"
+            onClick={async () => {
+              if (extAction.actionType === "open_widget") {
+                const widgetId = extAction.handler?.widgetId;
+                const widget = extensionWidgets.find((w) => w.id === widgetId);
+                if (widget) {
+                  setExtensionModalState({
+                    isOpen: true,
+                    widget,
+                    title: extAction.title,
+                    context: {
+                      recordId: appointment.id,
+                      objectCode: "appointment",
+                      petId: appointment.petId,
+                      clientId: appointment.clientId,
+                    },
+                    size: extAction.handler?.size || "lg",
+                  });
+                } else {
+                  toast.error("Целевой виджет не найден");
+                }
+              } else if (extAction.actionType === "server_function") {
+                await executeAction(extAction, appointment.id, {
+                  petId: appointment.petId,
+                  clientId: appointment.clientId,
+                });
+                loadAppointmentData(appointment.id);
+              }
+            }}
+            disabled={isSaving}
+          >
+            {extAction.title}
+          </Button>
+        ))}
     </>
   );
 
@@ -2306,7 +2366,35 @@ export function AppointmentCardPage({
         {activeTab === "episode" && episodeView()}
         {activeTab === "finance" && financeView()}
         {activeTab === "history" && historyView()}
+        {activeTab.startsWith("ext_") && (() => {
+          const widgetId = activeTab.replace("ext_", "");
+          const extWidget = extensionWidgets.find((w) => w.id === widgetId);
+          if (!extWidget) return null;
+          return (
+            <ExtensionWidgetFrame
+              widget={extWidget}
+              context={{
+                recordId: appointmentId,
+                objectCode: "appointment",
+                petId: form.petId,
+                clientId: form.clientId,
+              }}
+              onRefresh={() => {
+                if (appointmentId) loadAppointmentData(appointmentId);
+              }}
+              onNavigate={navigate}
+            />
+          );
+        })()}
       </RecordWorkspace>
+
+      <ExtensionCommandDialog
+        state={extensionModalState}
+        onClose={() => setExtensionModalState({ isOpen: false, widget: null, title: "" })}
+        onRefresh={() => {
+          if (appointmentId) loadAppointmentData(appointmentId);
+        }}
+      />
 
       <Dialog
         open={Boolean(structuredStatus)}

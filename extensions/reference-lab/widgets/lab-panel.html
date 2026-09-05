@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Лабораторная панель ВетЮнион</title>
+  <style>
+    .lab-panel {
+      padding: 16px;
+      background: var(--bg-card, #f8fafc);
+      border: 1px solid var(--border-color, #e2e8f0);
+      border-radius: var(--radius, 8px);
+      font-size: 13px;
+    }
+    .lab-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 14px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--border-color, #e2e8f0);
+    }
+    .lab-title {
+      font-weight: 600;
+      font-size: 14px;
+      color: var(--text-foreground, #0f172a);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .lab-badge {
+      font-size: 11px;
+      font-weight: 500;
+      padding: 2px 8px;
+      border-radius: 9999px;
+      background: #e0f2fe;
+      color: #0369a1;
+      border: 1px solid #bae6fd;
+    }
+    .lab-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    .lab-card {
+      background: #ffffff;
+      border: 1px solid var(--border-color, #e2e8f0);
+      border-radius: 6px;
+      padding: 10px 12px;
+    }
+    .lab-label {
+      color: var(--text-muted, #64748b);
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      margin-bottom: 4px;
+    }
+    .lab-val {
+      font-weight: 500;
+      color: var(--text-foreground, #0f172a);
+      word-break: break-all;
+    }
+    .lab-status-pill {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 4px;
+      font-size: 11px;
+      font-weight: 600;
+    }
+    .status-completed {
+      background: #dcfce7;
+      color: #15803d;
+    }
+    .status-analyzing {
+      background: #fef3c7;
+      color: #b45309;
+    }
+    .status-registered {
+      background: #f1f5f9;
+      color: #475569;
+    }
+    .lab-actions {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .btn {
+      appearance: none;
+      border: 1px solid var(--border-color, #e2e8f0);
+      background: #ffffff;
+      color: var(--text-foreground, #0f172a);
+      padding: 6px 14px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background 0.15s ease, border-color 0.15s ease;
+    }
+    .btn:hover {
+      background: #f8fafc;
+      border-color: #cbd5e1;
+    }
+    .btn:disabled {
+      opacity: 0.6;
+      cursor: not-allowed;
+    }
+    .btn-primary {
+      background: var(--primary, #0284c7);
+      border-color: var(--primary, #0284c7);
+      color: #ffffff;
+    }
+    .btn-primary:hover {
+      background: var(--primary-hover, #0369a1);
+      border-color: var(--primary-hover, #0369a1);
+    }
+    .lab-log {
+      margin-top: 12px;
+      font-size: 11px;
+      color: var(--text-muted, #64748b);
+    }
+  </style>
+</head>
+<body>
+  <div class="lab-panel">
+    <div class="lab-header">
+      <div class="lab-title">
+        <span>ВетЮнион: Электронные направления</span>
+        <span class="lab-badge">Партнерская интеграция</span>
+      </div>
+      <div id="connectionStatus" class="lab-val" style="font-size: 11px; color: var(--text-muted, #64748b);">
+        Инициализация моста...
+      </div>
+    </div>
+
+    <div class="lab-grid">
+      <div class="lab-card">
+        <div class="lab-label">Штрихкод пробы</div>
+        <div id="sampleBarcode" class="lab-val">VU-2026-9041</div>
+      </div>
+      <div class="lab-card">
+        <div class="lab-label">Профиль исследования</div>
+        <div id="testProfile" class="lab-val">Биохимический профиль (18 показателей)</div>
+      </div>
+      <div class="lab-card">
+        <div class="lab-label">Статус исследования</div>
+        <div id="referralStatus" class="lab-val">
+          <span class="lab-status-pill status-analyzing">В лаборатории</span>
+        </div>
+      </div>
+      <div class="lab-card">
+        <div class="lab-label">Контекст записи</div>
+        <div id="recordInfo" class="lab-val">—</div>
+      </div>
+    </div>
+
+    <div class="lab-actions">
+      <button id="btnSync" class="btn btn-primary" type="button">
+        Синхронизировать статус
+      </button>
+      <button id="btnRefresh" class="btn" type="button">
+        Обновить данные CRM
+      </button>
+      <button id="btnNotify" class="btn" type="button">
+        Проверить уведомление
+      </button>
+    </div>
+
+    <div id="labLog" class="lab-log">Готово к работе.</div>
+  </div>
+
+  <script>
+    document.addEventListener("DOMContentLoaded", function() {
+      const statusEl = document.getElementById("connectionStatus");
+      const recordInfoEl = document.getElementById("recordInfo");
+      const logEl = document.getElementById("labLog");
+      const btnSync = document.getElementById("btnSync");
+      const btnRefresh = document.getElementById("btnRefresh");
+      const btnNotify = document.getElementById("btnNotify");
+
+      if (window.HeewExtensionBridge) {
+        window.HeewExtensionBridge.onInit(function(data) {
+          const ctx = data.context || {};
+          statusEl.textContent = "Подключено к Heew CRM";
+          statusEl.style.color = "var(--success, #16a34a)";
+
+          const recId = ctx.recordId || "—";
+          const objCode = ctx.objectCode || "appointment";
+          recordInfoEl.textContent = objCode + " #" + recId;
+
+          logEl.textContent = "Получен контекст записи: " + objCode + " #" + recId;
+          window.HeewExtensionBridge.sendResize();
+        });
+      }
+
+      btnSync.addEventListener("click", async function() {
+        btnSync.disabled = true;
+        btnSync.textContent = "Синхронизация...";
+        logEl.textContent = "Отправка запроса в функцию syncPendingReferrals...";
+
+        try {
+          if (window.HeewExtensionBridge) {
+            const res = await window.HeewExtensionBridge.callFunction("syncPendingReferrals", {
+              manualTrigger: true
+            });
+            logEl.textContent = "Синхронизация успешно выполнена.";
+            window.HeewExtensionBridge.showToast("Статус проб успешно синхронизирован с ВетЮнион", "success");
+            const statusVal = document.getElementById("referralStatus");
+            if (statusVal) {
+              statusVal.innerHTML = '<span class="lab-status-pill status-completed">Результаты готовы</span>';
+            }
+          }
+        } catch (err) {
+          logEl.textContent = "Ошибка синхронизации: " + (err.message || err);
+          if (window.HeewExtensionBridge) {
+            window.HeewExtensionBridge.showToast("Ошибка связи с лабораторией", "error");
+          }
+        } finally {
+          btnSync.disabled = false;
+          btnSync.textContent = "Синхронизировать статус";
+        }
+      });
+
+      btnRefresh.addEventListener("click", function() {
+        if (window.HeewExtensionBridge) {
+          window.HeewExtensionBridge.refresh();
+          window.HeewExtensionBridge.showToast("Обновление карточки CRM", "info");
+        }
+      });
+
+      btnNotify.addEventListener("click", function() {
+        if (window.HeewExtensionBridge) {
+          window.HeewExtensionBridge.showToast("Проба зарегистрирована в лабораторной системе", "info");
+        }
+      });
+    });
+  </script>
+</body>
+</html>

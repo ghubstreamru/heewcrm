@@ -10,6 +10,13 @@ import {
   getClinicFunctionRuns,
   getClinicFunctionRunById,
 } from "./extension-service.js";
+import {
+  getClinicExtensionWidgets,
+  getClinicExtensionActions,
+  renderWidgetHtml,
+  executeExtensionCommandAction,
+  resolveExtensionAsset,
+} from "./extension-ui-service.js";
 
 function route(handler) {
   return async (req, res, next) => {
@@ -276,6 +283,130 @@ export function registerExtensionRoutes({ app, db, requireClinicUser, requirePer
       }
 
       res.json({ run });
+    })
+  );
+
+  // 12. Список доступных UI-виджетов расширений
+  app.get(
+    "/api/extensions/widgets",
+    requireClinicUser,
+    route(async (req, res) => {
+      const clinicId = req.currentUser.clinic_id;
+      const { target, targetObject } = req.query;
+      const userPermissions = req.currentUser.permissions || [];
+
+      const widgets = await getClinicExtensionWidgets(db, {
+        clinicId,
+        target: target || null,
+        targetObject: targetObject || null,
+        userPermissions,
+      });
+
+      res.json({ widgets });
+    })
+  );
+
+  // 13. Список доступных командных действий расширений
+  app.get(
+    "/api/extensions/actions",
+    requireClinicUser,
+    route(async (req, res) => {
+      const clinicId = req.currentUser.clinic_id;
+      const { target, targetObject } = req.query;
+      const userPermissions = req.currentUser.permissions || [];
+
+      const actions = await getClinicExtensionActions(db, {
+        clinicId,
+        target: target || null,
+        targetObject: targetObject || null,
+        userPermissions,
+      });
+
+      res.json({ actions });
+    })
+  );
+
+  // 14. Отрендеренный изолированный sandboxed iframe фрейм виджета
+  app.get(
+    "/api/extensions/:id/widgets/:widgetId/frame",
+    requireClinicUser,
+    route(async (req, res) => {
+      const clinicId = req.currentUser.clinic_id;
+      const extensionId = req.params.id;
+      const widgetId = req.params.widgetId;
+      const userPermissions = req.currentUser.permissions || [];
+      const context = {
+        clinicId,
+        recordId: req.query.recordId || null,
+        objectCode: req.query.objectCode || null,
+        userId: req.currentUser.id,
+        userRole: req.currentUser.role,
+      };
+
+      const result = await renderWidgetHtml(db, {
+        clinicId,
+        extensionId,
+        widgetId,
+        userPermissions,
+        context,
+      });
+
+      for (const [header, val] of Object.entries(result.headers)) {
+        res.setHeader(header, val);
+      }
+      res.send(result.html);
+    })
+  );
+
+  // 15. Выполнение командного действия расширения
+  app.post(
+    "/api/extensions/:id/actions/:actionId/execute",
+    requireClinicUser,
+    route(async (req, res) => {
+      const clinicId = req.currentUser.clinic_id;
+      const extensionId = req.params.id;
+      const actionId = req.params.actionId;
+      const { targetRecordId, context } = req.body || {};
+      const userPermissions = req.currentUser.permissions || [];
+
+      const actor = {
+        accountId: req.currentUser.account_id,
+        membershipId: req.currentUser.id,
+      };
+
+      const result = await executeExtensionCommandAction(db, {
+        clinicId,
+        extensionId,
+        actionId,
+        targetRecordId: targetRecordId || null,
+        context: context || {},
+        actor,
+        userPermissions,
+        allowLocalHttp: process.env.NODE_ENV === "test",
+      });
+
+      res.status(result.status === "success" ? 200 : 400).json(result);
+    })
+  );
+
+  // 16. Безопасная раздача статических файлов ассетов расширения
+  app.get(
+    "/api/extensions/:id/assets/*assetPath",
+    requireClinicUser,
+    route(async (req, res) => {
+      const clinicId = req.currentUser.clinic_id;
+      const extensionId = req.params.id;
+      const assetSubpath = req.params.assetPath || req.params[0];
+
+      const asset = await resolveExtensionAsset(db, {
+        clinicId,
+        extensionId,
+        assetSubpath,
+      });
+
+      res.setHeader("Content-Type", asset.contentType);
+      res.setHeader("Cache-Control", "public, max-age=3600");
+      res.send(asset.buffer);
     })
   );
 }

@@ -6,6 +6,11 @@ import sqlite3 from "sqlite3";
 import { open } from "sqlite";
 import { validateExtensionManifest } from "../src-server/extensions/extension-validator.js";
 import { runSandboxedServerFunction } from "../src-server/extensions/server-functions-runtime.js";
+import {
+  getClinicExtensionWidgets,
+  getClinicExtensionActions,
+  renderWidgetHtml,
+} from "../src-server/extensions/extension-ui-service.js";
 
 const root = path.resolve(import.meta.dirname, "..");
 const temp = await mkdtemp(path.join(os.tmpdir(), "heew-r1-extension-"));
@@ -844,6 +849,294 @@ try {
   assert(reinstalledFnRes.status === 200, "Invoking server function succeeds immediately after reinstallation");
   await uninstDb2.close();
 
+  // -------------------------------------------------------------
+  // SUITE 22: UI Widgets & Command Actions Manifest Validation
+  // -------------------------------------------------------------
+  console.log("\n--- SUITE 22: UI Widgets & Command Actions Manifest Validation ---");
+  const validWidgetsManifest = {
+    ...referenceManifest,
+    declarations: {
+      uiWidgets: [
+        {
+          id: "custom_panel",
+          title: "Панель анализов",
+          target: "record_tab",
+          targetObject: "appointment",
+          entry: "widgets/lab-panel.html",
+          minHeight: 300,
+          permissionsRequired: ["medical_records.view"],
+        },
+      ],
+      commandActions: [
+        {
+          id: "custom_action",
+          title: "Отправить пробу",
+          target: "record",
+          targetObject: "appointment",
+          actionType: "server_function",
+          handler: { functionName: "receiveLabResults" },
+          permissionsRequired: ["medical_records.write"],
+        },
+      ],
+    },
+  };
+  const valWidgetRes = validateExtensionManifest(validWidgetsManifest);
+  assert(valWidgetRes.valid === true, "Valid uiWidgets and commandActions declarations pass validation");
+
+  // Negative: invalid target for widget
+  const invalidWidgetTarget = validateExtensionManifest({
+    ...referenceManifest,
+    declarations: {
+      uiWidgets: [{ id: "w1", title: "W", target: "unsupported_placement", entry: "w.html" }],
+    },
+  });
+  assert(invalidWidgetTarget.valid === false, "Widget with invalid target rejected");
+  assert(invalidWidgetTarget.errors.some((e) => e.includes("Недопустимое место размещения")), "Explains invalid widget target");
+
+  // Negative: missing entry or html
+  const noEntryWidget = validateExtensionManifest({
+    ...referenceManifest,
+    declarations: {
+      uiWidgets: [{ id: "w1", title: "W", target: "record_tab" }],
+    },
+  });
+  assert(noEntryWidget.valid === false, "Widget without entry or html rejected");
+
+  // Negative: invalid command action target
+  const badActionTarget = validateExtensionManifest({
+    ...referenceManifest,
+    declarations: {
+      commandActions: [{ id: "a1", title: "A", target: "unknown_target", actionType: "link", handler: { route: "/" } }],
+    },
+  });
+  assert(badActionTarget.valid === false, "Command action with invalid target rejected");
+
+  // Negative: record action without targetObject
+  const missingTargetObject = validateExtensionManifest({
+    ...referenceManifest,
+    declarations: {
+      commandActions: [{ id: "a1", title: "A", target: "record", actionType: "link", handler: { route: "/" } }],
+    },
+  });
+  assert(missingTargetObject.valid === false, "Record command action without targetObject rejected");
+
+  // Negative: privilege escalation in widget permissionsRequired
+  const escalateWidgetPerm = validateExtensionManifest({
+    ...referenceManifest,
+    declarations: {
+      uiWidgets: [{ id: "w1", title: "W", target: "modal", entry: "w.html", permissionsRequired: ["staff.manage"] }],
+    },
+  });
+  assert(escalateWidgetPerm.valid === false, "Widget with forbidden permission rejected");
+
+  // -------------------------------------------------------------
+  // SUITE 23: Declarations Registration of Widgets & Command Actions in DB
+  // -------------------------------------------------------------
+  console.log("\n--- SUITE 23: Declarations Registration of Widgets & Command Actions in DB ---");
+  const uiDeclDb = await open({ filename: databasePath, driver: sqlite3.Database });
+  const registeredWidget = await uiDeclDb.get(
+    "SELECT * FROM clinic_extension_resources WHERE clinic_id = ? AND extension_id = 'ru.vetunion.lab-integration' AND resource_type = 'widget' AND resource_code = 'appointment_lab_panel'",
+    [ownerAccount.clinic_id]
+  );
+  assert(Boolean(registeredWidget), "UI widget appointment_lab_panel registered in clinic_extension_resources");
+  assert(registeredWidget.status === "active", "Registered widget is in status active");
+
+  const registeredActions = await uiDeclDb.all(
+    "SELECT * FROM clinic_extension_resources WHERE clinic_id = ? AND extension_id = 'ru.vetunion.lab-integration' AND resource_type = 'command_action' ORDER BY resource_code",
+    [ownerAccount.clinic_id]
+  );
+  assert(registeredActions.length === 2, "Tracks 2 command actions for reference lab");
+  assert(registeredActions.some((a) => a.resource_code === "send_sample_to_lab" && a.status === "active"), "Tracks active send_sample_to_lab action");
+  assert(registeredActions.some((a) => a.resource_code === "open_lab_quick_order" && a.status === "active"), "Tracks active open_lab_quick_order action");
+  await uiDeclDb.close();
+
+  // -------------------------------------------------------------
+  // SUITE 24: Widgets & Actions Discovery API
+  // -------------------------------------------------------------
+  console.log("\n--- SUITE 24: Widgets & Actions Discovery API ---");
+  const widgetsApiRes = await fetch(`${origin}/api/extensions/widgets?target=record_tab&targetObject=appointment`, {
+    headers: { Cookie: cookieHeader },
+  });
+  const widgetsApiData = await widgetsApiRes.json();
+  assert(widgetsApiRes.status === 200, "GET /api/extensions/widgets returns HTTP 200");
+  assert(Array.isArray(widgetsApiData.widgets), "widgets is an array");
+  assert(widgetsApiData.widgets.some((w) => w.id === "appointment_lab_panel"), "appointment_lab_panel widget returned");
+  assert(widgetsApiData.widgets[0]?.frameUrl?.includes("/api/extensions/ru.vetunion.lab-integration/widgets/appointment_lab_panel/frame"), "Contains correct frameUrl");
+
+  const actionsApiRes = await fetch(`${origin}/api/extensions/actions?target=record&targetObject=appointment`, {
+    headers: { Cookie: cookieHeader },
+  });
+  const actionsApiData = await actionsApiRes.json();
+  assert(actionsApiRes.status === 200, "GET /api/extensions/actions returns HTTP 200");
+  assert(Array.isArray(actionsApiData.actions), "actions is an array");
+  assert(actionsApiData.actions.some((a) => a.id === "send_sample_to_lab"), "Returns send_sample_to_lab action");
+  assert(actionsApiData.actions.some((a) => a.id === "open_lab_quick_order"), "Returns open_lab_quick_order action");
+
+  // Inter-tenant check: Clinic 2 has no installed extension
+  const uiDeclDb2 = await open({ filename: databasePath, driver: sqlite3.Database });
+  const clinic2Widgets = await getClinicExtensionWidgets(uiDeclDb2, { clinicId: clinic2.id });
+  assert(clinic2Widgets.length === 0, "Clinic 2 gets 0 widgets (inter-tenant isolation)");
+  const clinic2Actions = await getClinicExtensionActions(uiDeclDb2, { clinicId: clinic2.id });
+  assert(clinic2Actions.length === 0, "Clinic 2 gets 0 actions (inter-tenant isolation)");
+  await uiDeclDb2.close();
+
+  // -------------------------------------------------------------
+  // SUITE 25: Sandboxed Widget Frame Delivery & CSP Security
+  // -------------------------------------------------------------
+  console.log("\n--- SUITE 25: Sandboxed Widget Frame Delivery & CSP Security ---");
+  const frameRes = await fetch(`${origin}/api/extensions/ru.vetunion.lab-integration/widgets/appointment_lab_panel/frame?recordId=1&objectCode=appointment`, {
+    headers: { Cookie: cookieHeader },
+  });
+  assert(frameRes.status === 200, "GET /widgets/:widgetId/frame returns HTTP 200");
+  const frameContentType = frameRes.headers.get("content-type");
+  assert(frameContentType?.includes("text/html"), "Frame served as text/html");
+
+  const cspHeader = frameRes.headers.get("content-security-policy");
+  assert(Boolean(cspHeader) && cspHeader.includes("default-src 'self'"), "Strict CSP header present on widget frame");
+  assert(frameRes.headers.get("x-frame-options") === "SAMEORIGIN", "X-Frame-Options set to SAMEORIGIN");
+  assert(frameRes.headers.get("x-content-type-options") === "nosniff", "X-Content-Type-Options nosniff set");
+
+  const frameHtml = await frameRes.text();
+  assert(frameHtml.includes("window.HeewExtensionBridge"), "Injected sandboxed HeewExtensionBridge SDK into frame");
+  assert(frameHtml.includes("--primary:"), "Injected Heew CRM theme CSS custom properties");
+  assert(frameHtml.includes("ВетЮнион"), "Renders widget template content");
+
+  // Inter-tenant check: Clinic 2 requesting widget frame
+  let clinic2FrameError = null;
+  try {
+    const isoFrameDb = await open({ filename: databasePath, driver: sqlite3.Database });
+    await renderWidgetHtml(isoFrameDb, {
+      clinicId: clinic2.id,
+      extensionId: "ru.vetunion.lab-integration",
+      widgetId: "appointment_lab_panel",
+    });
+    await isoFrameDb.close();
+  } catch (err) {
+    clinic2FrameError = err;
+  }
+  assert(clinic2FrameError?.status === 404, "Clinic 2 renderWidgetHtml throws 404 (inter-tenant isolation)");
+
+  // Anonymous check
+  const anonFrameRes = await fetch(`${origin}/api/extensions/ru.vetunion.lab-integration/widgets/appointment_lab_panel/frame`);
+  assert(anonFrameRes.status === 401, "Anonymous request for widget frame returns HTTP 401");
+
+  // -------------------------------------------------------------
+  // SUITE 26: Command Action Execution API
+  // -------------------------------------------------------------
+  console.log("\n--- SUITE 26: Command Action Execution API ---");
+  // Execute server_function action
+  const execFnRes = await fetch(`${origin}/api/extensions/ru.vetunion.lab-integration/actions/send_sample_to_lab/execute`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Cookie: cookieHeader,
+    },
+    body: JSON.stringify({
+      targetRecordId: "rec_123",
+      context: { barcode: "SAMPLE-CMD-ACTION-1" },
+    }),
+  });
+  const execFnData = await execFnRes.json();
+  assert(execFnRes.status === 200, "POST /actions/send_sample_to_lab/execute returns HTTP 200");
+  assert(execFnData.status === "success", "Action execution status is success");
+  assert(execFnData.actionType === "server_function", "Action type is server_function");
+  assert(Boolean(execFnData.runId), "Server function runId returned in execution result");
+
+  // Execute open_widget action
+  const execModalRes = await fetch(`${origin}/api/extensions/ru.vetunion.lab-integration/actions/open_lab_quick_order/execute`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Cookie: cookieHeader,
+    },
+    body: JSON.stringify({ targetRecordId: "rec_123" }),
+  });
+  const execModalData = await execModalRes.json();
+  assert(execModalRes.status === 200, "POST /actions/open_lab_quick_order/execute returns HTTP 200");
+  assert(execModalData.actionType === "open_widget", "Action type is open_widget");
+  assert(execModalData.openWidget?.widgetId === "appointment_lab_panel", "Returns target widgetId appointment_lab_panel");
+
+  // Nonexistent action returns 404
+  const badActionRes = await fetch(`${origin}/api/extensions/ru.vetunion.lab-integration/actions/nonexistent_action/execute`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Cookie: cookieHeader,
+    },
+    body: JSON.stringify({}),
+  });
+  assert(badActionRes.status === 404, "Executing nonexistent action returns HTTP 404");
+
+  // -------------------------------------------------------------
+  // SUITE 27: UI Widgets & Actions Lifecycle Deactivation & Reactivation
+  // -------------------------------------------------------------
+  console.log("\n--- SUITE 27: UI Widgets & Actions Lifecycle Deactivation & Reactivation ---");
+  // Uninstall extension
+  const uninst3Res = await fetch(`${origin}/api/extensions/ru.vetunion.lab-integration/uninstall`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Cookie: cookieHeader,
+    },
+  });
+  assert(uninst3Res.status === 200, "POST /uninstall returns HTTP 200");
+
+  // Verify discovery returns empty
+  const uninstWidgetsRes = await fetch(`${origin}/api/extensions/widgets?target=record_tab`, {
+    headers: { Cookie: cookieHeader },
+  });
+  const uninstWidgetsData = await uninstWidgetsRes.json();
+  assert(uninstWidgetsData.widgets?.length === 0, "No widgets returned after uninstallation");
+
+  const uninstActionsRes = await fetch(`${origin}/api/extensions/actions?target=record`, {
+    headers: { Cookie: cookieHeader },
+  });
+  const uninstActionsData = await uninstActionsRes.json();
+  assert(uninstActionsData.actions?.length === 0, "No actions returned after uninstallation");
+
+  // Verify frame access rejected
+  const blockedFrameRes = await fetch(`${origin}/api/extensions/ru.vetunion.lab-integration/widgets/appointment_lab_panel/frame`, {
+    headers: { Cookie: cookieHeader },
+  });
+  assert(blockedFrameRes.status === 404, "Frame endpoint returns HTTP 404 after uninstallation");
+
+  // Verify action execution rejected
+  const blockedActionRes = await fetch(`${origin}/api/extensions/ru.vetunion.lab-integration/actions/send_sample_to_lab/execute`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Cookie: cookieHeader,
+    },
+    body: JSON.stringify({ targetRecordId: 1 }),
+  });
+  assert(blockedActionRes.status === 404, "Action execution returns HTTP 404 after uninstallation");
+
+  // Reinstall
+  await fetch(`${origin}/api/extensions/ru.vetunion.lab-integration/install`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Cookie: cookieHeader,
+    },
+    body: JSON.stringify({
+      settings: {
+        api_key: "reactivated_token",
+        clinic_lab_id: "LAB-REACTIVATED",
+      },
+    }),
+  });
+
+  const reactivatedWidgetsRes = await fetch(`${origin}/api/extensions/widgets?target=record_tab`, {
+    headers: { Cookie: cookieHeader },
+  });
+  const reactivatedWidgetsData = await reactivatedWidgetsRes.json();
+  assert(reactivatedWidgetsData.widgets?.length > 0, "Widgets restored to active status after reinstall");
+
+  const reactivatedFrameRes = await fetch(`${origin}/api/extensions/ru.vetunion.lab-integration/widgets/appointment_lab_panel/frame`, {
+    headers: { Cookie: cookieHeader },
+  });
+  assert(reactivatedFrameRes.status === 200, "Widget frame accessible again after reinstall");
+
 } catch (err) {
   console.error("[CRITICAL UNCAUGHT ERROR]:", err);
   failedTests++;
@@ -858,13 +1151,13 @@ try {
 }
 
 console.log("\n======================================================================");
-console.log(`TOTAL SUITES: 21 | PASSED: ${passedTests} | FAILED: ${failedTests}`);
+console.log(`TOTAL SUITES: 27 | PASSED: ${passedTests} | FAILED: ${failedTests}`);
 console.log("======================================================================");
 
 if (failedTests > 0) {
   process.exit(1);
 } else {
-  console.log("[STATUS] All R1.6 / 10.1, 10.2 & 10.3 extension platform and server functions checks PASSED.\n");
+  console.log("[STATUS] All R1.6 / 10.1, 10.2, 10.3 & 10.4 extension platform checks PASSED.\n");
   process.exit(0);
 }
 
