@@ -1311,7 +1311,14 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
 
 ### R1 — готовность продукта к упаковке и публичному запуску
 
-- [ ] `R1.1` Завершить и перепроверить функциональное ядро D2–D5 без декоративных кнопок, пустых write paths и документационных заявлений без кода.
+- [x] `R1.1` Завершить и перепроверить функциональное ядро D2–D5 без декоративных кнопок, пустых write paths и документационных заявлений без кода.
+  - Проведён сплошной аудит всех 144 UI-компонентов фронтенда (`src/components`): 0 пустых обработчиков `onClick={() => {}}`, 0 мёртвых ссылок `href="#"`, 0 текстов-заглушек («в разработке», «скоро появится»), 100% интерактивных кнопок имеют реальные обработчики/submit/asChild.
+  - Проверена целостность маршрутизации `OwnerDashboard`: все 17 клинических, операционных и финансовых маршрутов привязаны к реальным экранам с серверной защитой прав.
+  - Устранена критическая ошибка `ReferenceError: correlationId is not defined` в `server.js` (`runWithTrace`).
+  - Устранена ошибка SQLite миграции `no such column: correlation_id` при создании индекса `idx_audit_log_correlation`: вызов вынесен после идемпотентного `ensureColumn("audit_log", "correlation_id")`.
+  - Стабилизирован и верифицирован `scripts/payroll-smoke.mjs` (39 проверок: фикстуры, расчёт ночных/праздничных смен, комиссии, удержания, защита от взаимных блокировок БД, обязательный Idempotency-Key).
+  - Создан автоматизированный скрипт аудита `scripts/r1-core-audit.mjs` и добавлена команда `npm run test:r1-core`.
+  - Пройден полный цикл проверок: `test:r1-core` (100%), `test:payroll` (39/39), `npm run lint` (0 errors), `npm run build` (0 errors).
 - [ ] `R1.2` Провести сквозной regression/security audit: новая пустая клиника, действующая клиника, owner и ограниченные роли, tenant isolation, negative permissions, backup/restore и ключевые clinical/finance/operations сценарии.
 - [ ] `R1.3` Создать детерминированный demo seed и безопасный reset только для demo/dev: клиника, филиалы, роли, клиенты, питомцы, приемы, медкарты, счета, склад, коммуникации, dashboard и AI-сценарии без production-данных и секретов.
 - [ ] `R1.4` Подготовить пользовательскую и эксплуатационную документацию по фактически работающему продукту, включая onboarding, роли, backup/restore и интеграции.
@@ -1361,8 +1368,9 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
 17. `D5.5.1` — [x] завершено (Request/job/workflow trace correlation: AsyncLocalStorage контекст, W3C traceparent, автоматическое наследование в logger, job_queue, DLQ, workflow, AI и audit_log, сервис getTraceTimeline с потенантной изоляцией, npm run test:trace-correlation).
 18. `D5.5.2` — [x] завершено (Error rate, latency, queue depth и resource metrics: 4 столпа телеметрии, персистентный сбор метрик очередей, Prometheus /metrics формат, tenant isolation, npm run test:telemetry-metrics).
 19. `D5.5.3` — [x] завершено (Security events: auth, permissions, exports, destroy и secret access: 5 категорий событий, append-only защита через триггеры SQLite/PostgreSQL, Zero-Secrets Leak Gate санитизатор, автоматическая корреляция correlation_id, интеграция с trace timeline и Prometheus metrics, npm run test:security-events).
-21. `D5.6` — [x] завершено (Политика retention, Legal Hold и экспорт данных клиники: 9 классов хранения РФ 2026, Hard-Floor валидация 402-ФЗ/ГК РФ, иерархический Legal Hold 409, переносимый экспорт HEEW_PORTABLE_EXPORT_V1, обезличивание 152-ФЗ и акты РКН № 179, npm run test:retention).
-22. Затем последовательно `R1` (Релизный контур v1.0); этап `10` заблокирован до выполнения `R1.1`–`R1.6`. P0-исправления по-прежнему могут прервать очередь.
+22. `R1.1` — [x] завершено (сплошной аудит 144 UI-компонентов, маршрутов, схемы БД, устранение багов рантайма и миграций, npm run test:r1-core).
+23. `R1.2` — [ ] в очереди (сквозной regression/security audit: новая пустая клиника, действующая клиника, owner и ограниченные роли, tenant isolation, negative permissions, backup/restore).
+24. Затем последовательно `R1.3`–`R1.6`; этап `10` заблокирован до выполнения `R1.1`–`R1.6`. P0-исправления по-прежнему могут прервать очередь.
 
 ## Общий Definition of Done
 

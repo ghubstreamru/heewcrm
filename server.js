@@ -392,8 +392,9 @@ app.use((req, res, next) => {
 
 // Global Telemetry & Request Tracing Middleware
 app.use((req, res, next) => {
-  req.correlationId = req.headers['x-correlation-id'] || crypto.randomUUID();
-  res.setHeader('X-Correlation-ID', req.correlationId);
+  const correlationId = req.headers['x-correlation-id'] || crypto.randomUUID();
+  req.correlationId = correlationId;
+  res.setHeader('X-Correlation-ID', correlationId);
 
   const startHrTime = process.hrtime();
 
@@ -1583,8 +1584,6 @@ async function initializeClientSchema() {
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
 
-    CREATE INDEX IF NOT EXISTS idx_audit_log_correlation ON audit_log(clinic_id, correlation_id);
-
     CREATE TABLE IF NOT EXISTS clinic_print_settings (
       clinic_id INTEGER PRIMARY KEY REFERENCES clinics(id) ON DELETE CASCADE,
       legal_name TEXT DEFAULT '',
@@ -1728,6 +1727,9 @@ async function initializeClientSchema() {
         template,
       );
   }
+
+  await ensureColumn("audit_log", "correlation_id", "TEXT DEFAULT NULL");
+  await db.exec("CREATE INDEX IF NOT EXISTS idx_audit_log_correlation ON audit_log(clinic_id, correlation_id)");
 
   await ensureColumn("clients", "home_phone", "TEXT DEFAULT ''");
   await ensureColumn("clients", "work_phone", "TEXT DEFAULT ''");
