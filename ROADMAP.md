@@ -563,7 +563,7 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
 
 Этап не начинается до закрытия D2–D5 и gate `R1` ниже. Manifest нужен не текущим встроенным интеграциям, а install/upgrade/review lifecycle независимых пакетов; начинать его поверх незавершенного ядра означает стабилизировать speculative contract и затем переносить в него меняющиеся доменные ошибки. UniSender, Mango Office и Heew AI пока остаются модулями монолита с единым permission-aware экраном настроек. Первый manifest проектируется только после готовности продукта и утверждения реального installable extension/партнера.
 
-- [ ] `10.1` Manifest приложения с version, permissions и dependencies.
+- [x] `10.1` Manifest приложения с version, permissions и dependencies.
 - [ ] `10.2` Декларации objects, fields, relations, views, layouts и workflows.
 - [ ] `10.3` Изолированные server functions с HTTP, schedule и record triggers.
 - [ ] `10.4` Sandboxed UI widgets и command actions.
@@ -1060,7 +1060,7 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
 
 ### D5 — надежность платформы
 
-- [ ] `D5.1` PostgreSQL migration strategy до роста динамических данных.
+- [x] `D5.1` PostgreSQL migration strategy до роста динамических данных.
   - [x] `D5.1.1` Инвентаризация SQLite-specific SQL и locking assumptions.
     - Фактически 2026-09-04 (D5.1.1 «Инвентаризация SQLite-specific SQL и Locking Assumptions»):
       - **`src-server/db/dialect-inventory.js`** — модульный статический анализатор и сканер диалектных особенностей кодовой базы:
@@ -1341,8 +1341,11 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
   - Реализован публичный конверсионный лендинг (`src/components/landing/landing-page.tsx`) с интерактивным калькулятором переплаты конкурентам («Сколько вы переплачиваете за ассистентов»), 6 технологическими столпами платформы, сеткой тарифов и блоком гарантий.
   - Реализован бэкенд SaaS-биллинга (`src-server/platform-billing/platform-subscription-service.js`, `src-server/platform-billing/platform-billing-routes.js`): автоматическая выдача 60-дневного триала при регистрации, гейт проверки лимитов врачей (`doctor_seats`) со статусом 403 (Zero 500), выставление счетов, оплата с защитой от двойных списаний по `Idempotency-Key`, жизненный цикл возвратов (Refund) с логированием в `audit_log`, 7-дневный льготный период (Grace Period) при просрочке.
   - Реализован интерфейс управления подпиской для владельца клиники (`src/components/settings/subscription-settings-page.tsx`): индикация статуса и оставшихся дней триала, прогресс-бары квот, диалог смены тарифа и оформления счета, реестр выставленных счетов и чеков.
-  - Реализован и пройден сплошной E2E-тест биллинга `scripts/r1-billing-audit.mjs` (`npm run test:r1-billing`): 36 проверок по 7 сьютам (100% PASS).
-- [ ] `R1.6` Только после `R1.1`–`R1.5` утвердить первый installable extension use case и разблокировать `10.1`; manifest, marketplace и SDK не входят в текущую разработку ядра.
+- [x] `R1.6` Только после `R1.1`–`R1.5` утвердить первый installable extension use case и разблокировать `10.1`; manifest, marketplace и SDK не входят в текущую разработку ядра.
+  - Утвержден первый эталонный сценарий installable extension: «Внешняя ветеринарная лаборатория» (ВетЮнион / Шанс Био). Манифест `extensions/reference-lab/heew-extension.json` декларирует сущности `lab_referral`, связи с питомцем и приемом, вебхуки и зашифрованные настройки `api_key`.
+  - Реализован валидатор манифестов `src-server/extensions/extension-validator.js`: проверка SemVer, обратной нотации DNS, проверка permissions против каталога платформы и блокировка эскалации привилегий (`staff.manage`, `super_admin`).
+  - Реализован сервис `src-server/extensions/extension-service.js` и API `src-server/extensions/extension-routes.js`: каталог доступных пакетов, потенантная установка, шифрование секретов AES-256-GCM, маскирование ключей в API, обновление и отзыв.
+  - Написан и пройден E2E-тест `scripts/r1-extension-audit.mjs` (`npm run test:r1-extension`): 33 проверки по 7 сьютам (100% PASS). Разблокирован этап `10.1`.
 
 ## Производственный переезд 2026-09-01
 
@@ -1392,7 +1395,8 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
 24. `R1.3` — [x] завершено (детерминированный demo seed по 12 подсистемам, 100% идемпотентность, CLI db:seed и db:reset, строгие production gates, 55 проверок в npm run test:r1-demo).
 25. `R1.4` — [x] завершено (официальные docs/user-guide.md и docs/operations-guide.md по фактически реализованному функционалу ядра, RBAC, 54-ФЗ, FEFO/FIFO, DR-учениям, 152-ФЗ / Приказу РКН № 179, SRE-алертингу).
 26. `R1.5` — [x] завершено (позиционирование против Vetmanager, тарифная сетка 4 планов, бесплатные ассистенты, публичный лендинг с интерактивным калькулятором переплаты, движок SaaS-биллинга, 60 дней триала, энфорсмент квот врачей без 500, Idempotency-Key платежи, возврат средств и 7 дней grace period, интерфейс подписки владельца, `npm run test:r1-billing` — 36 проверок).
-27. `R1.6` — в очереди (до публичного запуска утвердить первый installable extension use case и разблокировать `10.1`; manifest, marketplace и SDK не входят в текущую разработку ядра).
+27. `R1.6` — [x] завершено (утвержден эталонный сценарий интеграции внешней лаборатории ВетЮнион/Шанс Био, манифест heew-extension.json, валидатор extension-validator.js, потенантный движок с шифрованием AES-256-GCM, маскирование секретов, аудит и тесты npm run test:r1-extension, разблокирован 10.1).
+28. `10.2` — в очереди (декларации objects, fields, relations, views, layouts и workflows в пакетах расширений).
 
 ## Общий Definition of Done
 

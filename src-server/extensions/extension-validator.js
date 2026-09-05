@@ -1,0 +1,114 @@
+import { PERMISSION_GROUPS } from "../permissions/catalog.js";
+
+// Множество всех существующих permissions в каталоге
+const ALL_CATALOG_PERMISSIONS = new Set(
+  PERMISSION_GROUPS.flatMap((group) => group.permissions.map(([code]) => code))
+);
+
+// Список запрещенных для расширений системных прав (защита от эскалации привилегий)
+export const FORBIDDEN_EXTENSION_PERMISSIONS = new Set([
+  "staff.manage",
+  "clinic_settings.manage",
+  "audit.view",
+  "audit.manage",
+  "super_admin",
+  "super_admin.access",
+  "database.manage",
+  "api.manage",
+]);
+
+/**
+ * Валидатор манифеста расширения Heew CRM (v1)
+ * @param {object} manifest - JSON-объект манифеста
+ * @returns {{ valid: boolean, errors: string[], normalizedManifest?: object }}
+ */
+export function validateExtensionManifest(manifest) {
+  const errors = [];
+
+  if (!manifest || typeof manifest !== "object") {
+    return { valid: false, errors: ["Манифест должен быть объектом JSON"] };
+  }
+
+  // 1. Проверка идентификатора пакета (Reverse Domain Notation)
+  if (!manifest.id || typeof manifest.id !== "string") {
+    errors.push("Поле 'id' обязательно и должно быть строкой");
+  } else if (!/^[a-z0-9_-]+(\.[a-z0-9_-]+)+$/i.test(manifest.id)) {
+    errors.push("Идентификатор 'id' должен быть в формате обратного DNS (например, 'ru.vetunion.lab-integration')");
+  }
+
+  // 2. Проверка версии (SemVer)
+  if (!manifest.version || typeof manifest.version !== "string") {
+    errors.push("Поле 'version' обязательно");
+  } else if (!/^\d+\.\d+\.\d+(-[a-z0-9.]+)?$/i.test(manifest.version)) {
+    errors.push("Версия 'version' должна соответствовать SemVer (например, '1.0.0')");
+  }
+
+  // 3. Базовые метаданные
+  if (!manifest.name || typeof manifest.name !== "string" || manifest.name.trim().length < 3) {
+    errors.push("Название 'name' обязательно (минимум 3 символа)");
+  }
+  if (!manifest.description || typeof manifest.description !== "string") {
+    errors.push("Описание 'description' обязательно");
+  }
+
+  // 4. Проверка запрашиваемых прав доступа (Permissions)
+  const permissions = Array.isArray(manifest.permissions) ? manifest.permissions : [];
+  for (const perm of permissions) {
+    if (typeof perm !== "string") {
+      errors.push(`Некорректный формат права доступа: ${perm}`);
+      continue;
+    }
+
+    // Запрет эскалации привилегий
+    if (FORBIDDEN_EXTENSION_PERMISSIONS.has(perm)) {
+      errors.push(`Расширение не может запрашивать защищенное административное право '${perm}'`);
+    }
+
+    // Проверка наличия в каталоге платформы
+    if (!ALL_CATALOG_PERMISSIONS.has(perm)) {
+      errors.push(`Запрашиваемое право '${perm}' не существует в каталоге платформы`);
+    }
+  }
+
+  // 5. Декларации (Custom Objects, Widgets, Webhooks, Settings)
+  const declarations = manifest.declarations || {};
+  if (declarations.customObjects && Array.isArray(declarations.customObjects)) {
+    for (const obj of declarations.customObjects) {
+      if (!obj.code || !/^[a-z0-9_]+$/i.test(obj.code)) {
+        errors.push(`Некорректный код пользовательского объекта '${obj.code}'`);
+      }
+      if (!obj.name) {
+        errors.push(`Объект '${obj.code}' должен содержать наименование 'name'`);
+      }
+      if (obj.fields && Array.isArray(obj.fields)) {
+        for (const f of obj.fields) {
+          if (!f.code || !/^[a-z0-9_]+$/i.test(f.code)) {
+            errors.push(`Некорректный код поля '${f.code}' в объекте '${obj.code}'`);
+          }
+          if (!f.type) {
+            errors.push(`Поле '${f.code}' должно иметь тип данных 'type'`);
+          }
+        }
+      }
+    }
+  }
+
+  if (declarations.settingsSchema && typeof declarations.settingsSchema !== "object") {
+    errors.push("Поле 'settingsSchema' должно быть объектом JSON Schema");
+  }
+
+  return {
+    valid: errors.length === 0,
+    errors,
+    normalizedManifest: errors.length === 0 ? {
+      id: manifest.id.trim(),
+      version: manifest.version.trim(),
+      name: manifest.name.trim(),
+      description: manifest.description.trim(),
+      author: manifest.author || {},
+      minPlatformVersion: manifest.minPlatformVersion || "1.0.0",
+      permissions: Array.from(new Set(permissions)),
+      declarations: manifest.declarations || {},
+    } : null,
+  };
+}

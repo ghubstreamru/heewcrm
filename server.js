@@ -349,6 +349,8 @@ import {
   checkClinicLimit,
 } from "./src-server/platform-billing/platform-subscription-service.js";
 import { registerPlatformBillingRoutes } from "./src-server/platform-billing/platform-billing-routes.js";
+import { initializeExtensionPlatform } from "./src-server/extensions/extension-service.js";
+import { registerExtensionRoutes } from "./src-server/extensions/extension-routes.js";
 
 const app = express();
 const PORT = Number(process.env.PORT || 5000);
@@ -2867,6 +2869,7 @@ async function initDb() {
   await initializeImportJobs(db, IMPORT_STAGING_DIR);
   await initializePublicApi(db);
   await initializePlatformBilling(db);
+  await initializeExtensionPlatform(db);
   for (const clinic of await db.all("SELECT id FROM clinics ORDER BY id")) {
     await backfillClientCustomFields(db, clinic.id);
     await installClientManagerRelation(db, clinic.id);
@@ -2968,6 +2971,12 @@ async function initDb() {
     requireClinicUser,
     requirePermission,
     requireSuperAdmin,
+  });
+  registerExtensionRoutes({
+    app,
+    db,
+    requireClinicUser,
+    requirePermission,
   });
   await initSsoDatabase(db);
   const oidcService = createOidcService({

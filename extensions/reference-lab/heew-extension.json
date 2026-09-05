@@ -1,0 +1,64 @@
+{
+  "$schema": "https://heew.ru/schemas/extension-manifest.v1.json",
+  "id": "ru.vetunion.lab-integration",
+  "version": "1.0.0",
+  "name": "Интеграция с лабораторией ВетЮнион",
+  "description": "Электронные направления на лабораторные исследования, отслеживание готовности проб и автоматическая загрузка бланков результатов в медкарту пациента.",
+  "author": {
+    "name": "VetUnion Lab Partner",
+    "email": "api@vetunion.ru",
+    "website": "https://vetunion.ru"
+  },
+  "minPlatformVersion": "1.5.0",
+  "permissions": [
+    "medical_records.view",
+    "medical_records.write",
+    "pets.view",
+    "appointments.view"
+  ],
+  "declarations": {
+    "customObjects": [
+      {
+        "code": "lab_referral",
+        "name": "Направление в лабораторию",
+        "namePlural": "Направления в лабораторию",
+        "icon": "FlaskConical",
+        "fields": [
+          { "code": "barcode", "label": "Штрихкод пробы", "type": "string", "required": true },
+          { "code": "test_profile", "label": "Профиль исследования", "type": "string", "required": true },
+          { "code": "status", "label": "Статус пробы", "type": "enum", "options": ["registered", "in_transit", "analyzing", "completed", "rejected"] },
+          { "code": "result_summary", "label": "Заключение лаборатории", "type": "text" },
+          { "code": "result_file_id", "label": "Файл бланка (PDF)", "type": "file" }
+        ],
+        "relations": [
+          { "code": "pet", "targetObject": "pet", "relationType": "many_to_one", "required": true },
+          { "code": "appointment", "targetObject": "appointment", "relationType": "many_to_one" }
+        ]
+      }
+    ],
+    "uiWidgets": [
+      {
+        "id": "appointment_lab_panel",
+        "targetView": "appointment.details",
+        "title": "Лабораторные анализы",
+        "placement": "tab",
+        "icon": "FlaskConical"
+      }
+    ],
+    "webhooks": [
+      {
+        "event": "medical_record.completed",
+        "handlerPath": "/hooks/on-medical-record-completed"
+      }
+    ],
+    "settingsSchema": {
+      "type": "object",
+      "required": ["api_key", "clinic_lab_id"],
+      "properties": {
+        "api_key": { "type": "string", "title": "API-токен лаборатории", "secret": true },
+        "clinic_lab_id": { "type": "string", "title": "Номер договора / ID клиники" },
+        "auto_download_pdf": { "type": "boolean", "title": "Автоматически сохранять PDF в карту", "default": true }
+      }
+    }
+  }
+}
