@@ -99,6 +99,7 @@ import { ViewsLayoutsSettingsPage } from "@/components/settings/views-layouts-se
 import { CustomObjectsSettingsPage } from "@/components/settings/custom-objects-settings-page";
 import { ImportJobsPage } from "@/components/settings/import-jobs-page";
 import { PublicApiSettingsPage } from "@/components/settings/public-api-settings-page";
+import { SubscriptionSettingsPage } from "@/components/settings/subscription-settings-page";
 import { WorkflowsSettingsPage } from "@/components/settings/workflows-settings-page";
 import { IntegrationsSettingsPage } from "@/components/settings/integrations-settings-page";
 import { CustomObjectPage } from "@/components/custom-objects/custom-object-page";
@@ -2007,7 +2008,8 @@ export const OwnerDashboard: React.FC = () => {
       (currentPath === "/settings/workflows" &&
         (permissions.includes("workflow.manage") || permissions.includes("workflow.run"))) ||
       (currentPath === "/settings/ai" && permissions.some((permission) => ["ai.use", "ai.clinical", "ai.builder", "ai.manage"].includes(permission))) ||
-      (currentPath === "/settings/access" && permissions.includes("staff.manage"));
+      (currentPath === "/settings/access" && permissions.includes("staff.manage")) ||
+      (currentPath === "/settings/subscription" && (user?.role === "clinic_owner" || permissions.includes("clinic_settings.manage")));
     const routeAllowed =
       (isDashboardRoute && canViewDashboard) ||
       isProfileRoute ||
@@ -3183,6 +3185,15 @@ export const OwnerDashboard: React.FC = () => {
                       Клиника
                     </p>
                     <div className="flex gap-1 overflow-x-auto pb-1 xl:flex-col xl:gap-0 xl:space-y-1 xl:overflow-visible xl:pb-0">
+                      {(user?.role === "clinic_owner" || user?.permissions.includes("clinic_settings.manage")) && (
+                        <button
+                          onClick={() => navigate("/settings/subscription")}
+                          className={settingsNavClass(currentPath === "/settings/subscription")}
+                        >
+                          <CreditCard className="size-4" />
+                          Подписка и тариф
+                        </button>
+                      )}
                       {user?.permissions.includes("clinic_settings.manage") && (
                         <button
                           onClick={() => navigate("/settings/general")}
@@ -3311,7 +3322,9 @@ export const OwnerDashboard: React.FC = () => {
                   </div>
                 </CardContent>
               </Card>
-              {currentPath === "/settings/access" ? (
+              {currentPath === "/settings/subscription" ? (
+                <SubscriptionSettingsPage navigate={navigate} />
+              ) : currentPath === "/settings/access" ? (
                 <AccessSettingsPage />
               ) : currentPath === "/settings/appointment-reasons" ? (
                 <AppointmentReasonsPage />

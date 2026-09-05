@@ -343,6 +343,12 @@ import {
   createOidcService,
 } from "./src-server/sso/oidc-service.js";
 import { registerOidcRoutes } from "./src-server/sso/oidc-routes.js";
+import {
+  initializePlatformBilling,
+  initializeClinicTrial,
+  checkClinicLimit,
+} from "./src-server/platform-billing/platform-subscription-service.js";
+import { registerPlatformBillingRoutes } from "./src-server/platform-billing/platform-billing-routes.js";
 
 const app = express();
 const PORT = Number(process.env.PORT || 5000);
@@ -2860,6 +2866,7 @@ async function initDb() {
   await initUnisenderSchema(db);
   await initializeImportJobs(db, IMPORT_STAGING_DIR);
   await initializePublicApi(db);
+  await initializePlatformBilling(db);
   for (const clinic of await db.all("SELECT id FROM clinics ORDER BY id")) {
     await backfillClientCustomFields(db, clinic.id);
     await installClientManagerRelation(db, clinic.id);
@@ -2955,6 +2962,13 @@ async function initDb() {
     ]);
   });
   registerPublicApiRoutes({ app, customObjectService, publicApiService, requirePermission });
+  registerPlatformBillingRoutes({
+    app,
+    db,
+    requireClinicUser,
+    requirePermission,
+    requireSuperAdmin,
+  });
   await initSsoDatabase(db);
   const oidcService = createOidcService({
     db,
@@ -5915,19 +5929,43 @@ app.put(
   async (req, res) => {
     const member = await db.get(
       `SELECT m.*, a.name FROM memberships m JOIN accounts a ON a.id = m.account_id
-     WHERE m.id = ? AND m.clinic_id = ? AND m.role IN ('clinic_owner', 'doctor')`,
+     WHERE m.id = ? AND m.clinic_id = ?`,
       [Number(req.params.id), req.currentUser.clinic_id],
     );
     if (!member) return res.status(404).json({ error: "Сотрудник не найден" });
     if (member.role === "clinic_owner")
       return res.status(403).json({ error: "Роль владельца нельзя изменить" });
-    const role = await getClinicRole(req, req.body.roleId);
+    let role = null;
+    if (req.body.roleId) {
+      role = await getClinicRole(req, req.body.roleId);
+    } else if (req.body.role || req.body.roleCode) {
+      const code = req.body.roleCode || req.body.role;
+      role = await db.get(
+        "SELECT * FROM clinic_roles WHERE clinic_id = ? AND code = ? AND status = 'active'",
+        [req.currentUser.clinic_id, code],
+      );
+    }
     if (!role || role.status !== "active" || role.code === "owner")
       return res.status(400).json({ error: "Выбранная роль недоступна" });
     const previous = await db.get(
       "SELECT role_id AS roleId FROM membership_role_assignments WHERE membership_id = ?",
       [member.id],
     );
+    if (role.code === "doctor") {
+      const isAlreadyDoctor = (member.role === "doctor" && (!previous || previous.roleId === role.id));
+      if (!isAlreadyDoctor) {
+        const limitCheck = await checkClinicLimit(db, req.currentUser.clinic_id, "doctor_seats", 1);
+        if (!limitCheck.allowed) {
+          return res.status(403).json({
+            error: limitCheck.message,
+            code: "limit_exceeded",
+            resourceType: "doctor_seats",
+            current: limitCheck.current,
+            max: limitCheck.max,
+          });
+        }
+      }
+    }
     await db.run(
       `INSERT INTO membership_role_assignments (membership_id, role_id, assigned_by_account_id, assigned_at)
      VALUES (?, ?, ?, CURRENT_TIMESTAMP)
@@ -14867,6 +14905,7 @@ app.post("/api/auth/register-owner", async (req, res) => {
     }
     await ensureClinicAccessRoles(registeredClinicId);
     await installSystemLayouts(db, registeredClinicId);
+    await initializeClinicTrial(db, registeredClinicId);
 
     // Имитация отправки email (вывод логов в консоль бэкенда)
     console.log(

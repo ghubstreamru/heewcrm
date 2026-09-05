@@ -6,6 +6,7 @@ import { Label } from '@/components/ui/label';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import loginDog from '@/assets/login-dog.jpg';
 import { RegisterWizard } from './register-wizard';
+import { LandingPage } from '@/components/landing/landing-page';
 import { toast } from 'sonner';
 import {
   ArrowLeft,
@@ -72,10 +73,27 @@ export const LoginForm: React.FC<LoginFormProps> = ({ portalType }) => {
   const [workspaces, setWorkspaces] = useState<WorkspaceOption[] | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [isRegistering, setIsRegistering] = useState(false);
+  const isDirectLogin = typeof window !== 'undefined' && (
+    window.location.pathname === '/login' ||
+    window.location.search.includes('login=true')
+  );
+  const [showLanding, setShowLanding] = useState(!isDirectLogin && portalType === 'clinic');
 
   const copy = portalCopy[portalType];
   const platformName = settings?.platform_name || 'Heew';
   const allowRegistration = settings?.allow_owner_registration === 'true' && portalType === 'clinic';
+
+  if (showLanding && portalType === 'clinic') {
+    return (
+      <LandingPage
+        onLoginClick={() => setShowLanding(false)}
+        onRegisterClick={() => {
+          setIsRegistering(true);
+          setShowLanding(false);
+        }}
+      />
+    );
+  }
 
   if (portalType === 'client') {
     return <ClientLoginForm />;
@@ -125,6 +143,17 @@ export const LoginForm: React.FC<LoginFormProps> = ({ portalType }) => {
 
       <section className="flex min-h-screen items-center justify-center px-4 py-8 sm:px-8 lg:px-12">
         <div className="w-full max-w-[440px]">
+          {portalType === 'clinic' && (
+            <button
+              type="button"
+              onClick={() => setShowLanding(true)}
+              className="mb-6 inline-flex items-center gap-1.5 text-xs font-semibold text-muted-foreground hover:text-foreground transition-colors"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              О платформе, возможностях и тарифах
+            </button>
+          )}
+
           <div className="mb-10 flex items-center gap-3">
             <img src="/favicon.svg" alt="" className="h-11 w-auto shrink-0" />
             <div>
