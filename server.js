@@ -14813,16 +14813,27 @@ app.post("/api/auth/register-owner", async (req, res) => {
       [cleanSubdomain],
     );
     if (existingSubdomain) {
-      return res.status(400).json({
+      return res.status(409).json({
         error: `Адрес доступа "${cleanSubdomain}" уже занят другой клиникой`,
+        code: "subdomain_conflict",
+      });
+    }
+
+    const ownerEmail = email.trim().toLowerCase();
+    const existingAccount = await db.get(
+      "SELECT id FROM accounts WHERE email = ? OR username = ?",
+      [ownerEmail, ownerEmail],
+    );
+    if (existingAccount) {
+      return res.status(409).json({
+        error: `Пользователь с адресом "${ownerEmail}" уже зарегистрирован`,
+        code: "account_conflict",
       });
     }
 
     // Генерация случайного пароля
     const plainPassword = generatePassword();
     const hashedPassword = await hashPassword(plainPassword);
-
-    const ownerEmail = email.trim().toLowerCase();
 
     let registeredClinicId = null;
     await db.exec("BEGIN");
@@ -14885,6 +14896,9 @@ app.post("/api/auth/register-owner", async (req, res) => {
       clinicName,
     });
   } catch (err) {
+    if (err?.message?.includes("SQLITE_CONSTRAINT") || err?.code === "SQLITE_CONSTRAINT") {
+      return res.status(409).json({ error: "Клиника или учетная запись с такими данными уже существует", code: "conflict" });
+    }
     res.status(500).json({ error: err.message });
   }
 });

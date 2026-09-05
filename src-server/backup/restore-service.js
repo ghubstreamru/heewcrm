@@ -399,6 +399,7 @@ export async function restoreToIsolatedSandbox({
       status: VERIFICATION_STATUS.SUCCESS,
       targetEnvironment,
       durationMs,
+      sandboxFilePath,
       details: verificationReport,
     };
   } catch (err) {

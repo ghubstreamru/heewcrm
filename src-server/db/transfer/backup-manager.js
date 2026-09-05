@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { DIALECTS } from '../dialect.js';
+import { createDatabaseClient } from '../database-client.js';
 
 /**
  * Computes SHA-256 checksum of a file
@@ -93,66 +94,90 @@ export async function createBackupSnapshot(client, options = {}) {
  * Generates cryptographic manifest for a database client
  */
 export async function generateBackupManifest(client, snapshotPath, extraMeta = {}) {
-  // Query table list
-  let tableRows = [];
-  if (client.dialect === DIALECTS.SQLITE) {
-    tableRows = await client.all(
-      "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
-    );
-  } else {
-    tableRows = await client.all(
-      "SELECT table_name AS name FROM information_schema.tables WHERE table_schema='public' ORDER BY table_name"
-    );
+  let inspectClient = client;
+  let shouldCloseInspect = false;
+  if (client.dialect === DIALECTS.SQLITE && snapshotPath && fs.existsSync(snapshotPath)) {
+    try {
+      inspectClient = await createDatabaseClient({
+        dialect: DIALECTS.SQLITE,
+        filename: snapshotPath,
+      });
+      shouldCloseInspect = true;
+    } catch {
+      inspectClient = client;
+    }
   }
 
-  const tableNames = tableRows.map((r) => r.name || r.table_name);
-  const tablesMeta = {};
-  const tenantsSet = new Set();
-  let totalRows = 0;
-
-  for (const table of tableNames) {
-    let countRes;
-    try {
-      countRes = await client.get(`SELECT COUNT(*) as cnt FROM ${table}`);
-    } catch {
-      countRes = { cnt: 0 };
-    }
-    const rowCount = countRes ? Number(countRes.cnt || countRes['COUNT(*)'] || 0) : 0;
-    totalRows += rowCount;
-
-    // Check if table contains clinic_id for tenant distribution
-    let distinctTenants = [];
-    try {
-      const tenantRows = await client.all(`SELECT DISTINCT clinic_id FROM ${table} WHERE clinic_id IS NOT NULL`);
-      distinctTenants = tenantRows.map((r) => r.clinic_id).filter(Boolean);
-      distinctTenants.forEach((tId) => tenantsSet.add(tId));
-    } catch {
-      // Table doesn't have clinic_id
+  try {
+    // Query table list
+    let tableRows = [];
+    if (inspectClient.dialect === DIALECTS.SQLITE) {
+      tableRows = await inspectClient.all(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+      );
+    } else {
+      tableRows = await inspectClient.all(
+        "SELECT table_name AS name FROM information_schema.tables WHERE table_schema='public' ORDER BY table_name"
+      );
     }
 
-    tablesMeta[table] = {
-      rowCount,
-      hasTenants: distinctTenants.length > 0,
-      tenantCount: distinctTenants.length,
+    const tableNames = tableRows.map((r) => r.name || r.table_name);
+    const tablesMeta = {};
+    const tenantsSet = new Set();
+    let totalRows = 0;
+
+    for (const table of tableNames) {
+      let countRes;
+      try {
+        countRes = await inspectClient.get(`SELECT COUNT(*) as cnt FROM "${table}"`);
+      } catch {
+        countRes = { cnt: 0 };
+      }
+      const rowCount = countRes ? Number(countRes.cnt || countRes['COUNT(*)'] || 0) : 0;
+      totalRows += rowCount;
+
+      // Check if table contains clinic_id for tenant distribution
+      let distinctTenants = [];
+      try {
+        const tenantRows = await inspectClient.all(`SELECT DISTINCT clinic_id FROM "${table}" WHERE clinic_id IS NOT NULL`);
+        distinctTenants = tenantRows.map((r) => r.clinic_id).filter(Boolean);
+        distinctTenants.forEach((tId) => tenantsSet.add(tId));
+      } catch {
+        // Table doesn't have clinic_id
+      }
+
+      tablesMeta[table] = {
+        rowCount,
+        hasTenants: distinctTenants.length > 0,
+        tenantCount: distinctTenants.length,
+      };
+    }
+
+    // Calculate file checksum if snapshot exists
+    const checksumSha256 = fs.existsSync(snapshotPath)
+      ? computeFileSha256(snapshotPath)
+      : computeDataSha256(tablesMeta);
+
+    return {
+      backupId: extraMeta.backupId || `manifest-${Date.now()}`,
+      timestamp: extraMeta.timestamp || new Date().toISOString(),
+      dialect: client.dialect,
+      snapshotPath: path.resolve(snapshotPath),
+      checksumSha256,
+      totalTables: tableNames.length,
+      totalRows,
+      tables: tablesMeta,
+      tenants: Array.from(tenantsSet).sort((a, b) => a - b),
     };
+  } finally {
+    if (shouldCloseInspect && inspectClient) {
+      try {
+        await inspectClient.close();
+      } catch {
+        // ignore
+      }
+    }
   }
-
-  // Calculate file checksum if snapshot exists
-  const checksumSha256 = fs.existsSync(snapshotPath)
-    ? computeFileSha256(snapshotPath)
-    : computeDataSha256(tablesMeta);
-
-  return {
-    backupId: extraMeta.backupId || `manifest-${Date.now()}`,
-    timestamp: extraMeta.timestamp || new Date().toISOString(),
-    dialect: client.dialect,
-    snapshotPath: path.resolve(snapshotPath),
-    checksumSha256,
-    totalTables: tableNames.length,
-    totalRows,
-    tables: tablesMeta,
-    tenants: Array.from(tenantsSet).sort((a, b) => a - b),
-  };
 }
 
 /**
