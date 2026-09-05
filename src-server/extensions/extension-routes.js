@@ -32,6 +32,20 @@ import {
   uninstallWithLifecycle,
   listExtensionMigrations,
 } from "./extension-lifecycle-service.js";
+import {
+  submitExtensionForReview,
+  approveExtensionReview,
+  rejectExtensionReview,
+  deprecateExtension,
+  signCatalogExtension,
+  listCatalogExtensions,
+} from "./extension-catalog-service.js";
+import {
+  registerSigningKey,
+  revokeSigningKey,
+  listSigningKeys,
+} from "./extension-signer.js";
+import { analyzeExtensionManifest } from "./extension-review-service.js";
 
 function route(handler) {
   return async (req, res, next) => {
@@ -711,5 +725,221 @@ export function registerExtensionRoutes({ app, db, requireClinicUser, requirePer
       res.json(result);
     })
   );
+
+  function requireReviewer(req, res, next) {
+    const user = req.currentUser;
+    const isAuthorized =
+      user?.role === "super_admin" ||
+      user?.role === "owner" ||
+      user?.role === "clinic_owner" ||
+      user?.permissions?.includes("extensions.review") ||
+      user?.permissions?.includes("staff.manage");
+
+    if (!isAuthorized) {
+      return res.status(403).json({
+        error: "Недостаточно прав для модерации и управления каталогом расширений",
+        code: "forbidden",
+        requiredPermission: "extensions.review",
+      });
+    }
+    next();
+  }
+
+  function requireExtensionViewer(req, res, next) {
+    const user = req.currentUser;
+    const isAuthorized =
+      user?.role === "super_admin" ||
+      user?.role === "owner" ||
+      user?.role === "clinic_owner" ||
+      user?.permissions?.includes("extensions.view") ||
+      user?.permissions?.includes("clinic_settings.manage") ||
+      user?.permissions?.includes("extensions.manage") ||
+      user?.permissions?.includes("extensions.review");
+
+    if (!isAuthorized) {
+      return res.status(403).json({
+        error: "Недостаточно прав для просмотра сведений о расширении",
+        code: "forbidden",
+        requiredPermission: "extensions.view",
+      });
+    }
+    next();
+  }
+
+  // 28. Аудит полномочий, деклараций и цифровой подписи расширения
+  app.get(
+    "/api/extensions/:id/review-permissions",
+    requireClinicUser,
+    requireExtensionViewer,
+    route(async (req, res) => {
+      const extensionId = req.params.id;
+      const pkg = await db.get("SELECT * FROM platform_extensions WHERE id = ?", [extensionId]);
+      if (!pkg) {
+        return res.status(404).json({
+          error: `Расширение «${extensionId}» не найдено в каталоге платформы`,
+          code: "extension_not_found",
+        });
+      }
+
+      let manifest = {};
+      try {
+        manifest = JSON.parse(pkg.manifest_json);
+      } catch {
+        manifest = {};
+      }
+
+      const analysis = await analyzeExtensionManifest(manifest, db);
+      res.json({
+        ...analysis,
+        reviewStatus: pkg.review_status || "approved",
+        isVerifiedPublisher: Boolean(pkg.is_verified_publisher),
+      });
+    })
+  );
+
+  // 29. Глобальный каталог расширений со всеми статусами модерации
+  app.get(
+    "/api/admin/extensions/catalog",
+    requireClinicUser,
+    requireReviewer,
+    route(async (req, res) => {
+      const { status, search } = req.query;
+      const extensions = await listCatalogExtensions(db, { status, search });
+      res.json({ extensions });
+    })
+  );
+
+  // 30. Отправка версии расширения на модерацию
+  app.post(
+    "/api/admin/extensions/:id/submit-review",
+    requireClinicUser,
+    route(async (req, res) => {
+      const user = req.currentUser;
+      const canSubmit =
+        user?.role === "super_admin" ||
+        user?.role === "owner" ||
+        user?.role === "clinic_owner" ||
+        user?.permissions?.includes("extensions.manage") ||
+        user?.permissions?.includes("clinic_settings.manage") ||
+        user?.permissions?.includes("extensions.review");
+
+      if (!canSubmit) {
+        return res.status(403).json({
+          error: "Недостаточно прав для отправки расширения на ревью",
+          code: "forbidden",
+        });
+      }
+
+      const result = await submitExtensionForReview(db, {
+        extensionId: req.params.id,
+        version: req.body?.version,
+        accountId: user.account_id,
+        notes: req.body?.notes || "",
+      });
+
+      res.json(result);
+    })
+  );
+
+  // 31. Одобрение публикации расширения модератором
+  app.post(
+    "/api/admin/extensions/:id/approve",
+    requireClinicUser,
+    requireReviewer,
+    route(async (req, res) => {
+      const result = await approveExtensionReview(db, {
+        extensionId: req.params.id,
+        version: req.body?.version,
+        accountId: req.currentUser.account_id,
+        notes: req.body?.notes || "",
+      });
+
+      res.json(result);
+    })
+  );
+
+  // 32. Отклонение публикации расширения с указанием причины
+  app.post(
+    "/api/admin/extensions/:id/reject",
+    requireClinicUser,
+    requireReviewer,
+    route(async (req, res) => {
+      const result = await rejectExtensionReview(db, {
+        extensionId: req.params.id,
+        version: req.body?.version,
+        accountId: req.currentUser.account_id,
+        rejectionReason: req.body?.rejectionReason,
+      });
+
+      res.json(result);
+    })
+  );
+
+  // 33. Перевод расширения в статус устаревшего (deprecated)
+  app.post(
+    "/api/admin/extensions/:id/deprecate",
+    requireClinicUser,
+    requireReviewer,
+    route(async (req, res) => {
+      const result = await deprecateExtension(db, {
+        extensionId: req.params.id,
+        accountId: req.currentUser.account_id,
+        reason: req.body?.reason || "",
+      });
+
+      res.json(result);
+    })
+  );
+
+  // 34. Подписание пакета расширения ключом платформы
+  app.post(
+    "/api/admin/extensions/:id/sign",
+    requireClinicUser,
+    requireReviewer,
+    route(async (req, res) => {
+      const result = await signCatalogExtension(db, {
+        extensionId: req.params.id,
+        version: req.body?.version,
+        privateKeyPem: req.body?.privateKeyPem,
+        keyId: req.body?.keyId,
+      });
+
+      res.json(result);
+    })
+  );
+
+  // 35. Список доверенных публичных ключей подписи
+  app.get(
+    "/api/admin/extensions/signing-keys",
+    requireClinicUser,
+    requireReviewer,
+    route(async (req, res) => {
+      const keys = await listSigningKeys(db);
+      res.json({ keys });
+    })
+  );
+
+  // 36. Регистрация нового доверенного ключа подписи
+  app.post(
+    "/api/admin/extensions/signing-keys",
+    requireClinicUser,
+    requireReviewer,
+    route(async (req, res) => {
+      const key = await registerSigningKey(db, req.body || {});
+      res.status(201).json({ key });
+    })
+  );
+
+  // 37. Отзыв доверенного ключа подписи
+  app.delete(
+    "/api/admin/extensions/signing-keys/:keyId",
+    requireClinicUser,
+    requireReviewer,
+    route(async (req, res) => {
+      const result = await revokeSigningKey(db, req.params.keyId);
+      res.json(result);
+    })
+  );
 }
+
 

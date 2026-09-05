@@ -456,6 +456,7 @@ export function validateExtensionManifest(manifest) {
     valid: errors.length === 0,
     errors,
     normalizedManifest: errors.length === 0 ? {
+      ...manifest,
       id: manifest.id.trim(),
       version: manifest.version.trim(),
       name: manifest.name.trim(),
@@ -470,6 +471,7 @@ export function validateExtensionManifest(manifest) {
         lifecycleHooks: normalizedHooks || undefined,
         migrations: normalizedMigrations || undefined,
       },
+      signature: manifest.signature || undefined,
     } : null,
   };
 }

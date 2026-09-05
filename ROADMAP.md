@@ -616,7 +616,39 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
   - В эталонном пакете `ru.vetunion.lab-integration` реализованы хуки жизненного цикла и миграции данных (`on-install.js`, `on-upgrade.js`, `on-rollback.js`, `on-uninstall.js`, `migrate-v110.js`, `rollback-v110.js`).
   - Во фронтенде разработан компонент `ExtensionLifecycleCard` с индикацией текущей/каталожной/предыдущей версии, кнопками обновления и отката с диалогами подтверждения, а также интерактивной таблицей истории примененных миграций со статусами и таймингами (Zero-Emoji стандарт).
   - Пройден расширенный E2E-аудит `scripts/r1-extension-audit.mjs` (`npm run test:r1-extension`): 288 проверок по 42 сьютам (100% PASS).
-- [ ] `10.7` Подписанные пакеты, внутренний каталог и review permissions.
+- [x] `10.7` Подписанные пакеты, внутренний каталог и review permissions.
+  - Реализована криптографическая подпись пакетов на базе алгоритма Ed25519 (RFC 8032) и детерминированной лексикографической канонизации JSON (`src-server/extensions/extension-signer.js`):
+    - Рекурсивная сортировка ключей манифеста с исключением конверта `signature`.
+    - Вычисление детерминированного хэша SHA-256 (`canonicalDigest`).
+    - Таблица доверенных открытых ключей платформы `platform_extension_signing_keys` (`key_id`, `name`, `public_key_pem`, `algorithm`, `status`, `created_at`, `revoked_at`).
+    - Предустановленный официальный корневой ключ `heew-root-key-2026` (`isOfficialRoot: true`).
+    - Методы `generateSigningKeyPair`, `signExtensionManifest`, `verifyExtensionSignature`, `registerSigningKey`, `revokeSigningKey`, `listSigningKeys`.
+  - В каталог полномочий `src-server/permissions/catalog.js` добавлены гранулярные права в группу «Администрирование»: `extensions.view`, `extensions.install`, `extensions.manage`, `extensions.review`.
+  - Реализован аудит полномочий и скоринг рисков пакетов (`src-server/extensions/extension-review-service.js`):
+    - Матрица классификации рисков: `low`, `medium`, `high`.
+    - Детекция опасных прав (`staff.manage`, `audit.view`, `billing.payments.refund`, `retention.manage` и др.) и неизвестных платформе разрешений.
+    - Анализ рисков комбинаций деклараций (сетевой доступ к внешним хостам при наличии записи в медкарты, деструктивные хуки деинсталляции, серверные функции).
+  - Реализован сервис каталога и модерации расширений (`src-server/extensions/extension-catalog-service.js`):
+    - Статусы модерации: `'draft'`, `'in_review'`, `'approved'`, `'rejected'`, `'deprecated'`.
+    - Миграция схемы БД: добавлены колонки `review_status`, `reviewed_by_account_id`, `reviewed_at`, `review_notes`, `rejection_reason`, `signature_json`, `is_verified_publisher` в `platform_extensions` и `platform_extension_versions`.
+    - Методы жизненного цикла: `submitExtensionForReview`, `approveExtensionReview`, `rejectExtensionReview`, `deprecateExtension`, `signCatalogExtension`, `listCatalogExtensions`.
+  - Внедрены барьеры безопасности при установке и обновлении (Installation & Upgrade Security Gates):
+    - Обычным клиникам в `GET /api/extensions/available` доступны только одобренные модерацией пакеты (`review_status = 'approved'`).
+    - `installClinicExtension` и `upgradeClinicExtension` блокируют установку и обновление неодобренных пакетов или пакетов с невалидной/поврежденной цифровой подписью (HTTP 400 Bad Request со строгим Zero-500).
+  - Реализованы REST-эндпоинты модерации и аудита в `src-server/extensions/extension-routes.js`:
+    - `GET /api/extensions/:id/review-permissions` — комплексный аудит прав, деклараций и подписи расширения.
+    - `GET /api/admin/extensions/catalog` — расширенный каталог со всеми статусами модерации.
+    - `POST /api/admin/extensions/:id/submit-review` — отправка версии на модерацию.
+    - `POST /api/admin/extensions/:id/approve` — одобрение публикации с фиксацией издателя.
+    - `POST /api/admin/extensions/:id/reject` — отклонение публикации с указанием причины.
+    - `POST /api/admin/extensions/:id/deprecate` — перевод расширения в статус устаревшего.
+    - `POST /api/admin/extensions/:id/sign` — подписание манифеста зарегистрированного пакета.
+    - `GET /api/admin/extensions/signing-keys` — реестр доверенных открытых ключей.
+    - `POST /api/admin/extensions/signing-keys` — регистрация нового доверенного ключа.
+    - `DELETE /api/admin/extensions/signing-keys/:keyId` — отзыв доверенного ключа подписи.
+  - Эталонный манифест лаборатории ВетЮнион (`extensions/reference-lab/heew-extension.json`) подписан официальным корневым ключом платформы.
+  - Во фронтенде разработан компонент `ExtensionReviewDialog` (`src/components/extensions/extension-review-dialog.tsx`) и интегрирован в `ExtensionsSettingsTab` с бейджами верификации подписи, уровня риска и подтвержденного издателя (Zero-Emoji стандарт).
+  - Написаны сьюты 43–49 в `scripts/r1-extension-audit.mjs`: успешно пройдено 348 проверок по 49 сьютам (100% PASS), а также регрессионные проверки `npm run lint`, `npm run build`, `npm run test:r1-core` и `npm run test:r1-security`.
 - [ ] `10.8` SDK и тестовый стенд для партнеров.
 
 Критерий выхода: новое расширение устанавливается как версионируемый пакет без ручного изменения ядра.

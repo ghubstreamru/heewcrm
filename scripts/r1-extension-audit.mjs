@@ -12,6 +12,14 @@ import {
   getClinicExtensionActions,
   renderWidgetHtml,
 } from "../src-server/extensions/extension-ui-service.js";
+import {
+  signExtensionManifest,
+  canonicalizeManifest,
+  computeManifestDigest,
+  generateSigningKeyPair,
+  verifyExtensionSignature,
+} from "../src-server/extensions/extension-signer.js";
+import { analyzeExtensionManifest } from "../src-server/extensions/extension-review-service.js";
 
 const root = path.resolve(import.meta.dirname, "..");
 const temp = await mkdtemp(path.join(os.tmpdir(), "heew-r1-extension-"));
@@ -1353,9 +1361,10 @@ try {
     const parsedManifest = JSON.parse(extRow.manifest_json);
     const conn = parsedManifest.declarations.oauthConnections.find((c) => c.id === "vetunion_oauth");
     conn.tokenUrl = `http://127.0.0.1:${mockPort}/oauth/token`;
+    const signedPatched = signExtensionManifest(parsedManifest);
     await patchDb.run(
       "UPDATE platform_extensions SET manifest_json = ? WHERE id = 'ru.vetunion.lab-integration'",
-      [JSON.stringify(parsedManifest)]
+      [JSON.stringify(signedPatched)]
     );
     await patchDb.close();
 
@@ -1606,17 +1615,18 @@ try {
     });
   }
 
-  // Publish to platform via DB insert into platform_extension_versions and platform_extensions
+  // Sign v1.1.0 manifest with platform root key and publish
+  const signedV110 = signExtensionManifest(manifestV110);
   const pubDb = await open({ filename: databasePath, driver: sqlite3.Database });
   await pubDb.run(
-    `INSERT INTO platform_extension_versions (extension_id, version, manifest_json, created_at)
-     VALUES (?, ?, ?, CURRENT_TIMESTAMP)
-     ON CONFLICT(extension_id, version) DO UPDATE SET manifest_json = excluded.manifest_json`,
-    [manifestV110.id, manifestV110.version, JSON.stringify(manifestV110)]
+    `INSERT INTO platform_extension_versions (extension_id, version, manifest_json, review_status, created_at)
+     VALUES (?, ?, ?, 'approved', CURRENT_TIMESTAMP)
+     ON CONFLICT(extension_id, version) DO UPDATE SET manifest_json = excluded.manifest_json, review_status = 'approved'`,
+    [signedV110.id, signedV110.version, JSON.stringify(signedV110)]
   );
   await pubDb.run(
-    `UPDATE platform_extensions SET version = ?, description = ?, manifest_json = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
-    [manifestV110.version, manifestV110.description, JSON.stringify(manifestV110), manifestV110.id]
+    `UPDATE platform_extensions SET version = ?, description = ?, manifest_json = ?, review_status = 'approved', updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+    [signedV110.version, signedV110.description, JSON.stringify(signedV110), signedV110.id]
   );
   await pubDb.close();
 
@@ -1725,12 +1735,13 @@ try {
     function: "failingMigration",
   });
 
+  const signedV120 = signExtensionManifest(manifestV120);
   const failDb = await open({ filename: databasePath, driver: sqlite3.Database });
   await failDb.run(
-    `INSERT INTO platform_extension_versions (extension_id, version, manifest_json, created_at)
-     VALUES (?, ?, ?, CURRENT_TIMESTAMP)
-     ON CONFLICT(extension_id, version) DO UPDATE SET manifest_json = excluded.manifest_json`,
-    [manifestV120.id, manifestV120.version, JSON.stringify(manifestV120)]
+    `INSERT INTO platform_extension_versions (extension_id, version, manifest_json, review_status, created_at)
+     VALUES (?, ?, ?, 'approved', CURRENT_TIMESTAMP)
+     ON CONFLICT(extension_id, version) DO UPDATE SET manifest_json = excluded.manifest_json, review_status = 'approved'`,
+    [signedV120.id, signedV120.version, JSON.stringify(signedV120)]
   );
   await failDb.close();
 
@@ -1845,6 +1856,359 @@ try {
   assert(actionTypes.has("extension_uninstall"), "Audit log recorded extension_uninstall");
   await uninstDb42.close();
 
+  // -------------------------------------------------------------
+  // SUITE 43: Cryptographic Canonicalization & SHA-256 Digesting
+  // -------------------------------------------------------------
+  console.log("\n--- SUITE 43: Cryptographic Canonicalization & SHA-256 Digesting ---");
+  const objA = { version: "1.0.0", id: "test.pkg", name: "Тестовый пакет", author: { name: "Author", email: "a@b.com" } };
+  const objB = { id: "test.pkg", name: "Тестовый пакет", version: "1.0.0", author: { email: "a@b.com", name: "Author" } };
+  const canonicalA = canonicalizeManifest(objA);
+  const canonicalB = canonicalizeManifest(objB);
+  assert(canonicalA === canonicalB, "Different key order produces identical canonical string");
+  assert(computeManifestDigest(objA) === computeManifestDigest(objB), "Different key order produces identical SHA-256 digest");
+
+  // Signature field excluded from canonical string
+  const withSig = { ...objA, signature: { algorithm: "ed25519", value: "sig_val" } };
+  assert(canonicalizeManifest(withSig) === canonicalA, "Signature envelope excluded from canonicalization");
+
+  // Tampering changes digest
+  const tamperedObj = { ...objA, name: "Измененный пакет" };
+  assert(computeManifestDigest(tamperedObj) !== computeManifestDigest(objA), "Tampering with content changes canonical digest");
+
+  // -------------------------------------------------------------
+  // SUITE 44: Ed25519 Package Signing & Verification
+  // -------------------------------------------------------------
+  console.log("\n--- SUITE 44: Ed25519 Package Signing & Verification ---");
+  const pair = generateSigningKeyPair();
+  assert(pair.publicKeyPem.includes("BEGIN PUBLIC KEY"), "Generated valid Ed25519 public key PEM");
+  assert(pair.privateKeyPem.includes("BEGIN PRIVATE KEY"), "Generated valid Ed25519 private key PEM");
+
+  const sampleManifest = {
+    id: "org.custom.integration",
+    version: "1.0.0",
+    name: "Пользовательский модуль",
+    description: "Тестовое расширение",
+    minPlatformVersion: "1.0.0",
+  };
+
+  const customKeyId = "partner-key-2026";
+  const signedManifest = signExtensionManifest(sampleManifest, pair.privateKeyPem, customKeyId);
+  assert(Boolean(signedManifest.signature), "Manifest envelope contains signature");
+  assert(signedManifest.signature.algorithm === "ed25519", "Signature algorithm is ed25519");
+  assert(signedManifest.signature.keyId === customKeyId, "KeyId matches signing key");
+  assert(Boolean(signedManifest.signature.canonicalDigest), "Canonical digest is populated");
+
+  // Verification against keys array
+  const keyRegistry = [{ key_id: customKeyId, name: "Partner Org", public_key_pem: pair.publicKeyPem, algorithm: "ed25519", status: "active" }];
+  const validCheck = await verifyExtensionSignature(signedManifest, keyRegistry);
+  assert(validCheck.valid === true, "Valid Ed25519 signature passes verification");
+  assert(validCheck.keyId === customKeyId, "Verification returns matching keyId");
+
+  // Tampering with manifest content
+  const tamperedManifest = { ...signedManifest, name: "Взломанное наименование" };
+  const tamperedCheck = await verifyExtensionSignature(tamperedManifest, keyRegistry);
+  assert(tamperedCheck.valid === false, "Tampered manifest fails verification");
+  assert(tamperedCheck.reason.includes("манифест был модифицирован"), "Explains digest mismatch on tampered package");
+
+  // Unknown keyId rejected
+  const unknownKeyCheck = await verifyExtensionSignature(signedManifest, []);
+  assert(unknownKeyCheck.valid === false, "Unregistered keyId rejected during verification");
+  assert(unknownKeyCheck.reason.includes("не зарегистрирован"), "Explains key is not registered");
+
+  // -------------------------------------------------------------
+  // SUITE 45: Trusted Signing Keys Registry Lifecycle & Revocation
+  // -------------------------------------------------------------
+  console.log("\n--- SUITE 45: Trusted Signing Keys Registry Lifecycle & Revocation ---");
+  // 1. List keys
+  const keysListRes = await fetch(`${origin}/api/admin/extensions/signing-keys`, {
+    headers: { Cookie: cookieHeader },
+  });
+  const keysListData = await keysListRes.json();
+  assert(keysListRes.status === 200, "GET /api/admin/extensions/signing-keys returns HTTP 200");
+  assert(Array.isArray(keysListData.keys), "Keys list is an array");
+  assert(keysListData.keys.some((k) => k.keyId === "heew-root-key-2026"), "Platform root key heew-root-key-2026 is present");
+
+  // 2. Register new partner key
+  const regKeyRes = await fetch(`${origin}/api/admin/extensions/signing-keys`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Cookie: cookieHeader },
+    body: JSON.stringify({
+      keyId: customKeyId,
+      name: "Партнерская лаборатория Инвитро",
+      publicKeyPem: pair.publicKeyPem,
+    }),
+  });
+  const regKeyData = await regKeyRes.json();
+  assert(regKeyRes.status === 201, "POST /api/admin/extensions/signing-keys returns HTTP 201 Created");
+  assert(regKeyData.key?.keyId === customKeyId, "Registered keyId matches");
+
+  // 3. Duplicate key registration returns 409 Conflict
+  const dupKeyRes = await fetch(`${origin}/api/admin/extensions/signing-keys`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Cookie: cookieHeader },
+    body: JSON.stringify({
+      keyId: customKeyId,
+      name: "Повторная регистрация",
+      publicKeyPem: pair.publicKeyPem,
+    }),
+  });
+  assert(dupKeyRes.status === 409, "Duplicate keyId returns HTTP 409 Conflict");
+
+  // 4. Now signed package verifies against DB
+  const dbVerifyCheck = await verifyExtensionSignature(signedManifest, await open({ filename: databasePath, driver: sqlite3.Database }));
+  assert(dbVerifyCheck.valid === true, "Signed package verifies successfully against database key registry");
+
+  // 5. Revoke key
+  const revokeKeyRes = await fetch(`${origin}/api/admin/extensions/signing-keys/${customKeyId}`, {
+    method: "DELETE",
+    headers: { Cookie: cookieHeader },
+  });
+  const revokeKeyData = await revokeKeyRes.json();
+  assert(revokeKeyRes.status === 200, "DELETE /api/admin/extensions/signing-keys/:keyId returns HTTP 200");
+  assert(revokeKeyData.status === "revoked", "Key status set to revoked");
+
+  // 6. Packages signed by revoked key fail verification
+  const revokedDb = await open({ filename: databasePath, driver: sqlite3.Database });
+  const revokedVerifyCheck = await verifyExtensionSignature(signedManifest, revokedDb);
+  assert(revokedVerifyCheck.valid === false, "Package signed by revoked key fails verification");
+  assert(revokedVerifyCheck.reason.includes("был отозван"), "Explains key has been revoked");
+  await revokedDb.close();
+
+  // -------------------------------------------------------------
+  // SUITE 46: Capability & Permission Audit Matrix (Review API)
+  // -------------------------------------------------------------
+  console.log("\n--- SUITE 46: Capability & Permission Audit Matrix (Review API) ---");
+  const reviewRes = await fetch(`${origin}/api/extensions/ru.vetunion.lab-integration/review-permissions`, {
+    headers: { Cookie: cookieHeader },
+  });
+  const reviewData = await reviewRes.json();
+  assert(reviewRes.status === 200, "GET /api/extensions/:id/review-permissions returns HTTP 200");
+  assert(reviewData.extensionId === "ru.vetunion.lab-integration", "Returns correct extensionId");
+  assert(reviewData.signature?.valid === true, "Reports valid digital signature");
+  assert(reviewData.signature?.keyId === "heew-root-key-2026", "Identifies official root key");
+  assert(Array.isArray(reviewData.permissions), "Permissions breakdown is an array");
+  assert(reviewData.permissions.some((p) => p.code === "medical_records.view"), "Contains medical_records.view");
+  assert(reviewData.permissions.some((p) => p.code === "medical_records.write" && p.risk === "medium"), "medical_records.write marked as medium risk");
+  assert(reviewData.declarationsSummary?.customObjectsCount === 1, "Correct customObjects count");
+  assert(reviewData.declarationsSummary?.hasHooks === true, "Reports lifecycle hooks present");
+
+  // Audit nonexistent extension returns 404
+  const nonExistentReviewRes = await fetch(`${origin}/api/extensions/non.existent.extension/review-permissions`, {
+    headers: { Cookie: cookieHeader },
+  });
+  assert(nonExistentReviewRes.status === 404, "Reviewing non-existent extension returns HTTP 404");
+
+  // High risk test manifest
+  const highRiskManifest = {
+    id: "org.risky.module",
+    version: "1.0.0",
+    name: "Рискованный модуль",
+    description: "Запрос опасных прав",
+    permissions: ["staff.manage", "billing.payments.refund"],
+  };
+  const highRiskAudit = await analyzeExtensionManifest(highRiskManifest);
+  assert(highRiskAudit.riskLevel === "high", "Module requesting staff.manage classified as high risk");
+  assert(highRiskAudit.highRiskItems.length >= 2, "High risk factors enumerated");
+
+  // -------------------------------------------------------------
+  // SUITE 47: Extension Catalog Moderation Lifecycle
+  // -------------------------------------------------------------
+  console.log("\n--- SUITE 47: Extension Catalog Moderation Lifecycle ---");
+  // 1. Publish a new signed test package directly to catalog in 'draft' status
+  const modManifest = {
+    id: "org.moderation.test",
+    version: "1.0.0",
+    name: "Модуль для модерации",
+    description: "Проверка статусов ревью",
+    minPlatformVersion: "1.0.0",
+    permissions: ["appointments.view"],
+  };
+  const signedMod = signExtensionManifest(modManifest);
+  const modDb = await open({ filename: databasePath, driver: sqlite3.Database });
+  await modDb.run(
+    `INSERT INTO platform_extensions (id, version, name, description, manifest_json, review_status, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, 'draft', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+    [signedMod.id, signedMod.version, signedMod.name, signedMod.description, JSON.stringify(signedMod)]
+  );
+  await modDb.run(
+    `INSERT INTO platform_extension_versions (extension_id, version, manifest_json, review_status, created_at)
+     VALUES (?, ?, ?, 'draft', CURRENT_TIMESTAMP)`,
+    [signedMod.id, signedMod.version, JSON.stringify(signedMod)]
+  );
+  await modDb.close();
+
+  // 2. Submit for review
+  const submitRes = await fetch(`${origin}/api/admin/extensions/org.moderation.test/submit-review`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Cookie: cookieHeader },
+    body: JSON.stringify({ notes: "Готов к публикации в каталог" }),
+  });
+  const submitData = await submitRes.json();
+  assert(submitRes.status === 200, "POST /api/admin/extensions/:id/submit-review returns HTTP 200");
+  assert(submitData.reviewStatus === "in_review", "Status transitioned to in_review");
+
+  // 3. Reject with reason
+  const rejectRes = await fetch(`${origin}/api/admin/extensions/org.moderation.test/reject`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Cookie: cookieHeader },
+    body: JSON.stringify({ rejectionReason: "Требуется уточнить политику конфиденциальности" }),
+  });
+  const rejectData = await rejectRes.json();
+  assert(rejectRes.status === 200, "POST /api/admin/extensions/:id/reject returns HTTP 200");
+  assert(rejectData.reviewStatus === "rejected", "Status transitioned to rejected");
+  assert(rejectData.rejectionReason.includes("политику конфиденциальности"), "Rejection reason saved");
+
+  // Reject without reason returns 400
+  const badRejectRes = await fetch(`${origin}/api/admin/extensions/org.moderation.test/reject`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Cookie: cookieHeader },
+    body: JSON.stringify({ rejectionReason: "" }),
+  });
+  assert(badRejectRes.status === 400, "Rejecting without reason returns HTTP 400 Bad Request");
+
+  // 4. Submit again and approve
+  await fetch(`${origin}/api/admin/extensions/org.moderation.test/submit-review`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Cookie: cookieHeader },
+    body: JSON.stringify({ notes: "Замечания устранены" }),
+  });
+  const approveRes = await fetch(`${origin}/api/admin/extensions/org.moderation.test/approve`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Cookie: cookieHeader },
+    body: JSON.stringify({ notes: "Пакет успешно прошел верификацию" }),
+  });
+  const approveData = await approveRes.json();
+  assert(approveRes.status === 200, "POST /api/admin/extensions/:id/approve returns HTTP 200");
+  assert(approveData.reviewStatus === "approved", "Status transitioned to approved");
+  assert(approveData.isVerifiedPublisher === true, "Verified publisher flag set to true");
+
+  // 5. Deprecate extension
+  const deprecateRes = await fetch(`${origin}/api/admin/extensions/org.moderation.test/deprecate`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Cookie: cookieHeader },
+    body: JSON.stringify({ reason: "Заменено новой версией" }),
+  });
+  const deprecateData = await deprecateRes.json();
+  assert(deprecateRes.status === 200, "POST /api/admin/extensions/:id/deprecate returns HTTP 200");
+  assert(deprecateData.reviewStatus === "deprecated", "Status transitioned to deprecated");
+
+  // -------------------------------------------------------------
+  // SUITE 48: Filtered Available Catalog & Installation Security Gate
+  // -------------------------------------------------------------
+  console.log("\n--- SUITE 48: Filtered Available Catalog & Installation Security Gate ---");
+  // 1. In standard catalog /available, deprecated or unapproved extension is hidden
+  const availRes = await fetch(`${origin}/api/extensions/available`, {
+    headers: { Cookie: cookieHeader },
+  });
+  const availData = await availRes.json();
+  assert(!availData.extensions.some((e) => e.id === "org.moderation.test"), "Deprecated/unapproved extension hidden from standard available catalog");
+
+  // 2. Admin catalog lists all extensions with reviewStatus
+  const adminCatRes = await fetch(`${origin}/api/admin/extensions/catalog`, {
+    headers: { Cookie: cookieHeader },
+  });
+  const adminCatData = await adminCatRes.json();
+  assert(adminCatData.extensions.some((e) => e.id === "org.moderation.test" && e.reviewStatus === "deprecated"), "Admin catalog lists deprecated extension");
+
+  // 3. Attempt to install unapproved/deprecated extension fails
+  const installDepRes = await fetch(`${origin}/api/extensions/org.moderation.test/install`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Cookie: cookieHeader },
+    body: JSON.stringify({}),
+  });
+  assert(installDepRes.status === 400, "Installing deprecated/unapproved extension returns HTTP 400 Bad Request");
+  const installDepData = await installDepRes.json();
+  assert(installDepData.code === "extension_not_approved", "Error code is extension_not_approved");
+
+  // 4. Attempt to install extension with broken/invalid signature fails
+  const brokenPkgDb = await open({ filename: databasePath, driver: sqlite3.Database });
+  const brokenManifest = {
+    id: "org.broken.signature",
+    version: "1.0.0",
+    name: "Поврежденный пакет",
+    description: "Неверная подпись",
+    minPlatformVersion: "1.0.0",
+    signature: {
+      algorithm: "ed25519",
+      keyId: "heew-root-key-2026",
+      value: "INVALID_BASE64_SIGNATURE_BYTES_1234567890==",
+      canonicalDigest: "1234567890abcdef",
+    },
+  };
+  await brokenPkgDb.run(
+    `INSERT INTO platform_extensions (id, version, name, description, manifest_json, review_status, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, 'approved', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+    [brokenManifest.id, brokenManifest.version, brokenManifest.name, brokenManifest.description, JSON.stringify(brokenManifest)]
+  );
+  await brokenPkgDb.close();
+
+  const brokenInstallRes = await fetch(`${origin}/api/extensions/org.broken.signature/install`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Cookie: cookieHeader },
+    body: JSON.stringify({}),
+  });
+  assert(brokenInstallRes.status === 400, "Installing package with invalid signature returns HTTP 400 Bad Request");
+  const brokenInstallData = await brokenInstallRes.json();
+  assert(brokenInstallData.code === "extension_signature_invalid", "Error code is extension_signature_invalid");
+
+  // -------------------------------------------------------------
+  // SUITE 49: Upgrade Security Gate with Signature & Approval Verification
+  // -------------------------------------------------------------
+  console.log("\n--- SUITE 49: Upgrade Security Gate with Signature & Approval Verification ---");
+  // Install valid reference extension first
+  await fetch(`${origin}/api/extensions/ru.vetunion.lab-integration/install`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Cookie: cookieHeader },
+    body: JSON.stringify({}),
+  });
+
+  // Attempt upgrade to an unapproved version
+  const unapprovedVerDb = await open({ filename: databasePath, driver: sqlite3.Database });
+  const manifestV130 = JSON.parse(JSON.stringify(manifestV110));
+  manifestV130.version = "1.3.0";
+  const signedV130 = signExtensionManifest(manifestV130);
+  await unapprovedVerDb.run(
+    `INSERT INTO platform_extension_versions (extension_id, version, manifest_json, review_status, created_at)
+     VALUES (?, ?, ?, 'draft', CURRENT_TIMESTAMP)`,
+    [signedV130.id, signedV130.version, JSON.stringify(signedV130)]
+  );
+  await unapprovedVerDb.close();
+
+  const unapprovedUpRes = await fetch(`${origin}/api/extensions/ru.vetunion.lab-integration/upgrade`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Cookie: cookieHeader },
+    body: JSON.stringify({ targetVersion: "1.3.0" }),
+  });
+  assert(unapprovedUpRes.status === 400, "Upgrading to unapproved draft version returns HTTP 400 Bad Request");
+  const unapprovedUpData = await unapprovedUpRes.json();
+  assert(unapprovedUpData.code === "extension_not_approved", "Error code is extension_not_approved on upgrade");
+
+  // Attempt upgrade to version with invalid signature
+  const brokenVerDb = await open({ filename: databasePath, driver: sqlite3.Database });
+  const manifestV140 = JSON.parse(JSON.stringify(manifestV110));
+  manifestV140.version = "1.4.0";
+  manifestV140.signature = {
+    algorithm: "ed25519",
+    keyId: "heew-root-key-2026",
+    value: "CORRUPTED_SIGNATURE_BYTES==",
+    canonicalDigest: "bad_digest",
+  };
+  await brokenVerDb.run(
+    `INSERT INTO platform_extension_versions (extension_id, version, manifest_json, review_status, created_at)
+     VALUES (?, ?, ?, 'approved', CURRENT_TIMESTAMP)`,
+    [manifestV140.id, manifestV140.version, JSON.stringify(manifestV140)]
+  );
+  await brokenVerDb.close();
+
+  const brokenUpRes = await fetch(`${origin}/api/extensions/ru.vetunion.lab-integration/upgrade`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Cookie: cookieHeader },
+    body: JSON.stringify({ targetVersion: "1.4.0" }),
+  });
+  assert(brokenUpRes.status === 400, "Upgrading to corrupted signature version returns HTTP 400 Bad Request");
+  const brokenUpData = await brokenUpRes.json();
+  assert(brokenUpData.code === "extension_signature_invalid", "Error code is extension_signature_invalid on upgrade");
+
 } catch (err) {
   console.error("[CRITICAL UNCAUGHT ERROR]:", err);
   failedTests++;
@@ -1859,13 +2223,13 @@ try {
 }
 
 console.log("\n======================================================================");
-console.log(`TOTAL SUITES: 42 | PASSED: ${passedTests} | FAILED: ${failedTests}`);
+console.log(`TOTAL SUITES: 49 | PASSED: ${passedTests} | FAILED: ${failedTests}`);
 console.log("======================================================================");
 
 if (failedTests > 0) {
   process.exit(1);
 } else {
-  console.log("[STATUS] All R1.6 / 10.1 - 10.6 extension platform checks PASSED.\n");
+  console.log("[STATUS] All R1.6 / 10.1 - 10.7 extension platform checks PASSED.\n");
   process.exit(0);
 }
 

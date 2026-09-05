@@ -38,6 +38,24 @@ import {
   listExtensionMigrations,
   publishExtensionVersion,
 } from "./extension-lifecycle-service.js";
+import {
+  initializeSigningKeysTable,
+  signExtensionManifest,
+  verifyExtensionSignature,
+  registerSigningKey,
+  revokeSigningKey,
+  listSigningKeys,
+} from "./extension-signer.js";
+import {
+  initializeExtensionCatalog,
+  submitExtensionForReview,
+  approveExtensionReview,
+  rejectExtensionReview,
+  deprecateExtension,
+  signCatalogExtension,
+  listCatalogExtensions,
+} from "./extension-catalog-service.js";
+import { analyzeExtensionManifest } from "./extension-review-service.js";
 
 export {
   initializeExtensionLifecycle,
@@ -47,6 +65,20 @@ export {
   uninstallWithLifecycle,
   listExtensionMigrations,
   publishExtensionVersion,
+  initializeSigningKeysTable,
+  signExtensionManifest,
+  verifyExtensionSignature,
+  registerSigningKey,
+  revokeSigningKey,
+  listSigningKeys,
+  initializeExtensionCatalog,
+  submitExtensionForReview,
+  approveExtensionReview,
+  rejectExtensionReview,
+  deprecateExtension,
+  signCatalogExtension,
+  listCatalogExtensions,
+  analyzeExtensionManifest,
 };
 
 function parseJson(str, fallback = {}) {
@@ -146,6 +178,7 @@ export async function initializeExtensionPlatform(db) {
   await initializeServerFunctions(db);
   await initializeExtensionSecretsVault(db);
   await initializeExtensionLifecycle(db);
+  await initializeExtensionCatalog(db);
 
   // Автоматическая регистрация эталонного манифеста лаборатории
   try {
@@ -167,10 +200,12 @@ export async function registerPlatformExtension(db, manifest) {
 }
 
 /**
- * Список доступных в платформе расширений со статусом установки для конкретной клиники
+ * Список доступных в платформе расширений со статусом установки для конкретной клиники (только одобренные)
  */
 export async function listAvailableExtensions(db, clinicId) {
-  const allPlatform = await db.all("SELECT * FROM platform_extensions ORDER BY is_official DESC, name ASC");
+  const allPlatform = await db.all(
+    "SELECT * FROM platform_extensions WHERE review_status = 'approved' OR review_status IS NULL ORDER BY is_official DESC, name ASC"
+  );
   const installed = await db.all("SELECT extension_id, version, status, installed_at FROM clinic_extensions WHERE clinic_id = ?", [clinicId]);
   const installedMap = new Map(installed.map((item) => [item.extension_id, item]));
 
@@ -183,6 +218,9 @@ export async function listAvailableExtensions(db, clinicId) {
       name: pkg.name,
       description: pkg.description,
       isOfficial: Boolean(pkg.is_official),
+      reviewStatus: pkg.review_status || "approved",
+      isVerifiedPublisher: Boolean(pkg.is_verified_publisher),
+      signature: manifest.signature || null,
       manifest,
       isInstalled: Boolean(inst),
       installedStatus: inst?.status || null,
@@ -236,6 +274,26 @@ export async function installClinicExtension(db, { clinicId, extensionId, settin
     throw problem(404, "extension_not_found", `Расширение «${extensionId}» не найдено в каталоге платформы`);
   }
 
+  // Проверка статуса модерации (только approved)
+  if (pkg.review_status && pkg.review_status !== "approved") {
+    throw problem(
+      400,
+      "extension_not_approved",
+      `Расширение «${pkg.name || extensionId}» не одобрено для установки (текущий статус: ${pkg.review_status})`
+    );
+  }
+
+  // Проверка криптографической подписи пакета
+  const manifest = parseJson(pkg.manifest_json);
+  const sigCheck = await verifyExtensionSignature(manifest, db);
+  if (!sigCheck.valid) {
+    throw problem(
+      400,
+      "extension_signature_invalid",
+      `Пакет расширения поврежден или не подписан доверенным издателем: ${sigCheck.reason}`
+    );
+  }
+
   const encrypted = encryptExtensionSettings(settings);
   const installId = `inst_${crypto.randomUUID()}`;
 
@@ -252,7 +310,6 @@ export async function installClinicExtension(db, { clinicId, extensionId, settin
   );
 
   // Установка и регистрация метаданных/деклараций расширения
-  const manifest = parseJson(pkg.manifest_json);
   const installedResources = await installExtensionDeclarations(db, {
     clinicId,
     extensionId,

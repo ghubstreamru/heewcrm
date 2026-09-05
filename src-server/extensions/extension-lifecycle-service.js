@@ -18,6 +18,7 @@ import { compareSemver, semverGt, semverGte, semverLt, semverLte } from "./semve
 import { executeServerFunction } from "./server-functions-service.js";
 import { installExtensionDeclarations } from "./extension-declarations-service.js";
 import { installClinicExtension, uninstallClinicExtension } from "./extension-service.js";
+import { verifyExtensionSignature } from "./extension-signer.js";
 
 /**
  * Инициализация таблиц версионирования и миграций
@@ -70,7 +71,8 @@ export async function publishExtensionVersion(db, manifest) {
     throw problem(400, "invalid_manifest", `Ошибка валидации манифеста: ${validation.errors.join("; ")}`);
   }
 
-  const m = validation.normalizedManifest;
+  // Если манифест имеет цифровую подпись, сохраняем оригинальный манифест для сохранения криптографической целостности
+  const m = manifest.signature ? manifest : validation.normalizedManifest;
 
   // 1. Сохраняем в таблицу истории версий
   await db.run(
@@ -165,7 +167,8 @@ export async function installWithLifecycle(db, { clinicId, extensionId, settings
 
   // 2. Исполняем хук onInstall, если объявлен
   let installHookResult = null;
-  if (manifest.lifecycleHooks?.onInstall) {
+  const hookDefs = manifest.lifecycleHooks || manifest.declarations?.lifecycleHooks || {};
+  if (hookDefs.onInstall) {
     try {
       installHookResult = await executeHook(db, {
         clinicId,
@@ -243,7 +246,27 @@ export async function upgradeClinicExtension(db, {
     throw problem(404, "target_version_not_found", `Целевая версия расширения не найдена`);
   }
 
+  // Проверка статуса модерации целевой версии
+  if (targetPkg.review_status && targetPkg.review_status !== "approved") {
+    throw problem(
+      400,
+      "extension_not_approved",
+      `Целевая версия расширения не одобрена для установки (текущий статус: ${targetPkg.review_status})`
+    );
+  }
+
   const targetManifest = parseJson(targetPkg.manifest_json);
+
+  // Проверка цифровой подписи целевого манифеста
+  const sigCheck = await verifyExtensionSignature(targetManifest, db);
+  if (!sigCheck.valid) {
+    throw problem(
+      400,
+      "extension_signature_invalid",
+      `Целевой пакет расширения поврежден или не подписан доверенным издателем: ${sigCheck.reason}`
+    );
+  }
+
   const toVersion = targetManifest.version;
   const fromVersion = current.version;
 
@@ -620,7 +643,8 @@ export async function uninstallWithLifecycle(db, {
   const manifest = parseJson(pkg?.manifest_json, {});
 
   // 1. Исполняем onUninstall хук перед удалением
-  if (manifest.lifecycleHooks?.onUninstall) {
+  const hookDefs = manifest.lifecycleHooks || manifest.declarations?.lifecycleHooks || {};
+  if (hookDefs.onUninstall) {
     try {
       await executeHook(db, {
         clinicId,

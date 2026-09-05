@@ -25,15 +25,55 @@
         "icon": "flask-conical",
         "description": "Электронные направления на лабораторные исследования и результаты анализов",
         "fields": [
-          { "code": "barcode", "label": "Штрихкод пробы", "type": "string", "required": true },
-          { "code": "test_profile", "label": "Профиль исследования", "type": "string", "required": true },
-          { "code": "referral_status", "label": "Статус пробы", "type": "enum", "options": ["registered", "in_transit", "analyzing", "completed", "rejected"] },
-          { "code": "result_summary", "label": "Заключение лаборатории", "type": "text" },
-          { "code": "result_file_id", "label": "Файл бланка (PDF)", "type": "file" }
+          {
+            "code": "barcode",
+            "label": "Штрихкод пробы",
+            "type": "string",
+            "required": true
+          },
+          {
+            "code": "test_profile",
+            "label": "Профиль исследования",
+            "type": "string",
+            "required": true
+          },
+          {
+            "code": "referral_status",
+            "label": "Статус пробы",
+            "type": "enum",
+            "options": [
+              "registered",
+              "in_transit",
+              "analyzing",
+              "completed",
+              "rejected"
+            ]
+          },
+          {
+            "code": "result_summary",
+            "label": "Заключение лаборатории",
+            "type": "text"
+          },
+          {
+            "code": "result_file_id",
+            "label": "Файл бланка (PDF)",
+            "type": "file"
+          }
         ],
         "relations": [
-          { "code": "pet", "label": "Пациент", "targetObject": "pet", "relationType": "many_to_one", "required": true },
-          { "code": "appointment", "label": "Прием", "targetObject": "appointment", "relationType": "many_to_one" }
+          {
+            "code": "pet",
+            "label": "Пациент",
+            "targetObject": "pet",
+            "relationType": "many_to_one",
+            "required": true
+          },
+          {
+            "code": "appointment",
+            "label": "Прием",
+            "targetObject": "appointment",
+            "relationType": "many_to_one"
+          }
         ]
       }
     ],
@@ -43,10 +83,26 @@
         "name": "Все направления",
         "type": "table",
         "columns": [
-          { "fieldCode": "barcode", "width": 160, "visible": true },
-          { "fieldCode": "test_profile", "width": 200, "visible": true },
-          { "fieldCode": "referral_status", "width": 140, "visible": true },
-          { "fieldCode": "created_at", "width": 160, "visible": true }
+          {
+            "fieldCode": "barcode",
+            "width": 160,
+            "visible": true
+          },
+          {
+            "fieldCode": "test_profile",
+            "width": 200,
+            "visible": true
+          },
+          {
+            "fieldCode": "referral_status",
+            "width": 140,
+            "visible": true
+          },
+          {
+            "fieldCode": "created_at",
+            "width": 160,
+            "visible": true
+          }
         ]
       }
     ],
@@ -63,7 +119,13 @@
                 "code": "general_info",
                 "type": "fields",
                 "title": "Информация о пробе",
-                "fieldCodes": ["barcode", "test_profile", "referral_status", "result_summary", "result_file_id"]
+                "fieldCodes": [
+                  "barcode",
+                  "test_profile",
+                  "referral_status",
+                  "result_summary",
+                  "result_file_id"
+                ]
               }
             ]
           }
@@ -80,7 +142,9 @@
         "entry": "widgets/lab-panel.html",
         "icon": "flask-conical",
         "minHeight": 260,
-        "permissionsRequired": ["medical_records.view"]
+        "permissionsRequired": [
+          "medical_records.view"
+        ]
       }
     ],
     "commandActions": [
@@ -95,7 +159,9 @@
         "handler": {
           "functionName": "receiveLabResults"
         },
-        "permissionsRequired": ["medical_records.write"]
+        "permissionsRequired": [
+          "medical_records.write"
+        ]
       },
       {
         "id": "open_lab_quick_order",
@@ -108,7 +174,9 @@
         "handler": {
           "widgetId": "appointment_lab_panel"
         },
-        "permissionsRequired": ["medical_records.view"]
+        "permissionsRequired": [
+          "medical_records.view"
+        ]
       }
     ],
     "secrets": [
@@ -127,7 +195,11 @@
         "authType": "oauth2",
         "authorizationUrl": "https://auth.vetunion.ru/oauth/authorize",
         "tokenUrl": "https://auth.vetunion.ru/oauth/token",
-        "scopes": ["referrals.read", "referrals.write", "results.read"],
+        "scopes": [
+          "referrals.read",
+          "referrals.write",
+          "results.read"
+        ],
         "clientId": "heew_crm_partner_client",
         "pkce": true
       }
@@ -144,9 +216,16 @@
             "objectCode": "lab_referral"
           },
           "conditions": [
-            { "field": "referral_status", "operator": "eq", "value": "completed" }
+            {
+              "field": "referral_status",
+              "operator": "eq",
+              "value": "completed"
+            }
           ],
-          "timing": { "mode": "immediate", "seconds": 0 },
+          "timing": {
+            "mode": "immediate",
+            "seconds": 0
+          },
           "actions": [
             {
               "type": "notification",
@@ -192,7 +271,9 @@
           {
             "type": "record",
             "objectCode": "lab_referral",
-            "events": ["record.created"]
+            "events": [
+              "record.created"
+            ]
           }
         ]
       },
@@ -255,12 +336,33 @@
     ],
     "settingsSchema": {
       "type": "object",
-      "required": ["api_key", "clinic_lab_id"],
+      "required": [
+        "api_key",
+        "clinic_lab_id"
+      ],
       "properties": {
-        "api_key": { "type": "string", "title": "API-токен лаборатории", "secret": true },
-        "clinic_lab_id": { "type": "string", "title": "Номер договора / ID клиники" },
-        "auto_download_pdf": { "type": "boolean", "title": "Автоматически сохранять PDF в карту", "default": true }
+        "api_key": {
+          "type": "string",
+          "title": "API-токен лаборатории",
+          "secret": true
+        },
+        "clinic_lab_id": {
+          "type": "string",
+          "title": "Номер договора / ID клиники"
+        },
+        "auto_download_pdf": {
+          "type": "boolean",
+          "title": "Автоматически сохранять PDF в карту",
+          "default": true
+        }
       }
     }
+  },
+  "signature": {
+    "algorithm": "ed25519",
+    "keyId": "heew-root-key-2026",
+    "value": "S06MFbIyvtjplrC0vnGHNoDkNYiTtupQEYtFK9WOFc2SC7pBTRwQR/g7TE+uRziY2JBi7/9zin6E6dFtdbFzBA==",
+    "canonicalDigest": "32cfd0bd30e214511f6ce6ca68441b87dd03455cfbcf9529d2aa4069639cb78a",
+    "signedAt": "2026-09-05T13:28:31.294Z"
   }
 }

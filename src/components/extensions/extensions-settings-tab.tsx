@@ -1,10 +1,11 @@
 import { useState, useEffect, useCallback } from "react";
-import { Package, ShieldCheck, RefreshCw, Loader2 } from "lucide-react";
+import { Package, ShieldCheck, RefreshCw, Loader2, FileCheck } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { ExtensionSecretsCard } from "./extension-secrets-card";
 import { ExtensionOAuthCard } from "./extension-oauth-card";
 import { ExtensionLifecycleCard } from "./extension-lifecycle-card";
+import { ExtensionReviewDialog } from "./extension-review-dialog";
 
 interface InstalledExtension {
   id: string;
@@ -19,6 +20,7 @@ interface InstalledExtension {
 export function ExtensionsSettingsTab() {
   const [extensions, setExtensions] = useState<InstalledExtension[]>([]);
   const [selectedExtId, setSelectedExtId] = useState<string | null>(null);
+  const [reviewDialogOpen, setReviewDialogOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -145,15 +147,33 @@ export function ExtensionsSettingsTab() {
                     <h3 className="text-base font-semibold text-foreground">{selectedExtension.name}</h3>
                     <p className="text-xs text-muted-foreground font-mono">{selectedExtension.extensionId}</p>
                   </div>
-                  <span className="flex items-center gap-1 rounded bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700 border border-emerald-200">
-                    <ShieldCheck className="size-3.5" />
-                    [АКТИВНО]
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="h-7 text-xs gap-1.5"
+                      onClick={() => setReviewDialogOpen(true)}
+                    >
+                      <FileCheck className="size-3.5 text-primary" />
+                      Аудит прав и подписи
+                    </Button>
+                    <span className="flex items-center gap-1 rounded bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700 border border-emerald-200">
+                      <ShieldCheck className="size-3.5" />
+                      [АКТИВНО]
+                    </span>
+                  </div>
                 </div>
                 <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
                   {selectedExtension.description}
                 </p>
               </div>
+
+              {/* Модальное окно аудита прав и подписи */}
+              <ExtensionReviewDialog
+                extensionId={selectedExtension.extensionId}
+                open={reviewDialogOpen}
+                onOpenChange={setReviewDialogOpen}
+              />
 
               {/* Жизненный цикл, версии и миграции */}
               <ExtensionLifecycleCard
