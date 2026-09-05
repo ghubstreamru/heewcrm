@@ -600,7 +600,22 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
   - Разработан UI-слой управления секретами и интеграциями: компоненты `ExtensionSecretsCard`, `ExtensionOAuthCard`, вкладка расширений `ExtensionsSettingsTab` в `IntegrationsSettingsPage` со строгим соблюдением Zero-Emoji и Zero-500 стандартов.
   - Добавлены REST-эндпоинты: `GET /api/extensions/:id/secrets`, `PUT /api/extensions/:id/secrets/:key`, `DELETE /api/extensions/:id/secrets/:key`, `GET /api/extensions/:id/oauth/connections`, `POST /api/extensions/:id/oauth/:connectionId/authorize`, `GET/POST /api/extensions/oauth/callback`, `POST /api/extensions/:id/oauth/:connectionId/disconnect`, `POST /api/extensions/:id/oauth/:connectionId/refresh`.
   - Пройден расширенный E2E-аудит `scripts/r1-extension-audit.mjs` (`npm run test:r1-extension`): 230 проверок по 35 сьютам (100% PASS).
-- [ ] `10.6` Install, upgrade, data migration, rollback и uninstall hooks.
+- [x] `10.6` Install, upgrade, data migration, rollback и uninstall hooks.
+  - Разработана нулевая утилита SemVer парсинга и сравнения версий (`src-server/extensions/semver-helper.js`): `parseSemver`, `compareSemver`, `semverGt`, `semverGte`, `semverLt`, `semverLte`, `semverEq`.
+  - В валидатор манифеста `extension-validator.js` внедрена валидация секций `lifecycleHooks` (`onInstall`, `onUpgrade`, `onRollback`, `onUninstall`) и версионированного массива `migrations` (`version`, `description`, `function`, `downFunction`).
+  - Реализован комплексный сервис управления жизненным циклом расширений `src-server/extensions/extension-lifecycle-service.js`:
+    - Схема `platform_extension_versions` для хранения полного исторического каталога версий и манифестов платформы.
+    - Схема `clinic_extension_migrations` для отслеживания статусов (`applied`, `failed`, `rolled_back`), длительности выполнения (`duration_ms`), ошибок и времени применения по каждой клинике.
+    - Добавлена колонка `previous_version` в `clinic_extensions` для обеспечения надежного отката (Rollback).
+    - `installWithLifecycle`: базовая установка, исполнение песочного хука `onInstall` и автофиксация базовых миграций.
+    - `upgradeClinicExtension`: перевод в статус `updating`, установка новых деклараций (с поддержкой добавления новых полей/связей к существующим объектам), последовательное исполнение миграций данных через sandboxed серверные функции, исполнение хука `onUpgrade` и фиксация в `audit_log`.
+    - Автоматический откат при сбое миграции: вызов `downFunction` в обратном порядке для примененных в сеансе миграций, вызов `onRollback` с контекстом ошибки, восстановление деклараций предыдущей версии и возврат статуса `active` без потери CRM-данных (Zero-Data-Loss).
+    - `rollbackClinicExtension`: ручной откат к предшествующей версии с исполнением `downFunction`, деактивацией/восстановлением деклараций целевой версии и вызовом хука `onRollback`.
+    - `uninstallWithLifecycle`: исполнение очищающего хука `onUninstall` перед деактивацией ресурсов.
+    - Эндпоинты: `POST /api/extensions/:id/upgrade`, `POST /api/extensions/:id/rollback`, `GET /api/extensions/:id/migrations`.
+  - В эталонном пакете `ru.vetunion.lab-integration` реализованы хуки жизненного цикла и миграции данных (`on-install.js`, `on-upgrade.js`, `on-rollback.js`, `on-uninstall.js`, `migrate-v110.js`, `rollback-v110.js`).
+  - Во фронтенде разработан компонент `ExtensionLifecycleCard` с индикацией текущей/каталожной/предыдущей версии, кнопками обновления и отката с диалогами подтверждения, а также интерактивной таблицей истории примененных миграций со статусами и таймингами (Zero-Emoji стандарт).
+  - Пройден расширенный E2E-аудит `scripts/r1-extension-audit.mjs` (`npm run test:r1-extension`): 288 проверок по 42 сьютам (100% PASS).
 - [ ] `10.7` Подписанные пакеты, внутренний каталог и review permissions.
 - [ ] `10.8` SDK и тестовый стенд для партнеров.
 
