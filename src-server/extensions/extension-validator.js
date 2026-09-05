@@ -293,6 +293,71 @@ export function validateExtensionManifest(manifest) {
     }
   }
 
+  // Валидация защищенных секретов (secrets)
+  if (declarations.secrets) {
+    if (!Array.isArray(declarations.secrets)) {
+      errors.push("Секция 'secrets' должна быть массивом");
+    } else {
+      for (const s of declarations.secrets) {
+        if (!s.key || !/^[A-Z0-9_]{2,64}$/.test(String(s.key))) {
+          errors.push(`Некорректный ключ секрета: '${s?.key}' (ожидается от 2 до 64 символов A-Z, 0-9, _)`);
+        }
+        if (!s.name || typeof s.name !== "string") {
+          errors.push(`Секрет '${s?.key}' должен содержать наименование 'name'`);
+        }
+        if (s.description && typeof s.description !== "string") {
+          errors.push(`Описание секрета '${s?.key}' должно быть строкой`);
+        }
+        if (s.required !== undefined && typeof s.required !== "boolean") {
+          errors.push(`Флаг обязательности 'required' секрета '${s?.key}' должен быть boolean`);
+        }
+      }
+    }
+  }
+
+  // Валидация OAuth-подключений (oauthConnections)
+  if (declarations.oauthConnections) {
+    if (!Array.isArray(declarations.oauthConnections)) {
+      errors.push("Секция 'oauthConnections' должна быть массивом");
+    } else {
+      for (const conn of declarations.oauthConnections) {
+        if (!conn.id || !/^[a-z0-9_-]+$/i.test(String(conn.id))) {
+          errors.push(`Некорректный идентификатор OAuth-подключения: '${conn?.id}'`);
+        }
+        if (!conn.name || typeof conn.name !== "string") {
+          errors.push(`OAuth-подключение '${conn?.id}' должно содержать наименование 'name'`);
+        }
+        if (conn.authType !== "oauth2") {
+          errors.push(`OAuth-подключение '${conn?.id}' должно иметь authType: 'oauth2'`);
+        }
+        if (!conn.authorizationUrl) {
+          errors.push(`OAuth-подключение '${conn?.id}' должно содержать 'authorizationUrl'`);
+        } else {
+          try {
+            new URL(conn.authorizationUrl);
+          } catch {
+            errors.push(`Некорректный URL авторизации 'authorizationUrl' в подключении '${conn?.id}'`);
+          }
+        }
+        if (!conn.tokenUrl) {
+          errors.push(`OAuth-подключение '${conn?.id}' должно содержать 'tokenUrl'`);
+        } else {
+          try {
+            new URL(conn.tokenUrl);
+          } catch {
+            errors.push(`Некорректный URL токена 'tokenUrl' в подключении '${conn?.id}'`);
+          }
+        }
+        if (conn.scopes && (!Array.isArray(conn.scopes) || conn.scopes.some((sc) => typeof sc !== "string"))) {
+          errors.push(`Параметр 'scopes' в подключении '${conn?.id}' должен быть массивом строк`);
+        }
+        if (conn.pkce !== undefined && typeof conn.pkce !== "boolean") {
+          errors.push(`Параметр 'pkce' в подключении '${conn?.id}' должен быть boolean`);
+        }
+      }
+    }
+  }
+
   if (declarations.settingsSchema && typeof declarations.settingsSchema !== "object") {
     errors.push("Поле 'settingsSchema' должно быть объектом JSON Schema");
   }

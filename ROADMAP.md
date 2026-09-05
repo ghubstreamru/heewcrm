@@ -591,7 +591,15 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
   - Во фронтенде интегрированы `ExtensionWidgetFrame`, `ExtensionCommandDialog`, хуки `useExtensionWidgets` и `useExtensionActions`, динамические вкладки и контекстные действия расширений в карточке приема `AppointmentCardPage`.
   - В эталонном пакете `ru.vetunion.lab-integration` добавлены виджет `appointment_lab_panel` (`extensions/reference-lab/widgets/lab-panel.html`) и действия `send_sample_to_lab`, `open_lab_quick_order`.
   - Пройден расширенный E2E-аудит `scripts/r1-extension-audit.mjs` (`npm run test:r1-extension`): 170 проверок по 27 сьютам (100% PASS).
-- [ ] `10.5` OAuth connections и безопасное хранилище secrets.
+- [x] `10.5` OAuth connections и безопасное хранилище secrets.
+  - Реализовано защищенное хранилище секретов (`clinic_extension_secrets`) с аппаратным шифрованием AES-256-GCM, раздельной солью и ключом для каждого тенанта (`iv`, `auth_tag`, `encrypted_value`). Исключена утечка открытых значений: в API отдаются только маскированные отпечатки (`••••••••a1b2`, `isSet: true`).
+  - Разработан протокол OAuth 2.0 с поддержкой RFC 7636 PKCE (`code_verifier` + `code_challenge` SHA-256) и защитой от CSRF через одноразовые nonce (`clinic_extension_oauth_states`). Токены доступа и обновления хранятся зашифрованными в `clinic_extension_oauth_connections`.
+  - Реализован механизм прозрачного фонового обновления токенов доступа (transparent token refresh) при обращении функций к истекшим/истекающим токенам.
+  - Расширен SDK изолированной среды серверных функций: добавлены `secrets.get(key)` / `secrets.has(key)` и `connections.get(connectionId)` с валидацией прав и контекста тенанта.
+  - В валидатор манифеста `extension-validator.js` добавлены правила для секций `declarations.secrets` и `declarations.oauthConnections`.
+  - Разработан UI-слой управления секретами и интеграциями: компоненты `ExtensionSecretsCard`, `ExtensionOAuthCard`, вкладка расширений `ExtensionsSettingsTab` в `IntegrationsSettingsPage` со строгим соблюдением Zero-Emoji и Zero-500 стандартов.
+  - Добавлены REST-эндпоинты: `GET /api/extensions/:id/secrets`, `PUT /api/extensions/:id/secrets/:key`, `DELETE /api/extensions/:id/secrets/:key`, `GET /api/extensions/:id/oauth/connections`, `POST /api/extensions/:id/oauth/:connectionId/authorize`, `GET/POST /api/extensions/oauth/callback`, `POST /api/extensions/:id/oauth/:connectionId/disconnect`, `POST /api/extensions/:id/oauth/:connectionId/refresh`.
+  - Пройден расширенный E2E-аудит `scripts/r1-extension-audit.mjs` (`npm run test:r1-extension`): 230 проверок по 35 сьютам (100% PASS).
 - [ ] `10.6` Install, upgrade, data migration, rollback и uninstall hooks.
 - [ ] `10.7` Подписанные пакеты, внутренний каталог и review permissions.
 - [ ] `10.8` SDK и тестовый стенд для партнеров.

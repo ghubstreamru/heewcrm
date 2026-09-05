@@ -6,6 +6,7 @@ import {
   LayoutGrid,
   Mail,
   MessageSquareText,
+  Package,
   PhoneCall,
   Plug,
   RefreshCw,
@@ -22,8 +23,9 @@ import { TelephonyPage } from "@/components/telephony/telephony-page";
 import { UnisenderSettings } from "@/components/settings/unisender-settings";
 import { ClinicSmtpSettingsCard } from "@/components/settings/clinic-smtp-settings-card";
 import { ClinicBookingSettingsCard } from "@/components/settings/clinic-booking-settings-card";
+import { ExtensionsSettingsTab } from "@/components/extensions/extensions-settings-tab";
 
-type IntegrationTab = "overview" | "unisender" | "mango" | "ai" | "smtp" | "booking";
+type IntegrationTab = "overview" | "unisender" | "mango" | "ai" | "smtp" | "booking" | "extensions";
 
 interface UnisenderStatus {
   provider: string;
@@ -58,7 +60,7 @@ export function IntegrationsSettingsPage({
   initialTab,
   navigate,
 }: {
-  initialTab?: "unisender" | "mango" | "ai" | "overview";
+  initialTab?: "unisender" | "mango" | "ai" | "overview" | "extensions";
   navigate?: (path: string) => void;
 }) {
   const { user } = useAuth();
@@ -70,6 +72,7 @@ export function IntegrationsSettingsPage({
     ),
   );
   const canPublicApi = Boolean(user?.permissions.includes("api.manage"));
+  const canExtensions = Boolean(user?.permissions.includes("clinic_settings.manage"));
 
   const [activeTab, setActiveTab] = useState<IntegrationTab>(
     initialTab && initialTab !== "overview" ? initialTab : "overview",
@@ -368,6 +371,16 @@ export function IntegrationsSettingsPage({
             <Calendar className="size-4" />
             Онлайн-запись
           </TabsTrigger>
+
+          {canExtensions && (
+            <TabsTrigger
+              value="extensions"
+              className="flex items-center gap-2 rounded-md px-3.5 py-1.5 text-xs font-medium"
+            >
+              <Package className="size-4 text-emerald-600" />
+              Расширения
+            </TabsTrigger>
+          )}
         </TabsList>
 
         {/* Tab 1: Overview & Catalog */}
@@ -694,6 +707,60 @@ export function IntegrationsSettingsPage({
                 </CardContent>
               </Card>
             )}
+
+            {/* Card 6: Extensions Platform */}
+            {(selectedCategory === "all" || selectedCategory === "developers") && canExtensions && (
+              <Card className="flex flex-col justify-between shadow-sm transition hover:shadow-md">
+                <CardHeader className="pb-4">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-center gap-3">
+                      <div className="grid size-11 place-items-center rounded-xl border border-emerald-100 bg-emerald-50 text-emerald-600">
+                        <Package className="size-5" />
+                      </div>
+                      <div>
+                        <CardTitle className="text-base font-semibold">Платформа расширений</CardTitle>
+                        <CardDescription className="text-xs">
+                          Внешние модули и коннекторы
+                        </CardDescription>
+                      </div>
+                    </div>
+                    <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">
+                      [АКТИВНО]
+                    </span>
+                  </div>
+                  <p className="mt-3 text-xs leading-relaxed text-muted-foreground">
+                    Партнерские интеграции, лабораторные сервисы, защищенное хранилище секретов AES-256-GCM и OAuth 2.0 подключения.
+                  </p>
+                </CardHeader>
+                <CardContent className="space-y-4 pt-0">
+                  <div className="rounded-lg border bg-muted/30 p-2.5 text-xs">
+                    <div className="flex justify-between py-0.5">
+                      <span className="text-muted-foreground">Безопасность:</span>
+                      <span className="font-medium">AES-256-GCM Vault</span>
+                    </div>
+                    <div className="flex justify-between py-0.5">
+                      <span className="text-muted-foreground">Авторизация:</span>
+                      <span className="font-medium">OAuth 2.0 + PKCE</span>
+                    </div>
+                    <div className="flex justify-between py-0.5">
+                      <span className="text-muted-foreground">Песочница:</span>
+                      <span className="font-medium">Изолированный рантайм</span>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 border-t pt-3">
+                    <Button
+                      size="sm"
+                      onClick={() => setActiveTab("extensions")}
+                      className="w-full"
+                    >
+                      Управление расширениями
+                      <ArrowRight className="ml-1.5 size-3.5" />
+                    </Button>
+                  </div>
+                </CardContent>
+              </Card>
+            )}
           </div>
         </TabsContent>
 
@@ -727,6 +794,13 @@ export function IntegrationsSettingsPage({
         <TabsContent value="booking" className="mt-0">
           <ClinicBookingSettingsCard />
         </TabsContent>
+
+        {/* Tab 7: Extensions Platform */}
+        {canExtensions && (
+          <TabsContent value="extensions" className="mt-0">
+            <ExtensionsSettingsTab />
+          </TabsContent>
+        )}
       </Tabs>
     </div>
   );

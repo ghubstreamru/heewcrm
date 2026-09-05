@@ -17,6 +17,19 @@ import {
   getClinicFunctionRuns,
   getClinicFunctionRunById,
 } from "./server-functions-service.js";
+import {
+  initializeExtensionSecretsVault,
+  setExtensionSecret,
+  getExtensionSecretValue,
+  listExtensionSecrets,
+  deleteExtensionSecret,
+  initiateOAuthAuthorization,
+  handleOAuthCallback,
+  getValidOAuthConnection,
+  refreshOAuthConnection,
+  disconnectOAuthConnection,
+  listOAuthConnections,
+} from "./extension-secrets-service.js";
 
 function parseJson(str, fallback = {}) {
   try {
@@ -113,6 +126,7 @@ export async function initializeExtensionPlatform(db) {
 
   await initializeExtensionResources(db);
   await initializeServerFunctions(db);
+  await initializeExtensionSecretsVault(db);
 
   // Автоматическая регистрация эталонного манифеста лаборатории
   try {
@@ -349,4 +363,15 @@ export {
   dispatchScheduledExtensionFunctions,
   getClinicFunctionRuns,
   getClinicFunctionRunById,
+  initializeExtensionSecretsVault,
+  setExtensionSecret,
+  getExtensionSecretValue,
+  listExtensionSecrets,
+  deleteExtensionSecret,
+  initiateOAuthAuthorization,
+  handleOAuthCallback,
+  getValidOAuthConnection,
+  refreshOAuthConnection,
+  disconnectOAuthConnection,
+  listOAuthConnections,
 };

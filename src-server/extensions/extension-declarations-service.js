@@ -10,13 +10,19 @@ export async function initializeExtensionResources(db) {
     "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'clinic_extension_resources'"
   );
 
-  if (tableSql && (!tableSql.sql.includes("'server_function'") || !tableSql.sql.includes("'command_action'") || !tableSql.sql.includes("'ui_widget'"))) {
+  if (tableSql && (
+    !tableSql.sql.includes("'server_function'") ||
+    !tableSql.sql.includes("'command_action'") ||
+    !tableSql.sql.includes("'ui_widget'") ||
+    !tableSql.sql.includes("'secret'") ||
+    !tableSql.sql.includes("'oauth_connection'")
+  )) {
     await db.exec(`
       CREATE TABLE clinic_extension_resources_new (
         id TEXT PRIMARY KEY,
         clinic_id INTEGER NOT NULL REFERENCES clinics(id) ON DELETE CASCADE,
         extension_id TEXT NOT NULL REFERENCES platform_extensions(id) ON DELETE CASCADE,
-        resource_type TEXT NOT NULL CHECK (resource_type IN ('object', 'field', 'relation', 'view', 'layout', 'workflow', 'widget', 'ui_widget', 'server_function', 'command_action')),
+        resource_type TEXT NOT NULL CHECK (resource_type IN ('object', 'field', 'relation', 'view', 'layout', 'workflow', 'widget', 'ui_widget', 'server_function', 'command_action', 'secret', 'oauth_connection')),
         resource_id TEXT NOT NULL,
         resource_code TEXT NOT NULL,
         status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'deactivated')),
@@ -41,7 +47,7 @@ export async function initializeExtensionResources(db) {
         id TEXT PRIMARY KEY,
         clinic_id INTEGER NOT NULL REFERENCES clinics(id) ON DELETE CASCADE,
         extension_id TEXT NOT NULL REFERENCES platform_extensions(id) ON DELETE CASCADE,
-        resource_type TEXT NOT NULL CHECK (resource_type IN ('object', 'field', 'relation', 'view', 'layout', 'workflow', 'widget', 'ui_widget', 'server_function', 'command_action')),
+        resource_type TEXT NOT NULL CHECK (resource_type IN ('object', 'field', 'relation', 'view', 'layout', 'workflow', 'widget', 'ui_widget', 'server_function', 'command_action', 'secret', 'oauth_connection')),
         resource_id TEXT NOT NULL,
         resource_code TEXT NOT NULL,
         status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'deactivated')),
@@ -434,6 +440,24 @@ export async function installExtensionDeclarations(db, { clinicId, extensionId, 
     }
   }
 
+  // 9. Защищенные секреты (secrets)
+  if (declarations.secrets && Array.isArray(declarations.secrets)) {
+    for (const sDecl of declarations.secrets) {
+      if (sDecl.key) {
+        await trackResource("secret", `sec_${sDecl.key}`, sDecl.key);
+      }
+    }
+  }
+
+  // 10. OAuth-подключения (oauthConnections)
+  if (declarations.oauthConnections && Array.isArray(declarations.oauthConnections)) {
+    for (const cDecl of declarations.oauthConnections) {
+      if (cDecl.id) {
+        await trackResource("oauth_connection", `oauth_${cDecl.id}`, cDecl.id);
+      }
+    }
+  }
+
   return createdResources;
 }
 
@@ -481,6 +505,12 @@ export async function uninstallExtensionDeclarations(db, { clinicId, extensionId
       );
     }
   }
+
+  // Деактивируем активные OAuth-подключения
+  await db.run(
+    "UPDATE clinic_extension_oauth_connections SET status = 'revoked', updated_at = CURRENT_TIMESTAMP WHERE clinic_id = ? AND extension_id = ?",
+    [clinicId, extensionId]
+  );
 
   // Обновляем статус в реестре ресурсов
   await db.run(

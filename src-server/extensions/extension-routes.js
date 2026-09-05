@@ -17,6 +17,16 @@ import {
   executeExtensionCommandAction,
   resolveExtensionAsset,
 } from "./extension-ui-service.js";
+import {
+  setExtensionSecret,
+  listExtensionSecrets,
+  deleteExtensionSecret,
+  initiateOAuthAuthorization,
+  handleOAuthCallback,
+  refreshOAuthConnection,
+  disconnectOAuthConnection,
+  listOAuthConnections,
+} from "./extension-secrets-service.js";
 
 function route(handler) {
   return async (req, res, next) => {
@@ -407,6 +417,219 @@ export function registerExtensionRoutes({ app, db, requireClinicUser, requirePer
       res.setHeader("Content-Type", asset.contentType);
       res.setHeader("Cache-Control", "public, max-age=3600");
       res.send(asset.buffer);
+    })
+  );
+
+  // 17. Получение списка секретов расширения (маскированные значения)
+  app.get(
+    "/api/extensions/:id/secrets",
+    requireClinicUser,
+    requirePermission("clinic_settings.manage"),
+    route(async (req, res) => {
+      const clinicId = req.currentUser.clinic_id;
+      const extensionId = req.params.id;
+      const secrets = await listExtensionSecrets(db, clinicId, extensionId);
+      res.json({ secrets });
+    })
+  );
+
+  // 18. Установка или обновление значения секрета расширения
+  app.put(
+    "/api/extensions/:id/secrets/:key",
+    requireClinicUser,
+    requirePermission("clinic_settings.manage"),
+    route(async (req, res) => {
+      const clinicId = req.currentUser.clinic_id;
+      const extensionId = req.params.id;
+      const secretKey = req.params.key;
+      const { value, name, description, isRequired } = req.body || {};
+
+      const actor = {
+        accountId: req.currentUser.account_id,
+        membershipId: req.currentUser.id,
+      };
+
+      const result = await setExtensionSecret(db, {
+        clinicId,
+        extensionId,
+        secretKey,
+        value,
+        name,
+        description,
+        isRequired,
+        actor,
+      });
+
+      res.json(result);
+    })
+  );
+
+  // 19. Удаление значения секрета расширения
+  app.delete(
+    "/api/extensions/:id/secrets/:key",
+    requireClinicUser,
+    requirePermission("clinic_settings.manage"),
+    route(async (req, res) => {
+      const clinicId = req.currentUser.clinic_id;
+      const extensionId = req.params.id;
+      const secretKey = req.params.key;
+
+      const actor = {
+        accountId: req.currentUser.account_id,
+        membershipId: req.currentUser.id,
+      };
+
+      const result = await deleteExtensionSecret(db, {
+        clinicId,
+        extensionId,
+        secretKey,
+        actor,
+      });
+
+      res.json(result);
+    })
+  );
+
+  // 20. Список OAuth-подключений расширения со статусами
+  app.get(
+    "/api/extensions/:id/oauth/connections",
+    requireClinicUser,
+    requirePermission("clinic_settings.manage"),
+    route(async (req, res) => {
+      const clinicId = req.currentUser.clinic_id;
+      const extensionId = req.params.id;
+      const connections = await listOAuthConnections(db, clinicId, extensionId);
+      res.json({ connections });
+    })
+  );
+
+  // 21. Инициация авторизации OAuth 2.0 (генерация URL с PKCE и state)
+  app.post(
+    "/api/extensions/:id/oauth/:connectionId/authorize",
+    requireClinicUser,
+    requirePermission("clinic_settings.manage"),
+    route(async (req, res) => {
+      const clinicId = req.currentUser.clinic_id;
+      const extensionId = req.params.id;
+      const connectionId = req.params.connectionId;
+      const { redirectUri } = req.body || {};
+
+      if (!redirectUri) {
+        return res.status(400).json({ error: "Параметр redirectUri обязателен", code: "missing_redirect_uri" });
+      }
+
+      const actor = {
+        accountId: req.currentUser.account_id,
+        membershipId: req.currentUser.id,
+      };
+
+      const result = await initiateOAuthAuthorization(db, {
+        clinicId,
+        extensionId,
+        connectionId,
+        redirectUri,
+        actor,
+      });
+
+      res.json(result);
+    })
+  );
+
+  // 22. Обратный вызов (Callback) OAuth 2.0 от внешнего провайдера
+  const handleOAuthCallbackRoute = route(async (req, res) => {
+    const state = req.query.state || req.body?.state;
+    const code = req.query.code || req.body?.code;
+    const error = req.query.error || req.body?.error;
+
+    const result = await handleOAuthCallback(db, {
+      stateToken: state,
+      code,
+      error,
+      allowLocalHttp: process.env.NODE_ENV === "test",
+    });
+
+    // Если запрос пришел из браузера через редирект (GET), отдаем закрывающий скрипт окна/сообщение
+    if (req.method === "GET") {
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      return res.send(`
+        <!DOCTYPE html>
+        <html>
+          <head>
+            <meta charset="utf-8">
+            <title>Авторизация завершена</title>
+            <style>
+              body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0; background: #fafafa; color: #18181b; }
+              .card { background: white; padding: 2rem; border-radius: 8px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); text-align: center; max-width: 400px; }
+              h2 { margin-top: 0; color: #10b981; font-size: 1.25rem; }
+              p { color: #71717a; font-size: 0.875rem; margin-bottom: 1.5rem; }
+            </style>
+          </head>
+          <body>
+            <div class="card">
+              <h2>Авторизация успешно пройдена</h2>
+              <p>Подключение активировано. Это окно можно закрыть.</p>
+            </div>
+            <script>
+              if (window.opener) {
+                window.opener.postMessage({ type: "heew:oauth:success", connectionId: "${result.connectionId}" }, "*");
+                setTimeout(() => window.close(), 1000);
+              }
+            </script>
+          </body>
+        </html>
+      `);
+    }
+
+    res.json(result);
+  });
+
+  app.get("/api/extensions/oauth/callback", handleOAuthCallbackRoute);
+  app.post("/api/extensions/oauth/callback", handleOAuthCallbackRoute);
+
+  // 23. Отключение и отзыв OAuth-подключения
+  app.post(
+    "/api/extensions/:id/oauth/:connectionId/disconnect",
+    requireClinicUser,
+    requirePermission("clinic_settings.manage"),
+    route(async (req, res) => {
+      const clinicId = req.currentUser.clinic_id;
+      const extensionId = req.params.id;
+      const connectionId = req.params.connectionId;
+
+      const actor = {
+        accountId: req.currentUser.account_id,
+        membershipId: req.currentUser.id,
+      };
+
+      const result = await disconnectOAuthConnection(db, {
+        clinicId,
+        extensionId,
+        connectionId,
+        actor,
+      });
+
+      res.json(result);
+    })
+  );
+
+  // 24. Ручное обновление OAuth-токена
+  app.post(
+    "/api/extensions/:id/oauth/:connectionId/refresh",
+    requireClinicUser,
+    requirePermission("clinic_settings.manage"),
+    route(async (req, res) => {
+      const clinicId = req.currentUser.clinic_id;
+      const extensionId = req.params.id;
+      const connectionId = req.params.connectionId;
+
+      const result = await refreshOAuthConnection(db, {
+        clinicId,
+        extensionId,
+        connectionId,
+        allowLocalHttp: process.env.NODE_ENV === "test",
+      });
+
+      res.json(result);
     })
   );
 }

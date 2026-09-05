@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import http from "node:http";
 import { copyFile, mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -1137,6 +1138,349 @@ try {
   });
   assert(reactivatedFrameRes.status === 200, "Widget frame accessible again after reinstall");
 
+  // -------------------------------------------------------------
+  // SUITE 28: Secrets & OAuth Manifest Validation
+  // -------------------------------------------------------------
+  console.log("\n--- SUITE 28: Secrets & OAuth Manifest Validation ---");
+  const validSecManifest = {
+    id: "ru.test.secrets-pkg",
+    version: "1.0.0",
+    name: "Secrets Test Pkg",
+    description: "Testing secrets and oauth manifest validation",
+    declarations: {
+      secrets: [
+        {
+          key: "API_SECRET_KEY",
+          name: "API Secret Key",
+          description: "Primary secret",
+          required: true,
+        },
+      ],
+      oauthConnections: [
+        {
+          id: "partner_oauth",
+          name: "Partner OAuth Service",
+          authType: "oauth2",
+          authorizationUrl: "https://auth.example.com/oauth/authorize",
+          tokenUrl: "https://auth.example.com/oauth/token",
+          scopes: ["read", "write"],
+          clientId: "client_123",
+          pkce: true,
+        },
+      ],
+    },
+  };
+  const validSecRes = validateExtensionManifest(validSecManifest);
+  assert(validSecRes.valid === true, "Valid secrets and oauth declarations pass manifest validation");
+
+  const invalidKeyManifest = {
+    ...validSecManifest,
+    declarations: {
+      ...validSecManifest.declarations,
+      secrets: [{ key: "invalid-key-lowercase", name: "Bad Key" }],
+    },
+  };
+  const invalidKeyRes = validateExtensionManifest(invalidKeyManifest);
+  assert(invalidKeyRes.valid === false, "Invalid secret key format rejected");
+  assert(invalidKeyRes.errors.some((e) => e.includes("Некорректный ключ секрета")), "Explains invalid secret key");
+
+  const invalidOAuthUrlManifest = {
+    ...validSecManifest,
+    declarations: {
+      ...validSecManifest.declarations,
+      oauthConnections: [{ id: "bad_conn", name: "Bad", authType: "oauth2", authorizationUrl: "not-a-url", tokenUrl: "not-a-url" }],
+    },
+  };
+  const invalidOAuthRes = validateExtensionManifest(invalidOAuthUrlManifest);
+  assert(invalidOAuthRes.valid === false, "Invalid OAuth URL rejected");
+  assert(invalidOAuthRes.errors.some((e) => e.includes("Некорректный URL")), "Explains invalid OAuth URL");
+
+  // -------------------------------------------------------------
+  // SUITE 29: Declarations Registration of Secrets & OAuth in DB
+  // -------------------------------------------------------------
+  console.log("\n--- SUITE 29: Declarations Registration of Secrets & OAuth in DB ---");
+  const secResDb = await open({ filename: databasePath, driver: sqlite3.Database });
+  const registeredSecretResource = await secResDb.get(
+    "SELECT * FROM clinic_extension_resources WHERE clinic_id = ? AND extension_id = ? AND resource_type = 'secret'",
+    [ownerAccount.clinic_id, "ru.vetunion.lab-integration"]
+  );
+  assert(Boolean(registeredSecretResource), "Declared secret VETUNION_API_KEY registered in clinic_extension_resources");
+  assert(registeredSecretResource?.resource_code === "VETUNION_API_KEY", "Tracked secret code matches");
+
+  const registeredOAuthResource = await secResDb.get(
+    "SELECT * FROM clinic_extension_resources WHERE clinic_id = ? AND extension_id = ? AND resource_type = 'oauth_connection'",
+    [ownerAccount.clinic_id, "ru.vetunion.lab-integration"]
+  );
+  assert(Boolean(registeredOAuthResource), "Declared OAuth connection vetunion_oauth registered in clinic_extension_resources");
+  assert(registeredOAuthResource?.resource_code === "vetunion_oauth", "Tracked oauth connection code matches");
+  await secResDb.close();
+
+  // -------------------------------------------------------------
+  // SUITE 30: Secure Secrets Vault Storage & AES-256-GCM Encryption
+  // -------------------------------------------------------------
+  console.log("\n--- SUITE 30: Secure Secrets Vault Storage & AES-256-GCM Encryption ---");
+  const secretPlaintext = "vetunion_super_secret_token_12345";
+  const putSecRes = await fetch(`${origin}/api/extensions/ru.vetunion.lab-integration/secrets/VETUNION_API_KEY`, {
+    method: "PUT",
+    headers: {
+      "Content-Type": "application/json",
+      Cookie: cookieHeader,
+    },
+    body: JSON.stringify({
+      value: secretPlaintext,
+      name: "API-ключ лаборатории ВетЮнион",
+    }),
+  });
+  const putSecData = await putSecRes.json();
+  assert(putSecRes.status === 200, "PUT /api/extensions/:id/secrets/:key returns HTTP 200");
+  assert(putSecData.isSet === true, "Secret saved with isSet = true");
+  assert(putSecData.maskedValue?.endsWith("2345"), "Masked fingerprint preserved");
+
+  // Verify in SQLite that plaintext is NOT present and value is encrypted with AES-256-GCM
+  const vaultDb = await open({ filename: databasePath, driver: sqlite3.Database });
+  const rawSecretRow = await vaultDb.get(
+    "SELECT * FROM clinic_extension_secrets WHERE clinic_id = ? AND extension_id = ? AND secret_key = 'VETUNION_API_KEY'",
+    [ownerAccount.clinic_id, "ru.vetunion.lab-integration"]
+  );
+  assert(Boolean(rawSecretRow), "Secret row exists in clinic_extension_secrets");
+  assert(rawSecretRow.encrypted_value.length > 20, "encrypted_value is populated");
+  assert(rawSecretRow.iv.length > 5, "iv is populated");
+  assert(rawSecretRow.auth_tag.length > 5, "auth_tag is populated");
+  assert(!rawSecretRow.encrypted_value.includes(secretPlaintext), "Plaintext is NOT stored in encrypted_value column");
+
+  // Verify GET secrets endpoint returns masked data, never plaintext
+  const getSecsRes = await fetch(`${origin}/api/extensions/ru.vetunion.lab-integration/secrets`, {
+    headers: { Cookie: cookieHeader },
+  });
+  const getSecsData = await getSecsRes.json();
+  assert(getSecsRes.status === 200, "GET /api/extensions/:id/secrets returns HTTP 200");
+  assert(Array.isArray(getSecsData.secrets), "secrets is an array");
+  const fetchedSec = getSecsData.secrets.find((s) => s.key === "VETUNION_API_KEY");
+  assert(fetchedSec?.isSet === true, "VETUNION_API_KEY isSet is true");
+  assert(fetchedSec?.maskedValue === putSecData.maskedValue, "Returned masked value matches");
+  assert(JSON.stringify(getSecsData).indexOf(secretPlaintext) === -1, "Zero leakage: plaintext secret absent from JSON response");
+
+  // Inter-tenant isolation check: Clinic 2 does not have Clinic 1 secret
+  const clinic2Secret = await vaultDb.get(
+    "SELECT * FROM clinic_extension_secrets WHERE clinic_id = ? AND extension_id = ? AND secret_key = 'VETUNION_API_KEY'",
+    [clinic2.id, "ru.vetunion.lab-integration"]
+  );
+  assert(!clinic2Secret, "Clinic 2 has 0 secrets for VETUNION_API_KEY (100% inter-tenant secrets vault isolation)");
+  await vaultDb.close();
+
+  // -------------------------------------------------------------
+  // SUITE 31: OAuth 2.0 PKCE Authorization & State Nonce Protection
+  // -------------------------------------------------------------
+  console.log("\n--- SUITE 31: OAuth 2.0 PKCE Authorization & State Nonce Protection ---");
+  const mockRedirectUri = `${origin}/api/extensions/oauth/callback`;
+  const authInitRes = await fetch(`${origin}/api/extensions/ru.vetunion.lab-integration/oauth/vetunion_oauth/authorize`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Cookie: cookieHeader,
+    },
+    body: JSON.stringify({ redirectUri: mockRedirectUri }),
+  });
+  const authInitData = await authInitRes.json();
+  assert(authInitRes.status === 200, "POST /oauth/:connectionId/authorize returns HTTP 200");
+  assert(Boolean(authInitData.authorizationUrl), "Returns authorizationUrl");
+  assert(Boolean(authInitData.stateToken), "Returns stateToken");
+
+  const parsedAuthUrl = new URL(authInitData.authorizationUrl);
+  assert(parsedAuthUrl.searchParams.get("response_type") === "code", "response_type is code");
+  assert(parsedAuthUrl.searchParams.get("client_id") === "heew_crm_partner_client", "client_id present");
+  assert(parsedAuthUrl.searchParams.get("state") === authInitData.stateToken, "state parameter matches stateToken");
+  assert(Boolean(parsedAuthUrl.searchParams.get("code_challenge")), "code_challenge present in authorizationUrl");
+  assert(parsedAuthUrl.searchParams.get("code_challenge_method") === "S256", "code_challenge_method is S256 (RFC 7636 PKCE)");
+
+  const oauthDb = await open({ filename: databasePath, driver: sqlite3.Database });
+  const storedState = await oauthDb.get(
+    "SELECT * FROM clinic_extension_oauth_states WHERE state_token = ?",
+    [authInitData.stateToken]
+  );
+  assert(Boolean(storedState), "State nonce recorded in clinic_extension_oauth_states");
+  assert(Boolean(storedState?.code_verifier), "PKCE code_verifier saved in state table");
+  await oauthDb.close();
+
+  // Invalid or unknown state token callback rejected
+  const badStateRes = await fetch(`${origin}/api/extensions/oauth/callback?state=invalid_nonce_abc&code=test_code_123`);
+  assert(badStateRes.status === 400, "OAuth callback with unknown state returns HTTP 400");
+
+  // -------------------------------------------------------------
+  // SUITE 32: OAuth 2.0 Callback, Token Exchange & Encrypted Storage
+  // -------------------------------------------------------------
+  console.log("\n--- SUITE 32: OAuth 2.0 Callback, Token Exchange & Encrypted Storage ---");
+  // Start lightweight local mock OAuth provider
+  let mockServerRequests = [];
+  const mockOAuthServer = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", (chunk) => { body += chunk; });
+    req.on("end", () => {
+      mockServerRequests.push({ url: req.url, method: req.method, body });
+      const params = new URLSearchParams(body);
+      const grantType = params.get("grant_type");
+      if (grantType === "authorization_code") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({
+          access_token: "mock_oauth_access_token_super_secret_9988",
+          refresh_token: "mock_oauth_refresh_token_xyz123",
+          expires_in: 3600,
+          token_type: "Bearer",
+          scope: "referrals.read referrals.write results.read",
+          account_email: "lab_partner@vetunion.ru",
+        }));
+      } else if (grantType === "refresh_token") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({
+          access_token: "mock_oauth_refreshed_access_token_7766",
+          refresh_token: "mock_oauth_refresh_token_xyz123",
+          expires_in: 3600,
+          token_type: "Bearer",
+        }));
+      } else {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "unsupported_grant" }));
+      }
+    });
+  });
+
+  const mockPort = 5599;
+  await new Promise((resolve) => mockOAuthServer.listen(mockPort, "127.0.0.1", resolve));
+
+  try {
+    // Update reference extension tokenUrl in database to point to mock OAuth server
+    const patchDb = await open({ filename: databasePath, driver: sqlite3.Database });
+    const extRow = await patchDb.get("SELECT manifest_json FROM platform_extensions WHERE id = 'ru.vetunion.lab-integration'");
+    const parsedManifest = JSON.parse(extRow.manifest_json);
+    const conn = parsedManifest.declarations.oauthConnections.find((c) => c.id === "vetunion_oauth");
+    conn.tokenUrl = `http://127.0.0.1:${mockPort}/oauth/token`;
+    await patchDb.run(
+      "UPDATE platform_extensions SET manifest_json = ? WHERE id = 'ru.vetunion.lab-integration'",
+      [JSON.stringify(parsedManifest)]
+    );
+    await patchDb.close();
+
+    // Re-initiate authorization to generate fresh state
+    const authInit2Res = await fetch(`${origin}/api/extensions/ru.vetunion.lab-integration/oauth/vetunion_oauth/authorize`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Cookie: cookieHeader,
+      },
+      body: JSON.stringify({ redirectUri: mockRedirectUri }),
+    });
+    const authInit2Data = await authInit2Res.json();
+
+    // Process OAuth callback via GET
+    const cbRes = await fetch(`${origin}/api/extensions/oauth/callback?state=${authInit2Data.stateToken}&code=auth_code_good_12345`);
+    assert(cbRes.status === 200, "GET /api/extensions/oauth/callback returns HTTP 200 HTML bridge page");
+    const cbHtml = await cbRes.text();
+    assert(cbHtml.includes("heew:oauth:success"), "Callback HTML contains postMessage completion signal");
+
+    // Verify token stored in clinic_extension_oauth_connections
+    const connDb = await open({ filename: databasePath, driver: sqlite3.Database });
+    const storedConn = await connDb.get(
+      "SELECT * FROM clinic_extension_oauth_connections WHERE clinic_id = ? AND extension_id = ? AND connection_id = 'vetunion_oauth'",
+      [ownerAccount.clinic_id, "ru.vetunion.lab-integration"]
+    );
+    assert(Boolean(storedConn), "OAuth connection stored in clinic_extension_oauth_connections");
+    assert(storedConn?.status === "connected", "Connection status is 'connected'");
+    assert(storedConn?.account_identifier === "lab_partner@vetunion.ru", "Account identifier recorded");
+    assert(storedConn?.encrypted_access_token.length > 20, "encrypted_access_token populated");
+    assert(storedConn?.encrypted_refresh_token.length > 20, "encrypted_refresh_token populated");
+    assert(!storedConn?.encrypted_access_token.includes("mock_oauth_access_token"), "Plaintext access token NOT in DB");
+
+    // Verify connections list endpoint
+    const listConnsRes = await fetch(`${origin}/api/extensions/ru.vetunion.lab-integration/oauth/connections`, {
+      headers: { Cookie: cookieHeader },
+    });
+    const listConnsData = await listConnsRes.json();
+    assert(listConnsRes.status === 200, "GET /api/extensions/:id/oauth/connections returns HTTP 200");
+    assert(Array.isArray(listConnsData.connections), "connections is an array");
+    const connItem = listConnsData.connections.find((c) => c.id === "vetunion_oauth");
+    assert(connItem?.status === "connected", "Listed connection status is connected");
+    assert(connItem?.accountIdentifier === "lab_partner@vetunion.ru", "Listed account identifier matches");
+
+    // -------------------------------------------------------------
+    // SUITE 33: Automatic Transparent Token Refresh
+    // -------------------------------------------------------------
+    console.log("\n--- SUITE 33: Automatic Transparent Token Refresh ---");
+    // Force token to be expired (expires_at 10 minutes ago)
+    await connDb.run(
+      "UPDATE clinic_extension_oauth_connections SET expires_at = datetime('now', '-10 minutes') WHERE id = ?",
+      [storedConn.id]
+    );
+
+    // Call manual refresh endpoint
+    const refreshRes = await fetch(`${origin}/api/extensions/ru.vetunion.lab-integration/oauth/vetunion_oauth/refresh`, {
+      method: "POST",
+      headers: { Cookie: cookieHeader },
+    });
+    const refreshData = await refreshRes.json();
+    assert(refreshRes.status === 200, "POST /oauth/:connectionId/refresh returns HTTP 200");
+    assert(refreshData.status === "connected", "Refreshed connection status is connected");
+    assert(Boolean(refreshData.expiresAt), "Refreshed connection has new expiresAt");
+    assert(new Date(refreshData.expiresAt) > new Date(), "New expiresAt is in the future");
+    await connDb.close();
+
+  } finally {
+    mockOAuthServer.close();
+  }
+
+  // -------------------------------------------------------------
+  // SUITE 34: Server Function SDK Integration (secrets & connections)
+  // -------------------------------------------------------------
+  console.log("\n--- SUITE 34: Server Function SDK Integration (secrets & connections) ---");
+  const funcExecRes = await fetch(`${origin}/api/extensions/ru.vetunion.lab-integration/functions/syncPendingReferrals/trigger-schedule`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Cookie: cookieHeader,
+    },
+  });
+  const funcExecData = await funcExecRes.json();
+  assert(funcExecRes.status === 200, "POST /functions/syncPendingReferrals/trigger-schedule returns HTTP 200");
+  assert(funcExecData.status === "success", "Server function executed with status: success");
+  assert(funcExecData.result?.stats?.hasAuth === true, "Server function accessed secrets & connections SDK (hasAuth = true)");
+
+  // Inspect run logs
+  const runsRes34 = await fetch(`${origin}/api/extensions/ru.vetunion.lab-integration/functions/runs/${funcExecData.runId}`, {
+    headers: { Cookie: cookieHeader },
+  });
+  const runDetails34 = await runsRes34.json();
+  assert(runsRes34.status === 200, "GET function run details returns HTTP 200");
+  const logMessages = (runDetails34.run?.logs || []).map((l) => l.message).join(" ");
+  assert(logMessages.includes("auth: configured"), "Server function logs confirm auth: configured via secrets SDK");
+
+  // -------------------------------------------------------------
+  // SUITE 35: Disconnect, Revocation & Lifecycle
+  // -------------------------------------------------------------
+  console.log("\n--- SUITE 35: Disconnect, Revocation & Lifecycle ---");
+  const discRes = await fetch(`${origin}/api/extensions/ru.vetunion.lab-integration/oauth/vetunion_oauth/disconnect`, {
+    method: "POST",
+    headers: { Cookie: cookieHeader },
+  });
+  const discData = await discRes.json();
+  assert(discRes.status === 200, "POST /oauth/:connectionId/disconnect returns HTTP 200");
+  assert(discData.status === "not_connected", "Status transitioned to not_connected");
+
+  const delSecRes = await fetch(`${origin}/api/extensions/ru.vetunion.lab-integration/secrets/VETUNION_API_KEY`, {
+    method: "DELETE",
+    headers: { Cookie: cookieHeader },
+  });
+  const delSecData = await delSecRes.json();
+  assert(delSecRes.status === 200, "DELETE /secrets/:key returns HTTP 200");
+  assert(delSecData.deleted === true, "Secret deleted successfully");
+
+  // Check audit log entries
+  const auditDb = await open({ filename: databasePath, driver: sqlite3.Database });
+  const secretAudit = await auditDb.all(
+    "SELECT * FROM audit_log WHERE clinic_id = ? AND action LIKE 'extension_%'",
+    [ownerAccount.clinic_id]
+  );
+  assert(secretAudit.length >= 3, "Audit log tracks extension secret and oauth lifecycle actions");
+  await auditDb.close();
+
 } catch (err) {
   console.error("[CRITICAL UNCAUGHT ERROR]:", err);
   failedTests++;
@@ -1151,13 +1495,13 @@ try {
 }
 
 console.log("\n======================================================================");
-console.log(`TOTAL SUITES: 27 | PASSED: ${passedTests} | FAILED: ${failedTests}`);
+console.log(`TOTAL SUITES: 35 | PASSED: ${passedTests} | FAILED: ${failedTests}`);
 console.log("======================================================================");
 
 if (failedTests > 0) {
   process.exit(1);
 } else {
-  console.log("[STATUS] All R1.6 / 10.1, 10.2, 10.3 & 10.4 extension platform checks PASSED.\n");
+  console.log("[STATUS] All R1.6 / 10.1 - 10.5 extension platform checks PASSED.\n");
   process.exit(0);
 }
 

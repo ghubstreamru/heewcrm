@@ -133,6 +133,8 @@ export async function runSandboxedServerFunction({
     context: Object.freeze(JSON.parse(JSON.stringify(context || {}))),
     crm: sdk.crm || {},
     storage: sdk.storage || {},
+    secrets: sdk.secrets || {},
+    connections: sdk.connections || {},
     http: sdk.http || sandboxedHttp,
     setTimeout: undefined,
     setInterval: undefined,
@@ -155,11 +157,11 @@ export async function runSandboxedServerFunction({
       let __execResult;
       ${code}
       if (typeof module.exports === 'function') {
-        __execResult = await module.exports(context, { crm, storage, http, console });
+        __execResult = await module.exports(context, { crm, storage, secrets, connections, http, console });
       } else if (module.exports && typeof module.exports.default === 'function') {
-        __execResult = await module.exports.default(context, { crm, storage, http, console });
+        __execResult = await module.exports.default(context, { crm, storage, secrets, connections, http, console });
       } else if (typeof exports.default === 'function') {
-        __execResult = await exports.default(context, { crm, storage, http, console });
+        __execResult = await exports.default(context, { crm, storage, secrets, connections, http, console });
       } else {
         __execResult = module.exports;
       }

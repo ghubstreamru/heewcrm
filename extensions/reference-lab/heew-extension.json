@@ -111,6 +111,27 @@
         "permissionsRequired": ["medical_records.view"]
       }
     ],
+    "secrets": [
+      {
+        "key": "VETUNION_API_KEY",
+        "name": "API-ключ лаборатории ВетЮнион",
+        "description": "Секретный токен для доступа к защищенному API лаборатории",
+        "required": true
+      }
+    ],
+    "oauthConnections": [
+      {
+        "id": "vetunion_oauth",
+        "name": "Подключение к VetUnion Cloud",
+        "description": "OAuth 2.0 авторизация для автоматического обмена электронными направлениями",
+        "authType": "oauth2",
+        "authorizationUrl": "https://auth.vetunion.ru/oauth/authorize",
+        "tokenUrl": "https://auth.vetunion.ru/oauth/token",
+        "scopes": ["referrals.read", "referrals.write", "results.read"],
+        "clientId": "heew_crm_partner_client",
+        "pkce": true
+      }
+    ],
     "workflows": [
       {
         "code": "on_lab_result_completed",

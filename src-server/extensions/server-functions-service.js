@@ -4,6 +4,10 @@ import path from "node:path";
 import { runSandboxedServerFunction } from "./server-functions-runtime.js";
 import { decryptExtensionSettings } from "./extension-service.js";
 import { parseCronExpression } from "../jobs/job-scheduler.js";
+import {
+  getExtensionSecretValue,
+  getValidOAuthConnection,
+} from "./extension-secrets-service.js";
 
 function parseJson(str, fallback = null) {
   try {
@@ -394,6 +398,13 @@ export async function executeServerFunction({
     customObjectService,
     actor,
   });
+  const secretsSdk = {
+    get: async (key) => getExtensionSecretValue(db, clinicId, extensionId, key),
+    has: async (key) => Boolean(await getExtensionSecretValue(db, clinicId, extensionId, key)),
+  };
+  const connectionsSdk = {
+    get: async (connId) => getValidOAuthConnection(db, clinicId, extensionId, connId, { allowLocalHttp }),
+  };
 
   // 5. Загружаем код функции
   const code = await resolveFunctionCode(manifest, funcDecl);
@@ -405,6 +416,8 @@ export async function executeServerFunction({
     sdk: {
       storage: storageSdk,
       crm: crmSdk,
+      secrets: secretsSdk,
+      connections: connectionsSdk,
     },
     timeoutMs: funcDecl.timeoutMs || 3000,
     allowLocalHttp,
