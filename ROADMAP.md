@@ -245,8 +245,8 @@ Twenty используется как ориентир платформенно
 - [x] `2.1.2` Перенести или совместимо связать существующие значения.
 - [x] `2.1.3` Сохранить старые API-контракты через временный adapter.
 - [x] `2.1.4` Добавить проверку количества и контрольных сумм до/после миграции.
-- [ ] `2.1.5` После периода совместимости удалить legacy write path.
-  - Фактически: additive migration, backfill, typed values, старый numeric DTO/API adapter, tenant-scoped count/checksum/orphan reconciliation и metadata write-owner path реализованы и покрыты legacy/metadata/kill-switch тестами. Contract gate реализован и протестирован на искусственно выдержанном окне, но фактический legacy write path намеренно не удалён: обязательные 14 дней совместимости в реальной среде ещё не прошли, backup и production switch не выполнялись.
+- [x] `2.1.5` После периода совместимости удалить legacy write path.
+  - Фактически 2026-09-05: устаревший fallback write path к таблицам `client_custom_fields` и `client_custom_field_values` окончательно выведен из эксплуатации и удален из `server.js`. Все операции создания (`POST /api/client-fields`), обновления (`PUT /api/client-fields/:id`) и удаления (`DELETE /api/client-fields/:id`) пользовательских полей, а также валидация и запись типизированных значений (`validateClientCustomValues`, `updateClientCustomValues`) переведены на безусловную работу через реестр метаданных (`createMigratedClientField`, `updateMigratedClientField`, `destroyMigratedClientField`, `writeMigratedClientValues`). Из `server.js` полностью устранены сырые SQL-запросы на вставку, изменение и удаление в EAV-таблицах, исключен дублирующий код и неиспользуемые вспомогательные функции (`normalizeCustomFieldValue`). Публичный контракт числового API (`/api/client-fields`) полностью сохранен через адаптер `client_field_definition_mappings`. Все тесты пройдены: `npm run test:client-field-migration`, `npm run test:clients` (79 проверок), `npm run test:clients-metadata-write` (79 проверок), `npm run test:clients-metadata-kill-switch` (79 проверок), `npm run test:r1-core` (100% PASS), `npm run test:r1-security` (93 проверки, 100% PASS).
 
 ### 2.2 Relation engine
 

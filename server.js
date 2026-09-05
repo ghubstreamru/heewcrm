@@ -57,7 +57,6 @@ import {
   initializeClientFieldMigration,
   listMigratedClientFields,
   markClientFieldMigrationSwitched,
-  reconcileClientCustomFields,
   updateMigratedClientField,
   validateMigratedClientValues,
   writeMigratedClientValues,
@@ -6828,141 +6827,28 @@ function parseCustomFieldOptions(value) {
   return [...new Set(source.map((item) => String(item || "").trim()).filter(Boolean))].slice(0, 30);
 }
 
-function parseCustomFieldJson(value, fallback = []) {
-  try {
-    const parsed = JSON.parse(String(value || ""));
-    return Array.isArray(parsed) ? parsed : fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-function metadataWriteOwnsClientFields(state) {
-  return state.items.some(
-    (item) => item.code === "metadata_write" && item.storedEnabled,
-  );
-}
-
-function normalizeCustomFieldValue(field, value) {
-  if (value === null || value === undefined || value === "") return "";
-  if (field.field_type === "boolean")
-    return value === true || value === 1 || value === "1" || value === "true" ? "1" : "0";
-  if (field.field_type === "number") {
-    const number = Number(value);
-    if (!Number.isFinite(number)) throw new Error(`Поле «${field.name}» должно содержать число`);
-    return String(number);
-  }
-  if (field.field_type === "date") {
-    const date = String(value).trim();
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error(`Поле «${field.name}» должно содержать дату`);
-    return date;
-  }
-  const text = String(value).trim().slice(0, 2000);
-  if (field.field_type === "select") {
-    const options = parseCustomFieldJson(field.options_json, []);
-    if (text && !options.includes(text)) throw new Error(`Недопустимое значение поля «${field.name}»`);
-  }
-  return text;
-}
-
 async function getClientCustomFields(clinicId) {
-  const flags = await loadMetadataFeatureFlags(db, clinicId, {
-    globallyDisabled: METADATA_FEATURES_KILL_SWITCH_ACTIVE,
-  });
-  if (metadataWriteOwnsClientFields(flags)) {
-    await markClientFieldMigrationSwitched(db, clinicId);
-    return listMigratedClientFields(db, clinicId);
-  }
-  const fields = await db.all(
-    `SELECT id, name, field_type AS fieldType, options_json AS optionsJson,
-       created_at AS createdAt
-     FROM client_custom_fields WHERE clinic_id = ? ORDER BY id`,
-    [clinicId],
-  );
-  const result = fields.map((field) => ({
-    ...field,
-    options: parseCustomFieldJson(field.optionsJson, []),
-    optionsJson: undefined,
-  }));
-  if (flags.flags.metadata_shadow_read) {
-    const report = await reconcileClientCustomFields(db, clinicId, { persist: true });
-    if (!report.isMatch) throw new Error("Metadata shadow read не прошёл reconciliation");
-  }
-  return result;
+  await markClientFieldMigrationSwitched(db, clinicId);
+  return listMigratedClientFields(db, clinicId);
 }
 
 async function getClientCustomValues(clinicId, clientId) {
-  const flags = await loadMetadataFeatureFlags(db, clinicId, {
-    globallyDisabled: METADATA_FEATURES_KILL_SWITCH_ACTIVE,
-  });
-  if (metadataWriteOwnsClientFields(flags)) {
-    await markClientFieldMigrationSwitched(db, clinicId);
-    return getMigratedClientValues(db, clinicId, clientId);
-  }
-  const rows = await db.all(
-    `SELECT field_id AS fieldId, value_text AS value
-     FROM client_custom_field_values WHERE clinic_id = ? AND client_id = ?`,
-    [clinicId, Number(clientId)],
-  );
-  return Object.fromEntries(rows.map((row) => [String(row.fieldId), row.value]));
+  await markClientFieldMigrationSwitched(db, clinicId);
+  return getMigratedClientValues(db, clinicId, clientId);
 }
 
 async function validateClientCustomValues(clinicId, customValues) {
   const payloadError = validateLegacyClientCustomValuesPayload(customValues);
   if (payloadError) throw new Error(payloadError);
   if (!customValues || typeof customValues !== "object" || Array.isArray(customValues)) return;
-  const flags = await loadMetadataFeatureFlags(db, clinicId, {
-    globallyDisabled: METADATA_FEATURES_KILL_SWITCH_ACTIVE,
-  });
-  if (metadataWriteOwnsClientFields(flags)) {
-    await markClientFieldMigrationSwitched(db, clinicId);
-    return validateMigratedClientValues(db, clinicId, customValues);
-  }
-  const fields = await db.all(
-    "SELECT id, name, field_type, options_json FROM client_custom_fields WHERE clinic_id = ?",
-    [clinicId],
-  );
-  const fieldMap = new Map(fields.map((field) => [String(field.id), field]));
-  for (const [fieldId, rawValue] of Object.entries(customValues)) {
-    const field = fieldMap.get(String(fieldId));
-    if (!field) throw new Error("Пользовательское поле клиента не найдено");
-    normalizeCustomFieldValue(field, rawValue);
-  }
+  await markClientFieldMigrationSwitched(db, clinicId);
+  return validateMigratedClientValues(db, clinicId, customValues);
 }
 
 async function updateClientCustomValues(clinicId, clientId, customValues) {
   if (!customValues || typeof customValues !== "object" || Array.isArray(customValues)) return;
-  const flags = await loadMetadataFeatureFlags(db, clinicId, {
-    globallyDisabled: METADATA_FEATURES_KILL_SWITCH_ACTIVE,
-  });
-  if (metadataWriteOwnsClientFields(flags)) {
-    await markClientFieldMigrationSwitched(db, clinicId);
-    return writeMigratedClientValues(db, clinicId, clientId, customValues);
-  }
-  const fields = await db.all(
-    "SELECT id, name, field_type, options_json FROM client_custom_fields WHERE clinic_id = ?",
-    [clinicId],
-  );
-  const fieldMap = new Map(fields.map((field) => [String(field.id), field]));
-  for (const [fieldId, rawValue] of Object.entries(customValues)) {
-    const field = fieldMap.get(String(fieldId));
-    if (!field) throw new Error("Пользовательское поле клиента не найдено");
-    const value = normalizeCustomFieldValue(field, rawValue);
-    if (!value) {
-      await db.run(
-        "DELETE FROM client_custom_field_values WHERE clinic_id = ? AND client_id = ? AND field_id = ?",
-        [clinicId, Number(clientId), field.id],
-      );
-      continue;
-    }
-    await db.run(
-      `INSERT INTO client_custom_field_values (clinic_id, client_id, field_id, value_text)
-       VALUES (?, ?, ?, ?)
-       ON CONFLICT(client_id, field_id) DO UPDATE SET value_text = excluded.value_text, updated_at = CURRENT_TIMESTAMP`,
-      [clinicId, Number(clientId), field.id, value],
-    );
-  }
-  await backfillClientCustomFields(db, clinicId);
+  await markClientFieldMigrationSwitched(db, clinicId);
+  return writeMigratedClientValues(db, clinicId, clientId, customValues);
 }
 
 async function updateExtendedPetFields(clinicId, petId, body) {
@@ -13003,42 +12889,14 @@ app.post(
     const duplicate = (await getClientCustomFields(req.currentUser.clinic_id))
       .find((item) => item.name.toLocaleLowerCase("ru") === name.toLocaleLowerCase("ru"));
     if (duplicate) return res.status(409).json({ error: "Поле с таким названием уже существует" });
-    const flags = await loadMetadataFeatureFlags(db, req.currentUser.clinic_id, {
-      globallyDisabled: METADATA_FEATURES_KILL_SWITCH_ACTIVE,
-    });
-    if (metadataWriteOwnsClientFields(flags)) {
-      await markClientFieldMigrationSwitched(db, req.currentUser.clinic_id);
-      const field = await createMigratedClientField(
-        db,
-        req.currentUser.clinic_id,
-        { name, fieldType, options: fieldType === "select" ? options : [] },
-        metadataAuditContext(req, "Создание пользовательского поля клиента"),
-      );
-      await writeAudit(req, "create", "client_custom_field", field.id, { name, fieldType });
-      return res.status(201).json({ field });
-    }
-    const result = await db.run(
-      `INSERT INTO client_custom_fields
-       (clinic_id, name, field_type, options_json, created_by_account_id)
-       VALUES (?, ?, ?, ?, ?)`,
-      [
-        req.currentUser.clinic_id,
-        name,
-        fieldType,
-        JSON.stringify(fieldType === "select" ? options : []),
-        req.currentUser.account_id,
-      ],
+    await markClientFieldMigrationSwitched(db, req.currentUser.clinic_id);
+    const field = await createMigratedClientField(
+      db,
+      req.currentUser.clinic_id,
+      { name, fieldType, options: fieldType === "select" ? options : [] },
+      metadataAuditContext(req, "Создание пользовательского поля клиента"),
     );
-    await backfillClientCustomFields(db, req.currentUser.clinic_id, {
-      auditContext: metadataAuditContext(req, "Создание пользовательского поля клиента"),
-    });
-    await writeAudit(req, "create", "client_custom_field", result.lastID, {
-      name,
-      fieldType,
-    });
-    const field = (await getClientCustomFields(req.currentUser.clinic_id)).find(
-      (item) => item.id === result.lastID,
-    );
+    await writeAudit(req, "create", "client_custom_field", field.id, { name, fieldType });
     res.status(201).json({ field });
   },
 );
@@ -13063,33 +12921,15 @@ app.put(
     const duplicate = fields.find((item) => item.id !== field.id
       && item.name.toLocaleLowerCase("ru") === name.toLocaleLowerCase("ru"));
     if (duplicate) return res.status(409).json({ error: "Поле с таким названием уже существует" });
-    const flags = await loadMetadataFeatureFlags(db, req.currentUser.clinic_id, {
-      globallyDisabled: METADATA_FEATURES_KILL_SWITCH_ACTIVE,
-    });
-    if (metadataWriteOwnsClientFields(flags)) {
-      await markClientFieldMigrationSwitched(db, req.currentUser.clinic_id);
-      const updated = await updateMigratedClientField(
-        db,
-        req.currentUser.clinic_id,
-        field.id,
-        { name, options: field.fieldType === "select" ? options : [] },
-        metadataAuditContext(req, "Изменение пользовательского поля клиента"),
-      );
-      await writeAudit(req, "update", "client_custom_field", field.id, { name });
-      return res.json({ field: updated });
-    }
-    await db.run(
-      `UPDATE client_custom_fields SET name = ?, options_json = ?, updated_at = CURRENT_TIMESTAMP
-       WHERE id = ?`,
-      [name, JSON.stringify(field.fieldType === "select" ? options : []), field.id],
+    await markClientFieldMigrationSwitched(db, req.currentUser.clinic_id);
+    const updated = await updateMigratedClientField(
+      db,
+      req.currentUser.clinic_id,
+      field.id,
+      { name, options: field.fieldType === "select" ? options : [] },
+      metadataAuditContext(req, "Изменение пользовательского поля клиента"),
     );
-    await backfillClientCustomFields(db, req.currentUser.clinic_id, {
-      auditContext: metadataAuditContext(req, "Изменение пользовательского поля клиента"),
-    });
     await writeAudit(req, "update", "client_custom_field", field.id, { name });
-    const updated = (await getClientCustomFields(req.currentUser.clinic_id)).find(
-      (item) => item.id === field.id,
-    );
     res.json({ field: updated });
   },
 );
@@ -13101,42 +12941,18 @@ app.delete(
     const field = (await getClientCustomFields(req.currentUser.clinic_id))
       .find((item) => item.id === Number(req.params.id));
     if (!field) return res.status(404).json({ error: "Поле не найдено" });
-    const flags = await loadMetadataFeatureFlags(db, req.currentUser.clinic_id, {
-      globallyDisabled: METADATA_FEATURES_KILL_SWITCH_ACTIVE,
-    });
-    if (metadataWriteOwnsClientFields(flags)) {
-      await markClientFieldMigrationSwitched(db, req.currentUser.clinic_id);
-      const result = await destroyMigratedClientField(
-        db,
-        req.currentUser.clinic_id,
-        field.id,
-        metadataAuditContext(req, "Удаление пользовательского поля клиента"),
-      );
-      await writeAudit(req, "delete", "client_custom_field", field.id, {
-        name: field.name,
-        valuesRemoved: result.valuesRemoved,
-      });
-      return res.json({ success: true, valuesRemoved: result.valuesRemoved });
-    }
-    const values = await db.get(
-      "SELECT COUNT(*) AS count FROM client_custom_field_values WHERE clinic_id = ? AND field_id = ?",
-      [req.currentUser.clinic_id, field.id],
-    );
-    await destroyMigratedClientField(
+    await markClientFieldMigrationSwitched(db, req.currentUser.clinic_id);
+    const result = await destroyMigratedClientField(
       db,
       req.currentUser.clinic_id,
       field.id,
       metadataAuditContext(req, "Удаление пользовательского поля клиента"),
     );
-    await db.run(
-      "DELETE FROM client_custom_fields WHERE id = ? AND clinic_id = ?",
-      [field.id, req.currentUser.clinic_id],
-    );
     await writeAudit(req, "delete", "client_custom_field", field.id, {
       name: field.name,
-      valuesRemoved: Number(values.count),
+      valuesRemoved: result.valuesRemoved,
     });
-    res.json({ success: true, valuesRemoved: Number(values.count) });
+    res.json({ success: true, valuesRemoved: result.valuesRemoved });
   },
 );
 

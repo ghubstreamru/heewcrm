@@ -47,7 +47,17 @@ const login = async (identifier, password) => {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ identifier, password })
   });
   if (!result.response.ok) throw new Error(`Login failed: ${JSON.stringify(result.body)}`);
-  return (result.response.headers.get('set-cookie') || '').split(';')[0];
+  const cookie = (result.response.headers.get('set-cookie') || '').split(';')[0];
+  if (result.body.requiresWorkspaceSelection && Array.isArray(result.body.workspaces) && result.body.workspaces.length > 0) {
+    const targetWorkspace = result.body.workspaces.find((w) => w.role === 'super_admin') || result.body.workspaces[0];
+    const selectRes = await request('/api/auth/select-workspace', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ membershipId: targetWorkspace.id }),
+    }, cookie);
+    if (!selectRes.response.ok) throw new Error(`Select workspace failed: ${JSON.stringify(selectRes.body)}`);
+  }
+  return cookie;
 };
 
 try {
