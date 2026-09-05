@@ -1,7 +1,6 @@
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { validateExtensionManifest } from "./extension-validator.js";
 import {
   initializeExtensionResources,
   installExtensionDeclarations,
@@ -30,6 +29,25 @@ import {
   disconnectOAuthConnection,
   listOAuthConnections,
 } from "./extension-secrets-service.js";
+import {
+  initializeExtensionLifecycle,
+  installWithLifecycle,
+  upgradeClinicExtension,
+  rollbackClinicExtension,
+  uninstallWithLifecycle,
+  listExtensionMigrations,
+  publishExtensionVersion,
+} from "./extension-lifecycle-service.js";
+
+export {
+  initializeExtensionLifecycle,
+  installWithLifecycle,
+  upgradeClinicExtension,
+  rollbackClinicExtension,
+  uninstallWithLifecycle,
+  listExtensionMigrations,
+  publishExtensionVersion,
+};
 
 function parseJson(str, fallback = {}) {
   try {
@@ -127,6 +145,7 @@ export async function initializeExtensionPlatform(db) {
   await initializeExtensionResources(db);
   await initializeServerFunctions(db);
   await initializeExtensionSecretsVault(db);
+  await initializeExtensionLifecycle(db);
 
   // Автоматическая регистрация эталонного манифеста лаборатории
   try {
@@ -144,25 +163,7 @@ export async function initializeExtensionPlatform(db) {
  * Регистрация пакета расширения в глобальном каталоге платформы
  */
 export async function registerPlatformExtension(db, manifest) {
-  const validation = validateExtensionManifest(manifest);
-  if (!validation.valid) {
-    throw problem(400, "invalid_manifest", `Ошибка валидации манифеста: ${validation.errors.join("; ")}`);
-  }
-
-  const m = validation.normalizedManifest;
-  await db.run(
-    `INSERT INTO platform_extensions (id, version, name, description, manifest_json, updated_at)
-     VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-     ON CONFLICT(id) DO UPDATE SET
-       version = excluded.version,
-       name = excluded.name,
-       description = excluded.description,
-       manifest_json = excluded.manifest_json,
-       updated_at = CURRENT_TIMESTAMP`,
-    [m.id, m.version, m.name, m.description, JSON.stringify(m)]
-  );
-
-  return m;
+  return publishExtensionVersion(db, manifest);
 }
 
 /**

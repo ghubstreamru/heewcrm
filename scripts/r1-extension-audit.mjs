@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import http from "node:http";
-import { copyFile, mkdtemp, rm } from "node:fs/promises";
+import { copyFile, mkdtemp, rm, readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import sqlite3 from "sqlite3";
@@ -197,7 +197,6 @@ try {
     }),
   });
   const installData = await installRes.json();
-
   assert(installRes.status === 201, "POST /api/extensions/:id/install returns HTTP 201 Created");
   assert(installData.success === true, "Installation reports success: true");
   assert(installData.status === "active", "Installation status is active");
@@ -822,7 +821,7 @@ try {
     "SELECT status FROM clinic_extension_resources WHERE clinic_id = ? AND resource_type = 'server_function'",
     [ownerAccount.clinic_id]
   );
-  assert(deactivatedFns.length === 3, "Tracks 3 server functions");
+  assert(deactivatedFns.length >= 3, "Tracks server functions");
   assert(deactivatedFns.every((f) => f.status === "deactivated"), "All server functions transitioned to 'deactivated'");
 
   await fetch(`${origin}/api/extensions/ru.vetunion.lab-integration/install`, {
@@ -1481,6 +1480,371 @@ try {
   assert(secretAudit.length >= 3, "Audit log tracks extension secret and oauth lifecycle actions");
   await auditDb.close();
 
+  // -------------------------------------------------------------
+  // SUITE 36: Lifecycle Hooks & Migrations Manifest Validation
+  // -------------------------------------------------------------
+  console.log("\n--- SUITE 36: Lifecycle Hooks & Migrations Manifest Validation ---");
+  const validManifestWithHooks = {
+    id: "ru.vetunion.lab-integration",
+    version: "1.0.0",
+    name: "Лаборатория ВетЮнион",
+    description: "Интеграция с лабораторией",
+    permissions: ["medical_records.view"],
+    declarations: {
+      serverFunctions: [
+        { name: "onInstall", entry: "functions/on-install.js" },
+        { name: "onUpgrade", entry: "functions/on-upgrade.js" },
+        { name: "onRollback", entry: "functions/on-rollback.js" },
+        { name: "onUninstall", entry: "functions/on-uninstall.js" },
+        { name: "migrateToV110", entry: "functions/migrate-v110.js" },
+        { name: "rollbackV110", entry: "functions/rollback-v110.js" },
+      ],
+      lifecycleHooks: {
+        onInstall: "onInstall",
+        onUpgrade: "onUpgrade",
+        onRollback: "onRollback",
+        onUninstall: "onUninstall",
+      },
+      migrations: [
+        {
+          version: "1.1.0",
+          description: "Миграция к v1.1.0",
+          function: "migrateToV110",
+          downFunction: "rollbackV110",
+        },
+      ],
+    },
+  };
+  const valResult = validateExtensionManifest(validManifestWithHooks);
+  assert(valResult.valid === true, "Valid lifecycle hooks and migrations pass validation");
+  assert(valResult.normalizedManifest.lifecycleHooks.onInstall === "onInstall", "Normalized manifest preserves lifecycle hooks");
+  assert(valResult.normalizedManifest.migrations.length === 1, "Normalized manifest preserves migrations array");
+
+  // Invalid hook type
+  const badHookManifest = JSON.parse(JSON.stringify(validManifestWithHooks));
+  badHookManifest.declarations.lifecycleHooks.onDelete = "onInstall";
+  const badHookRes = validateExtensionManifest(badHookManifest);
+  assert(badHookRes.valid === false, "Invalid hook name is rejected");
+  assert(badHookRes.errors.some((e) => e.includes("Недопустимый тип хука")), "Explains invalid hook name");
+
+  // Hook referencing non-existent server function
+  const missingHookFuncManifest = JSON.parse(JSON.stringify(validManifestWithHooks));
+  missingHookFuncManifest.declarations.lifecycleHooks.onInstall = "nonExistentFunc";
+  const missingHookRes = validateExtensionManifest(missingHookFuncManifest);
+  assert(missingHookRes.valid === false, "Hook referencing non-existent function is rejected");
+  assert(missingHookRes.errors.some((e) => e.includes("ссылается на необъявленную функцию")), "Explains non-existent hook function");
+
+  // Migration with invalid SemVer version
+  const badMigSemverManifest = JSON.parse(JSON.stringify(validManifestWithHooks));
+  badMigSemverManifest.declarations.migrations[0].version = "1.x.beta";
+  const badMigSemverRes = validateExtensionManifest(badMigSemverManifest);
+  assert(badMigSemverRes.valid === false, "Migration with invalid SemVer is rejected");
+
+  // Migration referencing non-existent function
+  const badMigFuncManifest = JSON.parse(JSON.stringify(validManifestWithHooks));
+  badMigFuncManifest.declarations.migrations[0].function = "nonExistentMigrationFunc";
+  const badMigFuncRes = validateExtensionManifest(badMigFuncManifest);
+  assert(badMigFuncRes.valid === false, "Migration referencing non-existent function is rejected");
+
+  // -------------------------------------------------------------
+  // SUITE 37: Extension Installation with onInstall Lifecycle Hook
+  // -------------------------------------------------------------
+  console.log("\n--- SUITE 37: Extension Installation with onInstall Lifecycle Hook ---");
+  // Clean install
+  await fetch(`${origin}/api/extensions/ru.vetunion.lab-integration/uninstall`, {
+    method: "POST",
+    headers: { Cookie: cookieHeader },
+  });
+
+  const installWithHookRes = await fetch(`${origin}/api/extensions/ru.vetunion.lab-integration/install`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Cookie: cookieHeader,
+    },
+    body: JSON.stringify({
+      settings: {
+        api_key: "vet_live_secret_key_999",
+        clinic_lab_id: "LAB-CLINIC-01",
+      },
+    }),
+  });
+  const installWithHookData = await installWithHookRes.json();
+  assert(installWithHookRes.status === 201, "POST /install returns HTTP 201");
+  assert(installWithHookData.status === "active", "Extension status is active");
+  assert(installWithHookData.hookResult?.installed === true, "onInstall hook executed and returned success");
+
+  // Verify KV storage has install_state
+  const lcDb = await open({ filename: databasePath, driver: sqlite3.Database });
+  const installStateRow = await lcDb.get(
+    "SELECT value_json FROM clinic_extension_storage WHERE clinic_id = ? AND extension_id = ? AND key = 'install_state'",
+    [ownerAccount.clinic_id, "ru.vetunion.lab-integration"]
+  );
+  assert(Boolean(installStateRow), "install_state key created in KV storage by onInstall hook");
+  const installState = JSON.parse(installStateRow?.value_json || "{}");
+  assert(installState.status === "initialized", "Install state status is initialized");
+  await lcDb.close();
+
+  // -------------------------------------------------------------
+  // SUITE 38: Publishing Version 1.1.0 to Platform Catalog
+  // -------------------------------------------------------------
+  console.log("\n--- SUITE 38: Publishing Version 1.1.0 to Platform Catalog ---");
+  // Load base reference manifest
+  const baseManifestPath = path.resolve(root, "extensions/reference-lab/heew-extension.json");
+  const rawManifestContent = await readFile(baseManifestPath, "utf8");
+  const manifestV110 = JSON.parse(rawManifestContent);
+  manifestV110.version = "1.1.0";
+  manifestV110.description = "Обновленная интеграция ВетЮнион с поддержкой приоритетов";
+  // Add priority field to lab_referral
+  const refObj = manifestV110.declarations.customObjects.find((o) => o.code === "lab_referral");
+  if (refObj && !refObj.fields.some((f) => f.code === "priority")) {
+    refObj.fields.push({
+      code: "priority",
+      name: "Приоритет",
+      type: "select",
+      options: ["standard", "urgent", "cito"],
+    });
+  }
+
+  // Publish to platform via DB insert into platform_extension_versions and platform_extensions
+  const pubDb = await open({ filename: databasePath, driver: sqlite3.Database });
+  await pubDb.run(
+    `INSERT INTO platform_extension_versions (extension_id, version, manifest_json, created_at)
+     VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+     ON CONFLICT(extension_id, version) DO UPDATE SET manifest_json = excluded.manifest_json`,
+    [manifestV110.id, manifestV110.version, JSON.stringify(manifestV110)]
+  );
+  await pubDb.run(
+    `UPDATE platform_extensions SET version = ?, description = ?, manifest_json = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+    [manifestV110.version, manifestV110.description, JSON.stringify(manifestV110), manifestV110.id]
+  );
+  await pubDb.close();
+
+  // Inspect /migrations endpoint
+  const migListRes = await fetch(`${origin}/api/extensions/ru.vetunion.lab-integration/migrations`, {
+    headers: { Cookie: cookieHeader },
+  });
+  const migListData = await migListRes.json();
+  assert(migListRes.status === 200, "GET /api/extensions/:id/migrations returns HTTP 200");
+  assert(migListData.currentVersion === "1.0.0", "Current installed version is 1.0.0");
+  assert(migListData.latestVersion === "1.1.0", "Latest catalog version is 1.1.0");
+  assert(migListData.pending.length >= 1, "Shows at least 1 pending migration for v1.1.0");
+  assert(migListData.pending[0].version === "1.1.0", "Pending migration version matches 1.1.0");
+
+  // -------------------------------------------------------------
+  // SUITE 39: Extension Upgrade with Data Migration Execution & onUpgrade Hook
+  // -------------------------------------------------------------
+  console.log("\n--- SUITE 39: Extension Upgrade with Data Migration Execution & onUpgrade Hook ---");
+  // Create sample referral without priority
+  const createRefRes = await fetch(`${origin}/api/custom-objects/lab_referral/records`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Cookie: cookieHeader,
+    },
+    body: JSON.stringify({
+      values: {
+        barcode: "MIGRATE-001",
+        test_profile: "Общий анализ крови",
+        referral_status: "registered",
+      },
+      relations: {
+        pet: "1",
+      },
+    }),
+  });
+  const createRefData = await createRefRes.json();
+  assert(createRefRes.status === 201, "POST /custom-objects/lab_referral/records returns HTTP 201");
+  const testRefId = createRefData.record?.id || createRefData.id;
+
+  // Trigger upgrade to v1.1.0
+  const upgradeRes = await fetch(`${origin}/api/extensions/ru.vetunion.lab-integration/upgrade`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Cookie: cookieHeader,
+    },
+    body: JSON.stringify({ targetVersion: "1.1.0" }),
+  });
+  const upgradeData = await upgradeRes.json();
+  assert(upgradeRes.status === 200, "POST /api/extensions/:id/upgrade returns HTTP 200");
+  assert(upgradeData.success === true, "Upgrade succeeded");
+  assert(upgradeData.toVersion === "1.1.0", "Target version is 1.1.0");
+  assert(upgradeData.fromVersion === "1.0.0", "Previous version was 1.0.0");
+  assert(upgradeData.migrationsApplied >= 1, "At least 1 migration was executed");
+  assert(upgradeData.hookResult?.upgraded === true, "onUpgrade hook executed and returned success");
+
+  // Verify DB state
+  const upDb = await open({ filename: databasePath, driver: sqlite3.Database });
+  const upExtRow = await upDb.get(
+    "SELECT version, previous_version, status FROM clinic_extensions WHERE clinic_id = ? AND extension_id = ?",
+    [ownerAccount.clinic_id, "ru.vetunion.lab-integration"]
+  );
+  assert(upExtRow.version === "1.1.0", "Extension row version updated to 1.1.0");
+  assert(upExtRow.previous_version === "1.0.0", "previous_version recorded as 1.0.0");
+  assert(upExtRow.status === "active", "Extension status returned to active");
+
+  // Verify clinic_extension_migrations
+  const migRow = await upDb.get(
+    "SELECT version, status, duration_ms FROM clinic_extension_migrations WHERE clinic_id = ? AND extension_id = ? AND version = '1.1.0'",
+    [ownerAccount.clinic_id, "ru.vetunion.lab-integration"]
+  );
+  assert(Boolean(migRow), "Migration row recorded in clinic_extension_migrations");
+  assert(migRow.status === "applied", "Migration status is applied");
+  assert(migRow.duration_ms >= 0, "Migration duration recorded");
+
+  // Verify referral was backfilled with priority = standard by migrateToV110
+  const updatedRefRes = await fetch(`${origin}/api/custom-objects/lab_referral/records/${testRefId}`, {
+    headers: { Cookie: cookieHeader },
+  });
+  const updatedRefData = await updatedRefRes.json();
+  assert(updatedRefData.record?.values?.priority === "standard", "migrateToV110 successfully backfilled priority: standard");
+
+  // Verify onUpgrade hook wrote upgrade_history into KV storage
+  const upHistRow = await upDb.get(
+    "SELECT value_json FROM clinic_extension_storage WHERE clinic_id = ? AND extension_id = ? AND key = 'upgrade_history'",
+    [ownerAccount.clinic_id, "ru.vetunion.lab-integration"]
+  );
+  assert(Boolean(upHistRow), "upgrade_history written to storage by onUpgrade hook");
+  await upDb.close();
+
+  // -------------------------------------------------------------
+  // SUITE 40: Migration Failure Handling, Auto-Rollback & onRollback Hook
+  // -------------------------------------------------------------
+  console.log("\n--- SUITE 40: Migration Failure Handling, Auto-Rollback & onRollback Hook ---");
+  // Publish v1.2.0 with a failing migration
+  const manifestV120 = JSON.parse(JSON.stringify(manifestV110));
+  manifestV120.version = "1.2.0";
+  manifestV120.declarations.serverFunctions.push({
+    name: "failingMigration",
+    code: "module.exports = async function() { throw new Error('SIMULATED_MIGRATION_CRASH'); };",
+  });
+  manifestV120.declarations.migrations.push({
+    version: "1.2.0",
+    description: "Ломающаяся миграция v1.2.0",
+    function: "failingMigration",
+  });
+
+  const failDb = await open({ filename: databasePath, driver: sqlite3.Database });
+  await failDb.run(
+    `INSERT INTO platform_extension_versions (extension_id, version, manifest_json, created_at)
+     VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+     ON CONFLICT(extension_id, version) DO UPDATE SET manifest_json = excluded.manifest_json`,
+    [manifestV120.id, manifestV120.version, JSON.stringify(manifestV120)]
+  );
+  await failDb.close();
+
+  // Attempt upgrade to v1.2.0
+  const failUpRes = await fetch(`${origin}/api/extensions/ru.vetunion.lab-integration/upgrade`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Cookie: cookieHeader,
+    },
+    body: JSON.stringify({ targetVersion: "1.2.0" }),
+  });
+  const failUpData = await failUpRes.json();
+  assert(failUpRes.status === 409, "POST /upgrade with failing migration returns HTTP 409 Conflict");
+  assert(failUpData.code === "migration_failed", "Error code is migration_failed");
+  assert(failUpData.error.includes("SIMULATED_MIGRATION_CRASH"), "Error message contains simulated crash detail");
+
+  // Verify status remained active at 1.1.0
+  const postFailDb = await open({ filename: databasePath, driver: sqlite3.Database });
+  const postFailExt = await postFailDb.get(
+    "SELECT version, status FROM clinic_extensions WHERE clinic_id = ? AND extension_id = ?",
+    [ownerAccount.clinic_id, "ru.vetunion.lab-integration"]
+  );
+  assert(postFailExt.version === "1.1.0", "Extension version preserved at 1.1.0 after failed upgrade");
+  assert(postFailExt.status === "active", "Extension status restored to active");
+
+  // Verify failed migration record
+  const failedMigRow = await postFailDb.get(
+    "SELECT status, error FROM clinic_extension_migrations WHERE clinic_id = ? AND extension_id = ? AND version = '1.2.0'",
+    [ownerAccount.clinic_id, "ru.vetunion.lab-integration"]
+  );
+  assert(failedMigRow?.status === "failed", "Failed migration marked as failed in clinic_extension_migrations");
+  assert(failedMigRow?.error.includes("SIMULATED_MIGRATION_CRASH"), "Error details saved in migration table");
+
+  // Verify onRollback hook wrote rollback_history into KV storage
+  const rbHistRow = await postFailDb.get(
+    "SELECT value_json FROM clinic_extension_storage WHERE clinic_id = ? AND extension_id = ? AND key = 'rollback_history'",
+    [ownerAccount.clinic_id, "ru.vetunion.lab-integration"]
+  );
+  assert(Boolean(rbHistRow), "rollback_history written to storage by onRollback hook");
+  await postFailDb.close();
+
+  // -------------------------------------------------------------
+  // SUITE 41: Manual Version Rollback & Down-Migration
+  // -------------------------------------------------------------
+  console.log("\n--- SUITE 41: Manual Version Rollback & Down-Migration ---");
+  const rollbackRes = await fetch(`${origin}/api/extensions/ru.vetunion.lab-integration/rollback`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Cookie: cookieHeader,
+    },
+    body: JSON.stringify({ targetVersion: "1.0.0" }),
+  });
+  const rollbackData = await rollbackRes.json();
+  assert(rollbackRes.status === 200, "POST /api/extensions/:id/rollback returns HTTP 200");
+  assert(rollbackData.success === true, "Rollback succeeded");
+  assert(rollbackData.toVersion === "1.0.0", "Target version reverted to 1.0.0");
+  assert(rollbackData.fromVersion === "1.1.0", "Previous version was 1.1.0");
+  assert(rollbackData.migrationsRolledBack >= 1, "At least 1 migration was rolled back");
+  assert(rollbackData.hookResult?.rolledBack === true, "onRollback hook returned success");
+
+  // Verify DB state after rollback
+  const rbDb = await open({ filename: databasePath, driver: sqlite3.Database });
+  const rbExt = await rbDb.get(
+    "SELECT version, previous_version, status FROM clinic_extensions WHERE clinic_id = ? AND extension_id = ?",
+    [ownerAccount.clinic_id, "ru.vetunion.lab-integration"]
+  );
+  assert(rbExt.version === "1.0.0", "Extension version reverted to 1.0.0");
+  assert(rbExt.previous_version === null, "previous_version cleared after rollback");
+
+  const rbMigRow = await rbDb.get(
+    "SELECT status FROM clinic_extension_migrations WHERE clinic_id = ? AND extension_id = ? AND version = '1.1.0'",
+    [ownerAccount.clinic_id, "ru.vetunion.lab-integration"]
+  );
+  assert(rbMigRow?.status === "rolled_back", "Migration 1.1.0 marked as rolled_back");
+
+  // Verify downFunction deleted migration_v110_stats
+  const deletedStats = await rbDb.get(
+    "SELECT * FROM clinic_extension_storage WHERE clinic_id = ? AND extension_id = ? AND key = 'migration_v110_stats'",
+    [ownerAccount.clinic_id, "ru.vetunion.lab-integration"]
+  );
+  assert(!deletedStats, "downFunction rollbackV110 executed and deleted migration stats from storage");
+  await rbDb.close();
+
+  // -------------------------------------------------------------
+  // SUITE 42: Uninstallation with onUninstall Hook Cleanup & Audit Trail
+  // -------------------------------------------------------------
+  console.log("\n--- SUITE 42: Uninstallation with onUninstall Hook Cleanup & Audit Trail ---");
+  const finalUninstRes = await fetch(`${origin}/api/extensions/ru.vetunion.lab-integration/uninstall`, {
+    method: "POST",
+    headers: { Cookie: cookieHeader },
+  });
+  assert(finalUninstRes.status === 200, "POST /uninstall returns HTTP 200");
+
+  const uninstDb42 = await open({ filename: databasePath, driver: sqlite3.Database });
+  const uninstStateRow = await uninstDb42.get(
+    "SELECT value_json FROM clinic_extension_storage WHERE clinic_id = ? AND extension_id = ? AND key = 'uninstall_state'",
+    [ownerAccount.clinic_id, "ru.vetunion.lab-integration"]
+  );
+  assert(Boolean(uninstStateRow), "uninstall_state created in KV storage by onUninstall hook");
+
+  // Verify audit log has lifecycle events
+  const lifecycleAudits = await uninstDb42.all(
+    "SELECT action FROM audit_log WHERE clinic_id = ? AND action IN ('extension_install', 'extension_upgrade', 'extension_rollback', 'extension_uninstall')",
+    [ownerAccount.clinic_id]
+  );
+  const actionTypes = new Set(lifecycleAudits.map((a) => a.action));
+  assert(actionTypes.has("extension_install"), "Audit log recorded extension_install");
+  assert(actionTypes.has("extension_upgrade"), "Audit log recorded extension_upgrade");
+  assert(actionTypes.has("extension_rollback"), "Audit log recorded extension_rollback");
+  assert(actionTypes.has("extension_uninstall"), "Audit log recorded extension_uninstall");
+  await uninstDb42.close();
+
 } catch (err) {
   console.error("[CRITICAL UNCAUGHT ERROR]:", err);
   failedTests++;
@@ -1495,13 +1859,13 @@ try {
 }
 
 console.log("\n======================================================================");
-console.log(`TOTAL SUITES: 35 | PASSED: ${passedTests} | FAILED: ${failedTests}`);
+console.log(`TOTAL SUITES: 42 | PASSED: ${passedTests} | FAILED: ${failedTests}`);
 console.log("======================================================================");
 
 if (failedTests > 0) {
   process.exit(1);
 } else {
-  console.log("[STATUS] All R1.6 / 10.1 - 10.5 extension platform checks PASSED.\n");
+  console.log("[STATUS] All R1.6 / 10.1 - 10.6 extension platform checks PASSED.\n");
   process.exit(0);
 }
 

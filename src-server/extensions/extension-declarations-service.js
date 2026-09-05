@@ -187,6 +187,89 @@ export async function installExtensionDeclarations(db, { clinicId, extensionId, 
           "UPDATE relation_definitions SET status = 'active' WHERE clinic_id = ? AND source_object_definition_id = ? AND status = 'deactivated'",
           [clinicId, objectId]
         );
+
+        // Создаем новые поля из обновленного манифеста, если они еще не существуют в объекте
+        const existingFields = await db.all(
+          "SELECT id, code FROM field_definitions WHERE clinic_id = ? AND object_definition_id = ?",
+          [clinicId, objectId]
+        );
+        const existingFieldMap = new Map(existingFields.map((f) => [f.code, f.id]));
+
+        for (const f of objDecl.fields || []) {
+          if (!existingFieldMap.has(f.code)) {
+            const fieldId = crypto.randomUUID();
+            const dataType = normalizeFieldType(f.type);
+            const validation = {};
+            if (dataType === "select" || dataType === "multi_select") {
+              validation.options = Array.isArray(f.options)
+                ? f.options.map((opt) => (typeof opt === "string" ? { code: opt, label: opt } : opt))
+                : [];
+            }
+            const valueSource = ["select", "multi_select"].includes(dataType) ? "dictionary" : "manual";
+            await db.run(
+              `INSERT INTO field_definitions (
+                 id, clinic_id, object_definition_id, code, label, description,
+                 data_type, value_source, cardinality, default_config_json, validation_json,
+                 is_required, is_unique, is_protected, is_sensitive, status
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'one', '{"kind":"none"}', ?, ?, ?, 0, ?, 'active')`,
+              [
+                fieldId,
+                clinicId,
+                objectId,
+                f.code,
+                f.label || f.name || f.code,
+                f.description || "",
+                dataType,
+                valueSource,
+                JSON.stringify(validation),
+                f.required ? 1 : 0,
+                f.unique ? 1 : 0,
+                f.sensitive ? 1 : 0,
+              ]
+            );
+            await trackResource("field", fieldId, f.code);
+            existingFieldMap.set(f.code, fieldId);
+          } else {
+            await trackResource("field", existingFieldMap.get(f.code), f.code);
+          }
+        }
+
+        // Создаем новые связи из обновленного манифеста, если они еще не существуют
+        const existingRelations = await db.all(
+          "SELECT id, code FROM relation_definitions WHERE clinic_id = ? AND source_object_definition_id = ?",
+          [clinicId, objectId]
+        );
+        const existingRelMap = new Map(existingRelations.map((r) => [r.code, r.id]));
+
+        for (const r of objDecl.relations || []) {
+          const relCode = `${objDecl.code}_${r.code}`;
+          if (!existingRelMap.has(relCode)) {
+            const target = await db.get(
+              "SELECT id, code, singular_label, plural_label FROM object_definitions WHERE clinic_id = ? AND code = ? AND status = 'active'",
+              [clinicId, String(r.targetObject || r.targetObjectCode || "").trim().toLowerCase()]
+            );
+            if (target) {
+              const relationId = crypto.randomUUID();
+              await db.run(
+                `INSERT INTO relation_definitions
+                 (id, clinic_id, code, source_object_definition_id, target_object_definition_id, source_label, target_label, cardinality, status)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, 'many_to_one', 'active')`,
+                [relationId, clinicId, relCode, objectId, target.id, r.label || r.code, r.reverseLabel || target.plural_label]
+              );
+              await db.run(
+                `INSERT INTO field_definitions
+                 (id, clinic_id, object_definition_id, code, label, description, data_type, value_source, cardinality,
+                  default_config_json, validation_json, is_required, is_unique, is_protected, status)
+                 VALUES (?, ?, ?, ?, ?, ?, 'relation', 'relation', 'one', '{"kind":"none"}', '{}', ?, 0, 0, 'active')`,
+                [crypto.randomUUID(), clinicId, objectId, r.code, r.label || r.code, r.description || "", r.required ? 1 : 0]
+              );
+              await trackResource("relation", relationId, r.code);
+              existingRelMap.set(relCode, relationId);
+            }
+          } else {
+            await trackResource("relation", existingRelMap.get(relCode), r.code);
+          }
+        }
       } else {
         // Подготовка полей
         const fields = (objDecl.fields || []).map((f) => {

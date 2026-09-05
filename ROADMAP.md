@@ -1430,7 +1430,10 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
 27. `R1.6` — [x] завершено (утвержден эталонный сценарий интеграции внешней лаборатории ВетЮнион/Шанс Био, манифест heew-extension.json, валидатор extension-validator.js, потенантный движок с шифрованием AES-256-GCM, маскирование секретов, аудит и тесты npm run test:r1-extension, разблокирован 10.1).
 28. `10.2` — [x] завершено (декларации objects, fields, relations, views, layouts и workflows в пакетах расширений, схема clinic_extension_resources, Zero-Data-Loss деактивация, 73 проверки в npm run test:r1-extension).
 29. `10.3` — [x] завершено (изолированные server functions с HTTP, schedule и record triggers на базе node:vm, KV-хранилище clinic_extension_storage, аудит clinic_extension_function_runs, 123 проверки в npm run test:r1-extension).
-30. `10.4` — в очереди (sandboxed UI widgets и command actions).
+30. `10.4` — [x] завершено (sandboxed UI widgets с iframe postMessage bridge и CSP защитой, command actions с server_function и open_widget вызовами, 172 проверки в npm run test:r1-extension).
+31. `10.5` — [x] завершено (OAuth 2.0 PKCE авторизация, callback bridge, потенантный защищенный Secrets Vault с AES-256-GCM шифрованием и маскированием, автоматический токен-рефреш и аудит, 226 проверок в npm run test:r1-extension).
+32. `10.6` — [x] завершено (Install, upgrade, data migration, rollback и uninstall hooks на базе sandboxed функций; SemVer валидация версий, схемы platform_extension_versions, clinic_extension_migrations и clinic_extensions.previous_version; транзакционный откат при сбое миграций; карточка ExtensionLifecycleCard; 288 проверок в 42 сьютах в npm run test:r1-extension).
+33. `10.7` — в очереди (подписанные пакеты, внутренний каталог и review permissions).
 
 ## Общий Definition of Done
 

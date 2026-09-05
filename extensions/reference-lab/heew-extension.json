@@ -195,6 +195,56 @@
             "events": ["record.created"]
           }
         ]
+      },
+      {
+        "name": "onExtensionInstall",
+        "description": "Хук первичной установки расширения в клинике",
+        "entry": "functions/on-install.js",
+        "timeoutMs": 3000
+      },
+      {
+        "name": "onExtensionUpgrade",
+        "description": "Хук обновления расширения между версиями",
+        "entry": "functions/on-upgrade.js",
+        "timeoutMs": 3000
+      },
+      {
+        "name": "onExtensionRollback",
+        "description": "Хук отката версии расширения",
+        "entry": "functions/on-rollback.js",
+        "timeoutMs": 3000
+      },
+      {
+        "name": "onExtensionUninstall",
+        "description": "Хук деинсталляции и очистки состояния",
+        "entry": "functions/on-uninstall.js",
+        "timeoutMs": 3000
+      },
+      {
+        "name": "migrateToV110",
+        "description": "Миграция данных к версии v1.1.0: установка стандартного приоритета",
+        "entry": "functions/migrate-v110.js",
+        "timeoutMs": 5000
+      },
+      {
+        "name": "rollbackV110",
+        "description": "Обратная миграция данных версии v1.1.0",
+        "entry": "functions/rollback-v110.js",
+        "timeoutMs": 3000
+      }
+    ],
+    "lifecycleHooks": {
+      "onInstall": "onExtensionInstall",
+      "onUpgrade": "onExtensionUpgrade",
+      "onRollback": "onExtensionRollback",
+      "onUninstall": "onExtensionUninstall"
+    },
+    "migrations": [
+      {
+        "version": "1.1.0",
+        "description": "Добавление поля приоритета и миграция существующих направлений",
+        "function": "migrateToV110",
+        "downFunction": "rollbackV110"
       }
     ],
     "webhooks": [

@@ -1,4 +1,5 @@
 import { PERMISSION_GROUPS } from "../permissions/catalog.js";
+import { isValidSemver } from "./semver-helper.js";
 
 // Множество всех существующих permissions в каталоге
 const ALL_CATALOG_PERMISSIONS = new Set(
@@ -358,6 +359,95 @@ export function validateExtensionManifest(manifest) {
     }
   }
 
+  // Валидация серверных функций (serverFunctions)
+  const declaredFunctionNames = new Set(
+    Array.isArray(declarations.serverFunctions)
+      ? declarations.serverFunctions.map((f) => f?.name).filter(Boolean)
+      : []
+  );
+
+  if (declarations.serverFunctions) {
+    if (!Array.isArray(declarations.serverFunctions)) {
+      errors.push("Секция 'serverFunctions' должна быть массивом");
+    } else {
+      for (const fn of declarations.serverFunctions) {
+        if (!fn.name || !/^[a-z0-9_-]+$/i.test(String(fn.name))) {
+          errors.push(`Некорректное имя серверной функции: '${fn?.name}'`);
+        }
+        if (!fn.entry && !fn.code) {
+          errors.push(`Серверная функция '${fn?.name}' должна содержать 'entry' или 'code'`);
+        }
+      }
+    }
+  }
+
+  // Валидация хуков жизненного цикла (lifecycleHooks)
+  const rawHooks = manifest.lifecycleHooks || declarations.lifecycleHooks;
+  let normalizedHooks = null;
+  if (rawHooks !== undefined) {
+    if (typeof rawHooks !== "object" || rawHooks === null || Array.isArray(rawHooks)) {
+      errors.push("Секция 'lifecycleHooks' должна быть объектом");
+    } else {
+      normalizedHooks = {};
+      const allowedHookTypes = ["onInstall", "onUpgrade", "onRollback", "onUninstall"];
+      for (const [hookType, hookFunc] of Object.entries(rawHooks)) {
+        if (!allowedHookTypes.includes(hookType)) {
+          errors.push(`Недопустимый тип хука жизненного цикла: '${hookType}'`);
+        } else if (typeof hookFunc !== "string" || !hookFunc.trim()) {
+          errors.push(`Хук '${hookType}' должен содержать имя функции строкой`);
+        } else if (declaredFunctionNames.size > 0 && !declaredFunctionNames.has(hookFunc.trim())) {
+          errors.push(`Хук '${hookType}' ссылается на необъявленную функцию '${hookFunc}'`);
+        } else {
+          normalizedHooks[hookType] = hookFunc.trim();
+        }
+      }
+    }
+  }
+
+  // Валидация миграций данных (migrations)
+  const rawMigrations = manifest.migrations || declarations.migrations;
+  let normalizedMigrations = null;
+  if (rawMigrations !== undefined) {
+    if (!Array.isArray(rawMigrations)) {
+      errors.push("Секция 'migrations' должна быть массивом");
+    } else {
+      normalizedMigrations = [];
+      const seenVersions = new Set();
+      for (const m of rawMigrations) {
+        if (!m || typeof m !== "object") {
+          errors.push("Каждая миграция должна быть объектом");
+          continue;
+        }
+        if (!m.version || !isValidSemver(m.version)) {
+          errors.push(`Миграция содержит некорректную версию SemVer: '${m?.version}'`);
+        } else if (seenVersions.has(m.version)) {
+          errors.push(`Дублирующаяся версия миграции: '${m.version}'`);
+        } else {
+          seenVersions.add(m.version);
+        }
+
+        if (!m.function || typeof m.function !== "string") {
+          errors.push(`Миграция версии '${m?.version}' должна содержать имя функции 'function'`);
+        } else if (declaredFunctionNames.size > 0 && !declaredFunctionNames.has(m.function)) {
+          errors.push(`Миграция версии '${m.version}' ссылается на необъявленную функцию '${m.function}'`);
+        }
+
+        if (m.downFunction && typeof m.downFunction !== "string") {
+          errors.push(`Обратная функция 'downFunction' в миграции '${m.version}' должна быть строкой`);
+        } else if (m.downFunction && declaredFunctionNames.size > 0 && !declaredFunctionNames.has(m.downFunction)) {
+          errors.push(`Обратная функция 'downFunction' в миграции '${m.version}' ссылается на необъявленную функцию '${m.downFunction}'`);
+        }
+
+        normalizedMigrations.push({
+          version: String(m.version).trim(),
+          description: typeof m.description === "string" ? m.description.trim() : "",
+          function: String(m.function).trim(),
+          downFunction: m.downFunction ? String(m.downFunction).trim() : null,
+        });
+      }
+    }
+  }
+
   if (declarations.settingsSchema && typeof declarations.settingsSchema !== "object") {
     errors.push("Поле 'settingsSchema' должно быть объектом JSON Schema");
   }
@@ -373,7 +463,13 @@ export function validateExtensionManifest(manifest) {
       author: manifest.author || {},
       minPlatformVersion: manifest.minPlatformVersion || "1.0.0",
       permissions: Array.from(new Set(permissions)),
-      declarations: manifest.declarations || {},
+      lifecycleHooks: normalizedHooks || {},
+      migrations: normalizedMigrations || [],
+      declarations: {
+        ...manifest.declarations,
+        lifecycleHooks: normalizedHooks || undefined,
+        migrations: normalizedMigrations || undefined,
+      },
     } : null,
   };
 }

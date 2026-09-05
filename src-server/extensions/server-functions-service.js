@@ -32,14 +32,14 @@ export async function initializeServerFunctions(db) {
     "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'clinic_extension_function_runs'"
   );
 
-  if (tableSql && !tableSql.sql.includes("'action'")) {
+  if (tableSql && (!tableSql.sql.includes("'lifecycle'") || !tableSql.sql.includes("'migration'"))) {
     await db.exec(`
       CREATE TABLE clinic_extension_function_runs_new (
         id TEXT PRIMARY KEY,
         clinic_id INTEGER NOT NULL REFERENCES clinics(id) ON DELETE CASCADE,
         extension_id TEXT NOT NULL REFERENCES platform_extensions(id) ON DELETE CASCADE,
         function_name TEXT NOT NULL,
-        trigger_type TEXT NOT NULL CHECK(trigger_type IN ('http', 'schedule', 'record', 'action')),
+        trigger_type TEXT NOT NULL CHECK(trigger_type IN ('http', 'schedule', 'record', 'action', 'lifecycle', 'migration', 'migration_rollback')),
         trigger_payload_json TEXT NOT NULL DEFAULT '{}',
         status TEXT NOT NULL CHECK(status IN ('success', 'failed', 'timed_out')),
         duration_ms INTEGER NOT NULL DEFAULT 0,
@@ -63,14 +63,14 @@ export async function initializeServerFunctions(db) {
       CREATE INDEX IF NOT EXISTS idx_extension_function_runs_lookup
         ON clinic_extension_function_runs(clinic_id, extension_id, function_name, created_at DESC);
     `);
-  } else {
+  } else if (!tableSql) {
     await db.exec(`
       CREATE TABLE IF NOT EXISTS clinic_extension_function_runs (
         id TEXT PRIMARY KEY,
         clinic_id INTEGER NOT NULL REFERENCES clinics(id) ON DELETE CASCADE,
         extension_id TEXT NOT NULL REFERENCES platform_extensions(id) ON DELETE CASCADE,
         function_name TEXT NOT NULL,
-        trigger_type TEXT NOT NULL CHECK(trigger_type IN ('http', 'schedule', 'record', 'action')),
+        trigger_type TEXT NOT NULL CHECK(trigger_type IN ('http', 'schedule', 'record', 'action', 'lifecycle', 'migration', 'migration_rollback')),
         trigger_payload_json TEXT NOT NULL DEFAULT '{}',
         status TEXT NOT NULL CHECK(status IN ('success', 'failed', 'timed_out')),
         duration_ms INTEGER NOT NULL DEFAULT 0,
@@ -356,10 +356,11 @@ export async function executeServerFunction({
   customObjectService = null,
   actor = null,
   allowLocalHttp = false,
+  manifest: explicitManifest = null,
 }) {
   // 1. Проверяем, что расширение установлено и активно в целевой клинике
   const clinicExt = await db.get(
-    "SELECT * FROM clinic_extensions WHERE clinic_id = ? AND extension_id = ? AND status = 'active'",
+    "SELECT * FROM clinic_extensions WHERE clinic_id = ? AND extension_id = ? AND status IN ('active', 'updating')",
     [clinicId, extensionId]
   );
   if (!clinicExt) {
@@ -367,11 +368,27 @@ export async function executeServerFunction({
   }
 
   // 2. Загружаем манифест
-  const pkg = await db.get("SELECT manifest_json FROM platform_extensions WHERE id = ?", [extensionId]);
-  if (!pkg) {
-    throw problem(404, "extension_not_found", `Расширение «${extensionId}» не найдено в каталоге платформы`);
+  let manifest = explicitManifest;
+  if (!manifest) {
+    let pkg = null;
+    if (clinicExt.version) {
+      try {
+        pkg = await db.get(
+          "SELECT manifest_json FROM platform_extension_versions WHERE extension_id = ? AND version = ?",
+          [extensionId, clinicExt.version]
+        );
+      } catch {
+        // ignore
+      }
+    }
+    if (!pkg) {
+      pkg = await db.get("SELECT manifest_json FROM platform_extensions WHERE id = ?", [extensionId]);
+    }
+    if (!pkg) {
+      throw problem(404, "extension_not_found", `Расширение «${extensionId}» не найдено в каталоге платформы`);
+    }
+    manifest = parseJson(pkg.manifest_json, {});
   }
-  const manifest = parseJson(pkg.manifest_json, {});
   const serverFunctions = manifest.declarations?.serverFunctions || [];
   const funcDecl = serverFunctions.find((f) => f.name === functionName);
 

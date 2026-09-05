@@ -4,6 +4,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { ExtensionSecretsCard } from "./extension-secrets-card";
 import { ExtensionOAuthCard } from "./extension-oauth-card";
+import { ExtensionLifecycleCard } from "./extension-lifecycle-card";
 
 interface InstalledExtension {
   id: string;
@@ -153,6 +154,13 @@ export function ExtensionsSettingsTab() {
                   {selectedExtension.description}
                 </p>
               </div>
+
+              {/* Жизненный цикл, версии и миграции */}
+              <ExtensionLifecycleCard
+                extensionId={selectedExtension.extensionId}
+                extensionName={selectedExtension.name}
+                onVersionChanged={() => void loadInstalled()}
+              />
 
               {/* Хранилище секретов */}
               <ExtensionSecretsCard

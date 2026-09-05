@@ -1,9 +1,7 @@
 import {
   listAvailableExtensions,
   getClinicInstalledExtensions,
-  installClinicExtension,
   updateClinicExtensionSettings,
-  uninstallClinicExtension,
   getClinicExtensionResources,
   invokeHttpFunction,
   executeServerFunction,
@@ -27,6 +25,13 @@ import {
   disconnectOAuthConnection,
   listOAuthConnections,
 } from "./extension-secrets-service.js";
+import {
+  installWithLifecycle,
+  upgradeClinicExtension,
+  rollbackClinicExtension,
+  uninstallWithLifecycle,
+  listExtensionMigrations,
+} from "./extension-lifecycle-service.js";
 
 function route(handler) {
   return async (req, res, next) => {
@@ -81,11 +86,12 @@ export function registerExtensionRoutes({ app, db, requireClinicUser, requirePer
         membershipId: req.currentUser.id,
       };
 
-      const result = await installClinicExtension(db, {
+      const result = await installWithLifecycle(db, {
         clinicId,
         extensionId,
         settings,
         actor,
+        allowLocalHttp: process.env.NODE_ENV === "test",
       });
 
       res.status(201).json(result);
@@ -132,10 +138,11 @@ export function registerExtensionRoutes({ app, db, requireClinicUser, requirePer
         membershipId: req.currentUser.id,
       };
 
-      const result = await uninstallClinicExtension(db, {
+      const result = await uninstallWithLifecycle(db, {
         clinicId,
         extensionId,
         actor,
+        allowLocalHttp: process.env.NODE_ENV === "test",
       });
 
       res.json(result);
@@ -627,6 +634,78 @@ export function registerExtensionRoutes({ app, db, requireClinicUser, requirePer
         extensionId,
         connectionId,
         allowLocalHttp: process.env.NODE_ENV === "test",
+      });
+
+      res.json(result);
+    })
+  );
+
+  // 25. Обновление расширения до новой версии с миграциями
+  app.post(
+    "/api/extensions/:id/upgrade",
+    requireClinicUser,
+    requirePermission("clinic_settings.manage"),
+    route(async (req, res) => {
+      const clinicId = req.currentUser.clinic_id;
+      const extensionId = req.params.id;
+      const { targetVersion } = req.body || {};
+
+      const actor = {
+        accountId: req.currentUser.account_id,
+        membershipId: req.currentUser.id,
+      };
+
+      const result = await upgradeClinicExtension(db, {
+        clinicId,
+        extensionId,
+        targetVersion,
+        actor,
+        allowLocalHttp: process.env.NODE_ENV === "test",
+      });
+
+      res.json(result);
+    })
+  );
+
+  // 26. Откат расширения до предшествующей версии
+  app.post(
+    "/api/extensions/:id/rollback",
+    requireClinicUser,
+    requirePermission("clinic_settings.manage"),
+    route(async (req, res) => {
+      const clinicId = req.currentUser.clinic_id;
+      const extensionId = req.params.id;
+      const { targetVersion } = req.body || {};
+
+      const actor = {
+        accountId: req.currentUser.account_id,
+        membershipId: req.currentUser.id,
+      };
+
+      const result = await rollbackClinicExtension(db, {
+        clinicId,
+        extensionId,
+        targetVersion,
+        actor,
+        allowLocalHttp: process.env.NODE_ENV === "test",
+      });
+
+      res.json(result);
+    })
+  );
+
+  // 27. Список миграций данных и доступных версий расширения
+  app.get(
+    "/api/extensions/:id/migrations",
+    requireClinicUser,
+    requirePermission("clinic_settings.manage"),
+    route(async (req, res) => {
+      const clinicId = req.currentUser.clinic_id;
+      const extensionId = req.params.id;
+
+      const result = await listExtensionMigrations(db, {
+        clinicId,
+        extensionId,
       });
 
       res.json(result);
