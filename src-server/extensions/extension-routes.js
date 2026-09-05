@@ -4,6 +4,7 @@ import {
   installClinicExtension,
   updateClinicExtensionSettings,
   uninstallClinicExtension,
+  getClinicExtensionResources,
 } from "./extension-service.js";
 
 function route(handler) {
@@ -119,4 +120,18 @@ export function registerExtensionRoutes({ app, db, requireClinicUser, requirePer
       res.json(result);
     })
   );
+
+  // 6. Список зарегистрированных ресурсов расширения в клинике
+  app.get(
+    "/api/extensions/:id/resources",
+    requireClinicUser,
+    requirePermission("clinic_settings.manage"),
+    route(async (req, res) => {
+      const clinicId = req.currentUser.clinic_id;
+      const extensionId = req.params.id;
+      const resources = await getClinicExtensionResources(db, clinicId, extensionId);
+      res.json({ resources });
+    })
+  );
 }
+

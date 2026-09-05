@@ -237,7 +237,8 @@ export function createCustomObjectService(db) {
   }
 
   const canViewSensitive = (actor) => actor?.role === "clinic_owner" || actor?.permissions?.includes("sensitive_fields.view");
-  const systemTargetPermission = (code) => code === "client" ? "clients.view" : code === "pet" ? "pets.view" : null;
+  const systemTargetPermission = (code) =>
+    code === "client" ? "clients.view" : code === "pet" ? "pets.view" : code === "appointment" ? "appointments.view" : null;
 
   async function canViewTarget(clinicId, targetCode, actor, fieldCode = null) {
     const systemPermission = systemTargetPermission(targetCode);
@@ -615,7 +616,8 @@ export function createCustomObjectService(db) {
             const target = targetObject?.definition_type === "custom"
               ? await tx.get("SELECT id FROM custom_object_records WHERE clinic_id = ? AND id = ? AND status='active'", [clinicId, String(targetId)])
               : relation.targetObjectCode === "client" ? await tx.get("SELECT id FROM clients WHERE clinic_id = ? AND id = ? AND status='active'", [clinicId, Number(targetId)])
-                : relation.targetObjectCode === "pet" ? await tx.get("SELECT id FROM pets WHERE clinic_id = ? AND id = ? AND status='active'", [clinicId, Number(targetId)]) : null;
+                : relation.targetObjectCode === "pet" ? await tx.get("SELECT id FROM pets WHERE clinic_id = ? AND id = ? AND status='active'", [clinicId, Number(targetId)])
+                : relation.targetObjectCode === "appointment" ? await tx.get("SELECT id FROM clinic_appointments WHERE clinic_id = ? AND id = ? AND status != 'cancelled'", [clinicId, Number(targetId)]) : null;
             if (!target) throw new TypeError(`Связанная запись «${relation.targetLabel}» не найдена в этой клинике`);
             const relationField = schema.fields.find((field) => field.code === relation.code);
             const optionFilter = relationField?.behavior?.optionFilterExpression;

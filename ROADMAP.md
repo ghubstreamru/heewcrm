@@ -564,7 +564,14 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
 Этап не начинается до закрытия D2–D5 и gate `R1` ниже. Manifest нужен не текущим встроенным интеграциям, а install/upgrade/review lifecycle независимых пакетов; начинать его поверх незавершенного ядра означает стабилизировать speculative contract и затем переносить в него меняющиеся доменные ошибки. UniSender, Mango Office и Heew AI пока остаются модулями монолита с единым permission-aware экраном настроек. Первый manifest проектируется только после готовности продукта и утверждения реального installable extension/партнера.
 
 - [x] `10.1` Manifest приложения с version, permissions и dependencies.
-- [ ] `10.2` Декларации objects, fields, relations, views, layouts и workflows.
+- [x] `10.2` Декларации objects, fields, relations, views, layouts и workflows.
+  - Реализован сервис `src-server/extensions/extension-declarations-service.js` и схема отслеживания `clinic_extension_resources`.
+  - Валидатор `src-server/extensions/extension-validator.js` проверяет типы данных, структуру представлений, макетов и рецепты автоматизаций (`RECIPE_ACTIONS`).
+  - Эталонный манифест `extensions/reference-lab/heew-extension.json` декларирует сущность `lab_referral`, связи с питомцем (`pet`) и приемом (`clinic_appointments`), табличное представление «Все направления», макет карточки и автоматизацию уведомлений `on_lab_result_completed`.
+  - При установке пакета автоматически регистрируются сущности в `object_definitions`, `field_definitions`, `relation_definitions`, `view_definitions`, `layout_definitions`, `workflow_definitions` и связываются с тенантом.
+  - Добавлен маршрут `GET /api/extensions/:id/resources`.
+  - При отзыве расширения соблюдается Zero-Data-Loss: клинические записи не удаляются, а все метаданные и воркфлоу деактивируются (`status = 'deactivated'`). При повторной установке выполняется бесшовная реактивация.
+  - Пройден расширенный E2E-аудит `scripts/r1-extension-audit.mjs` (`npm run test:r1-extension`): 73 проверки по 12 сьютам (100% PASS).
 - [ ] `10.3` Изолированные server functions с HTTP, schedule и record triggers.
 - [ ] `10.4` Sandboxed UI widgets и command actions.
 - [ ] `10.5` OAuth connections и безопасное хранилище secrets.
@@ -1396,7 +1403,8 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
 25. `R1.4` — [x] завершено (официальные docs/user-guide.md и docs/operations-guide.md по фактически реализованному функционалу ядра, RBAC, 54-ФЗ, FEFO/FIFO, DR-учениям, 152-ФЗ / Приказу РКН № 179, SRE-алертингу).
 26. `R1.5` — [x] завершено (позиционирование против Vetmanager, тарифная сетка 4 планов, бесплатные ассистенты, публичный лендинг с интерактивным калькулятором переплаты, движок SaaS-биллинга, 60 дней триала, энфорсмент квот врачей без 500, Idempotency-Key платежи, возврат средств и 7 дней grace period, интерфейс подписки владельца, `npm run test:r1-billing` — 36 проверок).
 27. `R1.6` — [x] завершено (утвержден эталонный сценарий интеграции внешней лаборатории ВетЮнион/Шанс Био, манифест heew-extension.json, валидатор extension-validator.js, потенантный движок с шифрованием AES-256-GCM, маскирование секретов, аудит и тесты npm run test:r1-extension, разблокирован 10.1).
-28. `10.2` — в очереди (декларации objects, fields, relations, views, layouts и workflows в пакетах расширений).
+28. `10.2` — [x] завершено (декларации objects, fields, relations, views, layouts и workflows в пакетах расширений, схема clinic_extension_resources, Zero-Data-Loss деактивация, 73 проверки в npm run test:r1-extension).
+29. `10.3` — в очереди (изолированные server functions с HTTP, schedule и record triggers).
 
 ## Общий Definition of Done
 

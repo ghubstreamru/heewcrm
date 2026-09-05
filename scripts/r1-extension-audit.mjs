@@ -291,9 +291,125 @@ try {
   );
 
   // -------------------------------------------------------------
-  // SUITE 7: Uninstallation & Audit Trail
+  // SUITE 7: Declarations Verification (Objects, Fields, Relations, Views, Layouts, Workflows)
   // -------------------------------------------------------------
-  console.log("\n--- SUITE 7: Uninstallation & Audit Trail ---");
+  console.log("\n--- SUITE 7: Declarations Verification (DB Entities) ---");
+  const declDb = await open({ filename: databasePath, driver: sqlite3.Database });
+  const customObj = await declDb.get(
+    "SELECT * FROM object_definitions WHERE clinic_id = ? AND code = 'lab_referral'",
+    [ownerAccount.clinic_id]
+  );
+  assert(Boolean(customObj), "Custom object 'lab_referral' created in object_definitions");
+  assert(customObj?.status === "active", "Custom object status is active");
+  assert(customObj?.definition_type === "custom", "Custom object definition_type is 'custom'");
+
+  const fields = await declDb.all(
+    "SELECT code FROM field_definitions WHERE clinic_id = ? AND object_definition_id = ?",
+    [ownerAccount.clinic_id, customObj.id]
+  );
+  const fieldCodes = new Set(fields.map((f) => f.code));
+  assert(fieldCodes.has("barcode"), "Declared field 'barcode' created in field_definitions");
+  assert(fieldCodes.has("test_profile"), "Declared field 'test_profile' created in field_definitions");
+  assert(fieldCodes.has("referral_status"), "Declared field 'referral_status' created in field_definitions");
+  assert(fieldCodes.has("result_summary"), "Declared field 'result_summary' created in field_definitions");
+  assert(fieldCodes.has("result_file_id"), "Declared field 'result_file_id' created in field_definitions");
+
+  const relations = await declDb.all(
+    "SELECT code, target_object_definition_id FROM relation_definitions WHERE clinic_id = ? AND source_object_definition_id = ?",
+    [ownerAccount.clinic_id, customObj.id]
+  );
+  assert(relations.some((r) => r.code.includes("pet")), "Declared relation to 'pet' created in relation_definitions");
+  assert(relations.some((r) => r.code.includes("appointment")), "Declared relation to 'appointment' created in relation_definitions");
+
+  const view = await declDb.get(
+    "SELECT * FROM view_definitions WHERE clinic_id = ? AND object_definition_id = ? AND name = 'Все направления'",
+    [ownerAccount.clinic_id, customObj.id]
+  );
+  assert(Boolean(view), "Declared view 'Все направления' created in view_definitions");
+  assert(view?.status === "active", "Declared view status is active");
+
+  const layout = await declDb.get(
+    "SELECT * FROM layout_definitions WHERE clinic_id = ? AND object_definition_id = ? AND name = 'Карточка направления'",
+    [ownerAccount.clinic_id, customObj.id]
+  );
+  assert(Boolean(layout), "Declared layout 'Карточка направления' created in layout_definitions");
+  assert(layout?.status === "published", "Declared layout status is published");
+
+  const workflow = await declDb.get(
+    "SELECT * FROM workflow_definitions WHERE clinic_id = ? AND code = 'on_lab_result_completed'",
+    [ownerAccount.clinic_id]
+  );
+  assert(Boolean(workflow), "Declared workflow 'on_lab_result_completed' created in workflow_definitions");
+  assert(workflow?.status === "published", "Declared workflow status is published");
+
+  const trackedResources = await declDb.all(
+    "SELECT * FROM clinic_extension_resources WHERE clinic_id = ? AND extension_id = 'ru.vetunion.lab-integration' AND status = 'active'",
+    [ownerAccount.clinic_id]
+  );
+  assert(trackedResources.length >= 4, `clinic_extension_resources tracks ${trackedResources.length} active resources`);
+  await declDb.close();
+
+  // -------------------------------------------------------------
+  // SUITE 8: Extension Resources API
+  // -------------------------------------------------------------
+  console.log("\n--- SUITE 8: Extension Resources API ---");
+  const resListRes = await fetch(`${origin}/api/extensions/ru.vetunion.lab-integration/resources`, {
+    headers: { Cookie: cookieHeader },
+  });
+  const resListData = await resListRes.json();
+  assert(resListRes.status === 200, "GET /api/extensions/:id/resources returns HTTP 200");
+  assert(Array.isArray(resListData.resources), "resources is an array");
+  assert(
+    resListData.resources.some((r) => r.resourceType === "object" && r.resourceCode === "lab_referral"),
+    "Resources list includes custom object 'lab_referral'"
+  );
+  assert(
+    resListData.resources.some((r) => r.resourceType === "workflow" && r.resourceCode === "on_lab_result_completed"),
+    "Resources list includes workflow 'on_lab_result_completed'"
+  );
+
+  // -------------------------------------------------------------
+  // SUITE 9: Clinical Record Lifecycle with Extension Relations
+  // -------------------------------------------------------------
+  console.log("\n--- SUITE 9: Clinical Record Lifecycle with Extension Relations ---");
+  const createRecordRes = await fetch(`${origin}/api/custom-objects/lab_referral/records`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Cookie: cookieHeader,
+    },
+    body: JSON.stringify({
+      values: {
+        barcode: "SAMPLE-LAB-998877",
+        test_profile: "Биохимия расширенная (24 показателя)",
+        referral_status: "registered",
+        result_summary: "Проба поступила в пункт приёма",
+      },
+      relations: {
+        pet: "1",
+        appointment: "1",
+      },
+    }),
+  });
+  const createRecordData = await createRecordRes.json();
+  assert(createRecordRes.status === 201, "POST /api/custom-objects/lab_referral/records returns HTTP 201 Created");
+  const createdRecordId = createRecordData?.record?.id;
+  assert(Boolean(createdRecordId), `Record created with UUID: ${createdRecordId}`);
+
+  // Read back the created record
+  const getRecordRes = await fetch(`${origin}/api/custom-objects/lab_referral/records/${createdRecordId}`, {
+    headers: { Cookie: cookieHeader },
+  });
+  const getRecordData = await getRecordRes.json();
+  assert(getRecordRes.status === 200, "GET /api/custom-objects/lab_referral/records/:id returns HTTP 200");
+  assert(getRecordData?.record?.values?.barcode === "SAMPLE-LAB-998877", "Record barcode preserved");
+  assert(getRecordData?.record?.relations?.pet === "1", "Relation to pet '1' resolved");
+  assert(getRecordData?.record?.relations?.appointment === "1", "Relation to appointment '1' resolved");
+
+  // -------------------------------------------------------------
+  // SUITE 10: Uninstallation & Zero-Data-Loss Guarantee
+  // -------------------------------------------------------------
+  console.log("\n--- SUITE 10: Uninstallation & Zero-Data-Loss Guarantee ---");
   const uninstallRes = await fetch(`${origin}/api/extensions/ru.vetunion.lab-integration/uninstall`, {
     method: "POST",
     headers: { Cookie: cookieHeader },
@@ -303,20 +419,112 @@ try {
   assert(uninstallRes.status === 200, "POST /api/extensions/:id/uninstall returns HTTP 200");
   assert(uninstallData.uninstalled === true, "Uninstallation reports uninstalled: true");
 
-  // Verify removed from database
-  const afterDb = await open({ filename: databasePath, driver: sqlite3.Database });
-  const checkRemoved = await afterDb.get(
+  // Verify resources deactivated in DB
+  const uninstDb = await open({ filename: databasePath, driver: sqlite3.Database });
+  const checkRemoved = await uninstDb.get(
     "SELECT * FROM clinic_extensions WHERE clinic_id = ? AND extension_id = 'ru.vetunion.lab-integration'",
     [ownerAccount.clinic_id]
   );
   assert(!checkRemoved, "Extension record cleanly removed from clinic_extensions");
 
-  const auditRecord = await afterDb.get(
+  const deactObj = await uninstDb.get(
+    "SELECT status FROM object_definitions WHERE clinic_id = ? AND code = 'lab_referral'",
+    [ownerAccount.clinic_id]
+  );
+  assert(deactObj?.status === "deactivated", "Custom object transitioned to 'deactivated'");
+
+  const deactWf = await uninstDb.get(
+    "SELECT status FROM workflow_definitions WHERE clinic_id = ? AND code = 'on_lab_result_completed'",
+    [ownerAccount.clinic_id]
+  );
+  assert(deactWf?.status === "deactivated", "Workflow transitioned to 'deactivated'");
+
+  const deactResCount = await uninstDb.get(
+    "SELECT COUNT(*) as count FROM clinic_extension_resources WHERE clinic_id = ? AND extension_id = 'ru.vetunion.lab-integration' AND status = 'deactivated'",
+    [ownerAccount.clinic_id]
+  );
+  assert(deactResCount?.count >= 4, "All tracked resources marked 'deactivated' in clinic_extension_resources");
+
+  // ZERO-DATA-LOSS: Clinical records MUST NOT be deleted
+  const preservedRecord = await uninstDb.get(
+    "SELECT id, status FROM custom_object_records WHERE id = ?",
+    [createdRecordId]
+  );
+  assert(Boolean(preservedRecord), "Zero-Data-Loss: clinical record is preserved in custom_object_records");
+
+  const auditRecord = await uninstDb.get(
     "SELECT * FROM audit_log WHERE clinic_id = ? AND action = 'extension_uninstall'",
     [ownerAccount.clinic_id]
   );
   assert(Boolean(auditRecord), "Uninstallation logged in audit_log");
-  await afterDb.close();
+  await uninstDb.close();
+
+  // -------------------------------------------------------------
+  // SUITE 11: Re-installation & Seamless Restoration
+  // -------------------------------------------------------------
+  console.log("\n--- SUITE 11: Re-installation & Seamless Restoration ---");
+  const reinstallRes = await fetch(`${origin}/api/extensions/ru.vetunion.lab-integration/install`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Cookie: cookieHeader,
+    },
+    body: JSON.stringify({
+      settings: {
+        api_key: "reinstalled_token_abc123",
+        clinic_lab_id: "LAB-CONTRACT-12345",
+      },
+    }),
+  });
+  const reinstallData = await reinstallRes.json();
+  assert(reinstallRes.status === 201, "POST /api/extensions/:id/install (reinstall) returns HTTP 201");
+  assert(reinstallData.status === "active", "Reinstallation status is active");
+
+  const restoreDb = await open({ filename: databasePath, driver: sqlite3.Database });
+  const restoredObj = await restoreDb.get(
+    "SELECT status FROM object_definitions WHERE clinic_id = ? AND code = 'lab_referral'",
+    [ownerAccount.clinic_id]
+  );
+  assert(restoredObj?.status === "active", "Custom object seamlessly restored to 'active'");
+
+  const restoredWf = await restoreDb.get(
+    "SELECT status FROM workflow_definitions WHERE clinic_id = ? AND code = 'on_lab_result_completed'",
+    [ownerAccount.clinic_id]
+  );
+  assert(restoredWf?.status === "published", "Workflow seamlessly restored to 'published'");
+  await restoreDb.close();
+
+  // Verify previously created clinical record is accessible again
+  const verifyPreservedRes = await fetch(`${origin}/api/custom-objects/lab_referral/records/${createdRecordId}`, {
+    headers: { Cookie: cookieHeader },
+  });
+  const verifyPreservedData = await verifyPreservedRes.json();
+  assert(verifyPreservedRes.status === 200, "Historical clinical record is immediately readable after reinstallation");
+  assert(verifyPreservedData?.record?.values?.barcode === "SAMPLE-LAB-998877", "Preserved record barcode intact");
+
+  // -------------------------------------------------------------
+  // SUITE 12: Inter-Tenant Declarations Isolation
+  // -------------------------------------------------------------
+  console.log("\n--- SUITE 12: Inter-Tenant Declarations Isolation ---");
+  const isoDeclDb = await open({ filename: databasePath, driver: sqlite3.Database });
+  const clinic2Obj = await isoDeclDb.get(
+    "SELECT * FROM object_definitions WHERE clinic_id = ? AND code = 'lab_referral'",
+    [clinic2.id]
+  );
+  assert(!clinic2Obj, "Clinic 2 has 0 custom objects for 'lab_referral' (100% metadata isolation)");
+
+  const clinic2Wf = await isoDeclDb.get(
+    "SELECT * FROM workflow_definitions WHERE clinic_id = ? AND code = 'on_lab_result_completed'",
+    [clinic2.id]
+  );
+  assert(!clinic2Wf, "Clinic 2 has 0 workflows for 'on_lab_result_completed' (100% workflow isolation)");
+
+  const clinic2Res = await isoDeclDb.get(
+    "SELECT COUNT(*) as count FROM clinic_extension_resources WHERE clinic_id = ?",
+    [clinic2.id]
+  );
+  assert(clinic2Res?.count === 0, "Clinic 2 has 0 extension resources");
+  await isoDeclDb.close();
 
 } catch (err) {
   console.error("[CRITICAL UNCAUGHT ERROR]:", err);
@@ -332,12 +540,13 @@ try {
 }
 
 console.log("\n======================================================================");
-console.log(`TOTAL SUITES: 7 | PASSED: ${passedTests} | FAILED: ${failedTests}`);
+console.log(`TOTAL SUITES: 12 | PASSED: ${passedTests} | FAILED: ${failedTests}`);
 console.log("======================================================================");
 
 if (failedTests > 0) {
   process.exit(1);
 } else {
-  console.log("[STATUS] All R1.6 / 10.1 reference extension and manifest checks PASSED.\n");
+  console.log("[STATUS] All R1.6 / 10.1 & 10.2 extension declarations and lifecycle checks PASSED.\n");
   process.exit(0);
 }
+

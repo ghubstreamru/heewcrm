@@ -70,8 +70,15 @@ export function validateExtensionManifest(manifest) {
     }
   }
 
-  // 5. Декларации (Custom Objects, Widgets, Webhooks, Settings)
+  // 5. Декларации (Custom Objects, Fields, Relations, Views, Layouts, Workflows, Widgets, Settings)
   const declarations = manifest.declarations || {};
+
+  const SUPPORTED_FIELD_TYPES = new Set([
+    "text", "string", "long_text", "number", "money", "percent",
+    "boolean", "date", "datetime", "select", "enum", "multi_select",
+    "phone", "email", "url", "file"
+  ]);
+
   if (declarations.customObjects && Array.isArray(declarations.customObjects)) {
     for (const obj of declarations.customObjects) {
       if (!obj.code || !/^[a-z0-9_]+$/i.test(obj.code)) {
@@ -87,8 +94,65 @@ export function validateExtensionManifest(manifest) {
           }
           if (!f.type) {
             errors.push(`Поле '${f.code}' должно иметь тип данных 'type'`);
+          } else if (!SUPPORTED_FIELD_TYPES.has(String(f.type).toLowerCase())) {
+            errors.push(`Неподдерживаемый тип поля '${f.type}' в объекте '${obj.code}'`);
           }
         }
+      }
+      if (obj.relations && Array.isArray(obj.relations)) {
+        for (const rel of obj.relations) {
+          if (!rel.code || !/^[a-z0-9_]+$/i.test(rel.code)) {
+            errors.push(`Некорректный код связи '${rel.code}' в объекте '${obj.code}'`);
+          }
+          if (!rel.targetObject) {
+            errors.push(`Связь '${rel.code}' должна указывать целевой объект 'targetObject'`);
+          }
+        }
+      }
+    }
+  }
+
+  // Валидация представлений (views)
+  if (declarations.views && Array.isArray(declarations.views)) {
+    for (const view of declarations.views) {
+      if (!view.objectCode || !/^[a-z0-9_]+$/i.test(view.objectCode)) {
+        errors.push(`Представление должно быть привязано к корректному объекту 'objectCode': '${view.objectCode}'`);
+      }
+      if (!view.name || typeof view.name !== "string") {
+        errors.push("Представление должно иметь название 'name'");
+      }
+      if (view.type && !["table", "kanban", "calendar"].includes(view.type)) {
+        errors.push(`Недопустимый тип представления: '${view.type}'`);
+      }
+    }
+  }
+
+  // Валидация макетов (layouts)
+  if (declarations.layouts && Array.isArray(declarations.layouts)) {
+    for (const layout of declarations.layouts) {
+      if (!layout.objectCode || !/^[a-z0-9_]+$/i.test(layout.objectCode)) {
+        errors.push(`Макет должен быть привязан к корректному объекту 'objectCode': '${layout.objectCode}'`);
+      }
+      if (!layout.name || typeof layout.name !== "string") {
+        errors.push("Макет должен иметь название 'name'");
+      }
+    }
+  }
+
+  // Валидация автоматизаций (workflows)
+  if (declarations.workflows && Array.isArray(declarations.workflows)) {
+    for (const wf of declarations.workflows) {
+      if (!wf.code || !/^[a-z0-9_]+$/i.test(wf.code)) {
+        errors.push(`Некорректный код workflow: '${wf.code}'`);
+      }
+      if (!wf.name || typeof wf.name !== "string") {
+        errors.push(`Workflow '${wf.code}' должен иметь название 'name'`);
+      }
+      if (!wf.recipe && !wf.definition) {
+        errors.push(`Workflow '${wf.code}' должен содержать recipe или definition`);
+      }
+      if (wf.recipe && (!wf.recipe.trigger || !wf.recipe.actions || !Array.isArray(wf.recipe.actions))) {
+        errors.push(`Рецепт workflow '${wf.code}' должен содержать trigger и массив actions`);
       }
     }
   }

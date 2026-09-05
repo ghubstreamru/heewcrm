@@ -2,6 +2,12 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { validateExtensionManifest } from "./extension-validator.js";
+import {
+  initializeExtensionResources,
+  installExtensionDeclarations,
+  uninstallExtensionDeclarations,
+  getClinicExtensionResources,
+} from "./extension-declarations-service.js";
 
 function parseJson(str, fallback = {}) {
   try {
@@ -95,6 +101,8 @@ export async function initializeExtensionPlatform(db) {
 
     CREATE INDEX IF NOT EXISTS idx_clinic_extensions_lookup ON clinic_extensions(clinic_id, status);
   `);
+
+  await initializeExtensionResources(db);
 
   // Автоматическая регистрация эталонного манифеста лаборатории
   try {
@@ -218,6 +226,15 @@ export async function installClinicExtension(db, { clinicId, extensionId, settin
     [installId, clinicId, extensionId, pkg.version, encrypted, actor?.accountId || null]
   );
 
+  // Установка и регистрация метаданных/деклараций расширения
+  const manifest = parseJson(pkg.manifest_json);
+  const installedResources = await installExtensionDeclarations(db, {
+    clinicId,
+    extensionId,
+    manifest,
+    actor,
+  });
+
   // Фиксация в audit_log
   try {
     await db.run(
@@ -228,7 +245,7 @@ export async function installClinicExtension(db, { clinicId, extensionId, settin
         actor?.accountId || null,
         actor?.membershipId || null,
         extensionId,
-        JSON.stringify({ extensionId, version: pkg.version }),
+        JSON.stringify({ extensionId, version: pkg.version, resourcesCount: installedResources.length }),
       ]
     );
   } catch {
@@ -240,6 +257,7 @@ export async function installClinicExtension(db, { clinicId, extensionId, settin
     extensionId,
     version: pkg.version,
     status: "active",
+    resources: installedResources,
   };
 }
 
@@ -291,6 +309,13 @@ export async function uninstallClinicExtension(db, { clinicId, extensionId, acto
     throw problem(404, "not_installed", "Расширение не установлено в данной клинике");
   }
 
+  // Безопасная деактивация созданных деклараций (Zero-Data-Loss: данные не удаляются)
+  await uninstallExtensionDeclarations(db, {
+    clinicId,
+    extensionId,
+    actor,
+  });
+
   await db.run("DELETE FROM clinic_extensions WHERE clinic_id = ? AND extension_id = ?", [clinicId, extensionId]);
 
   try {
@@ -305,3 +330,5 @@ export async function uninstallClinicExtension(db, { clinicId, extensionId, acto
 
   return { success: true, extensionId, uninstalled: true };
 }
+
+export { getClinicExtensionResources };

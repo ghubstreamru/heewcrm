@@ -22,17 +22,51 @@
         "code": "lab_referral",
         "name": "Направление в лабораторию",
         "namePlural": "Направления в лабораторию",
-        "icon": "FlaskConical",
+        "icon": "flask-conical",
+        "description": "Электронные направления на лабораторные исследования и результаты анализов",
         "fields": [
           { "code": "barcode", "label": "Штрихкод пробы", "type": "string", "required": true },
           { "code": "test_profile", "label": "Профиль исследования", "type": "string", "required": true },
-          { "code": "status", "label": "Статус пробы", "type": "enum", "options": ["registered", "in_transit", "analyzing", "completed", "rejected"] },
+          { "code": "referral_status", "label": "Статус пробы", "type": "enum", "options": ["registered", "in_transit", "analyzing", "completed", "rejected"] },
           { "code": "result_summary", "label": "Заключение лаборатории", "type": "text" },
           { "code": "result_file_id", "label": "Файл бланка (PDF)", "type": "file" }
         ],
         "relations": [
-          { "code": "pet", "targetObject": "pet", "relationType": "many_to_one", "required": true },
-          { "code": "appointment", "targetObject": "appointment", "relationType": "many_to_one" }
+          { "code": "pet", "label": "Пациент", "targetObject": "pet", "relationType": "many_to_one", "required": true },
+          { "code": "appointment", "label": "Прием", "targetObject": "appointment", "relationType": "many_to_one" }
+        ]
+      }
+    ],
+    "views": [
+      {
+        "objectCode": "lab_referral",
+        "name": "Все направления",
+        "type": "table",
+        "columns": [
+          { "fieldCode": "barcode", "width": 160, "visible": true },
+          { "fieldCode": "test_profile", "width": 200, "visible": true },
+          { "fieldCode": "referral_status", "width": 140, "visible": true },
+          { "fieldCode": "created_at", "width": 160, "visible": true }
+        ]
+      }
+    ],
+    "layouts": [
+      {
+        "objectCode": "lab_referral",
+        "name": "Карточка направления",
+        "tabs": [
+          {
+            "code": "overview",
+            "label": "Основное",
+            "widgets": [
+              {
+                "code": "general_info",
+                "type": "fields",
+                "title": "Информация о пробе",
+                "fieldCodes": ["barcode", "test_profile", "referral_status", "result_summary", "result_file_id"]
+              }
+            ]
+          }
         ]
       }
     ],
@@ -42,7 +76,32 @@
         "targetView": "appointment.details",
         "title": "Лабораторные анализы",
         "placement": "tab",
-        "icon": "FlaskConical"
+        "icon": "flask-conical"
+      }
+    ],
+    "workflows": [
+      {
+        "code": "on_lab_result_completed",
+        "name": "Оповещение о готовности результатов лаборатории",
+        "description": "Формирует системное уведомление при поступлении результатов анализов",
+        "recipe": {
+          "schemaVersion": 1,
+          "trigger": {
+            "type": "record_updated",
+            "objectCode": "lab_referral"
+          },
+          "conditions": [
+            { "field": "referral_status", "operator": "eq", "value": "completed" }
+          ],
+          "timing": { "mode": "immediate", "seconds": 0 },
+          "actions": [
+            {
+              "type": "notification",
+              "title": "Результаты анализов готовы",
+              "body": "Поступили и обработаны результаты лабораторного исследования из лаборатории"
+            }
+          ]
+        }
       }
     ],
     "webhooks": [
