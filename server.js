@@ -147,6 +147,28 @@ import {
   checkAlertEscalations,
   ALERT_RUNBOOKS_CATALOG,
 } from "./src-server/telemetry/alert-engine.js";
+import os from "node:os";
+import {
+  initializeRetentionSchema,
+  getRetentionPolicies,
+  setRetentionPolicy,
+} from "./src-server/retention/retention-policy-service.js";
+import {
+  imposeLegalHold,
+  releaseLegalHold,
+  getActiveLegalHolds,
+  isEntityUnderLegalHold,
+} from "./src-server/retention/legal-hold-service.js";
+import {
+  generateClinicExportBundle,
+  getExportStatus,
+  listClinicExports,
+} from "./src-server/retention/clinic-export-service.js";
+import {
+  anonymizeClientPersonalData,
+  purgeExpiredData,
+  getDestructionActs,
+} from "./src-server/retention/data-purge-service.js";
 import {
   initializeWeeekConfig,
   getWeeekConfig,
@@ -5466,6 +5488,246 @@ app.get(
       });
 
       res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+// --- D5.6: Политика retention, Legal Hold и экспорт данных клиники ---
+
+app.get(
+  "/api/clinic/retention/policies",
+  ...requireAnyPermission("clinic_settings.manage", "retention.manage"),
+  async (req, res, next) => {
+    try {
+      const policies = await getRetentionPolicies(db, req.currentUser.clinic_id);
+      res.json({ policies });
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+app.put(
+  "/api/clinic/retention/policies",
+  ...requireAnyPermission("clinic_settings.manage", "retention.manage"),
+  async (req, res, next) => {
+    try {
+      const { dataClass, retentionDays, actionOnExpiry } = req.body || {};
+      const result = await setRetentionPolicy(db, {
+        clinicId: req.currentUser.clinic_id,
+        dataClass,
+        retentionDays,
+        actionOnExpiry,
+        user: req.currentUser.username || req.currentUser.email,
+      });
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+app.post(
+  "/api/clinic/legal-hold",
+  ...requireAnyPermission("clinic_settings.manage", "legal_hold.manage"),
+  async (req, res, next) => {
+    try {
+      const { scopeType, scopeId, reason, docketNumber } = req.body || {};
+      const result = await imposeLegalHold(db, {
+        clinicId: req.currentUser.clinic_id,
+        scopeType,
+        scopeId,
+        reason,
+        docketNumber,
+        user: req.currentUser.username || req.currentUser.email,
+      });
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+app.post(
+  "/api/clinic/legal-hold/:id/release",
+  ...requireAnyPermission("clinic_settings.manage", "legal_hold.manage"),
+  async (req, res, next) => {
+    try {
+      const { releaseReason } = req.body || {};
+      const result = await releaseLegalHold(db, {
+        holdId: req.params.id,
+        clinicId: req.currentUser.clinic_id,
+        releaseReason,
+        user: req.currentUser.username || req.currentUser.email,
+      });
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+app.get(
+  "/api/clinic/legal-hold",
+  ...requireAnyPermission("clinic_settings.manage", "legal_hold.manage"),
+  async (req, res, next) => {
+    try {
+      const { scopeType, scopeId } = req.query;
+      const holds = await getActiveLegalHolds(db, {
+        clinicId: req.currentUser.clinic_id,
+        scopeType: scopeType ? String(scopeType) : null,
+        scopeId: scopeId ? String(scopeId) : null,
+      });
+      res.json({ holds });
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+app.get(
+  "/api/clinic/legal-hold/check/:scopeType/:scopeId",
+  ...requireAnyPermission("clinic_settings.manage", "legal_hold.manage"),
+  async (req, res, next) => {
+    try {
+      const check = await isEntityUnderLegalHold(db, {
+        clinicId: req.currentUser.clinic_id,
+        entityType: req.params.scopeType,
+        entityId: req.params.scopeId,
+      });
+      res.json(check);
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+app.post(
+  "/api/clinic/export",
+  ...requireAnyPermission("clinic_settings.manage", "clinic_export.run"),
+  async (req, res, next) => {
+    try {
+      const result = await generateClinicExportBundle({
+        client: db,
+        clinicId: req.currentUser.clinic_id,
+        requestedBy: req.currentUser.username || req.currentUser.email,
+        outputDir: os.tmpdir(),
+      });
+      res.json({
+        success: true,
+        exportId: result.exportId,
+        totalRecords: result.totalRecords,
+        totalBytes: result.totalBytes,
+        expiresAt: result.expiresAt,
+      });
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+app.get(
+  "/api/clinic/export/:id/status",
+  ...requireAnyPermission("clinic_settings.manage", "clinic_export.run"),
+  async (req, res, next) => {
+    try {
+      const status = await getExportStatus(db, {
+        exportId: req.params.id,
+        clinicId: req.currentUser.clinic_id,
+      });
+      if (!status) return res.status(404).json({ error: "Export not found" });
+      res.json(status);
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+app.get(
+  "/api/clinic/export/:id/download",
+  ...requireAnyPermission("clinic_settings.manage", "clinic_export.run"),
+  async (req, res, next) => {
+    try {
+      const status = await getExportStatus(db, {
+        exportId: req.params.id,
+        clinicId: req.currentUser.clinic_id,
+      });
+      if (!status || status.status !== "completed" || !status.archivePath) {
+        return res.status(404).json({ error: "Export archive not ready or expired" });
+      }
+      res.download(status.archivePath, `${status.exportId}.zip`);
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+app.get(
+  "/api/clinic/export",
+  ...requireAnyPermission("clinic_settings.manage", "clinic_export.run"),
+  async (req, res, next) => {
+    try {
+      const exportsList = await listClinicExports(db, {
+        clinicId: req.currentUser.clinic_id,
+      });
+      res.json({ exports: exportsList });
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+app.post(
+  "/api/clinic/retention/anonymize-client/:id",
+  ...requireAnyPermission("clinic_settings.manage", "retention.manage"),
+  async (req, res, next) => {
+    try {
+      const { reason, commissionMembers } = req.body || {};
+      const result = await anonymizeClientPersonalData(db, {
+        clinicId: req.currentUser.clinic_id,
+        clientId: req.params.id,
+        reason,
+        commissionMembers,
+        user: req.currentUser.username || req.currentUser.email,
+      });
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+app.post(
+  "/api/clinic/retention/purge",
+  ...requireAnyPermission("clinic_settings.manage", "retention.manage"),
+  async (req, res, next) => {
+    try {
+      const { dataClass, dryRun, commissionMembers } = req.body || {};
+      const result = await purgeExpiredData(db, {
+        clinicId: req.currentUser.clinic_id,
+        dataClass,
+        dryRun: Boolean(dryRun),
+        commissionMembers,
+        user: req.currentUser.username || req.currentUser.email,
+      });
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+app.get(
+  "/api/clinic/retention/destruction-acts",
+  ...requireAnyPermission("clinic_settings.manage", "retention.manage"),
+  async (req, res, next) => {
+    try {
+      const acts = await getDestructionActs(db, {
+        clinicId: req.currentUser.clinic_id,
+      });
+      res.json({ acts });
     } catch (err) {
       next(err);
     }
@@ -16272,10 +16534,11 @@ initDb()
     try {
       initializeAlertConfig(db);
       initializeAlertEngineSchema(db);
+      initializeRetentionSchema(db);
       initializeWeeekConfig(db);
       initializeIncidentTable(db);
     } catch (err) {
-      console.warn("Не удалось инициализировать алерты, WEEEK и инциденты:", err.message);
+      console.warn("Не удалось инициализировать алерты, retention, WEEEK и инциденты:", err.message);
     }
 
     // Запуск фонового планировщика воркеров платформы

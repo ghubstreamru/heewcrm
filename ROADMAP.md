@@ -1289,11 +1289,25 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
       - Эндпоинты в `server.js`: управление правилами `GET/POST /api/admin/telemetry/alerts/rules`, журнал `GET /api/admin/telemetry/alerts/history` (с пагинацией и tenant isolation), квитирование `POST /api/admin/telemetry/alerts/:id/acknowledge`, закрытие `POST /api/admin/telemetry/alerts/:id/resolve`, каталог ранбуков `GET /api/admin/telemetry/alerts/runbooks`, вызов оценки `POST /api/admin/telemetry/alerts/evaluate`.
       - Метрики Prometheus: `heew_alerts_total`, `heew_alerts_deduplicated_total`, `heew_alerts_flapping_total`, `heew_alerts_routed_total`.
     - Проверено: `npm run test:alert-routing` — 100% pass на обоих диалектах (SQLite и PostgreSQL).
-- [ ] `D5.6` Политика retention и экспорт данных клиники.
-  - [ ] `D5.6.1` Retention classes для medical, finance, audit, files и AI logs.
-  - [ ] `D5.6.2` Legal hold и запрет очистки связанных данных.
-  - [ ] `D5.6.3` Полный machine-readable export records + metadata + relations.
-  - [ ] `D5.6.4` Проверяемое удаление разрешенных категорий после retention.
+- [x] `D5.6` Политика retention и экспорт данных клиники (Нормативы РФ 2026).
+  - [x] `D5.6.1` Retention classes для medical, finance, audit, files и AI logs.
+    - Реализован сервис политик `src-server/retention/retention-policy-service.js` с 9 типизированными классами данных: `financial` (5 лет), `medical_core` (3 года), `medical_vaccines` (10 лет / пожизненно), `personal_data` (3 года / до отзыва с обезличиванием), `client_consents` (3 года), `files_diagnostic` (3 года), `files_ephemeral` (30 дней), `audit_security` (3 года), `ai_logs` (90 дней).
+    - Hard-Floor валидация на уровне бэкенда: законодательный запрет снижения сроков ниже требований 402-ФЗ / 54-ФЗ (1825 дней для финансов) и ГК РФ ст. 196 (1095 дней для медицины) с возвратом HTTP 400 при попытке нарушения.
+    - Персистентная двухдиалектная схема `retention_policies` (SQLite & PostgreSQL) с потенантными переопределениями.
+  - [x] `D5.6.2` Legal hold и запрет очистки связанных данных.
+    - Реализован сервис правового моратория `src-server/retention/legal-hold-service.js` со схемой `legal_holds`.
+    - Иерархический мораторий: удержание клиники блокирует все записи клиники; удержание клиента автоматически каскадно защищает его питомцев, приёмы, счета и файлы.
+    - Защитный барьер `assertLegalHoldFree`: любая попытка удаления, анонимизации или очистки данных под мораторием пресекается с HTTP 409 Conflict.
+    - Обязательная фиксация оснований наложения и причин снятия в неизменяемом журнале `security_events`.
+  - [x] `D5.6.3` Полный machine-readable export records + metadata + relations.
+    - Реализован генератор выгрузки `src-server/retention/clinic-export-service.js` со схемой `data_exports`.
+    - Формирование переносимого ZIP-архива без вендор-лока (`HEEW_PORTABLE_EXPORT_V1`): спецификация `manifest.json`, побайтовые SHA-256 контрольные суммы, нормализованные `.jsonl` таблицы данных (`clients`, `pets`, `appointments`, `medical_records`, `invoices`, `payments`, `vaccinations`, `file_metadata`, `audit_log`) и реляционные связи.
+    - Строгая изоляция тенантов (в архив попадают данные исключительно целевой клиники).
+  - [x] `D5.6.4` Проверяемое удаление разрешенных категорий после retention.
+    - Реализован процессор `src-server/retention/data-purge-service.js` со схемой `destruction_acts`.
+    - Разрешение коллизии 152-ФЗ и 402-ФЗ: необратимое обезличивание персональных данных клиента (`Обезличенный субъект #${id}`) с обязательным сохранением финансовой первички и клинического анамнеза.
+    - Автоматическая генерация юридически значимого цифрового Акта об уничтожении персональных данных по форме Приказа Роскомнадзора № 179 с фиксацией в `destruction_acts` и `security_events`.
+    - Проверено: `npm run test:retention` — 100% pass на обоих диалектах (SQLite и PostgreSQL).
 
 ### R1 — готовность продукта к упаковке и публичному запуску
 
@@ -1347,8 +1361,8 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
 17. `D5.5.1` — [x] завершено (Request/job/workflow trace correlation: AsyncLocalStorage контекст, W3C traceparent, автоматическое наследование в logger, job_queue, DLQ, workflow, AI и audit_log, сервис getTraceTimeline с потенантной изоляцией, npm run test:trace-correlation).
 18. `D5.5.2` — [x] завершено (Error rate, latency, queue depth и resource metrics: 4 столпа телеметрии, персистентный сбор метрик очередей, Prometheus /metrics формат, tenant isolation, npm run test:telemetry-metrics).
 19. `D5.5.3` — [x] завершено (Security events: auth, permissions, exports, destroy и secret access: 5 категорий событий, append-only защита через триггеры SQLite/PostgreSQL, Zero-Secrets Leak Gate санитизатор, автоматическая корреляция correlation_id, интеграция с trace timeline и Prometheus metrics, npm run test:security-events).
-20. `D5.5.4` — [x] завершено (Alert routing, deduplication и runbooks: матрица маршрутизации L1/L2/L3, дедупликация 300с кулдаун, anti-flapping защита от дребезга, интерактивные ранбуки и CLI-диагностика, автоэскалация L2→L3, схемы SQLite/PostgreSQL, npm run test:alert-routing).
-21. Затем последовательно `D5.6` (Политика retention и экспорт данных клиники) → `R1` (Релизный контур v1.0); этап `10` заблокирован до выполнения `R1.1`–`R1.6`. P0-исправления по-прежнему могут прервать очередь.
+21. `D5.6` — [x] завершено (Политика retention, Legal Hold и экспорт данных клиники: 9 классов хранения РФ 2026, Hard-Floor валидация 402-ФЗ/ГК РФ, иерархический Legal Hold 409, переносимый экспорт HEEW_PORTABLE_EXPORT_V1, обезличивание 152-ФЗ и акты РКН № 179, npm run test:retention).
+22. Затем последовательно `R1` (Релизный контур v1.0); этап `10` заблокирован до выполнения `R1.1`–`R1.6`. P0-исправления по-прежнему могут прервать очередь.
 
 ## Общий Definition of Done
 

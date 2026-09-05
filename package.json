@@ -50,6 +50,7 @@
     "test:telemetry-metrics": "node scripts/metrics-telemetry-smoke.mjs",
     "test:security-events": "node scripts/security-events-smoke.mjs",
     "test:alert-routing": "node scripts/alert-routing-smoke.mjs",
+    "test:retention": "node scripts/retention-policy-smoke.mjs",
     "test:clients": "node scripts/clients-smoke.mjs",
     "test:clients-metadata-write": "node scripts/clients-metadata-write-smoke.mjs",
     "test:clients-metadata-kill-switch": "node scripts/clients-metadata-kill-switch-smoke.mjs",
