@@ -6,6 +6,7 @@ import { ExtensionSecretsCard } from "./extension-secrets-card";
 import { ExtensionOAuthCard } from "./extension-oauth-card";
 import { ExtensionLifecycleCard } from "./extension-lifecycle-card";
 import { ExtensionReviewDialog } from "./extension-review-dialog";
+import { ExtensionTestStandCard } from "./extension-test-stand-card";
 
 interface InstalledExtension {
   id: string;
@@ -15,6 +16,7 @@ interface InstalledExtension {
   version: string;
   status: "active" | "disabled" | "updating";
   installedAt: string;
+  manifest?: Record<string, unknown>;
 }
 
 export function ExtensionsSettingsTab() {
@@ -180,6 +182,13 @@ export function ExtensionsSettingsTab() {
                 extensionId={selectedExtension.extensionId}
                 extensionName={selectedExtension.name}
                 onVersionChanged={() => void loadInstalled()}
+              />
+
+              {/* Тестовый стенд и песочница разработчика */}
+              <ExtensionTestStandCard
+                extensionId={selectedExtension.extensionId}
+                extensionName={selectedExtension.name}
+                manifest={selectedExtension.manifest}
               />
 
               {/* Хранилище секретов */}

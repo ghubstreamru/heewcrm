@@ -318,9 +318,9 @@ export async function installExtensionDeclarations(db, { clinicId, extensionId, 
         objectId = result?.id;
         await trackResource("object", objectId, objDecl.code);
 
-        // Трекинг созданных полей
+        // Трекинг созданных полей (только пользовательских/незащищенных)
         const installedFields = await db.all(
-          "SELECT id, code FROM field_definitions WHERE clinic_id = ? AND object_definition_id = ?",
+          "SELECT id, code FROM field_definitions WHERE clinic_id = ? AND object_definition_id = ? AND is_protected = 0",
           [clinicId, objectId]
         );
         for (const f of installedFields) {
@@ -578,12 +578,12 @@ export async function uninstallExtensionDeclarations(db, { clinicId, extensionId
       );
     } else if (item.resource_type === "field") {
       await db.run(
-        "UPDATE field_definitions SET status = 'deactivated' WHERE clinic_id = ? AND id = ?",
+        "UPDATE field_definitions SET status = 'deactivated' WHERE clinic_id = ? AND id = ? AND is_protected = 0",
         [clinicId, item.resource_id]
       );
     } else if (item.resource_type === "object") {
       await db.run(
-        "UPDATE object_definitions SET status = 'deactivated', updated_at = CURRENT_TIMESTAMP WHERE clinic_id = ? AND id = ?",
+        "UPDATE object_definitions SET status = 'deactivated', updated_at = CURRENT_TIMESTAMP WHERE clinic_id = ? AND id = ? AND is_protected = 0",
         [clinicId, item.resource_id]
       );
     }

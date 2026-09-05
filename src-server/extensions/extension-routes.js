@@ -46,6 +46,11 @@ import {
   listSigningKeys,
 } from "./extension-signer.js";
 import { analyzeExtensionManifest } from "./extension-review-service.js";
+import {
+  runTestStandSimulation,
+  invokeTestStandFunction,
+  publishTestStandPackage,
+} from "./extension-test-stand-service.js";
 
 function route(handler) {
   return async (req, res, next) => {
@@ -938,6 +943,107 @@ export function registerExtensionRoutes({ app, db, requireClinicUser, requirePer
     route(async (req, res) => {
       const result = await revokeSigningKey(db, req.params.keyId);
       res.json(result);
+    })
+  );
+
+  function requireTestStandUser(req, res, next) {
+    const user = req.currentUser;
+    const isAuthorized =
+      user?.role === "super_admin" ||
+      user?.role === "owner" ||
+      user?.role === "clinic_owner" ||
+      user?.permissions?.includes("extensions.manage") ||
+      user?.permissions?.includes("clinic_settings.manage") ||
+      user?.permissions?.includes("extensions.review");
+
+    if (!isAuthorized) {
+      return res.status(403).json({
+        error: "Недостаточно прав для работы с тестовым стендом расширений",
+        code: "forbidden",
+        requiredPermission: "extensions.manage",
+      });
+    }
+    next();
+  }
+
+  // 38. Запуск симуляции расширения в тестовом стенде
+  app.post(
+    "/api/admin/extensions/test-stand/simulate",
+    requireClinicUser,
+    requireTestStandUser,
+    route(async (req, res) => {
+      const { manifest, bundle } = req.body || {};
+      const clinicId = req.currentUser.clinic_id;
+      const actor = {
+        accountId: req.currentUser.account_id,
+        membershipId: req.currentUser.id,
+      };
+
+      const result = await runTestStandSimulation(db, {
+        manifest,
+        bundle,
+        clinicId,
+        actor,
+      });
+
+      res.json(result);
+    })
+  );
+
+  // 39. Интерактивный вызов серверной функции в изолированной песочнице
+  app.post(
+    "/api/admin/extensions/test-stand/invoke",
+    requireClinicUser,
+    requireTestStandUser,
+    route(async (req, res) => {
+      const {
+        manifest,
+        functionName,
+        trigger,
+        context,
+        payload,
+        initialStorage,
+        initialRecords,
+        secrets,
+        connections,
+      } = req.body || {};
+      const clinicId = req.currentUser.clinic_id;
+
+      const result = await invokeTestStandFunction(db, {
+        manifest,
+        functionName,
+        trigger,
+        context,
+        payload,
+        initialStorage,
+        initialRecords,
+        secrets,
+        connections,
+        clinicId,
+      });
+
+      res.json(result);
+    })
+  );
+
+  // 40. Публикация автономного bundle-пакета в каталог платформы
+  app.post(
+    "/api/admin/extensions/test-stand/publish-package",
+    requireClinicUser,
+    requireReviewer,
+    route(async (req, res) => {
+      const { bundle, manifest } = req.body || {};
+      const actor = {
+        accountId: req.currentUser.account_id,
+        membershipId: req.currentUser.id,
+      };
+
+      const result = await publishTestStandPackage(db, {
+        bundle: bundle || manifest,
+        actor,
+      });
+
+      res.status(201).json(result);
     })
   );
 }

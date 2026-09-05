@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <title>Быстрая отправка SMS</title>
+  <style>
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      margin: 0;
+      padding: 12px;
+      color: var(--text-foreground, #1e293b);
+      background-color: var(--bg-background, #ffffff);
+      font-size: 14px;
+    }
+    .panel {
+      border: 1px solid var(--border-color, #e2e8f0);
+      border-radius: 6px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    input, textarea {
+      width: 100%;
+      box-sizing: border-box;
+      border: 1px solid var(--border-color, #cbd5e1);
+      border-radius: 4px;
+      padding: 6px 8px;
+      font-size: 13px;
+    }
+    button {
+      align-self: flex-start;
+      background: var(--primary, #2563eb);
+      color: white;
+      border: none;
+      padding: 6px 14px;
+      border-radius: 4px;
+      cursor: pointer;
+      font-weight: 500;
+    }
+    .status {
+      font-size: 12px;
+      color: var(--text-muted, #64748b);
+    }
+  </style>
+</head>
+<body>
+  <div class="panel">
+    <strong>Шлюз отправки SMS</strong>
+    <input id="phoneInput" placeholder="+7 (999) 000-00-00" />
+    <textarea id="messageInput" rows="2" placeholder="Текст напоминания клиенту..."></textarea>
+    <button id="sendBtn">Отправить SMS</button>
+    <div id="statusText" class="status">Готов к отправке</div>
+  </div>
+
+  <script>
+    document.getElementById('sendBtn').addEventListener('click', async () => {
+      const phone = document.getElementById('phoneInput').value;
+      const message = document.getElementById('messageInput').value;
+      const statusText = document.getElementById('statusText');
+
+      if (!phone || !message) {
+        if (window.HeewExtensionBridge) {
+          window.HeewExtensionBridge.showToast({
+            message: 'Укажите номер телефона и текст сообщения',
+            variant: 'warning'
+          });
+        }
+        return;
+      }
+
+      statusText.innerText = 'Отправка через шлюз...';
+      if (window.HeewExtensionBridge) {
+        try {
+          const res = await window.HeewExtensionBridge.triggerServerFunction('sendSmsNotification', {
+            phone,
+            message
+          });
+          statusText.innerText = 'Доставлено успешно';
+          window.HeewExtensionBridge.showToast({
+            message: 'SMS успешно отправлено',
+            variant: 'success'
+          });
+        } catch (e) {
+          statusText.innerText = 'Ошибка отправки';
+          window.HeewExtensionBridge.showToast({
+            message: 'Не удалось отправить SMS',
+            variant: 'error'
+          });
+        }
+      }
+    });
+  </script>
+</body>
+</html>

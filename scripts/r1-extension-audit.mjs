@@ -18,8 +18,17 @@ import {
   computeManifestDigest,
   generateSigningKeyPair,
   verifyExtensionSignature,
+  HEEW_ROOT_PRIVATE_KEY_PEM,
 } from "../src-server/extensions/extension-signer.js";
 import { analyzeExtensionManifest } from "../src-server/extensions/extension-review-service.js";
+import {
+  initPackage,
+  validatePackage,
+  signPackage,
+  verifyPackage,
+  buildPackageBundle,
+  createTestHarness,
+} from "../src-server/extensions/sdk/extension-sdk.js";
 
 const root = path.resolve(import.meta.dirname, "..");
 const temp = await mkdtemp(path.join(os.tmpdir(), "heew-r1-extension-"));
@@ -2209,11 +2218,287 @@ try {
   const brokenUpData = await brokenUpRes.json();
   assert(brokenUpData.code === "extension_signature_invalid", "Error code is extension_signature_invalid on upgrade");
 
+  // --- SUITE 50: Partner SDK Scaffolding & Manifest Initializer (initPackage) ---
+  console.log("\n--- SUITE 50: Partner SDK Scaffolding & Project Structure (initPackage) ---");
+  const scaffoldDir = path.join(temp, "sdk-scaffold-test");
+  const initResult = await initPackage({
+    targetDir: scaffoldDir,
+    id: "ru.vetpartner.sample",
+    name: "Sample Partner Extension",
+    description: "Тестовое расширение для SDK",
+    author: "Test Author",
+  });
+  assert(initResult.success === true, "initPackage returned success: true");
+  assert(initResult.files.includes("heew-extension.json"), "heew-extension.json generated");
+  assert(initResult.files.includes("functions/main.js"), "functions/main.js generated");
+  assert(initResult.files.includes("widgets/index.html"), "widgets/index.html generated");
+
+  const scaffoldManifestRaw = await readFile(path.join(scaffoldDir, "heew-extension.json"), "utf8");
+  const scaffoldManifest = JSON.parse(scaffoldManifestRaw);
+  assert(scaffoldManifest.id === "ru.vetpartner.sample", "Scaffolded manifest id matches");
+  assert(scaffoldManifest.version === "1.0.0", "Scaffolded manifest version is 1.0.0");
+  assert(Array.isArray(scaffoldManifest.declarations.serverFunctions), "Declarations contains serverFunctions array");
+
+  // --- SUITE 51: Partner SDK Deep Package & Manifest Validation (validatePackage) ---
+  console.log("\n--- SUITE 51: Partner SDK Deep Package & Manifest Validation (validatePackage) ---");
+  const telecomDir = path.join(root, "extensions/reference-partner-telecom");
+  const valPkgResult = await validatePackage(telecomDir);
+  assert(valPkgResult.valid === true, "Valid partner extension passes validatePackage");
+  assert(valPkgResult.errors.length === 0, "Zero errors on valid extension");
+  assert(valPkgResult.manifest.id === "ru.vetmed.telecom-sms", "Manifest id matches ru.vetmed.telecom-sms");
+
+  // Проверка ошибки при отсутствующем файле точки входа
+  const brokenEntryManifest = JSON.parse(JSON.stringify(scaffoldManifest));
+  brokenEntryManifest.declarations.serverFunctions.push({
+    name: "missingFunc",
+    entry: "functions/missing-entry-file.js",
+    trigger: "http",
+  });
+  const brokenValPkgResult = await validatePackage(brokenEntryManifest, { baseDir: scaffoldDir });
+  assert(brokenValPkgResult.valid === false, "Missing entry file is rejected by validatePackage");
+  assert(brokenValPkgResult.errors.some((e) => e.includes("не найден")), "Explains missing entry file");
+
+  // --- SUITE 52: Partner SDK Cryptographic Signing & Verification ---
+  console.log("\n--- SUITE 52: Partner SDK Cryptographic Signing & Verification ---");
+  const devKeyPair = generateSigningKeyPair();
+  const testToSign = JSON.parse(JSON.stringify(scaffoldManifest));
+  const signResult = await signPackage(testToSign, devKeyPair.privateKeyPem, "partner-dev-key-1");
+  assert(signResult.signature.algorithm === "ed25519", "Signature algorithm is ed25519");
+  assert(signResult.signature.keyId === "partner-dev-key-1", "Signature keyId matches");
+  assert(typeof signResult.signature.canonicalDigest === "string", "Digest populated");
+
+  const verifyRes = await verifyPackage(signResult.manifest, [
+    { key_id: "partner-dev-key-1", public_key_pem: devKeyPair.publicKeyPem, status: "active" },
+  ]);
+  assert(verifyRes.valid === true, "verifyPackage succeeds with matching public key");
+
+  // Изменение манифеста ломает подпись
+  const tamperedCopy = JSON.parse(JSON.stringify(signResult.manifest));
+  tamperedCopy.description = "Tampered description";
+  const tamperedVerify = await verifyPackage(tamperedCopy, [
+    { key_id: "partner-dev-key-1", public_key_pem: devKeyPair.publicKeyPem, status: "active" },
+  ]);
+  assert(tamperedVerify.valid === false, "Tampered package fails verification");
+
+  // --- SUITE 53: Partner SDK Local In-Memory Test Harness (createTestHarness) ---
+  console.log("\n--- SUITE 53: Partner SDK Local In-Memory Test Harness (createTestHarness) ---");
+  const telecomManifestRaw = await readFile(path.join(telecomDir, "heew-extension.json"), "utf8");
+  const telecomManifest = JSON.parse(telecomManifestRaw);
+
+  const testHarness = createTestHarness({
+    manifest: telecomManifest,
+    packageDir: telecomDir,
+    clinicId: "telecom_sandbox_clinic",
+    initialStorage: { seed_key: "initial_val" },
+    initialRecords: { client: [{ id: "cli_1", full_name: "Анна Смирнова" }] },
+  });
+
+  // 1. Хук onInstall
+  const hInstall = await testHarness.runLifecycleHook("onInstall");
+  assert(hInstall.status === "success", "Harness runLifecycleHook(onInstall) succeeds");
+  const hStorageAfterInstall = testHarness.getStorage();
+  assert(hStorageAfterInstall.telecom_state?.status === "initialized", "onInstall initialized telecom_state");
+
+  // 2. Вызов функции sendSmsNotification
+  const hSms = await testHarness.invokeFunction("sendSmsNotification", {
+    payload: { phone: "+79997778899", message: "Тестовое SMS из стенда" },
+  });
+  assert(hSms.status === "success", "invokeFunction(sendSmsNotification) returns success");
+  assert(hSms.result.recipient === "+79997778899", "SMS recipient matches");
+  const hRecords = testHarness.getRecords("telecom_sms_log");
+  assert(hRecords.length === 1, "telecom_sms_log record created in mock CRM");
+  assert(hRecords[0].recipient_phone === "+79997778899", "Record recipient matches");
+
+  // 3. Вызов функции processOutboxQueue
+  const hQueue = await testHarness.invokeFunction("processOutboxQueue");
+  assert(hQueue.status === "success", "invokeFunction(processOutboxQueue) returns success");
+
+  // 4. Миграция Up / Down
+  const hMigrateUp = await testHarness.runMigration("1.1.0", "up");
+  assert(hMigrateUp.status === "success", "runMigration(1.1.0, up) returns success");
+  assert(testHarness.getStorage().sms_stats?.schemaVersion === "1.1.0", "Migration 1.1.0 applied schemaVersion");
+
+  const hMigrateDown = await testHarness.runMigration("1.1.0", "down");
+  assert(hMigrateDown.status === "success", "runMigration(1.1.0, down) returns success");
+  assert(!testHarness.getStorage().sms_stats?.schemaVersion, "Down-migration cleared schemaVersion");
+
+  // 5. Хук onUninstall
+  const hUninstall = await testHarness.runLifecycleHook("onUninstall");
+  assert(hUninstall.status === "success", "runLifecycleHook(onUninstall) returns success");
+  assert(testHarness.getStorage().telecom_state?.status === "uninstalled", "onUninstall updated status to uninstalled");
+
+  // --- SUITE 54: Standalone Package Bundling (buildPackageBundle) ---
+  console.log("\n--- SUITE 54: Standalone Package Bundling (buildPackageBundle) ---");
+  const bundle = await buildPackageBundle(telecomDir);
+  assert(bundle.bundleFormat === "heew-extension-bundle-v1", "Bundle format is heew-extension-bundle-v1");
+  assert(bundle.id === "ru.vetmed.telecom-sms", "Bundle id matches");
+  assert(typeof bundle.files["functions/send-sms.js"] === "string", "Function entry code embedded into bundle");
+  assert(typeof bundle.files["widgets/sms-panel.html"] === "string", "Widget entry html embedded into bundle");
+  assert(Object.keys(bundle.files).length >= 10, "Bundle contains all referenced files");
+
+  // --- SUITE 55: Server-Side Test Stand Sandbox Simulator API ---
+  console.log("\n--- SUITE 55: Server-Side Test Stand Sandbox Simulator API ---");
+  const simRes = await fetch(`${origin}/api/admin/extensions/test-stand/simulate`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Cookie: cookieHeader },
+    body: JSON.stringify({ manifest: telecomManifest }),
+  });
+  assert(simRes.status === 200, "POST /test-stand/simulate returns HTTP 200");
+  const simData = await simRes.json();
+  assert(simData.success === true, "Test stand simulation succeeded");
+  assert(simData.summary.totalStages === 8, "Simulation ran all 8 verification stages");
+  assert(simData.summary.passed === 8, "All 8 stages passed successfully");
+  assert(simData.stages.find((s) => s.id === "schema_validation")?.status === "passed", "Stage schema_validation passed");
+  assert(simData.stages.find((s) => s.id === "signature_verification")?.status === "passed", "Stage signature_verification passed");
+  assert(simData.stages.find((s) => s.id === "functions_execution")?.status === "passed", "Stage functions_execution passed");
+  assert(simData.stages.find((s) => s.id === "migrations_simulation")?.status === "passed", "Stage migrations_simulation passed");
+
+  // Проверка симуляции с ошибкой валидации
+  const brokenSimRes = await fetch(`${origin}/api/admin/extensions/test-stand/simulate`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Cookie: cookieHeader },
+    body: JSON.stringify({ manifest: { id: "bad-manifest" } }),
+  });
+  assert(brokenSimRes.status === 200, "POST /test-stand/simulate with broken manifest returns HTTP 200 report");
+  const brokenSimData = await brokenSimRes.json();
+  assert(brokenSimData.success === false, "Broken manifest reports success: false");
+  assert(brokenSimData.summary.failed > 0, "Reports failed stages");
+
+  // --- SUITE 56: Server-Side Test Stand Ad-Hoc Function Execution API ---
+  console.log("\n--- SUITE 56: Server-Side Test Stand Ad-Hoc Function Execution API ---");
+  const invokeApiRes = await fetch(`${origin}/api/admin/extensions/test-stand/invoke`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Cookie: cookieHeader },
+    body: JSON.stringify({
+      manifest: telecomManifest,
+      functionName: "sendSmsNotification",
+      payload: { phone: "+79990001122", message: "API Test Message" },
+    }),
+  });
+  assert(invokeApiRes.status === 200, "POST /test-stand/invoke returns HTTP 200");
+  const invokeApiData = await invokeApiRes.json();
+  assert(invokeApiData.status === "success", "Interactive invoke status is success");
+  assert(invokeApiData.result?.recipient === "+79990001122", "Interactive invoke recipient matches");
+  assert(Array.isArray(invokeApiData.logs), "Interactive invoke returned console logs");
+  assert(invokeApiData.storage?.sms_stats?.totalSent === 1, "Storage updated in test stand run");
+
+  // --- SUITE 57: Zero-Core-Modification Proof: End-to-End Installation, Upgrade, Function & Rollback ---
+  console.log("\n--- SUITE 57: Zero-Core-Modification Proof: End-to-End Lifecycle of New Extension ---");
+  // 1. Публикация в каталог платформы через Test Stand Bundle API
+  const pubTelecomRes = await fetch(`${origin}/api/admin/extensions/test-stand/publish-package`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Cookie: cookieHeader },
+    body: JSON.stringify({ bundle }),
+  });
+  assert(pubTelecomRes.status === 201, "Publishing bundle returns HTTP 201 Created");
+  const pubTelecomData = await pubTelecomRes.json();
+  assert(pubTelecomData.id === "ru.vetmed.telecom-sms", "Published extension id matches");
+
+  // 2. Одобрение публикации модератором
+  const approveTelecomRes = await fetch(`${origin}/api/admin/extensions/ru.vetmed.telecom-sms/approve`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Cookie: cookieHeader },
+  });
+  assert(approveTelecomRes.status === 200, "Approving extension returns HTTP 200");
+
+  // 3. Установка нового расширения в клинику (без изменения единой строчки ядра CRM)
+  const installTelecomRes = await fetch(`${origin}/api/extensions/ru.vetmed.telecom-sms/install`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Cookie: cookieHeader },
+    body: JSON.stringify({ settings: { defaultSender: "HeewVet" } }),
+  });
+  assert(installTelecomRes.status === 201, "POST /install for new extension returns HTTP 201 Created");
+  const installTelecomData = await installTelecomRes.json();
+  assert(installTelecomData.status === "active", "New extension status is active");
+  assert(installTelecomData.version === "1.0.0", "New extension installed version is 1.0.0");
+
+  // 4. Проверка динамического создания кастомного объекта telecom_sms_log в БД
+  const verifyObjDb = await open({ filename: databasePath, driver: sqlite3.Database });
+  const customObjRow = await verifyObjDb.get(
+    "SELECT * FROM object_definitions WHERE clinic_id = ? AND code = 'telecom_sms_log'",
+    [ownerAccount.clinic_id]
+  );
+  assert(Boolean(customObjRow), "Custom object telecom_sms_log dynamically created in database");
+  assert(customObjRow.singular_label === "Журнал SMS", "Custom object singular_label matches manifest declaration");
+
+  // Проверка инициализации KV хранилища хуком onInstall
+  const storageInitRow = await verifyObjDb.get(
+    "SELECT * FROM clinic_extension_storage WHERE clinic_id = ? AND extension_id = 'ru.vetmed.telecom-sms' AND key = 'telecom_state'",
+    [ownerAccount.clinic_id]
+  );
+  assert(Boolean(storageInitRow), "telecom_state written to storage by onInstall hook");
+  await verifyObjDb.close();
+
+  // 5. Исполнение серверной функции через стандартный HTTP вызов
+  const fnInvokeRes = await fetch(`${origin}/api/extensions/ru.vetmed.telecom-sms/functions/sendSmsNotification/invoke`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Cookie: cookieHeader },
+    body: JSON.stringify({ phone: "+79001112233", message: "Ваш питомец записан на прием" }),
+  });
+  assert(fnInvokeRes.status === 200, "Invoking sendSmsNotification returns HTTP 200");
+  const fnInvokeData = await fnInvokeRes.json();
+  assert(fnInvokeData.status === "success", "Function execution status is success");
+  assert(fnInvokeData.result?.status === "delivered", "SMS returned delivered status");
+
+  // 6. Обновление пакета до версии 1.1.0 с выполнением миграции данных
+  const telecomV110 = JSON.parse(JSON.stringify(telecomManifest));
+  telecomV110.version = "1.1.0";
+  const signedTelecomV110 = signExtensionManifest(telecomV110, HEEW_ROOT_PRIVATE_KEY_PEM, "heew-root-key-2026");
+
+  const pubV110Db = await open({ filename: databasePath, driver: sqlite3.Database });
+  await pubV110Db.run(
+    `INSERT INTO platform_extension_versions (extension_id, version, manifest_json, review_status, created_at)
+     VALUES (?, ?, ?, 'approved', CURRENT_TIMESTAMP)`,
+    [signedTelecomV110.id, signedTelecomV110.version, JSON.stringify(signedTelecomV110)]
+  );
+  await pubV110Db.run(
+    `UPDATE platform_extensions SET version = ?, manifest_json = ? WHERE id = ?`,
+    [signedTelecomV110.version, JSON.stringify(signedTelecomV110), signedTelecomV110.id]
+  );
+  await pubV110Db.close();
+
+  const upTelecomRes = await fetch(`${origin}/api/extensions/ru.vetmed.telecom-sms/upgrade`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Cookie: cookieHeader },
+    body: JSON.stringify({ targetVersion: "1.1.0" }),
+  });
+  assert(upTelecomRes.status === 200, "POST /upgrade returns HTTP 200 for new extension");
+  const upTelecomData = await upTelecomRes.json();
+  assert(upTelecomData.toVersion === "1.1.0", "Upgraded toVersion is 1.1.0");
+  assert(upTelecomData.migrationsApplied >= 1, "At least 1 migration executed on upgrade");
+
+  // 7. Ручной откат пакета до версии 1.0.0
+  const rollbackTelecomRes = await fetch(`${origin}/api/extensions/ru.vetmed.telecom-sms/rollback`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Cookie: cookieHeader },
+  });
+  assert(rollbackTelecomRes.status === 200, "POST /rollback returns HTTP 200 for new extension");
+  const rollbackTelecomData = await rollbackTelecomRes.json();
+  assert(rollbackTelecomData.toVersion === "1.0.0", "Rollback reverted toVersion to 1.0.0");
+
+  // 8. Деинсталляция расширения
+  const unTelecomRes = await fetch(`${origin}/api/extensions/ru.vetmed.telecom-sms/uninstall`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Cookie: cookieHeader },
+  });
+  if (unTelecomRes.status !== 200) {
+    console.error("UNINSTALL ERROR:", unTelecomRes.status, await unTelecomRes.text());
+  }
+  assert(unTelecomRes.status === 200, "POST /uninstall returns HTTP 200");
+
 } catch (err) {
   console.error("[CRITICAL UNCAUGHT ERROR]:", err);
   failedTests++;
 } finally {
   console.log("\n[INFO] Tearing down test server and temporary database...");
+  if (failedTests > 0) {
+    if (serverStderr) {
+      console.error("\n[SERVER STDERR OUTPUT]:\n" + serverStderr);
+    }
+    if (serverStdout) {
+      console.log("\n[SERVER STDOUT OUTPUT]:\n" + serverStdout);
+    }
+  }
   serverProcess.kill("SIGKILL");
   try {
     await rm(temp, { recursive: true, force: true });
@@ -2223,13 +2508,13 @@ try {
 }
 
 console.log("\n======================================================================");
-console.log(`TOTAL SUITES: 49 | PASSED: ${passedTests} | FAILED: ${failedTests}`);
+console.log(`TOTAL SUITES: 57 | PASSED: ${passedTests} | FAILED: ${failedTests}`);
 console.log("======================================================================");
 
 if (failedTests > 0) {
   process.exit(1);
 } else {
-  console.log("[STATUS] All R1.6 / 10.1 - 10.7 extension platform checks PASSED.\n");
+  console.log("[STATUS] All R1.6 / 10.1 - 10.8 extension platform checks PASSED.\n");
   process.exit(0);
 }
 

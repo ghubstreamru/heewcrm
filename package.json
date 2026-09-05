@@ -56,6 +56,7 @@
     "test:r1-demo": "node scripts/r1-demo-seed-smoke.mjs",
     "test:r1-billing": "node scripts/r1-billing-audit.mjs",
     "test:r1-extension": "node scripts/r1-extension-audit.mjs",
+    "heew-ext": "node bin/heew-ext.mjs",
     "test:clients": "node scripts/clients-smoke.mjs",
     "test:clients-metadata-write": "node scripts/clients-metadata-write-smoke.mjs",
     "test:clients-metadata-kill-switch": "node scripts/clients-metadata-kill-switch-smoke.mjs",

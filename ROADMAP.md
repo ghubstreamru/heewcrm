@@ -649,9 +649,37 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
   - Эталонный манифест лаборатории ВетЮнион (`extensions/reference-lab/heew-extension.json`) подписан официальным корневым ключом платформы.
   - Во фронтенде разработан компонент `ExtensionReviewDialog` (`src/components/extensions/extension-review-dialog.tsx`) и интегрирован в `ExtensionsSettingsTab` с бейджами верификации подписи, уровня риска и подтвержденного издателя (Zero-Emoji стандарт).
   - Написаны сьюты 43–49 в `scripts/r1-extension-audit.mjs`: успешно пройдено 348 проверок по 49 сьютам (100% PASS), а также регрессионные проверки `npm run lint`, `npm run build`, `npm run test:r1-core` и `npm run test:r1-security`.
-- [ ] `10.8` SDK и тестовый стенд для партнеров.
+- [x] `10.8` SDK и тестовый стенд для партнеров.
+  - Разработан автономный партнерский Developer SDK (`src-server/extensions/sdk/extension-sdk.js`):
+    - `initPackage`: генерация канонической структуры проекта (`heew-extension.json`, `functions/main.js`, `functions/on-install.js`, `functions/on-uninstall.js`, `widgets/index.html`).
+    - `validatePackage`: глубокая валидация манифеста, SemVer-нотации версий, физического существования файлов точек входа (`entry`), границ привилегий и рисков безопасности.
+    - `signPackage` / `verifyPackage`: криптографическое подписание пакетов закрытым ключом Ed25519 и верификация по реестру доверенных ключей платформы с канонизацией структуры JSON.
+    - `buildPackageBundle`: сборка изолированного автономного бандла (`bundleFormat: "heew-extension-bundle-v1"`) со встроенным кодом функций, HTML-виджетов и файлов проекта.
+  - Создан локальный изолированный стенд тестирования (`src-server/extensions/sdk/test-harness.js`):
+    - Позволяет партнерам тестировать логику расширений локально без развертывания полного сервера CRM: моки `crm.records.find/get/update`, KV-хранилища `storage.get/set/delete/list`, безопасных секретов `secrets`, OAuth-соединений `connections`, запись трафика HTTP-запросов (`http.fetch`) и запуск функций в песочнице `node:vm`.
+    - Поддержка прогона хуков жизненного цикла (`runLifecycleHook('onInstall')`, `runLifecycleHook('onUninstall')`) и миграций данных (`runMigration(version, 'up' | 'down')`).
+  - Разработан консольный интерфейс разработчика CLI (`bin/heew-ext.mjs`):
+    - Команды `init`, `validate`, `sign`, `verify`, `pack`, `test` с поддержкой флага `--json` и строгим соблюдением стандарта Zero-Emoji. В `package.json` добавлена команда `"heew-ext": "node bin/heew-ext.mjs"`.
+  - Реализован серверный сервис тестового стенда (`src-server/extensions/extension-test-stand-service.js`) и REST-эндпоинты в `src-server/extensions/extension-routes.js`:
+    - `POST /api/admin/extensions/test-stand/simulate` — 8-этапная симуляция пакета в изолированной виртуальной клинике (валидация схемы, аудит полномочий и рисков, верификация цифровой подписи, проверка объявленных сущностей, пробный прогон хука onInstall, тестовое исполнение серверных функций, прогон миграций up/down, пробный прогон onUninstall).
+    - `POST /api/admin/extensions/test-stand/invoke` — интерактивный вызов произвольной серверной функции пакета с передачей payload, возвратом результата, консольных логов и diff-состояния KV-хранилища.
+    - `POST /api/admin/extensions/test-stand/publish-package` — прямая публикация готового бандла расширения в каталог платформы со статусом `draft`.
+  - Во фронтенде разработан компонент `ExtensionTestStandCard` (`src/components/extensions/extension-test-stand-card.tsx`) и интегрирован во вкладку «Расширения» (`ExtensionsSettingsTab`):
+    - Редактор манифеста JSON, загрузка файлов и готовых бандлов.
+    - Панель пошаговой симуляции с детальными бейджами статусов 8 этапов проверки.
+    - Консоль интерактивного исполнения серверных функций с редактором параметров, таймингами и логами.
+    - Быстрая отправка пакета в каталог платформы в один клик.
+  - Создано автономное эталонное партнерское расширение (`extensions/reference-partner-telecom/`, `ru.vetmed.telecom-sms`):
+    - Кастомный объект `telecom_sms_log` с полями `recipient_phone`, `message_text`, `delivery_status`, `cost`, `sent_at`.
+    - Представление `all_sms_logs`.
+    - Серверные функции: `sendSmsNotification` (HTTP), `processOutboxQueue` (Schedule cron), `onAppointmentCreated` (Record trigger `appointment.created`), хуки `onInstallHook`, `onUpgradeHook`, `onRollbackHook`, `onUninstallHook`, миграции `migrateToV110` и `rollbackV110`.
+    - Изолированный HTML-виджет `widgets/sms-panel.html`.
+    - Подписанный манифест корневым ключом `heew-root-key-2026` и готовый бандл `bundle.json`.
+  - Доказательство критерия выхода Zero-Core-Modification (Сьюта 57):
+    - Полный E2E-цикл нового партнерского расширения: пакет публикуется через Test Stand Bundle API, одобряется администратором, устанавливается в клинику с динамическим созданием объектов/полей/представлений, выполняет функции, обновляется до версии 1.1.0 с миграцией данных, откатывается до версии 1.0.0 и деинсталлируется без изменения единой строчки кода или системных таблиц ядра CRM.
+  - Написаны сьюты 50–57 в `scripts/r1-extension-audit.mjs`: успешно пройдено 417 проверок по 57 сьютам (100% PASS). Пройдены `npm run lint` (0 ошибок), `npm run build` (чистый продакшн бандл), `npm run test:r1-core` (100% PASS) и `npm run test:r1-security` (93 проверки, 100% PASS).
 
-Критерий выхода: новое расширение устанавливается как версионируемый пакет без ручного изменения ядра.
+Критерий выхода: новое расширение устанавливается как версионируемый пакет без ручного изменения ядра — ПОЛНОСТЬЮ ДОСТИГНУТ. Платформа расширений этапа 10 (10.1 - 10.8) успешно реализована и стабилизирована.
 
 ## Параллельные доменные потоки
 

@@ -1,0 +1,171 @@
+{
+  "$schema": "https://heew.ru/schemas/extension-v1.json",
+  "id": "ru.vetmed.telecom-sms",
+  "version": "1.0.0",
+  "name": "Телеком и SMS-уведомления",
+  "description": "Интеграция с SMS-шлюзом: напоминания о приемах, журнал доставок и баланс",
+  "author": "VetMed Telecom Partner",
+  "permissions": [
+    "clients.view",
+    "appointments.view"
+  ],
+  "declarations": {
+    "customObjects": [
+      {
+        "code": "telecom_sms_log",
+        "name": "Журнал SMS",
+        "description": "История отправленных SMS-сообщений через шлюз",
+        "fields": [
+          {
+            "code": "recipient_phone",
+            "name": "Телефон получателя",
+            "type": "text",
+            "required": true
+          },
+          {
+            "code": "message_text",
+            "name": "Текст сообщения",
+            "type": "text",
+            "required": true
+          },
+          {
+            "code": "delivery_status",
+            "name": "Статус доставки",
+            "type": "enum",
+            "options": [
+              "sent",
+              "delivered",
+              "failed"
+            ]
+          },
+          {
+            "code": "cost",
+            "name": "Стоимость (руб)",
+            "type": "number"
+          },
+          {
+            "code": "sent_at",
+            "name": "Время отправки",
+            "type": "datetime"
+          }
+        ]
+      }
+    ],
+    "views": [
+      {
+        "id": "all_sms_logs",
+        "name": "Все отправленные SMS",
+        "objectCode": "telecom_sms_log",
+        "type": "table",
+        "columns": [
+          "recipient_phone",
+          "delivery_status",
+          "cost",
+          "sent_at"
+        ]
+      }
+    ],
+    "serverFunctions": [
+      {
+        "name": "sendSmsNotification",
+        "entry": "functions/send-sms.js",
+        "trigger": "http",
+        "timeoutMs": 3000,
+        "description": "Отправка единичного SMS"
+      },
+      {
+        "name": "processOutboxQueue",
+        "entry": "functions/process-queue.js",
+        "trigger": "schedule",
+        "cron": "*/15 * * * *",
+        "timeoutMs": 4000,
+        "description": "Регламентная обработка очереди исходящих SMS"
+      },
+      {
+        "name": "onAppointmentCreated",
+        "entry": "functions/on-appointment-created.js",
+        "trigger": "record",
+        "event": "appointment.created",
+        "timeoutMs": 3000,
+        "description": "Автоматическое напоминание при создании записи на прием"
+      },
+      {
+        "name": "onInstallHook",
+        "entry": "functions/on-install.js",
+        "trigger": "lifecycle"
+      },
+      {
+        "name": "onUpgradeHook",
+        "entry": "functions/on-upgrade.js",
+        "trigger": "lifecycle"
+      },
+      {
+        "name": "onRollbackHook",
+        "entry": "functions/on-rollback.js",
+        "trigger": "lifecycle"
+      },
+      {
+        "name": "onUninstallHook",
+        "entry": "functions/on-uninstall.js",
+        "trigger": "lifecycle"
+      },
+      {
+        "name": "migrateV110",
+        "entry": "functions/migrate-v110.js",
+        "trigger": "lifecycle"
+      },
+      {
+        "name": "rollbackV110",
+        "entry": "functions/rollback-v110.js",
+        "trigger": "lifecycle"
+      }
+    ],
+    "uiWidgets": [
+      {
+        "id": "sms_quick_send_panel",
+        "name": "Быстрая отправка SMS",
+        "entry": "widgets/sms-panel.html",
+        "placement": "record_card",
+        "targetObject": "client",
+        "permissionsRequired": [
+          "clients.view"
+        ]
+      }
+    ],
+    "lifecycleHooks": {
+      "onInstall": "onInstallHook",
+      "onUpgrade": "onUpgradeHook",
+      "onRollback": "onRollbackHook",
+      "onUninstall": "onUninstallHook"
+    },
+    "migrations": [
+      {
+        "version": "1.1.0",
+        "description": "Миграция журнала SMS на расчет себестоимости",
+        "function": "migrateV110",
+        "downFunction": "rollbackV110"
+      }
+    ]
+  },
+  "lifecycleHooks": {
+    "onInstall": "onInstallHook",
+    "onUpgrade": "onUpgradeHook",
+    "onRollback": "onRollbackHook",
+    "onUninstall": "onUninstallHook"
+  },
+  "migrations": [
+    {
+      "version": "1.1.0",
+      "description": "Миграция журнала SMS на расчет себестоимости",
+      "function": "migrateV110",
+      "downFunction": "rollbackV110"
+    }
+  ],
+  "signature": {
+    "algorithm": "ed25519",
+    "keyId": "heew-root-key-2026",
+    "value": "WAmqseEd14We1V8iRQugn+JBRlHKUigwXzrCi4ZPq3Q1QvkAmyhLENj/k9jCyPs70M8P2f/Uk2qVTtbsN39iCQ==",
+    "canonicalDigest": "9b666623c80e92239701e86a4cf99e323667928f84cad79765c075c39e854fb6",
+    "signedAt": "2026-09-05T13:41:38.125Z"
+  }
+}

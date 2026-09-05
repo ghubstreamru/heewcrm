@@ -65,7 +65,8 @@ export async function initializeExtensionLifecycle(db) {
 /**
  * Публикация / регистрация новой версии расширения в платформе
  */
-export async function publishExtensionVersion(db, manifest) {
+export async function publishExtensionVersion(db, manifestOrParams) {
+  const manifest = manifestOrParams?.manifest || manifestOrParams;
   const validation = validateExtensionManifest(manifest);
   if (!validation.valid) {
     throw problem(400, "invalid_manifest", `Ошибка валидации манифеста: ${validation.errors.join("; ")}`);

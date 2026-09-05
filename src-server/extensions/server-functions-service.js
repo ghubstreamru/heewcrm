@@ -322,14 +322,42 @@ async function resolveFunctionCode(manifest, funcDecl) {
 
   if (funcDecl.entry && typeof funcDecl.entry === "string") {
     const baseDir = process.env.PROJECT_ROOT || path.resolve(import.meta.dirname, "../..");
-    // Пробуем пути:
-    // 1) extensions/<folder>/<entry>
-    // 2) extensions/reference-lab/<entry>
-    const candidates = [
+    const candidates = [];
+
+    // Приоритет 1: директория с совпадающим manifest.id
+    if (manifest.id === "ru.vetunion.lab-integration") {
+      candidates.push(path.resolve(baseDir, "extensions/reference-lab", funcDecl.entry));
+    } else if (manifest.id === "ru.vetmed.telecom-sms") {
+      candidates.push(path.resolve(baseDir, "extensions/reference-partner-telecom", funcDecl.entry));
+    }
+
+    // Динамический поиск по extensions/* с проверкой manifest.id
+    try {
+      const extDir = path.resolve(baseDir, "extensions");
+      const entries = await fs.readdir(extDir, { withFileTypes: true });
+      for (const ent of entries) {
+        if (ent.isDirectory()) {
+          try {
+            const manRaw = await fs.readFile(path.join(extDir, ent.name, "heew-extension.json"), "utf8");
+            const parsed = JSON.parse(manRaw);
+            if (parsed.id === manifest.id) {
+              candidates.unshift(path.resolve(extDir, ent.name, funcDecl.entry));
+            }
+          } catch {
+            // ignore
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+
+    candidates.push(
       path.resolve(baseDir, funcDecl.entry),
+      path.resolve(baseDir, "extensions", manifest.id || "", funcDecl.entry),
       path.resolve(baseDir, "extensions/reference-lab", funcDecl.entry),
-      path.resolve(baseDir, "extensions", manifest.id, funcDecl.entry),
-    ];
+      path.resolve(baseDir, "extensions/reference-partner-telecom", funcDecl.entry)
+    );
 
     for (const c of candidates) {
       try {

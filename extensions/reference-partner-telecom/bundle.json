@@ -1,0 +1,199 @@
+{
+  "bundleFormat": "heew-extension-bundle-v1",
+  "id": "ru.vetmed.telecom-sms",
+  "version": "1.0.0",
+  "builtAt": "2026-09-05T13:42:49.347Z",
+  "manifest": {
+    "$schema": "https://heew.ru/schemas/extension-v1.json",
+    "id": "ru.vetmed.telecom-sms",
+    "version": "1.0.0",
+    "name": "Телеком и SMS-уведомления",
+    "description": "Интеграция с SMS-шлюзом: напоминания о приемах, журнал доставок и баланс",
+    "author": "VetMed Telecom Partner",
+    "permissions": [
+      "clients.view",
+      "appointments.view"
+    ],
+    "declarations": {
+      "customObjects": [
+        {
+          "code": "telecom_sms_log",
+          "name": "Журнал SMS",
+          "description": "История отправленных SMS-сообщений через шлюз",
+          "fields": [
+            {
+              "code": "recipient_phone",
+              "name": "Телефон получателя",
+              "type": "text",
+              "required": true
+            },
+            {
+              "code": "message_text",
+              "name": "Текст сообщения",
+              "type": "text",
+              "required": true
+            },
+            {
+              "code": "delivery_status",
+              "name": "Статус доставки",
+              "type": "enum",
+              "options": [
+                "sent",
+                "delivered",
+                "failed"
+              ]
+            },
+            {
+              "code": "cost",
+              "name": "Стоимость (руб)",
+              "type": "number"
+            },
+            {
+              "code": "sent_at",
+              "name": "Время отправки",
+              "type": "datetime"
+            }
+          ]
+        }
+      ],
+      "views": [
+        {
+          "id": "all_sms_logs",
+          "name": "Все отправленные SMS",
+          "objectCode": "telecom_sms_log",
+          "type": "table",
+          "columns": [
+            "recipient_phone",
+            "delivery_status",
+            "cost",
+            "sent_at"
+          ]
+        }
+      ],
+      "serverFunctions": [
+        {
+          "name": "sendSmsNotification",
+          "entry": "functions/send-sms.js",
+          "trigger": "http",
+          "timeoutMs": 3000,
+          "description": "Отправка единичного SMS",
+          "code": "module.exports = async function(context, { crm, storage, console }) {\n  console.info(\"Вызов sendSmsNotification для клиники:\", context.clinicId);\n  const payload = context.payload || {};\n  const phone = payload.phone || \"+79991234567\";\n  const message = payload.message || \"Тестовое сообщение\";\n\n  // Сохраняем запись в кастомный объект telecom_sms_log через SDK\n  let logRecord = null;\n  if (crm?.records?.create) {\n    logRecord = await crm.records.create(\"telecom_sms_log\", {\n      recipient_phone: phone,\n      message_text: message,\n      delivery_status: \"delivered\",\n      cost: 2.5,\n      sent_at: new Date().toISOString(),\n    });\n  }\n\n  // Обновляем счетчик в KV хранилище\n  const stats = (await storage.get(\"sms_stats\")) || { totalSent: 0, totalCost: 0 };\n  stats.totalSent += 1;\n  stats.totalCost += 2.5;\n  await storage.set(\"sms_stats\", stats);\n\n  return {\n    success: true,\n    messageId: `msg_${Date.now()}`,\n    recipient: phone,\n    status: \"delivered\",\n    logRecordId: logRecord?.id || null,\n  };\n};\n"
+        },
+        {
+          "name": "processOutboxQueue",
+          "entry": "functions/process-queue.js",
+          "trigger": "schedule",
+          "cron": "*/15 * * * *",
+          "timeoutMs": 4000,
+          "description": "Регламентная обработка очереди исходящих SMS",
+          "code": "module.exports = async function(context, { storage, console }) {\n  console.info(\"Запуск регламентной обработки processOutboxQueue для клиники:\", context.clinicId);\n  const queue = (await storage.get(\"outbox_queue\")) || [];\n  const processedCount = queue.length;\n  await storage.set(\"outbox_queue\", []);\n  await storage.set(\"last_queue_run\", {\n    timestamp: new Date().toISOString(),\n    processedCount,\n  });\n\n  return {\n    success: true,\n    processedCount,\n  };\n};\n"
+        },
+        {
+          "name": "onAppointmentCreated",
+          "entry": "functions/on-appointment-created.js",
+          "trigger": "record",
+          "event": "appointment.created",
+          "timeoutMs": 3000,
+          "description": "Автоматическое напоминание при создании записи на прием",
+          "code": "module.exports = async function(context, { storage, console }) {\n  console.info(\"Событие записи на прием onAppointmentCreated:\", context.payload);\n  const appointment = context.payload || {};\n  const reminder = {\n    appointmentId: appointment.id || \"app_mock\",\n    recipientPhone: appointment.clientPhone || \"+79990001122\",\n    scheduledTime: appointment.appointmentTime || new Date().toISOString(),\n    status: \"queued\",\n  };\n\n  const queue = (await storage.get(\"outbox_queue\")) || [];\n  queue.push(reminder);\n  await storage.set(\"outbox_queue\", queue);\n\n  return {\n    success: true,\n    reminder,\n  };\n};\n"
+        },
+        {
+          "name": "onInstallHook",
+          "entry": "functions/on-install.js",
+          "trigger": "lifecycle",
+          "code": "module.exports = async function(context, { storage, console }) {\n  console.info(\"Исполнение onInstall для ru.vetmed.telecom-sms\");\n  await storage.set(\"telecom_state\", {\n    status: \"initialized\",\n    installedVersion: context.extensionVersion || \"1.0.0\",\n    installedAt: new Date().toISOString(),\n  });\n  return { success: true };\n};\n"
+        },
+        {
+          "name": "onUpgradeHook",
+          "entry": "functions/on-upgrade.js",
+          "trigger": "lifecycle",
+          "code": "module.exports = async function(context, { storage, console }) {\n  console.info(\"Исполнение onUpgrade для ru.vetmed.telecom-sms до версии:\", context.extensionVersion);\n  const state = (await storage.get(\"telecom_state\")) || {};\n  state.upgradedAt = new Date().toISOString();\n  state.version = context.extensionVersion;\n  await storage.set(\"telecom_state\", state);\n  return { success: true };\n};\n"
+        },
+        {
+          "name": "onRollbackHook",
+          "entry": "functions/on-rollback.js",
+          "trigger": "lifecycle",
+          "code": "module.exports = async function(context, { storage, console }) {\n  console.info(\"Исполнение onRollback для ru.vetmed.telecom-sms к версии:\", context.extensionVersion);\n  const state = (await storage.get(\"telecom_state\")) || {};\n  state.rolledBackAt = new Date().toISOString();\n  state.version = context.extensionVersion;\n  await storage.set(\"telecom_state\", state);\n  return { success: true };\n};\n"
+        },
+        {
+          "name": "onUninstallHook",
+          "entry": "functions/on-uninstall.js",
+          "trigger": "lifecycle",
+          "code": "module.exports = async function(context, { storage, console }) {\n  console.info(\"Исполнение onUninstall для ru.vetmed.telecom-sms\");\n  await storage.set(\"telecom_state\", {\n    status: \"uninstalled\",\n    uninstalledAt: new Date().toISOString(),\n  });\n  return { success: true };\n};\n"
+        },
+        {
+          "name": "migrateV110",
+          "entry": "functions/migrate-v110.js",
+          "trigger": "lifecycle",
+          "code": "module.exports = async function(context, { storage, console }) {\n  console.info(\"Выполнение миграции migrateV110 для ru.vetmed.telecom-sms\");\n  // Симуляция обновления схемы/данных\n  const stats = (await storage.get(\"sms_stats\")) || { totalSent: 0, totalCost: 0 };\n  stats.schemaVersion = \"1.1.0\";\n  stats.discountApplied = true;\n  await storage.set(\"sms_stats\", stats);\n  return { success: true, schemaVersion: \"1.1.0\" };\n};\n"
+        },
+        {
+          "name": "rollbackV110",
+          "entry": "functions/rollback-v110.js",
+          "trigger": "lifecycle",
+          "code": "module.exports = async function(context, { storage, console }) {\n  console.info(\"Выполнение отката миграции rollbackV110 для ru.vetmed.telecom-sms\");\n  const stats = (await storage.get(\"sms_stats\")) || { totalSent: 0, totalCost: 0 };\n  delete stats.schemaVersion;\n  delete stats.discountApplied;\n  await storage.set(\"sms_stats\", stats);\n  return { success: true };\n};\n"
+        }
+      ],
+      "uiWidgets": [
+        {
+          "id": "sms_quick_send_panel",
+          "name": "Быстрая отправка SMS",
+          "entry": "widgets/sms-panel.html",
+          "placement": "record_card",
+          "targetObject": "client",
+          "permissionsRequired": [
+            "clients.view"
+          ],
+          "html": "<!DOCTYPE html>\n<html lang=\"ru\">\n<head>\n  <meta charset=\"utf-8\" />\n  <title>Быстрая отправка SMS</title>\n  <style>\n    body {\n      font-family: system-ui, -apple-system, sans-serif;\n      margin: 0;\n      padding: 12px;\n      color: var(--text-foreground, #1e293b);\n      background-color: var(--bg-background, #ffffff);\n      font-size: 14px;\n    }\n    .panel {\n      border: 1px solid var(--border-color, #e2e8f0);\n      border-radius: 6px;\n      padding: 12px;\n      display: flex;\n      flex-direction: column;\n      gap: 8px;\n    }\n    input, textarea {\n      width: 100%;\n      box-sizing: border-box;\n      border: 1px solid var(--border-color, #cbd5e1);\n      border-radius: 4px;\n      padding: 6px 8px;\n      font-size: 13px;\n    }\n    button {\n      align-self: flex-start;\n      background: var(--primary, #2563eb);\n      color: white;\n      border: none;\n      padding: 6px 14px;\n      border-radius: 4px;\n      cursor: pointer;\n      font-weight: 500;\n    }\n    .status {\n      font-size: 12px;\n      color: var(--text-muted, #64748b);\n    }\n  </style>\n</head>\n<body>\n  <div class=\"panel\">\n    <strong>Шлюз отправки SMS</strong>\n    <input id=\"phoneInput\" placeholder=\"+7 (999) 000-00-00\" />\n    <textarea id=\"messageInput\" rows=\"2\" placeholder=\"Текст напоминания клиенту...\"></textarea>\n    <button id=\"sendBtn\">Отправить SMS</button>\n    <div id=\"statusText\" class=\"status\">Готов к отправке</div>\n  </div>\n\n  <script>\n    document.getElementById('sendBtn').addEventListener('click', async () => {\n      const phone = document.getElementById('phoneInput').value;\n      const message = document.getElementById('messageInput').value;\n      const statusText = document.getElementById('statusText');\n\n      if (!phone || !message) {\n        if (window.HeewExtensionBridge) {\n          window.HeewExtensionBridge.showToast({\n            message: 'Укажите номер телефона и текст сообщения',\n            variant: 'warning'\n          });\n        }\n        return;\n      }\n\n      statusText.innerText = 'Отправка через шлюз...';\n      if (window.HeewExtensionBridge) {\n        try {\n          const res = await window.HeewExtensionBridge.triggerServerFunction('sendSmsNotification', {\n            phone,\n            message\n          });\n          statusText.innerText = 'Доставлено успешно';\n          window.HeewExtensionBridge.showToast({\n            message: 'SMS успешно отправлено',\n            variant: 'success'\n          });\n        } catch (e) {\n          statusText.innerText = 'Ошибка отправки';\n          window.HeewExtensionBridge.showToast({\n            message: 'Не удалось отправить SMS',\n            variant: 'error'\n          });\n        }\n      }\n    });\n  </script>\n</body>\n</html>\n"
+        }
+      ],
+      "lifecycleHooks": {
+        "onInstall": "onInstallHook",
+        "onUpgrade": "onUpgradeHook",
+        "onRollback": "onRollbackHook",
+        "onUninstall": "onUninstallHook"
+      },
+      "migrations": [
+        {
+          "version": "1.1.0",
+          "description": "Миграция журнала SMS на расчет себестоимости",
+          "function": "migrateV110",
+          "downFunction": "rollbackV110"
+        }
+      ]
+    },
+    "lifecycleHooks": {
+      "onInstall": "onInstallHook",
+      "onUpgrade": "onUpgradeHook",
+      "onRollback": "onRollbackHook",
+      "onUninstall": "onUninstallHook"
+    },
+    "migrations": [
+      {
+        "version": "1.1.0",
+        "description": "Миграция журнала SMS на расчет себестоимости",
+        "function": "migrateV110",
+        "downFunction": "rollbackV110"
+      }
+    ],
+    "signature": {
+      "algorithm": "ed25519",
+      "keyId": "heew-root-key-2026",
+      "value": "WAmqseEd14We1V8iRQugn+JBRlHKUigwXzrCi4ZPq3Q1QvkAmyhLENj/k9jCyPs70M8P2f/Uk2qVTtbsN39iCQ==",
+      "canonicalDigest": "9b666623c80e92239701e86a4cf99e323667928f84cad79765c075c39e854fb6",
+      "signedAt": "2026-09-05T13:41:38.125Z"
+    }
+  },
+  "files": {
+    "functions/send-sms.js": "module.exports = async function(context, { crm, storage, console }) {\n  console.info(\"Вызов sendSmsNotification для клиники:\", context.clinicId);\n  const payload = context.payload || {};\n  const phone = payload.phone || \"+79991234567\";\n  const message = payload.message || \"Тестовое сообщение\";\n\n  // Сохраняем запись в кастомный объект telecom_sms_log через SDK\n  let logRecord = null;\n  if (crm?.records?.create) {\n    logRecord = await crm.records.create(\"telecom_sms_log\", {\n      recipient_phone: phone,\n      message_text: message,\n      delivery_status: \"delivered\",\n      cost: 2.5,\n      sent_at: new Date().toISOString(),\n    });\n  }\n\n  // Обновляем счетчик в KV хранилище\n  const stats = (await storage.get(\"sms_stats\")) || { totalSent: 0, totalCost: 0 };\n  stats.totalSent += 1;\n  stats.totalCost += 2.5;\n  await storage.set(\"sms_stats\", stats);\n\n  return {\n    success: true,\n    messageId: `msg_${Date.now()}`,\n    recipient: phone,\n    status: \"delivered\",\n    logRecordId: logRecord?.id || null,\n  };\n};\n",
+    "functions/process-queue.js": "module.exports = async function(context, { storage, console }) {\n  console.info(\"Запуск регламентной обработки processOutboxQueue для клиники:\", context.clinicId);\n  const queue = (await storage.get(\"outbox_queue\")) || [];\n  const processedCount = queue.length;\n  await storage.set(\"outbox_queue\", []);\n  await storage.set(\"last_queue_run\", {\n    timestamp: new Date().toISOString(),\n    processedCount,\n  });\n\n  return {\n    success: true,\n    processedCount,\n  };\n};\n",
+    "functions/on-appointment-created.js": "module.exports = async function(context, { storage, console }) {\n  console.info(\"Событие записи на прием onAppointmentCreated:\", context.payload);\n  const appointment = context.payload || {};\n  const reminder = {\n    appointmentId: appointment.id || \"app_mock\",\n    recipientPhone: appointment.clientPhone || \"+79990001122\",\n    scheduledTime: appointment.appointmentTime || new Date().toISOString(),\n    status: \"queued\",\n  };\n\n  const queue = (await storage.get(\"outbox_queue\")) || [];\n  queue.push(reminder);\n  await storage.set(\"outbox_queue\", queue);\n\n  return {\n    success: true,\n    reminder,\n  };\n};\n",
+    "functions/on-install.js": "module.exports = async function(context, { storage, console }) {\n  console.info(\"Исполнение onInstall для ru.vetmed.telecom-sms\");\n  await storage.set(\"telecom_state\", {\n    status: \"initialized\",\n    installedVersion: context.extensionVersion || \"1.0.0\",\n    installedAt: new Date().toISOString(),\n  });\n  return { success: true };\n};\n",
+    "functions/on-upgrade.js": "module.exports = async function(context, { storage, console }) {\n  console.info(\"Исполнение onUpgrade для ru.vetmed.telecom-sms до версии:\", context.extensionVersion);\n  const state = (await storage.get(\"telecom_state\")) || {};\n  state.upgradedAt = new Date().toISOString();\n  state.version = context.extensionVersion;\n  await storage.set(\"telecom_state\", state);\n  return { success: true };\n};\n",
+    "functions/on-rollback.js": "module.exports = async function(context, { storage, console }) {\n  console.info(\"Исполнение onRollback для ru.vetmed.telecom-sms к версии:\", context.extensionVersion);\n  const state = (await storage.get(\"telecom_state\")) || {};\n  state.rolledBackAt = new Date().toISOString();\n  state.version = context.extensionVersion;\n  await storage.set(\"telecom_state\", state);\n  return { success: true };\n};\n",
+    "functions/on-uninstall.js": "module.exports = async function(context, { storage, console }) {\n  console.info(\"Исполнение onUninstall для ru.vetmed.telecom-sms\");\n  await storage.set(\"telecom_state\", {\n    status: \"uninstalled\",\n    uninstalledAt: new Date().toISOString(),\n  });\n  return { success: true };\n};\n",
+    "functions/migrate-v110.js": "module.exports = async function(context, { storage, console }) {\n  console.info(\"Выполнение миграции migrateV110 для ru.vetmed.telecom-sms\");\n  // Симуляция обновления схемы/данных\n  const stats = (await storage.get(\"sms_stats\")) || { totalSent: 0, totalCost: 0 };\n  stats.schemaVersion = \"1.1.0\";\n  stats.discountApplied = true;\n  await storage.set(\"sms_stats\", stats);\n  return { success: true, schemaVersion: \"1.1.0\" };\n};\n",
+    "functions/rollback-v110.js": "module.exports = async function(context, { storage, console }) {\n  console.info(\"Выполнение отката миграции rollbackV110 для ru.vetmed.telecom-sms\");\n  const stats = (await storage.get(\"sms_stats\")) || { totalSent: 0, totalCost: 0 };\n  delete stats.schemaVersion;\n  delete stats.discountApplied;\n  await storage.set(\"sms_stats\", stats);\n  return { success: true };\n};\n",
+    "widgets/sms-panel.html": "<!DOCTYPE html>\n<html lang=\"ru\">\n<head>\n  <meta charset=\"utf-8\" />\n  <title>Быстрая отправка SMS</title>\n  <style>\n    body {\n      font-family: system-ui, -apple-system, sans-serif;\n      margin: 0;\n      padding: 12px;\n      color: var(--text-foreground, #1e293b);\n      background-color: var(--bg-background, #ffffff);\n      font-size: 14px;\n    }\n    .panel {\n      border: 1px solid var(--border-color, #e2e8f0);\n      border-radius: 6px;\n      padding: 12px;\n      display: flex;\n      flex-direction: column;\n      gap: 8px;\n    }\n    input, textarea {\n      width: 100%;\n      box-sizing: border-box;\n      border: 1px solid var(--border-color, #cbd5e1);\n      border-radius: 4px;\n      padding: 6px 8px;\n      font-size: 13px;\n    }\n    button {\n      align-self: flex-start;\n      background: var(--primary, #2563eb);\n      color: white;\n      border: none;\n      padding: 6px 14px;\n      border-radius: 4px;\n      cursor: pointer;\n      font-weight: 500;\n    }\n    .status {\n      font-size: 12px;\n      color: var(--text-muted, #64748b);\n    }\n  </style>\n</head>\n<body>\n  <div class=\"panel\">\n    <strong>Шлюз отправки SMS</strong>\n    <input id=\"phoneInput\" placeholder=\"+7 (999) 000-00-00\" />\n    <textarea id=\"messageInput\" rows=\"2\" placeholder=\"Текст напоминания клиенту...\"></textarea>\n    <button id=\"sendBtn\">Отправить SMS</button>\n    <div id=\"statusText\" class=\"status\">Готов к отправке</div>\n  </div>\n\n  <script>\n    document.getElementById('sendBtn').addEventListener('click', async () => {\n      const phone = document.getElementById('phoneInput').value;\n      const message = document.getElementById('messageInput').value;\n      const statusText = document.getElementById('statusText');\n\n      if (!phone || !message) {\n        if (window.HeewExtensionBridge) {\n          window.HeewExtensionBridge.showToast({\n            message: 'Укажите номер телефона и текст сообщения',\n            variant: 'warning'\n          });\n        }\n        return;\n      }\n\n      statusText.innerText = 'Отправка через шлюз...';\n      if (window.HeewExtensionBridge) {\n        try {\n          const res = await window.HeewExtensionBridge.triggerServerFunction('sendSmsNotification', {\n            phone,\n            message\n          });\n          statusText.innerText = 'Доставлено успешно';\n          window.HeewExtensionBridge.showToast({\n            message: 'SMS успешно отправлено',\n            variant: 'success'\n          });\n        } catch (e) {\n          statusText.innerText = 'Ошибка отправки';\n          window.HeewExtensionBridge.showToast({\n            message: 'Не удалось отправить SMS',\n            variant: 'error'\n          });\n        }\n      }\n    });\n  </script>\n</body>\n</html>\n"
+  }
+}
