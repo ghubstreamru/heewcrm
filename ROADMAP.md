@@ -1508,7 +1508,8 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
 30. `10.4` — [x] завершено (sandboxed UI widgets с iframe postMessage bridge и CSP защитой, command actions с server_function и open_widget вызовами, 172 проверки в npm run test:r1-extension).
 31. `10.5` — [x] завершено (OAuth 2.0 PKCE авторизация, callback bridge, потенантный защищенный Secrets Vault с AES-256-GCM шифрованием и маскированием, автоматический токен-рефреш и аудит, 226 проверок в npm run test:r1-extension).
 32. `10.6` — [x] завершено (Install, upgrade, data migration, rollback и uninstall hooks на базе sandboxed функций; SemVer валидация версий, схемы platform_extension_versions, clinic_extension_migrations и clinic_extensions.previous_version; транзакционный откат при сбое миграций; карточка ExtensionLifecycleCard; 288 проверок в 42 сьютах в npm run test:r1-extension).
-33. `10.7` — в очереди (подписанные пакеты, внутренний каталог и review permissions).
+33. `10.7` — [x] завершено (подписанные пакеты Ed25519, внутренний каталог, review permissions, матрица рисков, диалог ExtensionReviewDialog, 348 проверок в 49 сьютах в npm run test:r1-extension).
+34. `10.8` — [x] завершено (автономный SDK и CLI heew-ext, test-harness, серверный тестовый стенд с 8-этапной симуляцией, карточка ExtensionTestStandCard, эталонный пакет ru.vetmed.telecom-sms, доказательство Zero-Core-Modification в сьюте 57, 417 проверок в 57 сьютах в npm run test:r1-extension).
 
 ## Общий Definition of Done
 
