@@ -6,23 +6,54 @@ import { createWorkflowDefinitionService } from "../workflows/workflow-definitio
  * Инициализация схемы отслеживания ресурсов расширений
  */
 export async function initializeExtensionResources(db) {
-  await db.exec(`
-    CREATE TABLE IF NOT EXISTS clinic_extension_resources (
-      id TEXT PRIMARY KEY,
-      clinic_id INTEGER NOT NULL REFERENCES clinics(id) ON DELETE CASCADE,
-      extension_id TEXT NOT NULL REFERENCES platform_extensions(id) ON DELETE CASCADE,
-      resource_type TEXT NOT NULL CHECK (resource_type IN ('object', 'field', 'relation', 'view', 'layout', 'workflow', 'widget')),
-      resource_id TEXT NOT NULL,
-      resource_code TEXT NOT NULL,
-      status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'deactivated')),
-      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      UNIQUE(clinic_id, extension_id, resource_type, resource_id)
-    );
+  const tableSql = await db.get(
+    "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'clinic_extension_resources'"
+  );
 
-    CREATE INDEX IF NOT EXISTS idx_extension_resources_lookup
-      ON clinic_extension_resources(clinic_id, extension_id, resource_type, status);
-  `);
+  if (tableSql && !tableSql.sql.includes("'server_function'")) {
+    await db.exec(`
+      CREATE TABLE clinic_extension_resources_new (
+        id TEXT PRIMARY KEY,
+        clinic_id INTEGER NOT NULL REFERENCES clinics(id) ON DELETE CASCADE,
+        extension_id TEXT NOT NULL REFERENCES platform_extensions(id) ON DELETE CASCADE,
+        resource_type TEXT NOT NULL CHECK (resource_type IN ('object', 'field', 'relation', 'view', 'layout', 'workflow', 'widget', 'server_function')),
+        resource_id TEXT NOT NULL,
+        resource_code TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'deactivated')),
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(clinic_id, extension_id, resource_type, resource_id)
+      );
+
+      INSERT INTO clinic_extension_resources_new (id, clinic_id, extension_id, resource_type, resource_id, resource_code, status, created_at, updated_at)
+      SELECT id, clinic_id, extension_id, resource_type, resource_id, resource_code, status, created_at, updated_at
+      FROM clinic_extension_resources;
+
+      DROP TABLE clinic_extension_resources;
+      ALTER TABLE clinic_extension_resources_new RENAME TO clinic_extension_resources;
+
+      CREATE INDEX IF NOT EXISTS idx_extension_resources_lookup
+        ON clinic_extension_resources(clinic_id, extension_id, resource_type, status);
+    `);
+  } else {
+    await db.exec(`
+      CREATE TABLE IF NOT EXISTS clinic_extension_resources (
+        id TEXT PRIMARY KEY,
+        clinic_id INTEGER NOT NULL REFERENCES clinics(id) ON DELETE CASCADE,
+        extension_id TEXT NOT NULL REFERENCES platform_extensions(id) ON DELETE CASCADE,
+        resource_type TEXT NOT NULL CHECK (resource_type IN ('object', 'field', 'relation', 'view', 'layout', 'workflow', 'widget', 'server_function')),
+        resource_id TEXT NOT NULL,
+        resource_code TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'deactivated')),
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(clinic_id, extension_id, resource_type, resource_id)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_extension_resources_lookup
+        ON clinic_extension_resources(clinic_id, extension_id, resource_type, status);
+    `);
+  }
 }
 
 /**
@@ -372,6 +403,15 @@ export async function installExtensionDeclarations(db, { clinicId, extensionId, 
         } catch (err) {
           console.warn(`[EXTENSION_DECLARATIONS] Не удалось создать workflow ${wfDecl.code}: ${err.message}`);
         }
+      }
+    }
+  }
+
+  // 6. Серверные функции (serverFunctions)
+  if (declarations.serverFunctions && Array.isArray(declarations.serverFunctions)) {
+    for (const fnDecl of declarations.serverFunctions) {
+      if (fnDecl.name) {
+        await trackResource("server_function", `fn_${fnDecl.name}`, fnDecl.name);
       }
     }
   }

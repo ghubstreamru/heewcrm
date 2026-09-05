@@ -8,6 +8,15 @@ import {
   uninstallExtensionDeclarations,
   getClinicExtensionResources,
 } from "./extension-declarations-service.js";
+import {
+  initializeServerFunctions,
+  invokeHttpFunction,
+  executeServerFunction,
+  dispatchExtensionRecordEvent,
+  dispatchScheduledExtensionFunctions,
+  getClinicFunctionRuns,
+  getClinicFunctionRunById,
+} from "./server-functions-service.js";
 
 function parseJson(str, fallback = {}) {
   try {
@@ -103,6 +112,7 @@ export async function initializeExtensionPlatform(db) {
   `);
 
   await initializeExtensionResources(db);
+  await initializeServerFunctions(db);
 
   // Автоматическая регистрация эталонного манифеста лаборатории
   try {
@@ -331,4 +341,12 @@ export async function uninstallClinicExtension(db, { clinicId, extensionId, acto
   return { success: true, extensionId, uninstalled: true };
 }
 
-export { getClinicExtensionResources };
+export {
+  getClinicExtensionResources,
+  invokeHttpFunction,
+  executeServerFunction,
+  dispatchExtensionRecordEvent,
+  dispatchScheduledExtensionFunctions,
+  getClinicFunctionRuns,
+  getClinicFunctionRunById,
+};

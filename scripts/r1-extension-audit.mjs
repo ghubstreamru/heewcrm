@@ -5,6 +5,7 @@ import path from "node:path";
 import sqlite3 from "sqlite3";
 import { open } from "sqlite";
 import { validateExtensionManifest } from "../src-server/extensions/extension-validator.js";
+import { runSandboxedServerFunction } from "../src-server/extensions/server-functions-runtime.js";
 
 const root = path.resolve(import.meta.dirname, "..");
 const temp = await mkdtemp(path.join(os.tmpdir(), "heew-r1-extension-"));
@@ -526,6 +527,323 @@ try {
   assert(clinic2Res?.count === 0, "Clinic 2 has 0 extension resources");
   await isoDeclDb.close();
 
+  // -------------------------------------------------------------
+  // SUITE 13: Server Functions Manifest Validation
+  // -------------------------------------------------------------
+  console.log("\n--- SUITE 13: Server Functions Manifest Validation ---");
+  const validFnManifest = {
+    ...referenceManifest,
+    declarations: {
+      serverFunctions: [
+        {
+          name: "testFunction",
+          code: "module.exports = async () => ({ ok: true });",
+          timeoutMs: 2000,
+          triggers: [{ type: "http", method: "POST", path: "/test" }],
+        },
+      ],
+    },
+  };
+  const valFnRes = validateExtensionManifest(validFnManifest);
+  assert(valFnRes.valid === true, "Valid serverFunctions declaration accepted");
+
+  const invalidFnName = validateExtensionManifest({
+    ...referenceManifest,
+    declarations: {
+      serverFunctions: [{ name: "bad name with spaces!", code: "..." }],
+    },
+  });
+  assert(invalidFnName.valid === false, "Invalid function name rejected");
+  assert(invalidFnName.errors.some((e) => e.includes("Некорректное имя серверной функции")), "Explains invalid function name");
+
+  const excessiveTimeout = validateExtensionManifest({
+    ...referenceManifest,
+    declarations: {
+      serverFunctions: [{ name: "longFn", code: "...", timeoutMs: 20000 }],
+    },
+  });
+  assert(excessiveTimeout.valid === false, "Timeout > 10000ms rejected");
+  assert(excessiveTimeout.errors.some((e) => e.includes("Таймаут функции")), "Explains timeout limit");
+
+  const invalidTriggerType = validateExtensionManifest({
+    ...referenceManifest,
+    declarations: {
+      serverFunctions: [{ name: "fn", code: "...", triggers: [{ type: "unsupported_trigger" }] }],
+    },
+  });
+  assert(invalidTriggerType.valid === false, "Unsupported trigger type rejected");
+
+  // -------------------------------------------------------------
+  // SUITE 14: Isolated Sandbox Security & Timeout Enforcement
+  // -------------------------------------------------------------
+  console.log("\n--- SUITE 14: Isolated Sandbox Security & Timeout Enforcement ---");
+  const escapeAttemptCode = `
+    module.exports = async function() {
+      return {
+        hasProcess: typeof process !== 'undefined',
+        hasRequire: typeof require !== 'undefined',
+        hasGlobal: typeof global !== 'undefined',
+        hasBuffer: typeof Buffer !== 'undefined'
+      };
+    };
+  `;
+  const escapeExec = await runSandboxedServerFunction({
+    code: escapeAttemptCode,
+    context: { clinicId: 1 },
+    timeoutMs: 1000,
+  });
+  assert(escapeExec.status === "success", "Sandbox executes security inspection");
+  assert(escapeExec.result?.hasProcess === false, "process is undefined inside sandbox (no host process access)");
+  assert(escapeExec.result?.hasRequire === false, "require is undefined inside sandbox (no arbitrary module loading)");
+  assert(escapeExec.result?.hasGlobal === false, "global is undefined inside sandbox (no host global leak)");
+  assert(escapeExec.result?.hasBuffer === false, "Buffer is undefined inside sandbox");
+
+  const infiniteLoopCode = `
+    module.exports = async function() {
+      while (true) {
+        // infinite loop
+      }
+    };
+  `;
+  const loopExec = await runSandboxedServerFunction({
+    code: infiniteLoopCode,
+    context: { clinicId: 1 },
+    timeoutMs: 250,
+  });
+  assert(loopExec.status === "timed_out", "Infinite loop is forcefully terminated with status 'timed_out'");
+  assert(loopExec.error?.includes("Превышено максимальное время выполнения"), "Explains timeout termination");
+  assert(loopExec.durationMs >= 200, "Execution timed out after configured duration");
+
+  // -------------------------------------------------------------
+  // SUITE 15: HTTP Trigger Invocation & DB Run Tracking
+  // -------------------------------------------------------------
+  console.log("\n--- SUITE 15: HTTP Trigger Invocation & DB Run Tracking ---");
+  const invokeRes = await fetch(`${origin}/api/extensions/ru.vetunion.lab-integration/functions/receiveLabResults/invoke`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Cookie: cookieHeader,
+    },
+    body: JSON.stringify({
+      barcode: "SAMPLE-LAB-998877",
+      result_summary: "Клинический анализ крови: Лейкоциты 8.5 (норма), Эритроциты 6.2 (норма).",
+    }),
+  });
+  const invokeData = await invokeRes.json();
+  assert(invokeRes.status === 200, "POST /api/extensions/:id/functions/:functionName/invoke returns HTTP 200");
+  assert(invokeData.status === "success", "Server function executed with status: success");
+  assert(invokeData.result?.success === true, "Function returned success: true");
+  assert(invokeData.result?.status === "completed", "Function returned status: completed");
+
+  const fnDb = await open({ filename: databasePath, driver: sqlite3.Database });
+  const updatedReferral = await fnDb.get(
+    `SELECT fd.code, v.value_text
+     FROM custom_object_record_values v
+     JOIN field_definitions fd ON fd.id = v.field_definition_id
+     WHERE v.record_id = ? AND fd.code = 'referral_status'`,
+    [createdRecordId]
+  );
+  assert(updatedReferral?.value_text === "completed", "Clinical referral_status updated to 'completed' by server function");
+
+  const runRow = await fnDb.get(
+    "SELECT * FROM clinic_extension_function_runs WHERE clinic_id = ? AND function_name = 'receiveLabResults'",
+    [ownerAccount.clinic_id]
+  );
+  assert(Boolean(runRow), "Function execution recorded in clinic_extension_function_runs");
+  assert(runRow.status === "success", "Logged run status is success");
+  assert(runRow.trigger_type === "http", "Logged trigger_type is http");
+  await fnDb.close();
+
+  // -------------------------------------------------------------
+  // SUITE 16: Isolated KV Storage SDK
+  // -------------------------------------------------------------
+  console.log("\n--- SUITE 16: Isolated KV Storage SDK ---");
+  const storageDb = await open({ filename: databasePath, driver: sqlite3.Database });
+  const storageRow = await storageDb.get(
+    "SELECT * FROM clinic_extension_storage WHERE clinic_id = ? AND extension_id = 'ru.vetunion.lab-integration' AND key = 'last_result_SAMPLE-LAB-998877'",
+    [ownerAccount.clinic_id]
+  );
+  assert(Boolean(storageRow), "KV storage contains key written by server function");
+  const parsedStorageVal = JSON.parse(storageRow.value_json);
+  assert(parsedStorageVal.status === "completed", "Storage value preserves object data");
+  assert(parsedStorageVal.referralId === createdRecordId, "Storage value references referral ID");
+
+  const clinic2Storage = await storageDb.get(
+    "SELECT COUNT(*) as count FROM clinic_extension_storage WHERE clinic_id = ?",
+    [clinic2.id]
+  );
+  assert(clinic2Storage?.count === 0, "Clinic 2 has 0 storage entries (100% KV storage isolation)");
+  await storageDb.close();
+
+  // -------------------------------------------------------------
+  // SUITE 17: Public Inbound Webhook Trigger
+  // -------------------------------------------------------------
+  console.log("\n--- SUITE 17: Public Inbound Webhook Trigger ---");
+  const webhookRes = await fetch(`${origin}/api/extensions/webhooks/ru.vetunion.lab-integration/receiveLabResults?clinicId=${ownerAccount.clinic_id}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      barcode: "SAMPLE-LAB-998877",
+      result_summary: "Обновленные результаты биохимии от центральной лаборатории ВетЮнион",
+    }),
+  });
+  const webhookData = await webhookRes.json();
+  assert(webhookRes.status === 200, "POST /api/extensions/webhooks/:id/:functionName returns HTTP 200 without session cookie");
+  assert(webhookData.status === "success", "Webhook execution succeeded");
+
+  const missingClinicRes = await fetch(`${origin}/api/extensions/webhooks/ru.vetunion.lab-integration/receiveLabResults`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ barcode: "SAMPLE" }),
+  });
+  assert(missingClinicRes.status === 400, "Webhook without clinicId returns HTTP 400");
+
+  // -------------------------------------------------------------
+  // SUITE 18: Schedule Trigger Execution
+  // -------------------------------------------------------------
+  console.log("\n--- SUITE 18: Schedule Trigger Execution ---");
+  const schedRes = await fetch(`${origin}/api/extensions/ru.vetunion.lab-integration/functions/syncPendingReferrals/trigger-schedule`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Cookie: cookieHeader,
+    },
+  });
+  const schedData = await schedRes.json();
+  assert(schedRes.status === 200, "POST /api/extensions/:id/functions/:functionName/trigger-schedule returns HTTP 200");
+  assert(schedData.status === "success", "Scheduled function executed successfully");
+  assert(schedData.result?.success === true, "Function returned stats");
+
+  const schedDb = await open({ filename: databasePath, driver: sqlite3.Database });
+  const schedStorage = await schedDb.get(
+    "SELECT * FROM clinic_extension_storage WHERE clinic_id = ? AND key = 'last_schedule_sync'",
+    [ownerAccount.clinic_id]
+  );
+  assert(Boolean(schedStorage), "Schedule function updated 'last_schedule_sync' in storage");
+  await schedDb.close();
+
+  // -------------------------------------------------------------
+  // SUITE 19: Record Trigger Dispatch on CRM Record Lifecycle
+  // -------------------------------------------------------------
+  console.log("\n--- SUITE 19: Record Trigger Dispatch on CRM Record Lifecycle ---");
+  const newRecRes = await fetch(`${origin}/api/custom-objects/lab_referral/records`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Cookie: cookieHeader,
+    },
+    body: JSON.stringify({
+      values: {
+        barcode: "EVENT-DISPATCH-112233",
+        test_profile: "Общий анализ мочи",
+        referral_status: "registered",
+      },
+      relations: {
+        pet: "1",
+      },
+    }),
+  });
+  const newRecData = await newRecRes.json();
+  assert(newRecRes.status === 201, "POST /api/custom-objects/lab_referral/records returns HTTP 201");
+  const newRecId = newRecData?.record?.id;
+
+  // Wait 150ms for record event dispatch
+  await new Promise((resolve) => setTimeout(resolve, 150));
+
+  const recTriggerDb = await open({ filename: databasePath, driver: sqlite3.Database });
+  const recTriggerRun = await recTriggerDb.get(
+    "SELECT * FROM clinic_extension_function_runs WHERE clinic_id = ? AND function_name = 'onReferralCreated' ORDER BY created_at DESC LIMIT 1",
+    [ownerAccount.clinic_id]
+  );
+  assert(Boolean(recTriggerRun), "Record trigger automatically dispatched onReferralCreated function");
+  assert(recTriggerRun.trigger_type === "record", "Trigger type is record");
+  assert(recTriggerRun.status === "success", "Record trigger run status is success");
+
+  const regStorage = await recTriggerDb.get(
+    "SELECT * FROM clinic_extension_storage WHERE clinic_id = ? AND key = ?",
+    [ownerAccount.clinic_id, `registered_${newRecId}`]
+  );
+  assert(Boolean(regStorage), "Record trigger stored registration entry in KV storage");
+  await recTriggerDb.close();
+
+  // -------------------------------------------------------------
+  // SUITE 20: Function Runs Inspection API & Logs
+  // -------------------------------------------------------------
+  console.log("\n--- SUITE 20: Function Runs Inspection API & Logs ---");
+  const runsRes = await fetch(`${origin}/api/extensions/ru.vetunion.lab-integration/functions/runs`, {
+    headers: { Cookie: cookieHeader },
+  });
+  const runsData = await runsRes.json();
+  assert(runsRes.status === 200, "GET /api/extensions/:id/functions/runs returns HTTP 200");
+  assert(Array.isArray(runsData.runs), "runs is an array");
+  assert(runsData.runs.length >= 3, "List contains all executed runs (HTTP, schedule, record)");
+
+  const firstRun = runsData.runs[0];
+  const singleRunRes = await fetch(`${origin}/api/extensions/ru.vetunion.lab-integration/functions/runs/${firstRun.id}`, {
+    headers: { Cookie: cookieHeader },
+  });
+  const singleRunData = await singleRunRes.json();
+  assert(singleRunRes.status === 200, "GET /api/extensions/:id/functions/runs/:runId returns HTTP 200");
+  assert(singleRunData.run?.id === firstRun.id, "Single run ID matches requested");
+  assert(Array.isArray(singleRunData.run?.logs), "Run details include captured logs array");
+  assert(singleRunData.run?.logs.length > 0, "Logs contains captured console entries");
+
+  // -------------------------------------------------------------
+  // SUITE 21: Server Functions Lifecycle & Uninstallation Gate
+  // -------------------------------------------------------------
+  console.log("\n--- SUITE 21: Server Functions Lifecycle & Uninstallation Gate ---");
+  const uninst2Res = await fetch(`${origin}/api/extensions/ru.vetunion.lab-integration/uninstall`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Cookie: cookieHeader,
+    },
+  });
+  assert(uninst2Res.status === 200, "POST /api/extensions/:id/uninstall returns HTTP 200");
+
+  const blockedInvokeRes = await fetch(`${origin}/api/extensions/ru.vetunion.lab-integration/functions/receiveLabResults/invoke`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Cookie: cookieHeader,
+    },
+    body: JSON.stringify({ barcode: "SAMPLE" }),
+  });
+  assert(blockedInvokeRes.status === 404, "Invoking function on uninstalled extension returns HTTP 404");
+
+  const uninstDb2 = await open({ filename: databasePath, driver: sqlite3.Database });
+  const deactivatedFns = await uninstDb2.all(
+    "SELECT status FROM clinic_extension_resources WHERE clinic_id = ? AND resource_type = 'server_function'",
+    [ownerAccount.clinic_id]
+  );
+  assert(deactivatedFns.length === 3, "Tracks 3 server functions");
+  assert(deactivatedFns.every((f) => f.status === "deactivated"), "All server functions transitioned to 'deactivated'");
+
+  await fetch(`${origin}/api/extensions/ru.vetunion.lab-integration/install`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Cookie: cookieHeader,
+    },
+    body: JSON.stringify({
+      settings: {
+        api_key: "final_reinstall_token",
+        clinic_lab_id: "LAB-FINAL",
+      },
+    }),
+  });
+
+  const reinstalledFnRes = await fetch(`${origin}/api/extensions/ru.vetunion.lab-integration/functions/receiveLabResults/invoke`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Cookie: cookieHeader,
+    },
+    body: JSON.stringify({ barcode: "SAMPLE-LAB-998877" }),
+  });
+  assert(reinstalledFnRes.status === 200, "Invoking server function succeeds immediately after reinstallation");
+  await uninstDb2.close();
+
 } catch (err) {
   console.error("[CRITICAL UNCAUGHT ERROR]:", err);
   failedTests++;
@@ -540,13 +858,14 @@ try {
 }
 
 console.log("\n======================================================================");
-console.log(`TOTAL SUITES: 12 | PASSED: ${passedTests} | FAILED: ${failedTests}`);
+console.log(`TOTAL SUITES: 21 | PASSED: ${passedTests} | FAILED: ${failedTests}`);
 console.log("======================================================================");
 
 if (failedTests > 0) {
   process.exit(1);
 } else {
-  console.log("[STATUS] All R1.6 / 10.1 & 10.2 extension declarations and lifecycle checks PASSED.\n");
+  console.log("[STATUS] All R1.6 / 10.1, 10.2 & 10.3 extension platform and server functions checks PASSED.\n");
   process.exit(0);
 }
+
 

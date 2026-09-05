@@ -5,6 +5,10 @@ import {
   updateClinicExtensionSettings,
   uninstallClinicExtension,
   getClinicExtensionResources,
+  invokeHttpFunction,
+  executeServerFunction,
+  getClinicFunctionRuns,
+  getClinicFunctionRunById,
 } from "./extension-service.js";
 
 function route(handler) {
@@ -131,6 +135,147 @@ export function registerExtensionRoutes({ app, db, requireClinicUser, requirePer
       const extensionId = req.params.id;
       const resources = await getClinicExtensionResources(db, clinicId, extensionId);
       res.json({ resources });
+    })
+  );
+
+  // 7. Вызов серверной функции расширения по HTTP-триггеру
+  app.post(
+    "/api/extensions/:id/functions/:functionName/invoke",
+    requireClinicUser,
+    requirePermission("clinic_settings.manage"),
+    route(async (req, res) => {
+      const clinicId = req.currentUser.clinic_id;
+      const extensionId = req.params.id;
+      const functionName = req.params.functionName;
+
+      const actor = {
+        accountId: req.currentUser.account_id,
+        membershipId: req.currentUser.id,
+      };
+
+      const run = await invokeHttpFunction(db, {
+        clinicId,
+        extensionId,
+        functionName,
+        method: "POST",
+        path: req.path,
+        query: req.query,
+        headers: req.headers,
+        body: req.body || {},
+        actor,
+        allowLocalHttp: process.env.NODE_ENV === "test",
+      });
+
+      res.status(run.status === "success" ? 200 : 400).json(run);
+    })
+  );
+
+  // 8. Ручной триггер регламентной функции (Schedule Trigger)
+  app.post(
+    "/api/extensions/:id/functions/:functionName/trigger-schedule",
+    requireClinicUser,
+    requirePermission("clinic_settings.manage"),
+    route(async (req, res) => {
+      const clinicId = req.currentUser.clinic_id;
+      const extensionId = req.params.id;
+      const functionName = req.params.functionName;
+
+      const actor = {
+        accountId: req.currentUser.account_id,
+        membershipId: req.currentUser.id,
+      };
+
+      const run = await executeServerFunction({
+        db,
+        clinicId,
+        extensionId,
+        functionName,
+        trigger: {
+          type: "schedule",
+          cron: "manual",
+          scheduledAt: new Date().toISOString(),
+        },
+        actor,
+        allowLocalHttp: process.env.NODE_ENV === "test",
+      });
+
+      res.status(run.status === "success" ? 200 : 400).json(run);
+    })
+  );
+
+  // 9. Входящий публичный вебхук для партнерских сервисов (например, внешней лаборатории)
+  app.post(
+    "/api/extensions/webhooks/:id/:functionName",
+    route(async (req, res) => {
+      const extensionId = req.params.id;
+      const functionName = req.params.functionName;
+
+      // Определение целевой клиники из query, заголовка или тела
+      const rawClinicId = req.query.clinicId || req.headers["x-clinic-id"] || req.body?.clinicId;
+      const clinicId = Number(rawClinicId);
+      if (!clinicId || isNaN(clinicId)) {
+        return res.status(400).json({ error: "Параметр clinicId обязателен для обработки вебхука", code: "missing_clinic_id" });
+      }
+
+      const run = await invokeHttpFunction(db, {
+        clinicId,
+        extensionId,
+        functionName,
+        method: "POST",
+        path: req.path,
+        query: req.query,
+        headers: req.headers,
+        body: req.body || {},
+        allowLocalHttp: process.env.NODE_ENV === "test",
+      });
+
+      res.status(run.status === "success" ? 200 : 400).json(run);
+    })
+  );
+
+  // 10. Журнал запусков серверных функций расширения
+  app.get(
+    "/api/extensions/:id/functions/runs",
+    requireClinicUser,
+    requirePermission("clinic_settings.manage"),
+    route(async (req, res) => {
+      const clinicId = req.currentUser.clinic_id;
+      const extensionId = req.params.id;
+      const functionName = req.query.functionName || null;
+      const limit = Number(req.query.limit) || 50;
+      const offset = Number(req.query.offset) || 0;
+
+      const runs = await getClinicFunctionRuns(db, {
+        clinicId,
+        extensionId,
+        functionName,
+        limit,
+        offset,
+      });
+
+      res.json({ runs });
+    })
+  );
+
+  // 11. Детали конкретного запуска функции с логами
+  app.get(
+    "/api/extensions/:id/functions/runs/:runId",
+    requireClinicUser,
+    requirePermission("clinic_settings.manage"),
+    route(async (req, res) => {
+      const clinicId = req.currentUser.clinic_id;
+      const runId = req.params.runId;
+
+      const run = await getClinicFunctionRunById(db, {
+        clinicId,
+        runId,
+      });
+
+      if (!run) {
+        return res.status(404).json({ error: "Запуск функции не найден", code: "run_not_found" });
+      }
+
+      res.json({ run });
     })
   );
 }

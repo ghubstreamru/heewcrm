@@ -104,6 +104,46 @@
         }
       }
     ],
+    "serverFunctions": [
+      {
+        "name": "receiveLabResults",
+        "description": "Обработчик входящих результатов анализов лаборатории",
+        "entry": "functions/receive-lab-results.js",
+        "timeoutMs": 3000,
+        "triggers": [
+          {
+            "type": "http",
+            "method": "POST",
+            "path": "/lab-results"
+          }
+        ]
+      },
+      {
+        "name": "syncPendingReferrals",
+        "description": "Периодическая синхронизация статусов зависших направлений",
+        "entry": "functions/sync-pending-referrals.js",
+        "timeoutMs": 5000,
+        "triggers": [
+          {
+            "type": "schedule",
+            "cron": "*/15 * * * *"
+          }
+        ]
+      },
+      {
+        "name": "onReferralCreated",
+        "description": "Обработчик события создания нового направления",
+        "entry": "functions/on-referral-created.js",
+        "timeoutMs": 3000,
+        "triggers": [
+          {
+            "type": "record",
+            "objectCode": "lab_referral",
+            "events": ["record.created"]
+          }
+        ]
+      }
+    ],
     "webhooks": [
       {
         "event": "medical_record.completed",

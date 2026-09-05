@@ -572,7 +572,17 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
   - Добавлен маршрут `GET /api/extensions/:id/resources`.
   - При отзыве расширения соблюдается Zero-Data-Loss: клинические записи не удаляются, а все метаданные и воркфлоу деактивируются (`status = 'deactivated'`). При повторной установке выполняется бесшовная реактивация.
   - Пройден расширенный E2E-аудит `scripts/r1-extension-audit.mjs` (`npm run test:r1-extension`): 73 проверки по 12 сьютам (100% PASS).
-- [ ] `10.3` Изолированные server functions с HTTP, schedule и record triggers.
+- [x] `10.3` Изолированные server functions с HTTP, schedule и record triggers.
+  - Реализована безопасная изолированная среда исполнения на базе `node:vm` (`src-server/extensions/server-functions-runtime.js`) с жестким таймаутом (100–10000 мс), блокировкой доступа к хост-процессам (`process`, `require`, `fs`, `global`) и защитой от SSRF в исходящих HTTP-запросах.
+  - Создан сервис исполнения серверных функций (`src-server/extensions/server-functions-service.js`) и схемы БД: `clinic_extension_function_runs` (журнал запусков с потенантной изоляцией, логами и статусами `success`/`failed`/`timed_out`) и `clinic_extension_storage` (изолированное key-value хранилище клиники и расширения).
+  - Инъектирован изолированный SDK для функций: безопасные методы работы с CRM-записями `crm.records.find/get/update` с контролем прав, хранилище `storage.get/set/delete/list` и перехватчик `console.log/info/warn/error` в структурированный журнал.
+  - Реализованы 3 типа триггеров:
+    - HTTP Trigger: эндпоинт вызова `POST /api/extensions/:id/functions/:functionName/invoke` и публичный партнерский вебхук `POST /api/extensions/webhooks/:id/:functionName` с валидацией `clinicId`.
+    - Schedule Trigger: запуск регламентных задач по cron-расписанию и эндпоинт `POST /api/extensions/:id/functions/:functionName/trigger-schedule`.
+    - Record Trigger: реактивная реакция на создание и обновление записей через `customObjectService.setRecordEventPublisher` -> `dispatchExtensionRecordEvent`.
+  - Добавлены эндпоинты инспекции: список запусков `GET /api/extensions/:id/functions/runs` и детали запуска `GET /api/extensions/:id/functions/runs/:runId`.
+  - В эталонном пакете `ru.vetunion.lab-integration` реализованы 3 серверные функции: `receiveLabResults` (HTTP), `syncPendingReferrals` (Schedule) и `onReferralCreated` (Record).
+  - Пройден расширенный E2E-аудит `scripts/r1-extension-audit.mjs` (`npm run test:r1-extension`): 123 проверки по 21 сьюту (100% PASS).
 - [ ] `10.4` Sandboxed UI widgets и command actions.
 - [ ] `10.5` OAuth connections и безопасное хранилище secrets.
 - [ ] `10.6` Install, upgrade, data migration, rollback и uninstall hooks.
@@ -1404,7 +1414,8 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
 26. `R1.5` — [x] завершено (позиционирование против Vetmanager, тарифная сетка 4 планов, бесплатные ассистенты, публичный лендинг с интерактивным калькулятором переплаты, движок SaaS-биллинга, 60 дней триала, энфорсмент квот врачей без 500, Idempotency-Key платежи, возврат средств и 7 дней grace period, интерфейс подписки владельца, `npm run test:r1-billing` — 36 проверок).
 27. `R1.6` — [x] завершено (утвержден эталонный сценарий интеграции внешней лаборатории ВетЮнион/Шанс Био, манифест heew-extension.json, валидатор extension-validator.js, потенантный движок с шифрованием AES-256-GCM, маскирование секретов, аудит и тесты npm run test:r1-extension, разблокирован 10.1).
 28. `10.2` — [x] завершено (декларации objects, fields, relations, views, layouts и workflows в пакетах расширений, схема clinic_extension_resources, Zero-Data-Loss деактивация, 73 проверки в npm run test:r1-extension).
-29. `10.3` — в очереди (изолированные server functions с HTTP, schedule и record triggers).
+29. `10.3` — [x] завершено (изолированные server functions с HTTP, schedule и record triggers на базе node:vm, KV-хранилище clinic_extension_storage, аудит clinic_extension_function_runs, 123 проверки в npm run test:r1-extension).
+30. `10.4` — в очереди (sandboxed UI widgets и command actions).
 
 ## Общий Definition of Done
 

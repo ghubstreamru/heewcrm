@@ -157,6 +157,48 @@ export function validateExtensionManifest(manifest) {
     }
   }
 
+  // Валидация серверных функций (serverFunctions)
+  if (declarations.serverFunctions) {
+    if (!Array.isArray(declarations.serverFunctions)) {
+      errors.push("Секция 'serverFunctions' должна быть массивом");
+    } else {
+      for (const fn of declarations.serverFunctions) {
+        if (!fn.name || !/^[a-z0-9_]+$/i.test(fn.name)) {
+          errors.push(`Некорректное имя серверной функции: '${fn?.name}'`);
+        }
+        if (!fn.entry && !fn.code) {
+          errors.push(`Серверная функция '${fn.name}' должна содержать 'entry' или 'code'`);
+        }
+        if (fn.timeoutMs !== undefined) {
+          const t = Number(fn.timeoutMs);
+          if (!Number.isFinite(t) || t < 100 || t > 10000) {
+            errors.push(`Таймаут функции '${fn.name}' должен быть в диапазоне от 100 до 10000 мс`);
+          }
+        }
+        if (fn.triggers) {
+          if (!Array.isArray(fn.triggers)) {
+            errors.push(`Триггеры функции '${fn.name}' должны быть массивом`);
+          } else {
+            for (const t of fn.triggers) {
+              if (!t.type || !["http", "schedule", "record"].includes(t.type)) {
+                errors.push(`Недопустимый тип триггера '${t?.type}' в функции '${fn.name}'`);
+              }
+              if (t.type === "http" && t.path && !t.path.startsWith("/")) {
+                errors.push(`Путь HTTP-триггера в функции '${fn.name}' должен начинаться с '/'`);
+              }
+              if (t.type === "schedule" && (!t.cron || typeof t.cron !== "string")) {
+                errors.push(`Schedule-триггер в функции '${fn.name}' должен содержать выражение 'cron'`);
+              }
+              if (t.type === "record" && (!t.objectCode || typeof t.objectCode !== "string")) {
+                errors.push(`Record-триггер в функции '${fn.name}' должен указывать 'objectCode'`);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
   if (declarations.settingsSchema && typeof declarations.settingsSchema !== "object") {
     errors.push("Поле 'settingsSchema' должно быть объектом JSON Schema");
   }

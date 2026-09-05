@@ -349,7 +349,7 @@ import {
   checkClinicLimit,
 } from "./src-server/platform-billing/platform-subscription-service.js";
 import { registerPlatformBillingRoutes } from "./src-server/platform-billing/platform-billing-routes.js";
-import { initializeExtensionPlatform } from "./src-server/extensions/extension-service.js";
+import { initializeExtensionPlatform, dispatchExtensionRecordEvent } from "./src-server/extensions/extension-service.js";
 import { registerExtensionRoutes } from "./src-server/extensions/extension-routes.js";
 
 const app = express();
@@ -2962,6 +2962,7 @@ async function initDb() {
     await Promise.all([
       publicApiService.enqueueRecordEvent(event),
       workflowEngine.enqueueRecordEvent(event),
+      dispatchExtensionRecordEvent(db, { ...event, customObjectService }),
     ]);
   });
   registerPublicApiRoutes({ app, customObjectService, publicApiService, requirePermission });
