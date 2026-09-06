@@ -13,6 +13,7 @@ dist-ssr
 *.local
 .heew-integration-key
 .heew-backup-key
+.heew-storage-key
 auth.mjs
 .env
 .env.*
@@ -32,6 +33,7 @@ database.sqlite-*
 backups/
 storage/clinical/
 storage/imports/
+storage/objects/
 
 # Generated introspection artifacts and third-party scaffolding
 api-catalog.json

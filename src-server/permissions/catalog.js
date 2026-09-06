@@ -206,6 +206,14 @@ export const PERMISSION_GROUPS = [
       ["extensions.review", "Ревью, проверка манифестов и подписание пакетов расширений"],
     ],
   },
+  {
+    id: "files",
+    label: "Файлы",
+    permissions: [
+      ["files.view", "Просмотр метаданных и скачивание файлов клиники"],
+      ["files.manage", "Загрузка, удаление, карантин и legal hold файлов"],
+    ],
+  },
 ];
 
 export const ALL_PERMISSIONS = PERMISSION_GROUPS.flatMap((group) =>
@@ -226,6 +234,8 @@ export const DEFAULT_DOCTOR_PERMISSIONS = [
   "medical_records.write",
   "medical_records.addenda",
   "medical_records.attach",
+  "files.view",
+  "files.manage",
   "document_signatures.view",
   "document_signatures.sign",
   "clinical_episodes.view",

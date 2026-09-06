@@ -52,6 +52,7 @@
     "test:alert-routing": "node scripts/alert-routing-smoke.mjs",
     "test:status": "node scripts/status-page-smoke.mjs",
     "test:runtime-infra": "node scripts/runtime-infra-smoke.mjs",
+    "test:file-api": "node scripts/file-storage-api-smoke.mjs",
     "test:retention": "node scripts/retention-policy-smoke.mjs",
     "test:r1-core": "node scripts/r1-core-audit.mjs",
     "test:r1-security": "node scripts/r1-regression-security-audit.mjs",

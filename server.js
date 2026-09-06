@@ -203,7 +203,10 @@ import {
   startJobWorker,
   startBackupRoutine,
   startAlertRoutine,
+  startFileRetentionRoutine,
 } from "./src-server/infrastructure/runtime-services.js";
+import { createFileRouter, createSignedDownloadHandler } from "./src-server/storage/file-routes.js";
+import { createStorageDriver } from "./src-server/storage/storage-driver.js";
 import { createCopilot, initializeCopilot } from "./src-server/ai/copilot.js";
 import { renderCopilotWiki } from "./src-server/ai/copilot-wiki.js";
 import { validateDomainCommand } from "./src-server/domain/domain-commands.js";
@@ -1108,6 +1111,29 @@ function getIsoDate(offsetDays = 0, hour = 10, minute = 0) {
   date.setDate(date.getDate() + offsetDays);
   date.setHours(hour, minute, 0, 0);
   return date.toISOString();
+}
+
+// Файловый контур D5.2: выдаёт files.view / files.manage системным ролям существующих клиник.
+// Идемпотентный INSERT OR IGNORE выполняется на каждом boot, поэтому защита от повторного прогона не требуется.
+async function installFilePermissions(db, clinicId) {
+  const roleCodes = [
+    "owner",
+    "manager",
+    "chief_doctor",
+    "doctor",
+    "hospital_doctor",
+    "assistant",
+    "laboratory",
+    "registrar",
+  ];
+  for (const permission of ["files.view", "files.manage"]) {
+    await db.run(
+      `INSERT OR IGNORE INTO role_permissions (role_id, permission)
+       SELECT id, ? FROM clinic_roles
+       WHERE clinic_id = ? AND code IN (${roleCodes.map(() => "?").join(",")}) AND is_system = 1`,
+      [permission, clinicId, ...roleCodes]
+    );
+  }
 }
 
 async function findAccountsByIdentifier(identifier) {
@@ -2962,6 +2988,7 @@ async function initDb() {
     await installClientManagerRelation(db, clinic.id);
     await migrateLegacyViewPreferences(db, clinic.id);
     await installSystemLayouts(db, clinic.id);
+    await installFilePermissions(db, clinic.id);
   }
   relationRegistry = createRelationRegistry(db, { resolveRecord: resolveRelationRecord });
   viewDefinitionRegistry = createViewDefinitionRegistry(db);
@@ -16647,6 +16674,19 @@ initDb()
       startAlertRoutine(db);
     } catch (err) {
       console.warn("[WARNING] Не удалось запустить цикл оценки алертов:", err.message);
+    }
+
+    // Файловый контур D5.2: локальный драйвер хранилища, публичный API и retention-очистка
+    try {
+      const storageDriver = createStorageDriver({
+        driver: process.env.STORAGE_DRIVER || "local",
+        rootDir: process.env.HEEW_STORAGE_ROOT || "storage/objects",
+      });
+      app.use("/api/files", createFileRouter({ db, driver: storageDriver, requirePermission }));
+      app.get("/api/storage/signed", createSignedDownloadHandler({ db, driver: storageDriver }));
+      startFileRetentionRoutine(db, storageDriver);
+    } catch (err) {
+      console.warn("[WARNING] Не удалось инициализировать файловый контур D5.2:", err.message);
     }
 
     // Фоновая проверка актуальности демо-клиники раз в час (unref для чистых тестов)

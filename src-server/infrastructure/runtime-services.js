@@ -1,6 +1,6 @@
 import path from "node:path";
 import { logger } from "../telemetry/logger.js";
-import { withTransaction } from "../db/transactions.js";
+import { augmentServerClient } from "../db/client-augment.js";
 import {
   initializeJobQueueSchema,
   claimNextJob,
@@ -29,6 +29,7 @@ import { initializeTraceCorrelationSchema } from "../telemetry/trace-service.js"
 import { initializeFileMetadataSchema } from "../storage/file-metadata-service.js";
 import { evaluateSystemAlerts } from "../telemetry/alerts.js";
 import { checkAlertEscalations } from "../telemetry/alert-engine.js";
+import { purgeExpiredEphemeralFiles, cleanupDanglingStorageObjects } from "../storage/file-retention-service.js";
 
 /**
  * Runtime wiring for infrastructure subsystems on production boot:
@@ -50,14 +51,18 @@ const PROCESS_INTERVAL_MS = 5 * 1000;
 const ALERT_INTERVAL_MS = 60 * 1000;
 const BACKUP_INTERVAL_MS = 60 * 60 * 1000;
 const BACKUP_FIRST_DELAY_MS = 60 * 1000;
+const FILE_RETENTION_INTERVAL_MS = 6 * 60 * 60 * 1000;
+const ORPHAN_GRACE_PERIOD_MS = 24 * 60 * 60 * 1000;
 
 let runtimeStarted = false;
 let workerTimers = [];
 let backupTimer = null;
 let alertTimer = null;
+let fileRetentionTimer = null;
 let processingTick = false;
 let backupRunning = false;
 let alertRunning = false;
+let fileRetentionRunning = false;
 let shutdownManager = null;
 
 export function registerJobHandler(jobType, handler) {
@@ -75,23 +80,6 @@ function getDatabaseSourcePath() {
   );
 }
 
-function withTransactionClient(client) {
-  return new Proxy(client, {
-    get(target, prop, receiver) {
-      if (prop === "withTransaction") {
-        return (operation) => withTransaction(target, operation);
-      }
-      if (prop === "dialect") {
-        return "sqlite";
-      }
-      return Reflect.get(target, prop, receiver);
-    },
-    has(target, prop) {
-      return prop === "dialect" || prop === "withTransaction" || Reflect.has(target, prop);
-    },
-  });
-}
-
 function clearTimers() {
   for (const timer of workerTimers) {
     clearInterval(timer);
@@ -106,11 +94,15 @@ function clearTimers() {
     clearInterval(alertTimer);
     alertTimer = null;
   }
+  if (fileRetentionTimer) {
+    clearInterval(fileRetentionTimer);
+    fileRetentionTimer = null;
+  }
 }
 
 export async function initializeRuntimeInfrastructure(client) {
   if (!client) throw new Error("[CRITICAL] Database client is required");
-  const runtimeClient = withTransactionClient(client);
+  const runtimeClient = augmentServerClient(client);
   await initializeJobQueueSchema(runtimeClient);
   await initializeDeadLetterQueueSchema(runtimeClient);
   await initializeWorkerLockingSchema(runtimeClient);
@@ -127,7 +119,7 @@ async function processPendingJobs(client) {
   if (processingTick) return;
   processingTick = true;
   try {
-    const txClient = withTransactionClient(client);
+    const txClient = augmentServerClient(client);
     const claimed = await claimNextJob({
       client: txClient,
       workerId: WORKER_ID,
@@ -175,7 +167,7 @@ export function startJobWorker(client) {
   if (runtimeStarted) return;
   runtimeStarted = true;
 
-  const runtimeClient = withTransactionClient(client);
+  const runtimeClient = augmentServerClient(client);
 
   registerWorker({ client: runtimeClient, workerId: WORKER_ID })
     .then(() => logger.info(`[INFO] Фоновый воркер ${WORKER_ID} зарегистрирован`))
@@ -239,7 +231,7 @@ export function startJobWorker(client) {
 export function startBackupRoutine(client) {
   if (backupTimer) return;
 
-  const runtimeClient = withTransactionClient(client);
+  const runtimeClient = augmentServerClient(client);
   const backupDir = process.env.HEEW_BACKUP_DIR || path.resolve(process.cwd(), "backups");
   const sourceFilePath = getDatabaseSourcePath();
 
@@ -273,7 +265,7 @@ export function startBackupRoutine(client) {
 export function startAlertRoutine(client) {
   if (alertTimer) return;
 
-  const runtimeClient = withTransactionClient(client);
+  const runtimeClient = augmentServerClient(client);
 
   const run = async () => {
     if (alertRunning) return;
@@ -295,6 +287,54 @@ export function startAlertRoutine(client) {
 
   alertTimer = setInterval(run, ALERT_INTERVAL_MS);
   logger.info("[INFO] Цикл оценки SRE-алертов запущен (каждые 60 секунд)");
+}
+
+export function startFileRetentionRoutine(client, driver) {
+  if (fileRetentionTimer || !driver) return;
+
+  const runtimeClient = augmentServerClient(client);
+
+  const run = async () => {
+    if (fileRetentionRunning) return;
+    fileRetentionRunning = true;
+    try {
+      const clinics = await runtimeClient.all("SELECT id FROM clinics ORDER BY id");
+      let purgedTotal = 0;
+      let orphanTotal = 0;
+      for (const clinic of clinics) {
+        try {
+          const purged = await purgeExpiredEphemeralFiles({
+            client: runtimeClient,
+            clinicId: clinic.id,
+            driver,
+            dryRun: false,
+          });
+          purgedTotal += Number(purged.purgedCount || 0);
+
+          const cleaned = await cleanupDanglingStorageObjects({
+            client: runtimeClient,
+            clinicId: clinic.id,
+            driver,
+            gracePeriodMs: ORPHAN_GRACE_PERIOD_MS,
+            dryRun: false,
+          });
+          orphanTotal += Number(cleaned.danglingCount || 0);
+        } catch (err) {
+          logger.warn(`[WARNING] Ошибка файловой очистки клиники ${clinic.id}: ${err.message}`);
+        }
+      }
+      if (purgedTotal > 0 || orphanTotal > 0) {
+        logger.info(`[INFO] Файловая очистка: удалено эфемерных ${purgedTotal}, бесхозных ${orphanTotal}`);
+      }
+    } catch (err) {
+      logger.warn(`[WARNING] Ошибка цикла файловой очистки: ${err.message}`);
+    } finally {
+      fileRetentionRunning = false;
+    }
+  };
+
+  fileRetentionTimer = setInterval(run, FILE_RETENTION_INTERVAL_MS);
+  logger.info("[INFO] Цикл файловой retention-очистки запущен (каждые 6 часов)");
 }
 
 export function stopRuntimeServices() {
