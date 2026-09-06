@@ -22,8 +22,8 @@ export const LandingNavbar: React.FC<LandingNavbarProps> = ({
 
   return (
     <header className="sticky top-0 z-50 w-full border-b border-black/[0.06] bg-white/80 backdrop-blur-md dark:border-white/[0.08] dark:bg-zinc-950/80 transition-colors">
-      <div className="mx-auto flex h-16 w-[95%] max-w-[1800px] items-center justify-between px-2 sm:px-4 lg:px-6">
-        <a href="/" className="flex items-center gap-2.5 group shrink-0">
+      <div className="mx-auto grid h-16 w-[95%] max-w-[1800px] grid-cols-[1fr_auto_1fr] items-center px-2 sm:px-4 lg:px-6">
+        <a href="/" className="flex items-center gap-2.5 group shrink-0 justify-self-start">
           <img
             src="/favicon.svg"
             alt="Heew"
@@ -39,7 +39,7 @@ export const LandingNavbar: React.FC<LandingNavbarProps> = ({
           </div>
         </a>
 
-        <nav className="hidden xl:flex items-center gap-7 text-sm font-medium text-zinc-600 dark:text-zinc-400">
+        <nav className="hidden xl:flex items-center gap-7 text-sm font-medium text-zinc-600 dark:text-zinc-400 justify-self-center">
           {navLinks.map((link) => (
             <a
               key={link.href}
@@ -51,7 +51,7 @@ export const LandingNavbar: React.FC<LandingNavbarProps> = ({
           ))}
         </nav>
 
-        <div className="flex items-center gap-2 sm:gap-3">
+        <div className="flex items-center gap-2 sm:gap-3 justify-self-end">
           <Button
             variant="ghost"
             size="sm"
