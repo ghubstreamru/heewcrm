@@ -16,6 +16,8 @@ import {
   BACKUP_TIERS,
   BACKUP_STATUS,
 } from '../src-server/backup/backup-service.js';
+import { initializeAlertEngineSchema, checkAlertEscalations } from '../src-server/telemetry/alert-engine.js';
+import { openDatabase } from '../src-server/db/connection.js';
 
 /**
  * Runtime Infrastructure Wiring Smoke Test (D5.3/D5.4 activation)
@@ -37,14 +39,28 @@ async function main() {
 
   try {
     // 1. Инициализация всех инфраструктурных схем
-    console.log('1. initializeRuntimeInfrastructure создаёт таблицы D5.3/D5.4');
+    console.log('1. initializeRuntimeInfrastructure создаёт таблицы D5.2/D5.3/D5.4/D5.5.1');
     await initializeRuntimeInfrastructure(client);
     const tables = await client.all(
-      "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('job_queue','job_dead_letter_queue','worker_heartbeats','job_schedules','database_backups')"
+      "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('job_queue','job_dead_letter_queue','worker_heartbeats','job_schedules','database_backups','restore_verifications','dr_drills_log','composite_backups','file_metadata')"
     );
     const names = tables.map((r) => r.name).sort();
-    assert.deepEqual(names, ['database_backups', 'job_dead_letter_queue', 'job_queue', 'job_schedules', 'worker_heartbeats'].sort());
-    console.log('   OK: таблицы', names.join(', '));
+    const expected = [
+      'composite_backups',
+      'database_backups',
+      'dr_drills_log',
+      'file_metadata',
+      'job_dead_letter_queue',
+      'job_queue',
+      'job_schedules',
+      'restore_verifications',
+      'worker_heartbeats',
+    ].sort();
+    assert.deepEqual(names, expected);
+    const jqColumns = await client.all("PRAGMA table_info(job_queue)");
+    const jqCols = jqColumns.map((c) => c.name);
+    assert.ok(jqCols.includes('correlation_id') && jqCols.includes('parent_job_id'), 'job_queue содержит trace-колонки');
+    console.log('   OK: таблицы', names.join(', '), '+ trace-колонки');
 
     // 2. Регистрация воркера и heartbeat
     console.log('2. Регистрация воркера и heartbeat');
@@ -101,6 +117,36 @@ async function main() {
     await initializeRuntimeInfrastructure(client);
     await initializeRuntimeInfrastructure(client);
     console.log('   OK: повторные вызовы не падают');
+
+    // 8. Эскалация зависших алертов L1/L2 -> L3 SRE (D5.5.4)
+    console.log('8. checkAlertEscalations повышает зависший алерт до L3');
+    await initializeAlertEngineSchema(client);
+    const firstFired = new Date(Date.now() - 20 * 60 * 1000).toISOString();
+    await client.run(
+      `INSERT INTO alert_history (fingerprint, rule_id, name, severity, category, status, message, first_fired_at, last_fired_at, runbook_id, runbook_url, routing_tier)
+       VALUES ('fp-esc-1', 'rule-esc-1', 'Зависший алерт', 'warning', 'http', 'firing', 'msg', ?, ?, 'runbook-5xx', 'http://x', 'L1')`,
+      [firstFired, new Date().toISOString()]
+    );
+    const escalated = await checkAlertEscalations(client, { timeoutMinutes: 15 });
+    assert.equal(escalated.length, 1, 'Один алерт должен быть эскалирован');
+    assert.equal(escalated[0].newTier, 'L3');
+    const escRow = await client.get('SELECT * FROM alert_escalations');
+    assert.ok(escRow, 'Запись эскалации создана');
+    console.log('   OK: алерт эскалирован L1 -> L3, эскалация зафиксирована');
+
+    // 9. Инициализация на клиенте без dialect (серверный openDatabase) через адаптер
+    console.log('9. initializeRuntimeInfrastructure работает на серверном db (без dialect)');
+    const rawDb = await openDatabase(tempDbFile);
+    try {
+      await initializeRuntimeInfrastructure(rawDb);
+      const rawTables = await rawDb.all(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('job_queue','database_backups','file_metadata')"
+      );
+      assert.equal(rawTables.length, 3, 'Адаптер должен создавать таблицы на серверном db');
+      console.log('   OK: адаптер с dialect/withTransaction работает на серверном клиенте');
+    } finally {
+      await rawDb.close();
+    }
 
     console.log('\n==============================================================');
     console.log('  ВСЕ ТЕСТЫ АКТИВАЦИИ RUNTIME-ИНФРАСТРУКТУРЫ УСПЕШНО ПРОЙДЕНЫ!');

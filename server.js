@@ -202,6 +202,7 @@ import {
   initializeRuntimeInfrastructure,
   startJobWorker,
   startBackupRoutine,
+  startAlertRoutine,
 } from "./src-server/infrastructure/runtime-services.js";
 import { createCopilot, initializeCopilot } from "./src-server/ai/copilot.js";
 import { renderCopilotWiki } from "./src-server/ai/copilot-wiki.js";
@@ -16639,6 +16640,13 @@ initDb()
       startBackupRoutine(db);
     } catch (err) {
       console.warn("[WARNING] Не удалось запустить планировщик резервных копий:", err.message);
+    }
+
+    // Периодическая оценка SRE-алертов и эскалация зависших уведомлений до L3
+    try {
+      startAlertRoutine(db);
+    } catch (err) {
+      console.warn("[WARNING] Не удалось запустить цикл оценки алертов:", err.message);
     }
 
     // Фоновая проверка актуальности демо-клиники раз в час (unref для чистых тестов)

@@ -22,6 +22,13 @@ import {
   pruneExpiredBackups,
   BACKUP_TIERS,
 } from "../backup/backup-service.js";
+import { initializeRestoreVerificationSchema } from "../backup/restore-service.js";
+import { initializeDrDrillsSchema } from "../backup/dr-drill-service.js";
+import { initializeCompositeBackupSchema } from "../backup/composite-backup-service.js";
+import { initializeTraceCorrelationSchema } from "../telemetry/trace-service.js";
+import { initializeFileMetadataSchema } from "../storage/file-metadata-service.js";
+import { evaluateSystemAlerts } from "../telemetry/alerts.js";
+import { checkAlertEscalations } from "../telemetry/alert-engine.js";
 
 /**
  * Runtime wiring for infrastructure subsystems on production boot:
@@ -40,14 +47,17 @@ const HEARTBEAT_INTERVAL_MS = 30 * 1000;
 const RECLAIM_INTERVAL_MS = 60 * 1000;
 const TICK_INTERVAL_MS = 60 * 1000;
 const PROCESS_INTERVAL_MS = 5 * 1000;
+const ALERT_INTERVAL_MS = 60 * 1000;
 const BACKUP_INTERVAL_MS = 60 * 60 * 1000;
 const BACKUP_FIRST_DELAY_MS = 60 * 1000;
 
 let runtimeStarted = false;
 let workerTimers = [];
 let backupTimer = null;
+let alertTimer = null;
 let processingTick = false;
 let backupRunning = false;
+let alertRunning = false;
 let shutdownManager = null;
 
 export function registerJobHandler(jobType, handler) {
@@ -92,6 +102,10 @@ function clearTimers() {
     clearInterval(backupTimer);
     backupTimer = null;
   }
+  if (alertTimer) {
+    clearInterval(alertTimer);
+    alertTimer = null;
+  }
 }
 
 export async function initializeRuntimeInfrastructure(client) {
@@ -102,6 +116,11 @@ export async function initializeRuntimeInfrastructure(client) {
   await initializeWorkerLockingSchema(runtimeClient);
   await initializeJobSchedulerSchema(runtimeClient);
   await initializeBackupRegistrySchema(runtimeClient);
+  await initializeRestoreVerificationSchema(runtimeClient);
+  await initializeDrDrillsSchema(runtimeClient);
+  await initializeCompositeBackupSchema(runtimeClient);
+  await initializeFileMetadataSchema(runtimeClient);
+  await initializeTraceCorrelationSchema(runtimeClient);
 }
 
 async function processPendingJobs(client) {
@@ -249,6 +268,33 @@ export function startBackupRoutine(client) {
   backupTimer = setInterval(run, BACKUP_INTERVAL_MS);
   setTimeout(run, BACKUP_FIRST_DELAY_MS);
   logger.info("[INFO] Планировщик резервных копий запущен (ежечасно)");
+}
+
+export function startAlertRoutine(client) {
+  if (alertTimer) return;
+
+  const runtimeClient = withTransactionClient(client);
+
+  const run = async () => {
+    if (alertRunning) return;
+    alertRunning = true;
+    try {
+      const evaluated = await evaluateSystemAlerts();
+      const escalated = await checkAlertEscalations(runtimeClient, { timeoutMinutes: 15 });
+      if (escalated && escalated.length > 0) {
+        logger.warn(`[WARNING] Эскалация алертов до L3 SRE: ${escalated.map((e) => `#${e.id}`).join(", ")}`);
+      }
+      return { evaluated, escalated };
+    } catch (err) {
+      logger.warn(`[WARNING] Ошибка цикла оценки алертов: ${err.message}`);
+      return null;
+    } finally {
+      alertRunning = false;
+    }
+  };
+
+  alertTimer = setInterval(run, ALERT_INTERVAL_MS);
+  logger.info("[INFO] Цикл оценки SRE-алертов запущен (каждые 60 секунд)");
 }
 
 export function stopRuntimeServices() {
