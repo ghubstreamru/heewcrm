@@ -167,18 +167,26 @@ async function main() {
     assert.equal((await status.getActiveIncidents(client)).length, 0, 'Активных инцидентов не осталось');
     console.log('   OK: инцидент закрыт после восстановления, время resolved сохранено');
 
-    // 9. Пустой клиент: безопасные значения без данных
-    console.log('9. Корректность на пустой базе (без данных)');
+    // 9. Пустой клиент: безопасные значения без данных и без зависимых подсистем
+    console.log('9. Корректность на пустой базе (без данных и без таблиц worker/backup)');
     const emptyClient = await createDatabaseClient({ dialect: 'sqlite', connectionString: ':memory:', filename: ':memory:' });
     await status.initializeStatusSchema(emptyClient);
+    const emptyChecks = await status.runAllStatusChecks(emptyClient);
+    assert.equal(emptyChecks.length, 4, 'Прогон на пустой базе возвращает 4 компонента (без redis)');
     status.invalidateStatusSummaryCache();
     const emptySummary = await status.getStatusSummary(emptyClient);
     assert.equal(emptySummary.overall, 'operational', 'Пустая база не сообщает о сбое');
     assert.equal(emptySummary.components[0].uptime['24h'], null, 'Без данных uptime отсутствует (null)');
+    const emptyWorker = emptySummary.components.find((c) => c.code === 'worker');
+    const emptyBackup = emptySummary.components.find((c) => c.code === 'backup');
+    assert.equal(emptyWorker.status, 'operational', 'Отсутствующая подсистема worker не является сбоем');
+    assert.equal(emptyBackup.status, 'operational', 'Отсутствующая подсистема backup не является сбоем');
+    assert.ok(emptyWorker.detail, 'У worker есть пояснение о статусе');
+    assert.ok(emptyBackup.detail, 'У backup есть пояснение о статусе');
     const emptyIncidents = await status.getStatusIncidents(emptyClient, { limit: 10 });
     assert.deepEqual(emptyIncidents, [], 'Пустой список инцидентов');
     await emptyClient.close();
-    console.log('   OK: пустая база отдаёт нейтральные значения');
+    console.log('   OK: пустая база отдаёт нейтральные значения, неактивированные подсистемы не показывают сбой');
 
     console.log('\n==============================================================');
     console.log('  ВСЕ ТЕСТЫ ПУБЛИЧНОЙ СТРАНИЦЫ СТАТУСА (D5.7) УСПЕШНО ПРОЙДЕНЫ!');

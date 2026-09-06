@@ -119,6 +119,10 @@ function isoNow() {
   return new Date().toISOString();
 }
 
+function isMissingTableError(err) {
+  return Boolean(err && typeof err.message === "string" && err.message.includes("no such table"));
+}
+
 function minutesAgoIso(minutes) {
   return new Date(Date.now() - minutes * 60 * 1000).toISOString();
 }
@@ -197,7 +201,10 @@ async function workerCheck(client) {
     }
 
     return { status: STATUS_OK, responseMs, detail: "" };
-  } catch {
+  } catch (err) {
+    if (isMissingTableError(err)) {
+      return { status: STATUS_OK, responseMs: Date.now() - startedAt, detail: "Подсистема не активирована" };
+    }
     return { status: STATUS_DEGRADED, responseMs: Date.now() - startedAt, detail: "Не удалось проверить" };
   }
 }
@@ -227,7 +234,10 @@ async function backupCheck(client) {
       return { status: STATUS_DEGRADED, responseMs, detail: "Старше суток" };
     }
     return { status: STATUS_OK, responseMs, detail: "" };
-  } catch {
+  } catch (err) {
+    if (isMissingTableError(err)) {
+      return { status: STATUS_OK, responseMs: Date.now() - startedAt, detail: "Подсистема не активирована" };
+    }
     return { status: STATUS_DEGRADED, responseMs: Date.now() - startedAt, detail: "Не удалось проверить" };
   }
 }
