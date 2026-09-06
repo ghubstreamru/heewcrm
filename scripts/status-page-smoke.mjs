@@ -3,7 +3,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createDatabaseClient } from '../src-server/db/database-client.js';
-import { initializeWorkerLockingSchema } from '../src-server/jobs/worker-locking.js';
+import { initializeWorkerLockingSchema, registerWorker, sendWorkerHeartbeat } from '../src-server/jobs/worker-locking.js';
 import { initializeBackupRegistrySchema } from '../src-server/backup/backup-service.js';
 
 /**
@@ -61,7 +61,9 @@ async function main() {
     await status.initializeStatusSchema(client);
     await initializeWorkerLockingSchema(client);
     await initializeBackupRegistrySchema(client);
-    console.log('   OK: Схемы созданы');
+    await registerWorker({ client, workerId: 'platform-worker-test' });
+    await sendWorkerHeartbeat({ client, workerId: 'platform-worker-test' });
+    console.log('   OK: Схемы созданы, воркер с живым heartbeat зарегистрирован');
 
     // 2. Идемпотентность повторной инициализации
     console.log('2. Повторная инициализация схемы (идемпотентность)');
@@ -87,10 +89,12 @@ async function main() {
     }
     const webRow = await client.get("SELECT status, response_ms FROM status_checks WHERE component = 'web' ORDER BY id DESC LIMIT 1");
     const dbRow = await client.get("SELECT status FROM status_checks WHERE component = 'database' ORDER BY id DESC LIMIT 1");
+    const workerRow = await client.get("SELECT status FROM status_checks WHERE component = 'worker' ORDER BY id DESC LIMIT 1");
     assert.equal(webRow.status, 'operational', 'Веб-приложение должно быть operational');
     assert.equal(dbRow.status, 'operational', 'База данных должна быть operational');
+    assert.equal(workerRow.status, 'operational', 'Живой heartbeat воркера -> worker operational (без таймзона-сдвига)');
     assert.ok(Number(webRow.response_ms) >= 0, 'Отклик веб-проверки неотрицательный');
-    console.log('   OK: web и database operational, отклик записан');
+    console.log('   OK: web, database и worker operational, отклик записан');
 
     // 5. Свежая резервная копия -> backup operational
     console.log('5. Проверка резервных копий');

@@ -123,6 +123,18 @@ function isMissingTableError(err) {
   return Boolean(err && typeof err.message === "string" && err.message.includes("no such table"));
 }
 
+function parseSqliteUtc(value) {
+  if (!value) return null;
+  const text = String(value).trim();
+  const match = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})/.exec(text);
+  if (match) {
+    const parsed = new Date(`${match[1]}T${match[2]}Z`);
+    return Number.isNaN(parsed.getTime()) ? null : parsed;
+  }
+  const parsed = new Date(text);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
 function minutesAgoIso(minutes) {
   return new Date(Date.now() - minutes * 60 * 1000).toISOString();
 }
@@ -181,12 +193,12 @@ async function workerCheck(client) {
       return { status: STATUS_OK, responseMs, detail: "Очередь простаивает" };
     }
 
-    const lastBeat = new Date(heartbeat.last_heartbeat_at).getTime();
-    if (Number.isNaN(lastBeat)) {
+    const lastBeat = parseSqliteUtc(heartbeat.last_heartbeat_at);
+    if (!lastBeat) {
       return { status: STATUS_DEGRADED, responseMs, detail: "Не удалось определить состояние" };
     }
 
-    const ageMs = Date.now() - lastBeat;
+    const ageMs = Date.now() - lastBeat.getTime();
     if (ageMs > 10 * 60 * 1000) {
       return { status: STATUS_DEGRADED, responseMs, detail: "Воркер давно не выходил на связь" };
     }
@@ -221,12 +233,12 @@ async function backupCheck(client) {
       return { status: STATUS_DEGRADED, responseMs, detail: "Ещё не создана" };
     }
 
-    const createdAt = new Date(row.created_at).getTime();
-    if (Number.isNaN(createdAt)) {
+    const createdAt = parseSqliteUtc(row.created_at);
+    if (!createdAt) {
       return { status: STATUS_DEGRADED, responseMs, detail: "Не удалось определить возраст" };
     }
 
-    const ageHours = (Date.now() - createdAt) / 3600000;
+    const ageHours = (Date.now() - createdAt.getTime()) / 3600000;
     if (ageHours > 48) {
       return { status: STATUS_DEGRADED, responseMs, detail: "Старше 48 часов" };
     }

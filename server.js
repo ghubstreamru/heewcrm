@@ -198,6 +198,11 @@ import {
   getStatusHistory,
   statusRateLimiter,
 } from "./src-server/status/status-service.js";
+import {
+  initializeRuntimeInfrastructure,
+  startJobWorker,
+  startBackupRoutine,
+} from "./src-server/infrastructure/runtime-services.js";
 import { createCopilot, initializeCopilot } from "./src-server/ai/copilot.js";
 import { renderCopilotWiki } from "./src-server/ai/copilot-wiki.js";
 import { validateDomainCommand } from "./src-server/domain/domain-commands.js";
@@ -16583,7 +16588,7 @@ app.use(apiErrorHandler);
 
 // Инициализация БД и запуск сервера
 initDb()
-  .then(() => {
+  .then(async () => {
     // Инициализация Redis кэша и шины событий
     try {
       initializeRedis();
@@ -16603,6 +16608,13 @@ initDb()
       console.warn("Не удалось инициализировать алерты, retention, WEEEK, инциденты и статус:", err.message);
     }
 
+    // Инфраструктурные подсистемы D5.3/D5.4: очередь задач, воркер-локи, планировщик, бэкапы
+    try {
+      await initializeRuntimeInfrastructure(db);
+    } catch (err) {
+      console.warn("[WARNING] Не удалось инициализировать инфраструктуру очередей и бэкапов:", err.message);
+    }
+
     // Запуск фонового планировщика воркеров платформы
     try {
       startWorkerScheduler(db);
@@ -16615,6 +16627,18 @@ initDb()
       startStatusChecker(db);
     } catch (err) {
       console.warn("[WARNING] Не удалось запустить проверки статуса:", err.message);
+    }
+
+    // Фоновый воркер очереди задач и планировщик резервных копий
+    try {
+      startJobWorker(db);
+    } catch (err) {
+      console.warn("[WARNING] Не удалось запустить фоновый воркер задач:", err.message);
+    }
+    try {
+      startBackupRoutine(db);
+    } catch (err) {
+      console.warn("[WARNING] Не удалось запустить планировщик резервных копий:", err.message);
     }
 
     // Фоновая проверка актуальности демо-клиники раз в час (unref для чистых тестов)
