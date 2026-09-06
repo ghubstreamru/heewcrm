@@ -62,13 +62,32 @@ export const LogoMarquee: React.FC = () => {
     },
   ];
 
-  // Quadruple items so half is 16 items (~3500px), ensuring a seamless loop on any display width
-  const marqueeItems = [
-    ...integrations,
-    ...integrations,
-    ...integrations,
-    ...integrations,
-  ];
+  // Дублируем элементы внутри каждого трека для непрерывного покрытия даже сверхшироких экранов
+  const trackItems = [...integrations, ...integrations];
+
+  const renderCard = (item: (typeof integrations)[0], idx: number | string) => {
+    const Icon = item.icon;
+    return (
+      <div
+        key={idx}
+        className="flex items-center gap-3 rounded-xl border border-black/[0.07] bg-white/95 px-4 py-2.5 shadow-2xs backdrop-blur-xs transition-all hover:border-black/[0.16] hover:shadow-xs hover:-translate-y-0.5 dark:border-white/[0.08] dark:bg-zinc-900/90 dark:hover:border-white/[0.18] shrink-0 cursor-default"
+      >
+        <div
+          className={`flex size-8 shrink-0 items-center justify-center rounded-lg ${item.color}`}
+        >
+          <Icon className="size-4" />
+        </div>
+        <div className="text-left">
+          <p className="text-xs font-semibold text-zinc-900 dark:text-white whitespace-nowrap">
+            {item.name}
+          </p>
+          <p className="text-[10px] font-medium text-zinc-400 dark:text-zinc-500 whitespace-nowrap">
+            {item.category}
+          </p>
+        </div>
+      </div>
+    );
+  };
 
   return (
     <section className="relative border-y border-black/[0.06] bg-zinc-50/70 py-12 sm:py-14 dark:border-white/[0.06] dark:bg-zinc-950/50 overflow-hidden">
@@ -84,35 +103,21 @@ export const LogoMarquee: React.FC = () => {
       </div>
 
       {/* Бесконечная плавная лента интеграций */}
-      <div className="relative w-full overflow-hidden">
+      <div className="group relative w-full overflow-hidden">
         {/* Градиентные маски по краям */}
         <div className="pointer-events-none absolute inset-y-0 left-0 z-10 w-16 sm:w-32 bg-gradient-to-r from-zinc-50/90 via-zinc-50/60 to-transparent dark:from-zinc-950/90 dark:via-zinc-950/60" />
         <div className="pointer-events-none absolute inset-y-0 right-0 z-10 w-16 sm:w-32 bg-gradient-to-l from-zinc-50/90 via-zinc-50/60 to-transparent dark:from-zinc-950/90 dark:via-zinc-950/60" />
 
-        <div className="animate-marquee flex gap-3.5 py-1.5 px-2">
-          {marqueeItems.map((item, idx) => {
-            const Icon = item.icon;
-            return (
-              <div
-                key={idx}
-                className="flex items-center gap-3 rounded-xl border border-black/[0.07] bg-white/95 px-4 py-2.5 shadow-2xs backdrop-blur-xs transition-all hover:border-black/[0.16] hover:shadow-xs hover:-translate-y-0.5 dark:border-white/[0.08] dark:bg-zinc-900/90 dark:hover:border-white/[0.18] shrink-0 cursor-default"
-              >
-                <div
-                  className={`flex size-8 shrink-0 items-center justify-center rounded-lg ${item.color}`}
-                >
-                  <Icon className="size-4" />
-                </div>
-                <div className="text-left">
-                  <p className="text-xs font-semibold text-zinc-900 dark:text-white whitespace-nowrap">
-                    {item.name}
-                  </p>
-                  <p className="text-[10px] font-medium text-zinc-400 dark:text-zinc-500 whitespace-nowrap">
-                    {item.category}
-                  </p>
-                </div>
-              </div>
-            );
-          })}
+        <div className="flex w-max py-1.5">
+          <div className="animate-marquee flex shrink-0 items-center gap-3.5 pr-3.5">
+            {trackItems.map((item, idx) => renderCard(item, `track1-${idx}`))}
+          </div>
+          <div
+            className="animate-marquee flex shrink-0 items-center gap-3.5 pr-3.5"
+            aria-hidden="true"
+          >
+            {trackItems.map((item, idx) => renderCard(item, `track2-${idx}`))}
+          </div>
         </div>
       </div>
     </section>

@@ -190,3 +190,28 @@
   .portal-rise { animation: none; }
   .owner-skeleton::after { animation: none; }
 }
+
+/* Бесконечная бегущая строка интеграций */
+@keyframes landing-marquee {
+  0% {
+    transform: translateX(0%);
+  }
+  100% {
+    transform: translateX(-100%);
+  }
+}
+
+.animate-marquee {
+  animation: landing-marquee 35s linear infinite;
+  will-change: transform;
+}
+
+.group:hover .animate-marquee {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-marquee {
+    animation-play-state: paused;
+  }
+}
