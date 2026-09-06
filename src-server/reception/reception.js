@@ -157,7 +157,7 @@ async function validateLinks(db, current, value) {
     clientId ? db.get("SELECT id,full_name,phone FROM clients WHERE id=? AND clinic_id=? AND status='active'", [clientId, current.clinicId]) : null,
     petId ? db.get("SELECT id,alias,client_id FROM pets WHERE id=? AND clinic_id=? AND status='active'", [petId, current.clinicId]) : null,
     assignedMembershipId ? db.get("SELECT m.id,a.name FROM memberships m JOIN accounts a ON a.id=m.account_id WHERE m.id=? AND m.clinic_id=? AND m.is_banned=0 AND a.is_banned=0", [assignedMembershipId, current.clinicId]) : null,
-    assignedDoctorId ? db.get("SELECT m.id,a.name FROM memberships m JOIN accounts a ON a.id=m.account_id WHERE m.id=? AND m.clinic_id=? AND m.role='doctor' AND m.is_banned=0 AND a.is_banned=0", [assignedDoctorId, current.clinicId]) : null,
+    assignedDoctorId ? db.get("SELECT m.id,a.name FROM memberships m JOIN accounts a ON a.id=m.account_id LEFT JOIN membership_role_assignments mra ON mra.membership_id=m.id LEFT JOIN clinic_roles cr ON cr.id=mra.role_id AND cr.clinic_id=m.clinic_id AND cr.status='active' WHERE m.id=? AND m.clinic_id=? AND COALESCE(cr.code,m.role) IN ('doctor','chief_doctor') AND m.is_banned=0 AND a.is_banned=0", [assignedDoctorId, current.clinicId]) : null,
     appointmentId ? db.get("SELECT id,canonical_client_id,pet_id,doctor_membership_id FROM clinic_appointments WHERE id=? AND subdomain=?", [appointmentId, current.subdomain]) : null,
   ]);
   if (branchId && !branch) throw problem(404, "branch_not_found", "Филиал недоступен");
@@ -220,7 +220,7 @@ export function registerReceptionRoutes({ app, db, requirePermission }) {
     const [branches, staff, doctors] = await Promise.all([
       db.all("SELECT id,name FROM clinic_branches WHERE subdomain=? AND status='active' ORDER BY name", [current.subdomain]),
       db.all("SELECT m.id,a.name,m.role FROM memberships m JOIN accounts a ON a.id=m.account_id WHERE m.clinic_id=? AND m.role!='client' AND m.is_banned=0 AND a.is_banned=0 ORDER BY a.name", [current.clinicId]),
-      db.all("SELECT m.id,a.name FROM memberships m JOIN accounts a ON a.id=m.account_id WHERE m.clinic_id=? AND m.role='doctor' AND m.is_banned=0 AND a.is_banned=0 ORDER BY a.name", [current.clinicId]),
+      db.all("SELECT DISTINCT m.id,a.name FROM memberships m JOIN accounts a ON a.id=m.account_id LEFT JOIN membership_role_assignments mra ON mra.membership_id=m.id LEFT JOIN clinic_roles cr ON cr.id=mra.role_id AND cr.clinic_id=m.clinic_id AND cr.status='active' WHERE m.clinic_id=? AND COALESCE(cr.code,m.role) IN ('doctor','chief_doctor') AND m.is_banned=0 AND a.is_banned=0 ORDER BY a.name", [current.clinicId]),
     ]);
     res.json({ branches, staff, doctors, sources: [...SOURCES], statuses: [...STATUSES] });
   }));

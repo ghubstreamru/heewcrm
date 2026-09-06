@@ -1930,7 +1930,8 @@ export const OwnerDashboard: React.FC = () => {
     currentPath === "/documents";
   const canViewDashboard =
     user?.permissions.includes("dashboard.manage") ?? false;
-  const isDoctorWorkdayRoute = user?.role === "doctor" &&
+  const isDoctor = user?.role === "doctor" || user?.role === "chief_doctor";
+  const isDoctorWorkdayRoute = isDoctor &&
     (currentPath === "/workday" || (currentPath === "/" && !canViewDashboard));
   const isDashboardRoute = currentPath === "/" && canViewDashboard;
   const selectedClientId = isClientsRoute
@@ -1939,6 +1940,46 @@ export const OwnerDashboard: React.FC = () => {
   const selectedPetId = isPetsRoute
     ? Number(currentPath.match(/^\/pets\/(\d+)/)?.[1]) || null
     : null;
+  const isDemoMode =
+    user?.subdomain === "myclinic" ||
+    Boolean(user?.is_sandbox) ||
+    Number(user?.clinic_id) === 1;
+  const [isResettingDemo, setIsResettingDemo] = useState(false);
+
+  const handleResetDemo = async () => {
+    if (
+      !window.confirm(
+        "Вернуть демонстрационную клинику к исходному эталонному состоянию на сегодняшнюю дату? Все внесённые тестовые изменения будут перезаписаны.",
+      )
+    ) {
+      return;
+    }
+    setIsResettingDemo(true);
+    const toastId = toast.loading("Сброс и актуализация демо-данных...");
+    try {
+      const response = await fetch("/api/demo/refresh", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+      });
+      const resJson = await response.json();
+      if (!response.ok) {
+        throw new Error(resJson.error || "Ошибка сброса демо-данных");
+      }
+      toast.success(
+        resJson.message || "Демо-данные успешно возвращены к исходному виду!",
+        { id: toastId },
+      );
+      setTimeout(() => {
+        window.location.reload();
+      }, 500);
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error ? err.message : "Не удалось обновить демо-данные";
+      toast.error(msg, { id: toastId });
+    } finally {
+      setIsResettingDemo(false);
+    }
+  };
   const isPetEditRoute = isPetsRoute && currentPath.endsWith("/edit");
   const selectedAppointmentId = isAppointmentsRoute ? Number(currentPath.match(/^\/appointments\/(\d+)/)?.[1]) || null : null;
   const isAppointmentNewRoute = isAppointmentsRoute && currentPath === "/appointments/new";
@@ -2035,41 +2076,52 @@ export const OwnerDashboard: React.FC = () => {
 
     if (routeAllowed) return;
 
-    const roleFallback = user.role === "doctor" && permissions.includes("appointments.view")
-      ? "/"
-      : permissions.includes("reception.manage") && !permissions.includes("medical_records.view")
-        ? "/reception"
-        : permissions.some((permission) => permission.startsWith("billing.")) && !permissions.includes("appointments.view")
-          ? "/billing"
-          : permissions.includes("medical_records.view") && !permissions.includes("appointments.create")
-            ? "/medical-records"
-            : null;
-    const fallback = canViewDashboard
-      ? "/"
-      : roleFallback
-        ? roleFallback
-      : permissions.includes("appointments.view")
-        ? "/appointments"
-        : permissions.includes("clients.view")
-          ? "/clients"
-          : permissions.includes("pets.view")
-            ? "/pets"
-          : permissions.includes("medical_records.view")
-            ? "/medical-records"
-            : permissions.includes("tasks.view")
-              ? "/tasks"
-            : permissions.includes("telephony.view") && telephonyEnabled
-              ? "/telephony"
-            : permissions.includes("vaccinations.view")
-              ? "/vaccinations"
-              : permissions.some((permission) => permission.startsWith("billing."))
-                ? "/billing"
-                : null;
+    const getRoleDefaultRoute = () => {
+      const r = user.role;
+      if (r === "doctor" || r === "chief_doctor") {
+        return permissions.includes("appointments.view") ? "/workday" : "/tasks";
+      }
+      if (r === "registrar") {
+        return permissions.includes("reception.view") ? "/reception" : "/appointments";
+      }
+      if (r === "cashier" || r === "accountant") {
+        return "/billing";
+      }
+      if (r === "inventory_manager") {
+        return "/inventory";
+      }
+      if (r === "laboratory") {
+        return "/laboratory";
+      }
+      if (r === "hospital_doctor") {
+        return "/hospital";
+      }
+      if (canViewDashboard) {
+        return "/";
+      }
+      if (permissions.includes("reception.view")) return "/reception";
+      if (permissions.includes("appointments.view")) return "/appointments";
+      if (permissions.includes("clients.view")) return "/clients";
+      if (permissions.includes("pets.view")) return "/pets";
+      if (permissions.includes("medical_records.view")) return "/medical-records";
+      if (permissions.includes("tasks.view")) return "/tasks";
+      if (permissions.some((permission) => permission.startsWith("billing."))) return "/billing";
+      if (permissions.includes("inventory.view")) return "/inventory";
+      if (permissions.includes("hospital.census.view")) return "/hospital";
+      if (permissions.includes("laboratory.view")) return "/laboratory";
+      if (permissions.includes("telephony.view") && telephonyEnabled) return "/telephony";
+      if (permissions.includes("vaccinations.view")) return "/vaccinations";
+      return "/profile";
+    };
+
+    const fallback = getRoleDefaultRoute();
 
     if (fallback && fallback !== currentPath) {
       window.history.replaceState({}, "", fallback);
       setCurrentPath(fallback);
-      toast.error("Раздел недоступен. Открыт первый доступный раздел.");
+      if (currentPath !== "/") {
+        toast.error("Раздел недоступен. Открыт рабочий раздел.");
+      }
     }
   }, [
     canViewDashboard,
@@ -2551,17 +2603,23 @@ export const OwnerDashboard: React.FC = () => {
       items: [
         { id: "dashboard", label: "Обзор", path: "/", icon: LayoutDashboard, active: isDashboardRoute, visible: canViewDashboard },
         { id: "reports", label: "Отчёты", path: "/reports", icon: BarChart3, active: isReportsRoute, visible: Boolean(user?.permissions.includes("reports.view")) },
-        { id: "doctor-day", label: "Мой день", path: "/workday", icon: Stethoscope, active: isDoctorWorkdayRoute, visible: user?.role === "doctor" && Boolean(user.permissions.includes("appointments.view")) },
+        { id: "doctor-day", label: "Мой день", path: "/workday", icon: Stethoscope, active: isDoctorWorkdayRoute, visible: isDoctor && Boolean(user?.permissions.includes("appointments.view")) },
       ],
     },
     {
       id: "work",
       label: "Работа",
-      items: [
-        { id: "appointments", label: "Расписание", path: "/appointments", icon: CalendarDays, active: isAppointmentsRoute, visible: Boolean(user?.permissions.includes("appointments.view")) },
-        { id: "reception", label: "Регистратура", path: "/reception", icon: UserRound, active: isReceptionRoute, visible: Boolean(user?.permissions.includes("reception.view")) },
-        { id: "tasks", label: user?.role === "doctor" ? "Мои дела" : "Поручения", path: "/tasks", icon: ListTodo, active: isTasksRoute, visible: Boolean(user?.permissions.includes("tasks.view")) },
-      ],
+      items: user?.role === "registrar"
+        ? [
+            { id: "reception", label: "Регистратура", path: "/reception", icon: UserRound, active: isReceptionRoute, visible: Boolean(user?.permissions.includes("reception.view")) },
+            { id: "appointments", label: "Расписание", path: "/appointments", icon: CalendarDays, active: isAppointmentsRoute, visible: Boolean(user?.permissions.includes("appointments.view")) },
+            { id: "tasks", label: isDoctor ? "Мои дела" : "Поручения", path: "/tasks", icon: ListTodo, active: isTasksRoute, visible: Boolean(user?.permissions.includes("tasks.view")) },
+          ]
+        : [
+            { id: "appointments", label: "Расписание", path: "/appointments", icon: CalendarDays, active: isAppointmentsRoute, visible: Boolean(user?.permissions.includes("appointments.view")) },
+            { id: "reception", label: "Регистратура", path: "/reception", icon: UserRound, active: isReceptionRoute, visible: Boolean(user?.permissions.includes("reception.view")) },
+            { id: "tasks", label: isDoctor ? "Мои дела" : "Поручения", path: "/tasks", icon: ListTodo, active: isTasksRoute, visible: Boolean(user?.permissions.includes("tasks.view")) },
+          ],
     },
     {
       id: "clients",
@@ -2658,7 +2716,7 @@ export const OwnerDashboard: React.FC = () => {
               Дашборд
             </button>
           )}
-          {user?.role === "doctor" && user.permissions.includes("appointments.view") && (
+          {isDoctor && user.permissions.includes("appointments.view") && (
             <button
               onClick={() => navigate("/workday")}
               className={cn(
@@ -2757,7 +2815,7 @@ export const OwnerDashboard: React.FC = () => {
               )}
             >
               <ListTodo className="size-4" />
-              {user?.role === "doctor" ? "Мои дела" : "Поручения"}
+              {isDoctor ? "Мои дела" : "Поручения"}
             </button>
           )}
           {user?.permissions.includes("telephony.view") && telephonyEnabled && (
@@ -2886,7 +2944,7 @@ export const OwnerDashboard: React.FC = () => {
               ) : isTasksRoute ? (
                 <div className="flex h-full items-center gap-2 px-4 text-sm font-medium">
                   <ListTodo className="size-4 text-muted-foreground" />
-                  {user?.role === "doctor" ? "Мои дела" : "Контроль поручений"}
+                  {isDoctor ? "Мои дела" : "Контроль поручений"}
                 </div>
               ) : isTelephonyRoute ? (
                 <div className="flex h-full items-center gap-2 px-4 text-sm font-medium">
@@ -3049,6 +3107,27 @@ export const OwnerDashboard: React.FC = () => {
                 </div>
               )}
 
+              {isDemoMode && (
+                <div className="flex items-center border-l border-border px-2">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={isResettingDemo}
+                    onClick={handleResetDemo}
+                    className="h-8 gap-1.5 px-2.5 text-xs font-medium border-amber-300/80 bg-amber-50/70 text-amber-900 hover:bg-amber-100 hover:text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200 shadow-none"
+                    title="Сбросить демо-клинику к эталонному виду на сегодняшнее число"
+                  >
+                    <RefreshCw
+                      className={cn(
+                        "size-3.5 text-amber-600 dark:text-amber-400",
+                        isResettingDemo && "animate-spin",
+                      )}
+                    />
+                    <span className="hidden md:inline">Сбросить демо</span>
+                  </Button>
+                </div>
+              )}
+
               <div
                 ref={profileMenuRef}
                 className="relative h-full border-l border-border"
@@ -3079,7 +3158,7 @@ export const OwnerDashboard: React.FC = () => {
                   >
                     <div className="border-b border-border px-2.5 py-2">
                       <p className="truncate text-sm font-medium">{user?.name || user?.username || "Пользователь"}</p>
-                      <p className="truncate text-xs text-muted-foreground">{user?.role === "clinic_owner" ? "Владелец клиники" : "Сотрудник клиники"}</p>
+                      <p className="truncate text-xs text-muted-foreground">{user?.role_name || (user?.role === "clinic_owner" ? "Владелец клиники" : isDoctor ? "Ветеринарный врач" : "Сотрудник клиники")}</p>
                     </div>
                     <button
                       type="button"
@@ -3100,6 +3179,29 @@ export const OwnerDashboard: React.FC = () => {
                       Настройки
                     </button>}
                     <div className="my-1 border-t border-border" />
+                    {isDemoMode && (
+                      <>
+                        <button
+                          type="button"
+                          className="flex h-9 w-full items-center gap-2 rounded-md px-2.5 text-left text-sm text-amber-700 hover:bg-amber-50 dark:text-amber-300 dark:hover:bg-amber-950/50"
+                          role="menuitem"
+                          disabled={isResettingDemo}
+                          onClick={() => {
+                            setIsProfileMenuOpen(false);
+                            handleResetDemo();
+                          }}
+                        >
+                          <RefreshCw
+                            className={cn(
+                              "size-4 text-amber-600 dark:text-amber-400",
+                              isResettingDemo && "animate-spin",
+                            )}
+                          />
+                          Сбросить демо
+                        </button>
+                        <div className="my-1 border-t border-border" />
+                      </>
+                    )}
                     <button
                       type="button"
                       className="flex h-9 w-full items-center gap-2 rounded-md px-2.5 text-left text-sm text-destructive hover:bg-destructive/10"

@@ -329,7 +329,8 @@ try {
       doctorId: appointmentOptions.body.doctors[0].id,
       branchId: appointmentOptions.body.branches[0].id,
       appointmentAt: new Date(Date.now() + 14 * 86400000).toISOString(),
-      reason: 'Проверка каскадного архива', status: 'planned', channel: 'phone'
+      reason: 'Проверка каскадного архива', status: 'planned', channel: 'phone',
+      overrideSchedule: true, overrideReason: 'Проверка каскадного архива'
     })
   }, ownerCookie);
   if (cascadeAppointment.response.status !== 201) throw new Error(`Cascade appointment fixture failed: ${JSON.stringify(cascadeAppointment.body)}`);

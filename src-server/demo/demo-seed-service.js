@@ -4,6 +4,10 @@ import path from "node:path";
 import { copyFile, unlink } from "node:fs/promises";
 import { spawn } from "node:child_process";
 
+import { seedRichDemoData, ensureFreshDemoData } from "./rich-demo-seed-service.js";
+
+export { seedRichDemoData, ensureFreshDemoData };
+
 // Deterministic bcrypt password hashes for standard dev users
 // Passwords: admin123, owner123, doctor123, client123
 export const DEMO_PASSWORD_HASHES = Object.freeze({
@@ -20,14 +24,23 @@ export const DEMO_PASSWORD_HASHES = Object.freeze({
  * @param {object} options
  * @param {object} options.db - SQLite or database client handle
  * @param {string} [options.subdomain='myclinic'] - Target clinic subdomain
- * @param {string} [options.clinicName='Ветеринарный Центр "Айболит"']
+ * @param {string} [options.clinicName='Ветеринарный госпиталь "Айболит"']
  * @returns {Promise<object>} Summary of seeded entities
  */
 export async function seedDemoData({
   db,
   subdomain = "myclinic",
+  clinicName = 'Ветеринарный госпиталь "Айболит"',
+} = {}) {
+  return await seedRichDemoData({ db, subdomain, clinicName });
+}
+
+export async function legacySeedDemoData({
+  db,
+  subdomain = "myclinic",
   clinicName = 'Ветеринарный Центр "Айболит"',
 } = {}) {
+
   if (!db) throw new Error("[CRITICAL] Database handle is required for seedDemoData");
 
   console.log(`[INFO] Starting deterministic demo seed for subdomain: ${subdomain}`);

@@ -104,7 +104,7 @@ export const RUNBOOKS_DATA: Record<string, RunbookData> = {
       {
         title: 'Шаг 2: Альтернативный запуск через консоль сервера по SSH',
         description: 'Если веб-интерфейс недоступен, выполнить команду через cURL на сервере:',
-        command: 'curl -X POST https://crm.heew.ru/api/admin/system/wal-checkpoint -H "Authorization: Bearer $SERVER_ADMIN_TOKEN"',
+        command: 'curl -X POST https://heew.ru/api/admin/system/wal-checkpoint -H "Authorization: Bearer $SERVER_ADMIN_TOKEN"',
       },
       {
         title: 'Шаг 3: Контроль результата',
@@ -132,7 +132,7 @@ export const RUNBOOKS_DATA: Record<string, RunbookData> = {
         text: 'Врач сообщает: «Не открывается карточка приема / ошибка Record not found».',
       },
       {
-        text: 'Открыть https://crm.heew.ru/backoffice2?tab=system. В блоке «Целостность базы данных» нажать кнопку «Сканировать Foreign Keys».',
+        text: 'Открыть https://heew.ru/backoffice2?tab=system. В блоке «Целостность базы данных» нажать кнопку «Сканировать Foreign Keys».',
         actions: [{ label: 'Проверить целостность БД', url: '/backoffice2?tab=system' }],
       },
     ],
@@ -171,7 +171,7 @@ export const RUNBOOKS_DATA: Record<string, RunbookData> = {
         text: 'Администраторы клиники сообщают: «Не всплывают карточки клиентов при входящих звонках».',
       },
       {
-        text: 'Открыть https://crm.heew.ru/backoffice2?tab=jobs. Проверить размер очереди queue:webhooks_dlq: если значение > 0, внешняя АТС временно отклоняла запросы.',
+        text: 'Открыть https://heew.ru/backoffice2?tab=jobs. Проверить размер очереди queue:webhooks_dlq: если значение > 0, внешняя АТС временно отклоняла запросы.',
         actions: [{ label: 'Очередь DLQ и воркеры', url: '/backoffice2?tab=jobs' }],
       },
     ],
@@ -210,14 +210,14 @@ export const RUNBOOKS_DATA: Record<string, RunbookData> = {
         text: 'Подозрение на компрометацию учетной записи или попытку несанкционированного скачивания базы клиентов.',
       },
       {
-        text: 'Открыть https://crm.heew.ru/backoffice2?tab=audit. Установить фильтр по clinic_id и проверить события: EXPORT_CLIENTS_CSV, BULK_DELETE, FAILED_LOGIN_ATTEMPTS.',
+        text: 'Открыть https://heew.ru/backoffice2?tab=audit. Установить фильтр по clinic_id и проверить события: EXPORT_CLIENTS_CSV, BULK_DELETE, FAILED_LOGIN_ATTEMPTS.',
         actions: [{ label: 'Журнал аудита безопасности', url: '/backoffice2?tab=audit' }],
       },
     ],
     steps: [
       {
         title: 'Шаг 1: Блокировка скомпрометированного сотрудника',
-        description: 'Открыть https://crm.heew.ru/backoffice2?tab=clinics ➔ выбрать клинику ➔ «Пользователи». Нажать «Заблокировать доступ» напротив нужного аккаунта.',
+        description: 'Открыть https://heew.ru/backoffice2?tab=clinics ➔ выбрать клинику ➔ «Пользователи». Нажать «Заблокировать доступ» напротив нужного аккаунта.',
       },
       {
         title: 'Шаг 2: Экстренная инвалидация всех активных сессий (Force Logout)',
@@ -249,7 +249,7 @@ export const RUNBOOKS_DATA: Record<string, RunbookData> = {
         text: 'Врач сообщает: «AI-ассистент выдает ошибку: Лимит AI-кредитов исчерпан».',
       },
       {
-        text: 'Открыть https://crm.heew.ru/backoffice2?tab=clinics ➔ найти клинику ➔ блок «AI Квоты и Леджер». Убедиться, что ai_credits_balance <= 0.',
+        text: 'Открыть https://heew.ru/backoffice2?tab=clinics ➔ найти клинику ➔ блок «AI Квоты и Леджер». Убедиться, что ai_credits_balance <= 0.',
         actions: [{ label: 'Управление клиниками и квотами', url: '/backoffice2?tab=clinics' }],
       },
     ],
@@ -290,7 +290,7 @@ export const RUNBOOKS_DATA: Record<string, RunbookData> = {
     steps: [
       {
         title: 'Шаг 1: Мгновенная стабилизация (Kill-Switch)',
-        description: 'Открыть https://crm.heew.ru/backoffice2?tab=flags. Переключить флаг модуля кастомных полей в режим «legacy_pilot» (или нажать «Аварийный Kill-Switch No-Code») и нажать «Применить». Расчет формул отключится в памяти за 50мс.',
+        description: 'Открыть https://heew.ru/backoffice2?tab=flags. Переключить флаг модуля кастомных полей в режим «legacy_pilot» (или нажать «Аварийный Kill-Switch No-Code») и нажать «Применить». Расчет формул отключится в памяти за 50мс.',
         actions: [{ label: 'Фиче-флаги платформы', url: '/backoffice2?tab=flags' }],
       },
       {
@@ -363,7 +363,7 @@ export const RUNBOOKS_DATA: Record<string, RunbookData> = {
         text: 'Кассир не может пробить чек: «Кассовая смена заблокирована другой операцией».',
       },
       {
-        text: 'Открыть https://crm.heew.ru/backoffice2?tab=incidents и найти активный инцидент с тегом billing / cash_mutex.',
+        text: 'Открыть https://heew.ru/backoffice2?tab=incidents и найти активный инцидент с тегом billing / cash_mutex.',
         actions: [{ label: 'Раздел инцидентов', url: '/backoffice2?tab=incidents' }],
       },
     ],
@@ -440,7 +440,7 @@ export const RUNBOOKS_DATA: Record<string, RunbookData> = {
         text: 'Получение оповещения: Алерт поступает в канал Loop.ru (#sre-alerts) и через Ntfy на смартфон дежурного.',
       },
       {
-        text: 'Открыть https://crm.heew.ru/backoffice2?tab=incidents.',
+        text: 'Открыть https://heew.ru/backoffice2?tab=incidents.',
         actions: [{ label: 'Центр инцидентов', url: '/backoffice2?tab=incidents' }],
       },
     ],
@@ -521,7 +521,7 @@ export const RUNBOOKS_DATA: Record<string, RunbookData> = {
         text: 'Клиника ошибочно загрузила некорректный файл базы данных.',
       },
       {
-        text: 'Открыть https://crm.heew.ru/backoffice2?tab=data_migrations.',
+        text: 'Открыть https://heew.ru/backoffice2?tab=data_migrations.',
         actions: [{ label: 'Раздел миграций данных', url: '/backoffice2?tab=data_migrations' }],
       },
     ],

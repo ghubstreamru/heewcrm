@@ -15,7 +15,6 @@ import {
   EyeOff,
   Lock,
   Mail,
-  PawPrint,
   Plus,
   ShieldCheck,
 } from 'lucide-react';
@@ -28,7 +27,8 @@ interface WorkspaceOption {
   id: number;
   username: string;
   subdomain: string;
-  role: 'super_admin' | 'tech_support_l1' | 'tech_support_l2' | 'tech_support_l3' | 'clinic_owner' | 'doctor' | 'client';
+  role: string;
+  role_name?: string;
   name: string;
   clinic_name?: string;
   workspace_name: string;
@@ -40,8 +40,18 @@ const roleNames: Record<string, string> = {
   tech_support_l1: 'Техподдержка L1',
   tech_support_l2: 'Техподдержка L2',
   tech_support_l3: 'Техподдержка L3',
-  clinic_owner: 'Владелец',
-  doctor: 'Врач',
+  clinic_owner: 'Владелец клиники',
+  manager: 'Управляющий клиники',
+  chief_doctor: 'Главный врач',
+  doctor: 'Ветеринарный врач',
+  hospital_doctor: 'Врач стационара',
+  assistant: 'Ассистент врача',
+  laboratory: 'Лаборант',
+  registrar: 'Администратор (Регистратор)',
+  cashier: 'Кассир',
+  groomer: 'Грумер',
+  accountant: 'Бухгалтер',
+  inventory_manager: 'Заведующий складом',
   client: 'Клиент',
 };
 
@@ -83,6 +93,28 @@ export const LoginForm: React.FC<LoginFormProps> = ({ portalType }) => {
   const platformName = settings?.platform_name || 'Heew';
   const allowRegistration = settings?.allow_owner_registration === 'true' && portalType === 'clinic';
 
+  const handleDemoLogin = async () => {
+    setIsLoading(true);
+    const toastId = toast.loading('Вход в демонстрационную клинику...');
+    try {
+      const result = await login('owner@ibolit.ru', 'owner123');
+      if (result.status === 'authenticated') {
+        toast.success('Добро пожаловать в демо-клинику!', { id: toastId });
+        setShowLanding(false);
+      } else if (result.status === 'select_workspace' && result.workspaces?.length) {
+        await selectWorkspace(result.workspaces[0]);
+        toast.success('Добро пожаловать в демо-клинику!', { id: toastId });
+        setShowLanding(false);
+      } else {
+        toast.error('Не удалось войти в демо-аккаунт', { id: toastId });
+      }
+    } catch {
+      toast.error('Ошибка входа в демо-аккаунт', { id: toastId });
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
   if (showLanding && portalType === 'clinic') {
     return (
       <LandingPage
@@ -91,6 +123,7 @@ export const LoginForm: React.FC<LoginFormProps> = ({ portalType }) => {
           setIsRegistering(true);
           setShowLanding(false);
         }}
+        onDemoLoginClick={handleDemoLogin}
       />
     );
   }
@@ -193,7 +226,7 @@ export const LoginForm: React.FC<LoginFormProps> = ({ portalType }) => {
                           <span className="min-w-0">
                             <span className="block truncate text-sm font-medium">{workspace.workspace_name}</span>
                             <span className="mt-1 block text-xs text-muted-foreground">
-                              {roleNames[workspace.role]} · {workspace.name}
+                              {workspace.role_name || roleNames[workspace.role] || workspace.role} · {workspace.name}
                             </span>
                           </span>
                           <ArrowRight className="size-4 text-muted-foreground" />
@@ -322,7 +355,7 @@ function ClientLoginForm() {
           <img src={loginDog} alt="" className="absolute inset-0 size-full object-cover object-[58%_center] mix-blend-multiply opacity-90" />
           <div className="absolute inset-0 bg-gradient-to-t from-[#30263e]/85 via-transparent to-[#e1d5f5]/20" />
           <div className="relative flex min-h-screen flex-col justify-between p-10 xl:p-14">
-            <div className="flex items-center gap-3 text-white"><div className="flex size-10 items-center justify-center rounded-2xl bg-white/90 text-[#24272a]"><PawPrint className="size-5" /></div><span className="text-xl font-semibold tracking-tight">Heew</span></div>
+            <div className="flex items-center gap-3 text-white"><img src="/favicon.svg" alt="Heew" className="size-9 object-contain" /><span className="text-xl font-semibold tracking-tight">Heew</span></div>
             <div className="max-w-md text-white"><p className="mb-4 text-xs font-semibold uppercase tracking-[.2em] text-white/70">Heew Care</p><h1 className="text-5xl font-semibold leading-[1.03] tracking-[-.04em] xl:text-6xl">Здоровье питомца всегда рядом</h1><p className="mt-6 max-w-sm text-base leading-7 text-white/75">Записи, назначения и важные документы в одном спокойном пространстве.</p></div>
           </div>
         </section>
@@ -331,11 +364,11 @@ function ClientLoginForm() {
           <div className="owner-login-mobile-hero relative h-[30svh] min-h-[185px] max-h-[245px] overflow-hidden bg-[#ffe5a6] lg:hidden">
             <img src={loginDog} alt="" className="absolute inset-0 size-full object-cover object-[58%_center] mix-blend-multiply opacity-90" />
             <div className="absolute inset-0 bg-gradient-to-b from-transparent via-transparent to-[#f6f5f1]" />
-            <div className="relative flex items-center gap-3 p-5"><div className="flex size-9 items-center justify-center rounded-xl bg-white/90 text-[#24272a]"><PawPrint className="size-5" /></div><span className="text-lg font-semibold">Heew</span></div>
+            <div className="relative flex items-center gap-3 p-5"><img src="/favicon.svg" alt="Heew" className="size-8 object-contain" /><span className="text-lg font-semibold">Heew</span></div>
           </div>
           <div className="owner-login-form-wrap relative z-10 -mt-8 min-h-0 flex-1 rounded-t-[32px] bg-[#f6f5f1] px-5 pb-4 pt-6 sm:mx-auto sm:w-full sm:max-w-[520px] sm:px-8 lg:mt-0 lg:flex-none lg:max-w-[500px] lg:px-10 lg:py-0 xl:max-w-[560px] xl:px-14">
             <div className="owner-login-stagger">
-              <div className="mb-10 hidden items-center gap-3 lg:flex"><div className="flex size-10 items-center justify-center rounded-2xl bg-[#202326] text-white"><PawPrint className="size-5" /></div><span className="text-xl font-semibold tracking-tight">Heew</span></div>
+              <div className="mb-10 hidden items-center gap-3 lg:flex"><img src="/favicon.svg" alt="Heew" className="size-9 object-contain" /><span className="text-xl font-semibold tracking-tight">Heew</span></div>
               <p className="text-xs font-semibold uppercase tracking-[.2em] text-[#766d82]">Кабинет владельца</p>
               <h2 className="mt-3 text-4xl font-semibold leading-tight tracking-[-.04em] sm:text-5xl">Войти в Heew</h2>
               <p className="mt-3 max-w-md text-sm leading-6 text-muted-foreground">История здоровья и записи ваших питомцев в одном месте.</p>

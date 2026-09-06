@@ -7,8 +7,19 @@ export type UserRole =
   | 'tech_support_l2'
   | 'tech_support_l3'
   | 'clinic_owner'
+  | 'manager'
+  | 'chief_doctor'
   | 'doctor'
-  | 'client';
+  | 'hospital_doctor'
+  | 'assistant'
+  | 'laboratory'
+  | 'registrar'
+  | 'cashier'
+  | 'groomer'
+  | 'accountant'
+  | 'inventory_manager'
+  | 'client'
+  | (string & {});
 
 export interface User {
   id: number;
@@ -16,6 +27,7 @@ export interface User {
   username: string;
   subdomain: string;
   role: UserRole;
+  role_name?: string;
   name: string;
   avatarUrl?: string;
   clinic_name?: string;

@@ -186,7 +186,7 @@ export async function initSsoDatabase(db) {
       env: "BACKOFFICE_SSO_CLIENT_SECRET",
       name: "Heew Backoffice SSO",
       redirect_uris: [
-        "https://crm.heew.ru/backoffice2",
+        "https://heew.ru/backoffice2",
         "http://localhost:5000/backoffice2",
         "http://127.0.0.1:5000/backoffice2",
       ],
@@ -198,7 +198,7 @@ export async function initSsoDatabase(db) {
       env: "PORTAL_SSO_CLIENT_SECRET",
       name: "Heew Client Portal",
       redirect_uris: [
-        "https://crm.heew.ru/portal/callback",
+        "https://heew.ru/portal/callback",
         "http://localhost:5173/portal/callback",
         "http://127.0.0.1:5173/portal/callback",
       ],

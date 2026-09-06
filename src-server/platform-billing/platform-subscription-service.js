@@ -273,8 +273,8 @@ export async function syncClinicUsage(db, clinicId) {
     `SELECT COUNT(DISTINCT m.id) AS count
      FROM memberships m
      LEFT JOIN membership_role_assignments mra ON mra.membership_id = m.id
-     LEFT JOIN clinic_roles cr ON cr.id = mra.role_id
-     WHERE m.clinic_id = ? AND m.is_banned = 0 AND (m.role = 'doctor' OR cr.code = 'doctor')`,
+     LEFT JOIN clinic_roles cr ON cr.id = mra.role_id AND cr.status = 'active'
+     WHERE m.clinic_id = ? AND m.is_banned = 0 AND COALESCE(cr.code, m.role) IN ('doctor', 'chief_doctor')`,
     [clinicId]
   );
   const activeDoctorsCount = doctorRow?.count || 0;

@@ -19,7 +19,6 @@ export function PetDiaryMedicationCard({
   submittingMedication = null,
 }: PetDiaryMedicationCardProps) {
   const totalPrescriptions = prescriptions.length;
-  const takenCount = adherence?.takenCount ?? 0;
   const adherenceRate = adherence?.adherenceRate ?? 100;
 
   return (
@@ -46,10 +45,10 @@ export function PetDiaryMedicationCard({
         <div className="grid grid-cols-2 gap-3.5 mt-5">
           <div className="rounded-2xl bg-white/[0.08] border border-white/10 p-4">
             <div className="text-3xl font-black text-white tracking-tight">
-              {totalPrescriptions > 0 ? `${takenCount} из ${totalPrescriptions}` : "0"}
+              {totalPrescriptions > 0 ? `${loggedMedicationsToday.length} из ${totalPrescriptions}` : "0"}
             </div>
             <div className="text-xs font-semibold text-stone-300 mt-1">
-              приёмов выполнено
+              приёмов сегодня
             </div>
           </div>
 
@@ -94,7 +93,7 @@ export function PetDiaryMedicationCard({
                     {isLogged ? (
                       <span className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500/25 px-3.5 py-2 text-xs font-bold text-emerald-200 border border-emerald-500/40">
                         <Check className="size-4 text-emerald-300" />
-                        [ПРИНЯТО СЕГОДНЯ]
+                        Принято сегодня
                       </span>
                     ) : (
                       <motion.button

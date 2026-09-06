@@ -5,7 +5,6 @@ import { SuperAdminDashboard } from '@/components/dashboard/super-admin';
 import { OwnerDashboard } from '@/components/dashboard/owner-dashboard';
 import { Button } from '@/components/ui/button';
 import { Toaster } from '@/components/ui/sonner';
-import { PawPrint } from 'lucide-react';
 
 // Портал владельца лениво подгружается только для роли client —
 // так библиотека анимаций motion не попадает в общий бандл CRM.
@@ -47,20 +46,19 @@ const AppContent: React.FC = () => {
     if (window.location.pathname.startsWith('/portal/activate')) return;
 
     const currentPath = window.location.pathname;
-    let targetPath = '/';
     if (['super_admin', 'tech_support_l1', 'tech_support_l2', 'tech_support_l3'].includes(user.role)) {
-      targetPath = '/backoffice2';
+      if (currentPath !== '/backoffice2') {
+        window.history.replaceState(null, '', '/backoffice2');
+      }
     } else if (user.role === 'client') {
-      targetPath = '/client-portal';
+      if (!currentPath.startsWith('/client-portal')) {
+        window.history.replaceState(null, '', '/client-portal');
+      }
     } else {
-      targetPath = '/';
-    }
-
-    const isClientPortalPath = user.role === 'client' && currentPath.startsWith('/client-portal');
-    if (currentPath !== targetPath && !isClientPortalPath) {
-      const isParamRelevant = currentPath === targetPath;
-      const nextSearch = isParamRelevant ? window.location.search : '';
-      window.history.replaceState(null, '', targetPath + nextSearch);
+      // Клинический персонал: если пользователь оказался на платформенных или клиентских путях
+      if (currentPath === '/backoffice2' || currentPath.startsWith('/client-portal')) {
+        window.history.replaceState(null, '', '/');
+      }
     }
   }, [user, isAuthLoading, isImpersonating]);
 
@@ -93,7 +91,17 @@ const AppContent: React.FC = () => {
     tech_support_l2: 'Техподдержка L2 (Телеметрия и очереди)',
     tech_support_l3: 'Техподдержка L3 (Старший SRE)',
     clinic_owner: 'Владелец ветеринарной клиники',
+    manager: 'Управляющий клиники',
+    chief_doctor: 'Главный ветеринарный врач',
     doctor: 'Ветеринарный врач',
+    hospital_doctor: 'Врач стационара',
+    assistant: 'Ассистент ветеринарного врача',
+    laboratory: 'Сотрудник лаборатории',
+    registrar: 'Администратор (Регистратор)',
+    cashier: 'Кассир',
+    groomer: 'Грумер',
+    accountant: 'Бухгалтер',
+    inventory_manager: 'Заведующий складом',
     client: 'Клиент клиники',
   };
 
@@ -112,7 +120,7 @@ const AppContent: React.FC = () => {
               [РЕЖИМ ПРОСМОТРА]
             </span>
             <span>
-              Вы вошли от имени <strong>{user.name}</strong> ({roleNames[user.role] || user.role}) — {workspaceLabel}
+              Вы вошли от имени <strong>{user.name}</strong> ({user.role_name || roleNames[user.role] || user.role}) — {workspaceLabel}
             </span>
           </div>
           <Button 
@@ -150,7 +158,7 @@ const AppContent: React.FC = () => {
         fallback={
           <div className="flex min-h-screen items-center justify-center bg-[#f7f7f4] text-[#17191c]">
             <div className="flex flex-col items-center gap-3 text-muted-foreground">
-              <PawPrint className="size-8" />
+              <img src="/favicon.svg" alt="Heew" className="size-8 animate-pulse" />
               <span className="text-sm">Открываем кабинет…</span>
             </div>
           </div>
@@ -172,7 +180,7 @@ const AppContent: React.FC = () => {
               {user.is_sandbox ? '[ТЕСТОВАЯ ПЕСОЧНИЦА]' : '[РАБОЧИЙ КАБИНЕТ]'}
             </span>
             <span>
-              Кабинет клиники: <strong>{workspaceLabel}</strong> ({roleNames[user.role] || user.role})
+              Кабинет клиники: <strong>{workspaceLabel}</strong> ({user.role_name || roleNames[user.role] || user.role})
             </span>
           </div>
           <Button

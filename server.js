@@ -89,6 +89,7 @@ import {
   initializeWorkflowEngine,
 } from "./src-server/workflows/workflow-engine.js";
 import { workflowRecipeCatalog } from "./src-server/workflows/workflow-recipes.js";
+import { ensureFreshDemoData } from "./src-server/demo/rich-demo-seed-service.js";
 import { createAiPlatform, initializeAiPlatform } from "./src-server/ai/platform.js";
 import {
   getPlatformOverview,
@@ -594,7 +595,8 @@ function toPublicUser(user) {
     account_id: user.account_id,
     username: user.username,
     subdomain: user.subdomain || "",
-    role: user.role,
+    role: user.effective_role || user.role,
+    role_name: user.role_name || "",
     name: user.account_name || user.name,
     avatarUrl: user.avatar_data_url || "",
     clinic_name: user.clinic_name || "",
@@ -605,36 +607,103 @@ function toPublicUser(user) {
   };
 }
 
-async function getEffectivePermissions(user) {
-  if (user.role === "super_admin" || user.role === "tech_support_l3" || user.role === "clinic_owner")
-    return [...ALL_PERMISSIONS];
+async function getEffectiveRoleAndPermissions(user) {
+  if (!user) return { permissions: [], effectiveRole: "", roleName: "" };
+
+  if (user.role === "super_admin" || user.role === "tech_support_l3") {
+    return {
+      permissions: [...ALL_PERMISSIONS],
+      effectiveRole: user.role,
+      roleName: user.role === "super_admin" ? "Супер-администратор" : "Техподдержка L3",
+    };
+  }
+  if (user.role === "clinic_owner") {
+    return {
+      permissions: [...ALL_PERMISSIONS],
+      effectiveRole: "clinic_owner",
+      roleName: "Владелец клиники",
+    };
+  }
   if (user.role === "tech_support_l2") {
-    return ALL_PERMISSIONS.filter((permission) => !permission.startsWith("settings.destroy"));
+    return {
+      permissions: ALL_PERMISSIONS.filter((permission) => !permission.startsWith("settings.destroy")),
+      effectiveRole: user.role,
+      roleName: "Техподдержка L2",
+    };
   }
   if (user.role === "tech_support_l1") {
-    return ALL_PERMISSIONS.filter((permission) => permission.endsWith(".view") || permission === "ai.use");
+    return {
+      permissions: ALL_PERMISSIONS.filter((permission) => permission.endsWith(".view") || permission === "ai.use"),
+      effectiveRole: user.role,
+      roleName: "Техподдержка L1",
+    };
   }
-  if (!user.membership_id || !user.clinic_id) return [];
+  if (user.role === "client") {
+    return {
+      permissions: [],
+      effectiveRole: "client",
+      roleName: "Клиент",
+    };
+  }
+
+  const membershipId = user.membership_id ?? user.id;
+  if (!membershipId || !user.clinic_id) {
+    return {
+      permissions: user.role === "doctor" ? [...DEFAULT_DOCTOR_PERMISSIONS] : [],
+      effectiveRole: user.role,
+      roleName: user.role === "doctor" ? "Ветеринарный врач" : "",
+    };
+  }
+
   const assignedRole = await db.get(
-    `SELECT cr.id FROM membership_role_assignments mra JOIN clinic_roles cr ON cr.id = mra.role_id
-     WHERE mra.membership_id = ? AND cr.clinic_id = ? AND cr.status = 'active'`,
-    [user.membership_id, user.clinic_id],
+    `SELECT cr.id, cr.code, cr.name
+     FROM membership_role_assignments mra
+     JOIN clinic_roles cr ON cr.id = mra.role_id
+     WHERE mra.membership_id = ? AND cr.clinic_id = ? AND cr.status = 'active'
+     ORDER BY cr.is_system DESC, cr.id ASC
+     LIMIT 1`,
+    [membershipId, user.clinic_id],
   );
-  if (!assignedRole)
-    return user.role === "doctor" ? [...DEFAULT_DOCTOR_PERMISSIONS] : [];
+
+  let effectiveRole = assignedRole?.code || user.role;
+  let roleName = assignedRole?.name || "";
+
+  if (effectiveRole === "owner") {
+    effectiveRole = "clinic_owner";
+    if (!roleName) roleName = "Владелец клиники";
+  }
+
+  if (!assignedRole) {
+    const permissions = user.role === "doctor" ? [...DEFAULT_DOCTOR_PERMISSIONS] : [];
+    return {
+      permissions,
+      effectiveRole,
+      roleName: roleName || (user.role === "doctor" ? "Ветеринарный врач" : ""),
+    };
+  }
+
   const rows = await db.all(
     `SELECT DISTINCT rp.permission
      FROM role_permissions rp WHERE rp.role_id = ?`,
     [assignedRole.id],
   );
-  return rows
+  const permissions = rows
     .map((row) => row.permission)
     .filter((permission) => ALL_PERMISSIONS.includes(permission));
+
+  return { permissions, effectiveRole, roleName };
 }
 
 async function withEffectivePermissions(user) {
   if (!user) return null;
-  return { ...user, permissions: await getEffectivePermissions(user) };
+  const { permissions, effectiveRole, roleName } = await getEffectiveRoleAndPermissions(user);
+  return {
+    ...user,
+    role: effectiveRole || user.role,
+    effective_role: effectiveRole || user.role,
+    role_name: roleName || "",
+    permissions,
+  };
 }
 
 async function ensureClinicAccessRoles(clinicId) {
@@ -2301,13 +2370,18 @@ async function initializeClientSchema() {
         [legacy.id],
       );
       if (!client) {
+        const branchRow = legacy.clinic_id
+          ? await db.get("SELECT id FROM clinic_branches WHERE id = ?", [legacy.clinic_id])
+          : null;
+        const validBranchId = branchRow ? legacy.clinic_id : null;
+
         const result = await db.run(
           `INSERT INTO clients
            (clinic_id, primary_branch_id, legacy_client_id, full_name, phone, phone_normalized, created_at, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
           [
             tenant.id,
-            legacy.clinic_id,
+            validBranchId,
             legacy.id,
             legacy.full_name,
             legacy.phone || "",
@@ -2985,7 +3059,7 @@ async function initDb() {
     withEffectivePermissions,
     getBaseUrl(req) {
       if (process.env.SSO_ISSUER) return process.env.SSO_ISSUER;
-      const host = req?.headers?.["x-forwarded-host"] || req?.headers?.host || "crm.heew.ru";
+      const host = req?.headers?.["x-forwarded-host"] || req?.headers?.host || "heew.ru";
       const proto = req?.headers?.["x-forwarded-proto"] || (req?.secure ? "https" : "http");
       return `${proto}://${host}`;
     },
@@ -3643,6 +3717,13 @@ app.post("/api/auth/login", async (req, res) => {
     }
 
     const membership = memberships[0];
+    if (membership.subdomain === "myclinic" || Number(membership.clinic_id) === 1) {
+      try {
+        await ensureFreshDemoData({ db, subdomain: "myclinic", force: false });
+      } catch (err) {
+        console.warn("[WARN] Не удалось проверить актуальность демо-данных при входе:", err.message);
+      }
+    }
     const token = await createSession(
       membership.account_id,
       membership.membership_id,
@@ -3772,6 +3853,14 @@ app.post("/api/auth/switch-workspace", requireSession, async (req, res) => {
 
     if (membership.is_banned === 1 || membership.account_is_banned === 1) {
       return res.status(403).json({ error: "Доступ к выбранному пространству заблокирован" });
+    }
+
+    if (membership.subdomain === "myclinic" || Number(membership.clinic_id) === 1) {
+      try {
+        await ensureFreshDemoData({ db, subdomain: "myclinic", force: false });
+      } catch (err) {
+        console.warn("[WARN] Не удалось проверить актуальность демо-данных при смене воркспейса:", err.message);
+      }
     }
 
     await db.run(
@@ -3915,6 +4004,37 @@ app.get("/api/feature-flags", requireClinicUser, async (req, res) => {
     globallyDisabled: state.globallyDisabled,
     flags: state.flags,
   });
+});
+
+app.post("/api/demo/refresh", requireClinicUser, async (req, res) => {
+  try {
+    const isDemoClinic =
+      req.currentUser.subdomain === "myclinic" ||
+      Number(req.currentUser.clinic_id) === 1 ||
+      Boolean(req.currentUser.is_sandbox);
+
+    if (!isDemoClinic) {
+      return res.status(403).json({
+        error: "Сброс демонстрационных данных доступен только для демо-клиники",
+      });
+    }
+
+    const result = await ensureFreshDemoData({
+      db,
+      subdomain: "myclinic",
+      force: true,
+    });
+
+    res.json({
+      success: true,
+      message: "Демо-данные успешно возвращены к эталонному состоянию на сегодняшнюю дату",
+      seededAt: result.seededAt,
+      refreshed: result.refreshed,
+    });
+  } catch (err) {
+    console.error("[ERROR] Failed to refresh demo clinic:", err);
+    res.status(500).json({ error: "Не удалось обновить демонстрационные данные" });
+  }
 });
 
 function requireViewMutationReason(req, res) {
@@ -5285,7 +5405,7 @@ app.get(
   "/api/doctor/workday",
   ...requirePermission("appointments.view"),
   async (req, res) => {
-    if (req.currentUser.role !== "doctor")
+    if (req.currentUser.role !== "doctor" && req.currentUser.role !== "chief_doctor")
       return res.status(403).json({ error: "Рабочий день доступен врачу" });
     const clinic = await db.get("SELECT timezone FROM clinics WHERE id = ?", [
       req.currentUser.clinic_id,
@@ -9028,27 +9148,36 @@ app.put(
         error:
           "Завершение, отмена и неявка оформляются через смену статуса с указанием результата или причины",
       });
-    const scheduleCheck = await validateScheduleOverride(
-      req,
-      parsed.value,
-      req.body,
-    );
-    if (scheduleCheck.conflict)
-      return res
-        .status(scheduleCheck.conflict.status || 409)
-        .json(scheduleCheck.conflict);
-    const resourceScheduleConflict = await findResourceScheduleConflict(
-      req,
-      parsed.value,
-    );
-    if (resourceScheduleConflict)
-      return res.status(409).json(resourceScheduleConflict);
-    const conflict = await findAppointmentConflict(
-      req,
-      parsed.value,
-      existing.id,
-    );
-    if (conflict) return res.status(409).json(conflict);
+    const timingChanged =
+      appointmentWasMoved(existing, parsed.value) ||
+      Number(existing.duration_minutes || 0) !==
+        Number(parsed.value.durationMinutes || 0);
+    let scheduleCheck = { conflict: null, overrideReason: "" };
+    if (timingChanged || req.body.overrideSchedule !== undefined) {
+      scheduleCheck = await validateScheduleOverride(
+        req,
+        parsed.value,
+        req.body,
+      );
+      if (scheduleCheck.conflict)
+        return res
+          .status(scheduleCheck.conflict.status || 409)
+          .json(scheduleCheck.conflict);
+    }
+    if (timingChanged) {
+      const resourceScheduleConflict = await findResourceScheduleConflict(
+        req,
+        parsed.value,
+      );
+      if (resourceScheduleConflict)
+        return res.status(409).json(resourceScheduleConflict);
+      const conflict = await findAppointmentConflict(
+        req,
+        parsed.value,
+        existing.id,
+      );
+      if (conflict) return res.status(409).json(conflict);
+    }
     const value = parsed.value;
     const moved = appointmentWasMoved(existing, value);
     await withTransaction(db, async (tx) => {
@@ -10846,7 +10975,13 @@ app.get("/api/billing/options", requireClinicUser, async (req, res) => {
       [req.currentUser.clinic_id],
     ),
     db.all(
-      "SELECT m.id,a.name FROM memberships m JOIN accounts a ON a.id=m.account_id WHERE m.clinic_id=? AND m.role='doctor' AND m.is_banned=0",
+      `SELECT DISTINCT m.id, a.name
+       FROM memberships m
+       JOIN accounts a ON a.id = m.account_id
+       LEFT JOIN membership_role_assignments mra ON mra.membership_id = m.id
+       LEFT JOIN clinic_roles cr ON cr.id = mra.role_id AND cr.clinic_id = m.clinic_id AND cr.status = 'active'
+       WHERE m.clinic_id = ? AND COALESCE(cr.code, m.role) IN ('doctor', 'chief_doctor') AND m.is_banned = 0 AND a.is_banned = 0
+       ORDER BY a.name`,
       [req.currentUser.clinic_id],
     ),
     db.all(
@@ -12128,7 +12263,13 @@ app.get(
         [req.currentUser.clinic_id],
       ),
       db.all(
-        "SELECT m.id,a.name FROM memberships m JOIN accounts a ON a.id=m.account_id WHERE m.clinic_id=? AND m.role='doctor' AND m.is_banned=0",
+        `SELECT DISTINCT m.id, a.name
+         FROM memberships m
+         JOIN accounts a ON a.id = m.account_id
+         LEFT JOIN membership_role_assignments mra ON mra.membership_id = m.id
+         LEFT JOIN clinic_roles cr ON cr.id = mra.role_id AND cr.clinic_id = m.clinic_id AND cr.status = 'active'
+         WHERE m.clinic_id = ? AND COALESCE(cr.code, m.role) IN ('doctor', 'chief_doctor') AND m.is_banned = 0 AND a.is_banned = 0
+         ORDER BY a.name`,
         [req.currentUser.clinic_id],
       ),
       req.currentUser.permissions.includes("inventory.view")
@@ -16427,6 +16568,22 @@ initDb()
       startWorkerScheduler(db);
     } catch (err) {
       console.warn("Не удалось запустить планировщик воркеров:", err.message);
+    }
+
+    // Фоновая проверка актуальности демо-клиники раз в час (unref для чистых тестов)
+    try {
+      const demoTimer = setInterval(async () => {
+        try {
+          await ensureFreshDemoData({ db, subdomain: "myclinic", force: false });
+        } catch (e) {
+          console.warn("[WARN] Не удалось выполнить плановую проверку демо-данных:", e.message);
+        }
+      }, 60 * 60 * 1000);
+      if (typeof demoTimer.unref === "function") demoTimer.unref();
+
+      ensureFreshDemoData({ db, subdomain: "myclinic", force: false }).catch(() => {});
+    } catch (err) {
+      console.warn("[WARN] Не удалось запустить сервис актуализации демо-данных:", err.message);
     }
 
     app.listen(PORT, HOST, () => {
