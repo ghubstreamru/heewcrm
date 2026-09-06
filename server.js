@@ -190,6 +190,14 @@ import { getDomainTelemetry } from "./src-server/telemetry/domain-metrics.js";
 import {
   initializeRedis,
 } from "./src-server/cache/redis.js";
+import {
+  initializeStatusSchema,
+  startStatusChecker,
+  getStatusSummary,
+  getStatusIncidents,
+  getStatusHistory,
+  statusRateLimiter,
+} from "./src-server/status/status-service.js";
 import { createCopilot, initializeCopilot } from "./src-server/ai/copilot.js";
 import { renderCopilotWiki } from "./src-server/ai/copilot-wiki.js";
 import { validateDomainCommand } from "./src-server/domain/domain-commands.js";
@@ -15443,6 +15451,37 @@ app.get("/api/admin/workers/history", requireSuperAdmin, async (req, res, next) 
   }
 });
 
+// --- Публичная страница статуса (status.heew.ru): безопасный срез без клинических данных ---
+app.get("/api/status/ping", statusRateLimiter, (_req, res) => {
+  res.json({ ok: true, ts: new Date().toISOString() });
+});
+
+app.get("/api/status/summary", statusRateLimiter, async (_req, res, next) => {
+  try {
+    res.json(await getStatusSummary(db));
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get("/api/status/incidents", statusRateLimiter, async (req, res, next) => {
+  try {
+    const limit = Number(req.query.limit) || 50;
+    res.json({ incidents: await getStatusIncidents(db, { limit }) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get("/api/status/history", statusRateLimiter, async (req, res, next) => {
+  try {
+    const days = Number(req.query.days) || 90;
+    res.json(await getStatusHistory(db, { days }));
+  } catch (err) {
+    next(err);
+  }
+});
+
 // --- Prometheus Scrape Endpoint (/metrics) ---
 app.get("/metrics", async (req, res) => {
   const token = process.env.HEEW_METRICS_TOKEN;
@@ -16559,8 +16598,9 @@ initDb()
       initializeRetentionSchema(db);
       initializeWeeekConfig(db);
       initializeIncidentTable(db);
+      initializeStatusSchema(db);
     } catch (err) {
-      console.warn("Не удалось инициализировать алерты, retention, WEEEK и инциденты:", err.message);
+      console.warn("Не удалось инициализировать алерты, retention, WEEEK, инциденты и статус:", err.message);
     }
 
     // Запуск фонового планировщика воркеров платформы
@@ -16568,6 +16608,13 @@ initDb()
       startWorkerScheduler(db);
     } catch (err) {
       console.warn("Не удалось запустить планировщик воркеров:", err.message);
+    }
+
+    // Публичный контур статуса (status.heew.ru): проверки доступности каждую минуту
+    try {
+      startStatusChecker(db);
+    } catch (err) {
+      console.warn("[WARNING] Не удалось запустить проверки статуса:", err.message);
     }
 
     // Фоновая проверка актуальности демо-клиники раз в час (unref для чистых тестов)

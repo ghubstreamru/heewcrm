@@ -10,6 +10,7 @@ import { Toaster } from '@/components/ui/sonner';
 // так библиотека анимаций motion не попадает в общий бандл CRM.
 const OwnerPortalPage = lazy(() => import('@/components/portal/owner-portal-page').then((m) => ({ default: m.OwnerPortalPage })));
 const PortalActivationPage = lazy(() => import('@/components/portal/portal-activation-page').then((m) => ({ default: m.PortalActivationPage })));
+const StatusPage = lazy(() => import('@/components/status/status-page').then((m) => ({ default: m.StatusPage })));
 
 // Нормализация пути: убирает trailing slash, никогда не возвращает пустую строку
 const normPath = (p: string): string => p.replace(/\/+$/, '') || '/';
@@ -34,6 +35,11 @@ const AppContent: React.FC = () => {
     switchWorkspace,
   } = useAuth();
   const portalType = getPortalType();
+
+  // Публичная страница статуса: status.heew.ru или путь /status
+  const isStatusPage =
+    window.location.hostname === 'status.heew.ru' ||
+    normPath(window.location.pathname).startsWith('/status');
 
   // Платформенное рабочее пространство (если пользователь сотрудник платформы и сейчас находится в клинике)
   const platformWorkspace = availableWorkspaces.find(
@@ -61,6 +67,15 @@ const AppContent: React.FC = () => {
       }
     }
   }, [user, isAuthLoading, isImpersonating]);
+
+  // Публичная страница статуса доступна без авторизации
+  if (isStatusPage) {
+    return (
+      <Suspense fallback={<div className="flex min-h-screen items-center justify-center bg-[#f7f6f3] text-sm text-zinc-500">Загружаем состояние сервисов...</div>}>
+        <StatusPage />
+      </Suspense>
+    );
+  }
 
   // Страница самостоятельной активации кабинета владельца
   if (window.location.pathname.startsWith('/portal/activate')) {

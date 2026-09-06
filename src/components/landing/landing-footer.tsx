@@ -86,10 +86,13 @@ export const LandingFooter: React.FC = () => {
               Вся база данных клиники на 100% принадлежит вам. Полная изоляция контуров,
               регулярные шифрованные резервные копии и экспорт архива в 1 клик.
             </p>
-            <div className="inline-flex items-center gap-2 rounded-lg bg-zinc-100 dark:bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-zinc-700 dark:text-zinc-300 border border-black/[0.04] dark:border-white/[0.06]">
+            <a
+              href="https://status.heew.ru"
+              className="inline-flex items-center gap-2 rounded-lg bg-zinc-100 dark:bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-zinc-700 dark:text-zinc-300 border border-black/[0.04] dark:border-white/[0.06] transition-colors hover:bg-zinc-200 dark:hover:bg-zinc-800"
+            >
               <span className="size-1.5 rounded-full bg-emerald-500" />
               <span>Все сервисы активны</span>
-            </div>
+            </a>
           </div>
         </div>
 

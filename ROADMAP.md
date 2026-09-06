@@ -1416,6 +1416,9 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
     - Автоматическая генерация юридически значимого цифрового Акта об уничтожении персональных данных по форме Приказа Роскомнадзора № 179 с фиксацией в `destruction_acts` и `security_events`.
     - Проверено: `npm run test:retention` — 100% pass на обоих диалектах (SQLite и PostgreSQL).
 
+- [x] `D5.7` Публичная страница статуса (status.heew.ru) с историей uptime/downtime.
+  - ADR: статус публикуется безопасным платформенным срезом без tenant- и клинических данных. Контур состоит из модуля `src-server/status/status-service.js` (персистентные `status_checks` и `status_incidents`, независимые проверки доступности каждые 60 секунд, жизненный цикл инцидента после 3 подряд сбоев с автозакрытием при восстановлении, расчёт uptime за окна 24h/7d/30d/90d и дневные bucket-истории), публичных эндпоинтов `GET /api/status/ping`, `/summary`, `/incidents`, `/history` (rate-limited, без сессии и без DTO клиник) и публичной React-страницы `src/components/status/status-page.tsx`, которая рендерится на `status.heew.ru` (host-детекция) и на пути `/status`. Проверки компонентов: web (HTTP self-check `/api/status/ping` через `HEEW_STATUS_SELF_URL`, по умолчанию loopback), database (`SELECT 1`), worker (heartbeat + зависшие `job_queue`), backup (свежесть последней `database_backups`), redis (условно при `HEEW_REDIS_ENABLED`). Бейдж футера «Все сервисы активны» становится ссылкой на статус. nginx-vhost `deploy/nginx-status-heew-ru.conf` проксирует поддомен на тот же бэкенд. Rollback отключает routes/UI и `startStatusChecker`, сохраняя additive-таблицы. Проверено: `npm run test:status` — 9 групп (схема, идемпотентность, компоненты, работающая/недоступная проверка web, резервные копии, uptime, bucket-история, открытие/закрытие инцидента, пустая база), lint, build, `node --check`. Production не обновлялся без явной задачи на деплой.
+
 ### R1 — готовность продукта к упаковке и публичному запуску
 
 - [x] `R1.1` Завершить и перепроверить функциональное ядро D2–D5 без декоративных кнопок, пустых write paths и документационных заявлений без кода.
@@ -1510,6 +1513,7 @@ ADR этапа 8: опубликованный `workflow_versions.definition_jso
 32. `10.6` — [x] завершено (Install, upgrade, data migration, rollback и uninstall hooks на базе sandboxed функций; SemVer валидация версий, схемы platform_extension_versions, clinic_extension_migrations и clinic_extensions.previous_version; транзакционный откат при сбое миграций; карточка ExtensionLifecycleCard; 288 проверок в 42 сьютах в npm run test:r1-extension).
 33. `10.7` — [x] завершено (подписанные пакеты Ed25519, внутренний каталог, review permissions, матрица рисков, диалог ExtensionReviewDialog, 348 проверок в 49 сьютах в npm run test:r1-extension).
 34. `10.8` — [x] завершено (автономный SDK и CLI heew-ext, test-harness, серверный тестовый стенд с 8-этапной симуляцией, карточка ExtensionTestStandCard, эталонный пакет ru.vetmed.telecom-sms, доказательство Zero-Core-Modification в сьюте 57, 417 проверок в 57 сьютах в npm run test:r1-extension).
+35. `D5.7` — [x] завершено (публичная страница статуса status.heew.ru: модуль src-server/status/status-service.js, таблицы status_checks/status_incidents, ежеминутные проверки web/database/worker/backup/redis, uptime 24h/7d/30d/90d, bucket-история, жизненный цикл инцидентов, публичные rate-limited эндпоинты /api/status/*, React-страница на /status и status.heew.ru, ссылка в футере лендинга, nginx-vhost шаблон, npm run test:status — 9 групп).
 
 ## Общий Definition of Done
 
