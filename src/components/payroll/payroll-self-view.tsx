@@ -65,12 +65,20 @@ export function PayrollSelfView({
                 Мой расчётный листок: {formatDay(detail.run.periodStart)} —{" "}
                 {formatDay(detail.run.periodEnd)}
               </h2>
-              <p className="text-xs text-muted-foreground">
-                Статус периода:{" "}
-                {detail.run.status === "locked"
-                  ? "[LOCKED] Закрыт"
-                  : "[APPROVED] Подтверждён"}
-              </p>
+              <div className="flex items-center gap-2 pt-0.5 text-xs text-muted-foreground">
+                <span>Статус периода:</span>
+                {detail.run.status === "locked" ? (
+                  <span className="inline-flex items-center gap-1 rounded-md bg-emerald-500/10 px-2 py-0.5 text-xs font-medium text-emerald-700 dark:text-emerald-400">
+                    <LockKeyhole className="size-3" />
+                    Закрыт
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 rounded-md bg-blue-500/10 px-2 py-0.5 text-xs font-medium text-blue-700 dark:text-blue-400">
+                    <CheckCircle2 className="size-3" />
+                    Подтверждён
+                  </span>
+                )}
+              </div>
             </div>
           </div>
         </div>
@@ -207,14 +215,14 @@ export function PayrollSelfView({
                       </TableCell>
                       <TableCell>
                         {run.status === "locked" ? (
-                          <span className="inline-flex items-center gap-1 rounded-md bg-emerald-500/10 px-2 py-0.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                          <span className="inline-flex items-center gap-1.5 rounded-md bg-emerald-500/10 px-2 py-0.5 text-xs font-medium text-emerald-700 dark:text-emerald-400">
                             <LockKeyhole className="size-3" />
-                            [LOCKED] Закрыт
+                            Закрыт
                           </span>
                         ) : (
-                          <span className="inline-flex items-center gap-1 rounded-md bg-blue-500/10 px-2 py-0.5 text-xs font-semibold text-blue-700 dark:text-blue-400">
+                          <span className="inline-flex items-center gap-1.5 rounded-md bg-blue-500/10 px-2 py-0.5 text-xs font-medium text-blue-700 dark:text-blue-400">
                             <CheckCircle2 className="size-3" />
-                            [APPROVED] Подтверждён
+                            Подтверждён
                           </span>
                         )}
                       </TableCell>

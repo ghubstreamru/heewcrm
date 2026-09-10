@@ -1,6 +1,25 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { ArrowRight, BarChart3, CalendarClock, Check, ChevronDown, Database, Download, FileSpreadsheet, FileText, Filter, FolderOpen, Loader2, MoreHorizontal, Play, Plus, Save, Search, Sigma, Trash2, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  BarChart3,
+  CalendarClock,
+  Database,
+  Download,
+  FileSpreadsheet,
+  FileText,
+  FolderOpen,
+  LineChart,
+  Loader2,
+  MoreHorizontal,
+  Play,
+  Plus,
+  Save,
+  Search,
+  Sparkles,
+  Trash2,
+  X,
+} from "lucide-react";
 import { toast } from "sonner";
+import { AnalyticsOverview } from "./analytics-overview";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -8,28 +27,59 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Switch } from "@/components/ui/switch";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import type {
+  Catalog,
+  Dsl,
+  FilterCondition,
+  Measure,
+  Ref,
+  ReportJob,
+  ReportResult,
+  SavedReport,
+  DrillDownRequest,
+} from "./builder/types";
+import { FieldPalette } from "./builder/field-palette";
+import { DropZones } from "./builder/drop-zones";
+import { getFieldLabel } from "./builder/builder-utils";
+import { FilterBar } from "./builder/filter-bar";
+import { PivotGrid } from "./builder/pivot-grid";
+import { DrillDownDrawer } from "./builder/drill-down-drawer";
+import { type DatePresetCode, calculateDateRange } from "./builder/date-presets";
+import { CLINIC_REPORT_TEMPLATES, type ReportTemplate } from "./builder/report-templates";
+import { ReportsGallery } from "./gallery/reports-gallery";
+import { ReportViewer } from "./gallery/report-viewer";
+import type { ReportCardDefinition } from "./gallery/reports-catalog-data";
 
-type Field = { code: string; label: string; dataType: string; valueSource: string; options?: Array<{ code: string; label: string }> };
-type Relation = { code: string; label: string; targetLabel: string; fields: Field[] };
-type ReportObject = { code: string; label: string; pluralLabel: string; fields: Field[]; relations: Relation[] };
-type Catalog = { version: number; objects: ReportObject[]; limits: { synchronousSourceRows: number; resultRows: number; listSourceRows: number; listResultRows: number }; timeZone: string };
-type Ref = { field: string; relation?: string | null; alias?: string };
-type Measure = Ref & { aggregate: string; alias: string };
-type Dsl = { version: 1; mode?: "aggregate" | "list"; rootObject: string; dimensions: Ref[]; measures: Measure[]; filter: unknown; sorts: Array<{ key: string; direction: "asc" | "desc" }>; comparison: unknown };
-type Saved = { id: string; name: string; description: string; visibility: "personal" | "shared"; isOwner: boolean; dsl: Dsl; updatedAt: string };
-type ResultColumn = { key: string; label: string; dataType: string | null };
-type Result = { rows: Array<Record<string, unknown>>; sourceRows: number; truncated: boolean; schemaVersion: number; generatedAt: string; columns?: ResultColumn[]; comparison?: { rows: Array<Record<string, unknown>>; sourceRows: number } };
-type SavedFilter = Ref & { operator?: string; value?: unknown; op?: "and" | "or"; children?: Array<Ref & { operator?: string; value?: unknown }> };
-type ReportJob = { id: string; kind: "query" | "export"; format?: "csv" | "xlsx" | "pdf"; status: string; progress: number; result?: Result; errorCode?: string; fileName?: string; fileSize?: number; downloadReady?: boolean; expiresAt?: string | null; expired?: boolean; purgedAt?: string | null; linksRevokedAt?: string | null; createdAt?: string };
 type ScheduleRecipient = { id: number; name: string; role?: string };
-type ReportSchedule = { id: string; savedReportId: string; reportName: string; name: string; format: "csv" | "xlsx" | "pdf"; cadence: "daily" | "weekly" | "monthly"; localTime: string; weekday?: number | null; monthday?: number | null; timeZone: string; status: "active" | "blocked" | "deactivated"; blockedReason?: string; nextRunAt?: string | null; lastRunAt?: string | null; recipients: ScheduleRecipient[] };
-type ScheduleForm = { id: string; savedReportId: string; name: string; format: "csv" | "xlsx" | "pdf"; cadence: "daily" | "weekly" | "monthly"; localTime: string; weekday: number; monthday: number; recipientMembershipIds: number[] };
-type EditorSection = "source" | "measures" | "conditions";
+type ReportSchedule = {
+  id: string;
+  savedReportId: string;
+  reportName: string;
+  name: string;
+  format: "csv" | "xlsx" | "pdf";
+  cadence: "daily" | "weekly" | "monthly";
+  localTime: string;
+  weekday?: number | null;
+  monthday?: number | null;
+  timeZone: string;
+  status: "active" | "blocked" | "deactivated";
+  blockedReason?: string;
+  nextRunAt?: string | null;
+  lastRunAt?: string | null;
+  recipients: ScheduleRecipient[];
+};
+type ScheduleForm = {
+  id: string;
+  savedReportId: string;
+  name: string;
+  format: "csv" | "xlsx" | "pdf";
+  cadence: "daily" | "weekly" | "monthly";
+  localTime: string;
+  weekday: number;
+  monthday: number;
+  recipientMembershipIds: number[];
+};
 
-const aggregateLabels: Record<string, string> = { count: "Количество", count_distinct: "Количество уникальных", sum: "Сумма", avg: "Среднее", min: "Минимум", max: "Максимум" };
-const operatorLabels: Record<string, string> = { eq: "Равно", neq: "Не равно", contains: "Содержит", gt: "Больше", gte: "Больше или равно", lt: "Меньше", lte: "Меньше или равно", is_empty: "Не заполнено", is_not_empty: "Заполнено" };
 const terminalStatuses = new Set(["completed", "failed", "cancelled"]);
 
 async function api<T>(url: string, options?: RequestInit): Promise<T> {
@@ -39,159 +89,1610 @@ async function api<T>(url: string, options?: RequestInit): Promise<T> {
   return body;
 }
 
-const jsonRequest = (method: string, body: unknown): RequestInit => ({ method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-const refKey = (ref: Ref) => `${ref.relation || "root"}:${ref.field}`;
-const parseRef = (value: string): Ref => { const [relation, field] = value.split(":"); return { field, relation: relation === "root" ? null : relation }; };
-const listColumnRef = (value: string): Ref => { const ref = parseRef(value); return { ...ref, alias: ref.relation ? `${ref.relation}_${ref.field}` : ref.field }; };
+const jsonRequest = (method: string, body: unknown): RequestInit => ({
+  method,
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(body),
+});
 
-function fieldLabel(object: ReportObject | undefined, value: string) {
-  if (!value || !object) return "";
-  const ref = parseRef(value);
-  if (!ref.relation) return object.fields.find((field) => field.code === ref.field)?.label || ref.field;
-  const relation = object.relations.find((item) => item.code === ref.relation);
-  return `${relation?.label || ref.relation} → ${relation?.fields.find((field) => field.code === ref.field)?.label || ref.field}`;
-}
-
-function formatResultValue(value: unknown, dataType?: string | null, timeZone = "Europe/Moscow") {
-  if (value === null || value === undefined || value === "") return "—";
-  if (dataType === "datetime" && typeof value === "string") { const date = new Date(value); if (!Number.isNaN(date.getTime())) return new Intl.DateTimeFormat("ru-RU", { timeZone, day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(date); }
-  if (dataType === "date" && typeof value === "string") { const date = new Date(value); if (!Number.isNaN(date.getTime())) return new Intl.DateTimeFormat("ru-RU", { timeZone, day: "2-digit", month: "2-digit", year: "numeric" }).format(date); }
-  if (dataType === "money" && typeof value === "number") return `${new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 }).format(value)} ₽`;
-  if (dataType === "percent" && typeof value === "number") return `${new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 }).format(value)}%`;
-  if (dataType === "boolean") return value ? "Да" : "Нет";
-  if (typeof value === "number") return new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 }).format(value);
-  return String(value);
-}
-
-function fieldsCountLabel(count: number) {
-  const tens = count % 100;
-  const units = count % 10;
-  const word = tens >= 11 && tens <= 14 ? "полей" : units === 1 ? "поле" : units >= 2 && units <= 4 ? "поля" : "полей";
-  return `${count} ${word}`;
-}
-
-function FieldSelect({ value, onChange, object, emptyLabel = "Выберите поле" }: { value: string; onChange: (value: string) => void; object?: ReportObject; emptyLabel?: string }) {
-  const label = fieldLabel(object, value) || emptyLabel;
-  return <Select value={value || "__empty__"} onValueChange={(next) => onChange(next === "__empty__" ? "" : String(next || ""))}>
-    <SelectTrigger><SelectValue placeholder={emptyLabel}>{label}</SelectValue></SelectTrigger>
-    <SelectContent>
-      <SelectItem value="__empty__">{emptyLabel}</SelectItem>
-      {object?.fields.map((field) => <SelectItem key={`root:${field.code}`} value={`root:${field.code}`}>{field.label}</SelectItem>)}
-      {object?.relations.flatMap((relation) => relation.fields.map((field) => <SelectItem key={`${relation.code}:${field.code}`} value={`${relation.code}:${field.code}`}>{relation.label} → {field.label}</SelectItem>))}
-    </SelectContent>
-  </Select>;
-}
-
-function ExportRow({ item, cancel, download, copyLink, revokeLinks }: { item: ReportJob; cancel: (id: string) => void; download: (id: string) => void; copyLink: (id: string) => void; revokeLinks: (id: string) => void }) {
+function ExportRow({
+  item,
+  cancel,
+  download,
+  copyLink,
+  revokeLinks,
+}: {
+  item: ReportJob;
+  cancel: (id: string) => void;
+  download: (id: string) => void;
+  copyLink: (id: string) => void;
+  revokeLinks: (id: string) => void;
+}) {
   const active = !terminalStatuses.has(item.status);
-  const status = item.expired ? "Срок хранения истёк" : item.status === "completed" ? `Готов · ${Math.max(1, Math.ceil((item.fileSize || 0) / 1024))} КБ${item.expiresAt ? ` · до ${new Date(item.expiresAt).toLocaleDateString("ru-RU")}` : ""}` : item.status === "failed" ? "Не удалось сформировать" : item.status === "cancelled" ? "Отменён" : `Формирование · ${item.progress}%`;
-  return <div className="flex flex-wrap items-center gap-3 rounded-lg border p-3">
-    <div className="min-w-40 flex-1"><p className="truncate font-medium">{item.fileName || `${item.format?.toUpperCase()} отчёт`}</p><p className="text-xs text-muted-foreground">{status}</p>{active && <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-muted"><div className="h-full bg-primary transition-all" style={{ width: `${item.progress}%` }}/></div>}</div>
-    {item.downloadReady ? <div className="flex flex-wrap gap-1"><Button size="sm" onClick={() => download(item.id)}><Download/>Скачать</Button><Button size="sm" variant="outline" onClick={() => copyLink(item.id)}>Копировать ссылку</Button><Button size="icon-sm" variant="ghost" aria-label="Отозвать временные ссылки" onClick={() => revokeLinks(item.id)}><X/></Button></div> : active ? <Button size="icon-sm" variant="ghost" aria-label="Отменить формирование файла" onClick={() => cancel(item.id)}><X/></Button> : null}
-  </div>;
+  const status = item.expired
+    ? "Срок хранения истёк"
+    : item.status === "completed"
+    ? `Готов · ${Math.max(1, Math.ceil((item.fileSize || 0) / 1024))} КБ${
+        item.expiresAt ? ` · до ${new Date(item.expiresAt).toLocaleDateString("ru-RU")}` : ""
+      }`
+    : item.status === "failed"
+    ? "Не удалось сформировать"
+    : item.status === "cancelled"
+    ? "Отменён"
+    : `Формирование · ${item.progress}%`;
+
+  return (
+    <div className="flex flex-wrap items-center gap-2.5 rounded-md border px-3 py-2 text-xs">
+      <div className="min-w-40 flex-1">
+        <p className="truncate font-medium">{item.fileName || `${item.format?.toUpperCase()} отчёт`}</p>
+        <p className="text-[11px] text-muted-foreground">{status}</p>
+        {active && (
+          <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-muted">
+            <div className="h-full bg-primary transition-all" style={{ width: `${item.progress}%` }} />
+          </div>
+        )}
+      </div>
+      {item.downloadReady ? (
+        <div className="flex flex-wrap gap-1">
+          <Button size="sm" className="h-7 text-xs" onClick={() => download(item.id)}>
+            <Download className="size-3.5 mr-1" />
+            Скачать
+          </Button>
+          <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => copyLink(item.id)}>
+            Копировать ссылку
+          </Button>
+          <Button
+            size="icon-sm"
+            variant="ghost"
+            className="size-7"
+            aria-label="Отозвать временные ссылки"
+            onClick={() => revokeLinks(item.id)}
+          >
+            <X className="size-3.5" />
+          </Button>
+        </div>
+      ) : active ? (
+        <Button
+          size="icon-sm"
+          variant="ghost"
+          className="size-7"
+          aria-label="Отменить формирование файла"
+          onClick={() => cancel(item.id)}
+        >
+          <X className="size-3.5" />
+        </Button>
+      ) : null}
+    </div>
+  );
 }
 
 export function ReportsPage({ canManage }: { canManage: boolean }) {
-  const [catalog, setCatalog] = useState<Catalog | null>(null); const [saved, setSaved] = useState<Saved[]>([]); const [exports, setExports] = useState<ReportJob[]>([]);
-  const [schedules, setSchedules] = useState<ReportSchedule[]>([]); const [clinicTimeZone, setClinicTimeZone] = useState("Europe/Moscow"); const [scheduleRecipients, setScheduleRecipients] = useState<ScheduleRecipient[]>([]);
+  const [catalog, setCatalog] = useState<Catalog | null>(null);
+  const [saved, setSaved] = useState<SavedReport[]>([]);
+  const [exports, setExports] = useState<ReportJob[]>([]);
+  const [schedules, setSchedules] = useState<ReportSchedule[]>([]);
+  const [clinicTimeZone, setClinicTimeZone] = useState("Europe/Moscow");
+  const [scheduleRecipients, setScheduleRecipients] = useState<ScheduleRecipient[]>([]);
   const [retentionDays, setRetentionDays] = useState(7);
-  const [loading, setLoading] = useState(true); const [busy, setBusy] = useState(false); const [error, setError] = useState("");
-  const [root, setRoot] = useState(""); const [mode, setMode] = useState<"aggregate" | "list">("aggregate"); const [dimensions, setDimensions] = useState<string[]>([]); const [measures, setMeasures] = useState<Array<{ field: string; aggregate: string; alias: string }>>([{ field: "", aggregate: "count", alias: "Количество" }]);
-  const [conditions, setConditions] = useState<Array<{ field: string; operator: string; value: string }>>([]); const [filterJoin, setFilterJoin] = useState<"and" | "or">("and");
-  const [sortField, setSortField] = useState(""); const [sortDirection, setSortDirection] = useState<"asc" | "desc">("asc");
-  const [periodField, setPeriodField] = useState(""); const [period, setPeriod] = useState({ start: "", end: "", compareStart: "", compareEnd: "" }); const [compareEnabled, setCompareEnabled] = useState(false);
-  const [name, setName] = useState("Новый отчёт"); const [visibility, setVisibility] = useState<"personal" | "shared">("personal"); const [activeId, setActiveId] = useState("");
-  const [result, setResult] = useState<Result | null>(null); const [job, setJob] = useState<ReportJob | null>(null);
-  const [savedOpen, setSavedOpen] = useState(false); const [saveOpen, setSaveOpen] = useState(false); const [filesOpen, setFilesOpen] = useState(false); const [savedSearch, setSavedSearch] = useState("");
-  const [editorSection, setEditorSection] = useState<EditorSection | null>("source");
-  const [schedulesOpen, setSchedulesOpen] = useState(false); const [scheduleBusy, setScheduleBusy] = useState(false); const [scheduleForm, setScheduleForm] = useState<ScheduleForm>({ id: "", savedReportId: "", name: "", format: "xlsx", cadence: "weekly", localTime: "09:00", weekday: 1, monthday: 1, recipientMembershipIds: [] });
-  const object = catalog?.objects.find((item) => item.code === root); const activeSaved = saved.find((item) => item.id === activeId);
-  const dateFields = useMemo(() => object ? [...object.fields.map((field) => ({ field, relation: null as string | null })), ...object.relations.flatMap((relation) => relation.fields.map((field) => ({ field, relation: relation.code })))].filter((item) => ["date", "datetime"].includes(item.field.dataType)) : [], [object]);
-  const filteredSaved = useMemo(() => saved.filter((item) => item.name.toLocaleLowerCase("ru").includes(savedSearch.trim().toLocaleLowerCase("ru"))), [saved, savedSearch]);
-  const optionsForRef = (value: string) => { if (!value || !object) return []; const ref = parseRef(value); if (!ref.relation) return object.fields.find((field) => field.code === ref.field)?.options || []; const relation = object.relations.find((item) => item.code === ref.relation); return relation?.fields.find((field) => field.code === ref.field)?.options || []; };
-  const sortOptions = useMemo(() => { if (!object) return []; if (mode === "list") { if (dimensions.length) return dimensions.map((value) => ({ value, label: fieldLabel(object, value) })); return object.fields.map((field) => ({ value: field.code, label: field.label })); } return [...dimensions.map((value, index) => ({ value: `dimension_${index + 1}`, label: fieldLabel(object, value) })), ...measures.map((measure, index) => ({ value: `measure_${index + 1}`, label: measure.field ? `${aggregateLabels[measure.aggregate]}: ${fieldLabel(object, measure.field)}` : "Количество" }))]; }, [object, mode, dimensions, measures]);
-  const sortKeyFor = (value: string) => (mode === "aggregate" || !dimensions.length ? value : listColumnRef(value).alias || value);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
 
-  const load = useCallback(async (showLoader = true) => { if (showLoader) setLoading(true); try { const [metadata, reports, exportJobs, scheduleData, retention] = await Promise.all([api<Catalog>("/api/reports/catalog"), api<{ items: Saved[] }>("/api/reports"), api<{ items: ReportJob[] }>("/api/report-export-jobs"), canManage ? api<{ items: ReportSchedule[]; timeZone: string }>("/api/report-schedules") : Promise.resolve({ items: [], timeZone: "Europe/Moscow" }), api<{ retentionDays: number }>("/api/report-retention")]); setCatalog(metadata); setSaved(reports.items); setExports(exportJobs.items); setSchedules(scheduleData.items); setClinicTimeZone(metadata.timeZone || scheduleData.timeZone || "Europe/Moscow"); setRetentionDays(retention.retentionDays); setRoot((current) => current || metadata.objects[0]?.code || ""); setError(""); } catch (caught) { setError(caught instanceof Error ? caught.message : "Не удалось загрузить отчёты"); } finally { if (showLoader) setLoading(false); } }, [canManage]);
-  useEffect(() => { void load(); }, [load]);
-  useEffect(() => { if (!job || terminalStatuses.has(job.status)) return; const timer = window.setInterval(() => { void api<{ job: ReportJob }>(`/api/report-jobs/${job.id}`).then(({ job: next }) => { setJob(next); if (next.kind === "export") setExports((items) => [next, ...items.filter((item) => item.id !== next.id)]); if (next.status === "completed" && next.kind === "query" && next.result) { setResult(next.result); toast.success("Отчёт готов"); } if (next.status === "completed" && next.kind === "export") toast.success("Файл готов к скачиванию"); if (next.status === "failed") toast.error(next.kind === "export" ? "Не удалось сформировать файл" : "Не удалось построить отчёт"); }).catch(() => undefined); }, 700); return () => window.clearInterval(timer); }, [job]);
-  useEffect(() => { if (!schedulesOpen || !scheduleForm.savedReportId) { setScheduleRecipients([]); return; } void api<{ items: ScheduleRecipient[] }>(`/api/report-schedules/recipients?savedReportId=${encodeURIComponent(scheduleForm.savedReportId)}`).then(({ items }) => { setScheduleRecipients(items); setScheduleForm((current) => ({ ...current, recipientMembershipIds: current.recipientMembershipIds.filter((id) => items.some((item) => item.id === id)) })); }).catch((caught) => toast.error(caught instanceof Error ? caught.message : "Не удалось загрузить получателей")); }, [schedulesOpen, scheduleForm.savedReportId]);
+  // Report Builder State
+  const [root, setRoot] = useState("");
+  const [mode, setMode] = useState<"aggregate" | "list">("aggregate");
+  const [columns, setColumns] = useState<Ref[]>([]);
+  const [rowDimensions, setRowDimensions] = useState<Ref[]>([]);
+  const [columnDimension, setColumnDimension] = useState<Ref | null>(null);
+  const [measures, setMeasures] = useState<Measure[]>([
+    { field: "", aggregate: "count", alias: "Количество" },
+  ]);
 
-  const dsl = (): Dsl => ({ version: 1, mode, rootObject: root, dimensions: mode === "list" ? dimensions.map((value) => listColumnRef(value)) : dimensions.map((value, index) => ({ ...parseRef(value), alias: `dimension_${index + 1}` })), measures: mode === "list" ? [] : measures.map((measure, index) => ({ ...(measure.field ? parseRef(measure.field) : { field: "", relation: null }), aggregate: measure.aggregate, alias: `measure_${index + 1}` })), filter: conditions.filter((item) => item.field).length ? { op: filterJoin, children: conditions.filter((item) => item.field).map((item) => ({ ...parseRef(item.field), operator: item.operator, ...(!["is_empty", "is_not_empty"].includes(item.operator) ? { value: item.value } : {}) })) } : null, sorts: sortField ? [{ key: sortKeyFor(sortField), direction: sortDirection }] : [], comparison: mode === "list" ? null : (compareEnabled && periodField && Object.values(period).every(Boolean) ? { ...parseRef(periodField), ...period } : null) });
-  const run = async () => { setBusy(true); try { const response = await api<{ queued: boolean; result?: Result; job?: ReportJob }>("/api/reports/execute", jsonRequest("POST", { dsl: dsl() })); if (response.queued && response.job) { setJob({ ...response.job, kind: "query" }); setResult(null); toast.message("Отчёт строится в фоне"); } else { setResult(response.result || null); setJob(null); } } catch (caught) { toast.error(caught instanceof Error ? caught.message : "Не удалось построить отчёт"); } finally { setBusy(false); } };
-  const startExport = async (format: "csv" | "xlsx" | "pdf") => { setBusy(true); try { const response = await api<{ job: ReportJob }>("/api/reports/export", { ...jsonRequest("POST", { dsl: dsl(), format, reportName: name, savedReportId: activeId || null }), headers: { "Content-Type": "application/json", "Idempotency-Key": crypto.randomUUID() } }); setJob(response.job); setExports((items) => [response.job, ...items]); setFilesOpen(true); toast.message("Файл поставлен в очередь"); } catch (caught) { toast.error(caught instanceof Error ? caught.message : "Не удалось создать файл"); } finally { setBusy(false); } };
-  const cancelJob = async (id: string) => { try { await api(`/api/report-jobs/${id}/cancel`, { method: "POST" }); const current = job?.id === id ? job : exports.find((item) => item.id === id); if (!current) return; const next = { ...current, status: "cancelled" }; if (job?.id === id) setJob(next); setExports((items) => items.map((item) => item.id === id ? next : item)); toast.message("Формирование отменено"); } catch (caught) { toast.error(caught instanceof Error ? caught.message : "Не удалось отменить формирование"); } };
-  const requestDownloadLink = (id: string) => api<{ url: string; expiresAt: string; oneTime: boolean }>(`/api/report-export-jobs/${id}/download-link`, { method: "POST" });
-  const downloadExport = async (id: string) => { try { const link = await requestDownloadLink(id); const anchor = document.createElement("a"); anchor.href = link.url; anchor.rel = "noreferrer"; document.body.append(anchor); anchor.click(); anchor.remove(); } catch (caught) { toast.error(caught instanceof Error ? caught.message : "Не удалось скачать файл"); } };
-  const copyDownloadLink = async (id: string) => { try { const link = await requestDownloadLink(id); await navigator.clipboard.writeText(`${window.location.origin}${link.url}`); toast.success("Одноразовая ссылка скопирована и действует 10 минут"); } catch (caught) { toast.error(caught instanceof Error ? caught.message : "Не удалось скопировать ссылку"); } };
-  const revokeDownloadLinks = async (id: string) => { if (!window.confirm("Отозвать все неиспользованные ссылки на этот файл? Сам файл останется доступен до окончания срока хранения.")) return; try { await api(`/api/report-export-jobs/${id}/download-links`, { method: "DELETE" }); setExports((items) => items.map((item) => item.id === id ? { ...item, linksRevokedAt: new Date().toISOString() } : item)); toast.success("Временные ссылки отозваны"); } catch (caught) { toast.error(caught instanceof Error ? caught.message : "Не удалось отозвать ссылки"); } };
-  const updateRetention = async (days: number) => { try { const result = await api<{ retentionDays: number }>("/api/report-retention", jsonRequest("PUT", { retentionDays: days })); setRetentionDays(result.retentionDays); toast.success("Срок хранения новых файлов обновлён"); } catch (caught) { toast.error(caught instanceof Error ? caught.message : "Не удалось изменить срок хранения"); } };
-  const save = async () => { setBusy(true); try { const payload = { name, visibility, dsl: dsl(), presentation: { view: "table" } }; const response = await api<{ item: Saved }>(activeId ? `/api/reports/${activeId}` : "/api/reports", jsonRequest(activeId ? "PUT" : "POST", payload)); setActiveId(response.item.id); setSaveOpen(false); await load(false); toast.success("Отчёт сохранён"); } catch (caught) { toast.error(caught instanceof Error ? caught.message : "Не удалось сохранить отчёт"); } finally { setBusy(false); } };
-  const openSchedules = () => { const selected = activeId || saved[0]?.id || ""; setScheduleForm({ id: "", savedReportId: selected, name: selected ? `Расписание: ${saved.find((item) => item.id === selected)?.name || "отчёт"}` : "", format: "xlsx", cadence: "weekly", localTime: "09:00", weekday: 1, monthday: 1, recipientMembershipIds: [] }); setSchedulesOpen(true); };
-  const editSchedule = (item: ReportSchedule) => { setScheduleForm({ id: item.id, savedReportId: item.savedReportId, name: item.name, format: item.format, cadence: item.cadence, localTime: item.localTime, weekday: item.weekday || 1, monthday: item.monthday || 1, recipientMembershipIds: item.recipients.map((recipient) => recipient.id) }); };
-  const saveSchedule = async () => { setScheduleBusy(true); try { const payload = { ...scheduleForm }; await api(scheduleForm.id ? `/api/report-schedules/${scheduleForm.id}` : "/api/report-schedules", jsonRequest(scheduleForm.id ? "PUT" : "POST", payload)); await load(false); setScheduleForm((current) => ({ ...current, id: "" })); toast.success(scheduleForm.id ? "Расписание обновлено" : "Расписание создано"); } catch (caught) { toast.error(caught instanceof Error ? caught.message : "Не удалось сохранить расписание"); } finally { setScheduleBusy(false); } };
-  const deactivateSchedule = async (id: string) => { if (!window.confirm("Отключить расписание? Уже созданные файлы останутся у получателей.")) return; try { await api(`/api/report-schedules/${id}`, { method: "DELETE" }); await load(false); toast.success("Расписание отключено"); } catch (caught) { toast.error(caught instanceof Error ? caught.message : "Не удалось отключить расписание"); } };
-  const openSaved = (item: Saved) => { const nextMode = item.dsl.mode === "list" ? "list" : "aggregate"; const nextDimensions = item.dsl.dimensions.map(refKey); setActiveId(item.id); setName(item.name); setVisibility(item.visibility); setMode(nextMode); setRoot(item.dsl.rootObject); setDimensions(nextDimensions); setMeasures(item.dsl.measures.map((measure) => ({ field: measure.field ? refKey(measure) : "", aggregate: measure.aggregate, alias: measure.alias }))); const filterTree = item.dsl.filter as SavedFilter | null; if (filterTree && (filterTree.op === "and" || filterTree.op === "or")) { setFilterJoin(filterTree.op); setConditions((filterTree.children || []).filter((child) => child.field).map((child) => ({ field: child.relation ? `${child.relation}:${child.field}` : `root:${child.field}`, operator: child.operator || "eq", value: child.value === undefined ? "" : String(child.value) }))); } else if (filterTree?.field) { setFilterJoin("and"); setConditions([{ field: filterTree.relation ? `${filterTree.relation}:${filterTree.field}` : `root:${filterTree.field}`, operator: filterTree.operator || "eq", value: filterTree.value === undefined ? "" : String(filterTree.value) }]); } else { setFilterJoin("and"); setConditions([]); } const sort = item.dsl.sorts?.[0]; let nextSortField = ""; if (sort?.key) { if (nextMode === "aggregate" || !nextDimensions.length) nextSortField = sort.key; else nextSortField = nextDimensions.find((value) => listColumnRef(value).alias === sort.key) || ""; } setSortField(nextSortField); setSortDirection(sort?.direction === "asc" ? "asc" : "desc"); const comparison = item.dsl.comparison as (Ref & typeof period) | null; setCompareEnabled(Boolean(comparison)); setPeriodField(comparison?.field ? refKey(comparison) : ""); if (comparison) setPeriod({ start: comparison.start, end: comparison.end, compareStart: comparison.compareStart, compareEnd: comparison.compareEnd }); setResult(null); setEditorSection(null); setSavedOpen(false); };
-  const removeSaved = async (id: string) => { if (!window.confirm("Убрать сохранённый отчёт? История сформированных файлов останется доступна.")) return; try { await api(`/api/reports/${id}`, { method: "DELETE" }); if (activeId === id) { setActiveId(""); setName("Новый отчёт"); } await load(false); toast.success("Отчёт удалён из сохранённых"); } catch (caught) { toast.error(caught instanceof Error ? caught.message : "Не удалось удалить отчёт"); } };
-  const resetReport = () => { setActiveId(""); setName("Новый отчёт"); setVisibility("personal"); setMode("aggregate"); setDimensions([]); setMeasures([{ field: "", aggregate: "count", alias: "Количество" }]); setConditions([]); setFilterJoin("and"); setSortField(""); setSortDirection("asc"); setCompareEnabled(false); setPeriodField(""); setPeriod({ start: "", end: "", compareStart: "", compareEnd: "" }); setResult(null); setEditorSection("source"); };
-  const columns = result?.columns || [];
+  // Filters State
+  const [datePreset, setDatePreset] = useState<DatePresetCode>("this_month");
+  const [currentDateField, setCurrentDateField] = useState<Ref | null>(null);
+  const [dateConditions, setDateConditions] = useState<FilterCondition[]>([]);
+  const [customFilterConditions, setCustomFilterConditions] = useState<FilterCondition[]>([]);
+  const [customStartDate, setCustomStartDate] = useState("");
+  const [customEndDate, setCustomEndDate] = useState("");
+
+  // Sort State
+  const [sortField, setSortField] = useState("");
+  const [sortDirection, setSortDirection] = useState<"asc" | "desc">("asc");
+
+  // Metadata / Identity
+  const [name, setName] = useState("Новый отчёт");
+  const [visibility, setVisibility] = useState<"personal" | "shared">("personal");
+  const [activeId, setActiveId] = useState("");
+
+  // Results & Execution State
+  const [result, setResult] = useState<ReportResult | null>(null);
+  const [job, setJob] = useState<ReportJob | null>(null);
+  const [activeTab, setActiveTab] = useState<"overview" | "gallery" | "builder">("gallery");
+  const [selectedGalleryReport, setSelectedGalleryReport] = useState<ReportCardDefinition | null>(null);
+
+  // Drill-down State
+  const [drillDownRequest, setDrillDownRequest] = useState<DrillDownRequest | null>(null);
+  const [drillDownOpen, setDrillDownOpen] = useState(false);
+
+  // Dialogs
+  const [savedOpen, setSavedOpen] = useState(false);
+  const [saveOpen, setSaveOpen] = useState(false);
+  const [filesOpen, setFilesOpen] = useState(false);
+  const [savedSearch, setSavedSearch] = useState("");
+  const [schedulesOpen, setSchedulesOpen] = useState(false);
+  const [scheduleBusy, setScheduleBusy] = useState(false);
+  const [scheduleForm, setScheduleForm] = useState<ScheduleForm>({
+    id: "",
+    savedReportId: "",
+    name: "",
+    format: "xlsx",
+    cadence: "weekly",
+    localTime: "09:00",
+    weekday: 1,
+    monthday: 1,
+    recipientMembershipIds: [],
+  });
+
+  const previewTimerRef = useRef<number | null>(null);
+
+  const activeSaved = useMemo(() => saved.find((item) => item.id === activeId), [saved, activeId]);
+  const object = useMemo(
+    () => catalog?.objects.find((item) => item.code === root) || catalog?.objects[0],
+    [catalog, root]
+  );
+
+  // Combined filters
+  const allConditions = useMemo(
+    () => [...dateConditions, ...customFilterConditions],
+    [dateConditions, customFilterConditions]
+  );
+
+  // Initial Load
+  const load = useCallback(
+    async (showLoader = true) => {
+      if (showLoader) setLoading(true);
+      try {
+        const [metadata, reports, exportJobs, scheduleData, retention] = await Promise.all([
+          api<Catalog>("/api/reports/catalog"),
+          api<{ items: SavedReport[] }>("/api/reports"),
+          api<{ items: ReportJob[] }>("/api/report-export-jobs"),
+          canManage
+            ? api<{ items: ReportSchedule[]; timeZone?: string }>("/api/report-schedules")
+            : Promise.resolve({ items: [] as ReportSchedule[], timeZone: "Europe/Moscow" }),
+          api<{ retentionDays: number }>("/api/report-retention"),
+        ]);
+        setCatalog(metadata);
+        setSaved(reports.items);
+        setExports(exportJobs.items);
+        setSchedules(scheduleData.items);
+        setClinicTimeZone(metadata.timeZone || scheduleData.timeZone || "Europe/Moscow");
+        setRetentionDays(retention.retentionDays);
+
+        const preferredRoot =
+          metadata.objects.find((o) => o.code === "appointment")?.code ||
+          metadata.objects[0]?.code ||
+          "";
+        setRoot((current) => current || preferredRoot);
+
+        // Setup default date field & preset
+        const activeObj =
+          metadata.objects.find((o) => o.code === preferredRoot) || metadata.objects[0];
+        if (activeObj) {
+          const firstDate = activeObj.fields.find((f) =>
+            ["starts_at", "appointment_at", "created_at", "invoice_date"].includes(f.code)
+          );
+          if (firstDate) {
+            const initialDateRef: Ref = { field: firstDate.code, relation: null };
+            setCurrentDateField(initialDateRef);
+            const range = calculateDateRange("this_month");
+            if (range) {
+              setDateConditions([
+                { field: initialDateRef.field, relation: null, operator: "gte", value: range.start },
+                { field: initialDateRef.field, relation: null, operator: "lt", value: range.end },
+              ]);
+            }
+          }
+          if (preferredRoot === "appointment") {
+            setRowDimensions([{ field: "doctor_id", alias: "Врач" }]);
+            setMeasures([{ field: "", aggregate: "count", alias: "Приёмов" }]);
+          }
+        }
+        setError("");
+      } catch (caught) {
+        setError(caught instanceof Error ? caught.message : "Не удалось загрузить отчёты");
+      } finally {
+        if (showLoader) setLoading(false);
+      }
+    },
+    [canManage]
+  );
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  // Polling for running export or query job
+  useEffect(() => {
+    if (!job || terminalStatuses.has(job.status)) return;
+    const timer = window.setInterval(() => {
+      void api<{ job: ReportJob }>(`/api/report-jobs/${job.id}`)
+        .then(({ job: next }) => {
+          setJob(next);
+          if (next.kind === "export") {
+            setExports((items) => [next, ...items.filter((item) => item.id !== next.id)]);
+          }
+          if (next.status === "completed" && next.kind === "query" && next.result) {
+            setResult(next.result);
+            toast.success("Отчёт готов");
+          }
+          if (next.status === "completed" && next.kind === "export") {
+            toast.success("Файл готов к скачиванию");
+          }
+          if (next.status === "failed") {
+            toast.error(next.kind === "export" ? "Не удалось сформировать файл" : "Не удалось построить отчёт");
+          }
+        })
+        .catch(() => undefined);
+    }, 700);
+    return () => window.clearInterval(timer);
+  }, [job]);
+
+  // Load schedule recipients when schedule dialog opens
+  useEffect(() => {
+    if (!schedulesOpen || !scheduleForm.savedReportId) {
+      setScheduleRecipients([]);
+      return;
+    }
+    void api<{ items: ScheduleRecipient[] }>(
+      `/api/report-schedules/recipients?savedReportId=${encodeURIComponent(scheduleForm.savedReportId)}`
+    )
+      .then(({ items }) => {
+        setScheduleRecipients(items);
+        setScheduleForm((current) => ({
+          ...current,
+          recipientMembershipIds: current.recipientMembershipIds.filter((id) =>
+            items.some((item) => item.id === id)
+          ),
+        }));
+      })
+      .catch((caught) =>
+        toast.error(caught instanceof Error ? caught.message : "Не удалось загрузить получателей")
+      );
+  }, [schedulesOpen, scheduleForm.savedReportId]);
+
+  // Build current DSL object
+  const buildCurrentDsl = useCallback((): Dsl => {
+    let combinedDimensions: Ref[] = [];
+    if (mode === "list") {
+      combinedDimensions = columns.length
+        ? columns.map((col) => ({
+            ...col,
+            alias: col.relation ? `${col.relation}_${col.field}` : col.field,
+          }))
+        : [];
+    } else {
+      // In aggregate mode: row dimensions + optional column dimension
+      const dims = [...rowDimensions];
+      if (columnDimension) {
+        dims.push(columnDimension);
+      }
+      combinedDimensions = dims.map((dim, idx) => ({
+        ...dim,
+        alias: dim.alias || `dimension_${idx + 1}`,
+      }));
+    }
+
+    const builtMeasures: Measure[] =
+      mode === "list"
+        ? []
+        : measures.map((m, idx) => ({
+            ...(m.field ? { field: m.field, relation: m.relation || null } : { field: "", relation: null }),
+            aggregate: m.aggregate,
+            alias: m.alias || `measure_${idx + 1}`,
+          }));
+
+    const validConditions = allConditions.filter((c) => c.field);
+    let filterDsl: unknown = null;
+    if (validConditions.length === 1) {
+      filterDsl = {
+        field: validConditions[0].field,
+        relation: validConditions[0].relation || null,
+        operator: validConditions[0].operator,
+        ...(!["is_empty", "is_not_empty"].includes(validConditions[0].operator)
+          ? { value: validConditions[0].value }
+          : {}),
+      };
+    } else if (validConditions.length > 1) {
+      filterDsl = {
+        op: "and",
+        children: validConditions.map((c) => ({
+          field: c.field,
+          relation: c.relation || null,
+          operator: c.operator,
+          ...(!["is_empty", "is_not_empty"].includes(c.operator) ? { value: c.value } : {}),
+        })),
+      };
+    }
+
+    return {
+      version: 1,
+      mode,
+      rootObject: root,
+      dimensions: combinedDimensions,
+      measures: builtMeasures,
+      filter: filterDsl,
+      sorts: sortField ? [{ key: sortField, direction: sortDirection }] : [],
+      comparison: null,
+    };
+  }, [
+    mode,
+    columns,
+    rowDimensions,
+    columnDimension,
+    measures,
+    allConditions,
+    sortField,
+    sortDirection,
+    root,
+  ]);
+
+  // Execute full query
+  const runFullQuery = async () => {
+    if (!root) return;
+    setBusy(true);
+    try {
+      const currentDsl = buildCurrentDsl();
+      const response = await api<{ queued: boolean; result?: ReportResult; job?: ReportJob }>(
+        "/api/reports/execute",
+        jsonRequest("POST", { dsl: currentDsl })
+      );
+      if (response.queued && response.job) {
+        setJob({ ...response.job, kind: "query" });
+        setResult(null);
+        toast.message("Отчёт строится в фоне");
+      } else {
+        setResult(response.result || null);
+        setJob(null);
+      }
+    } catch (caught) {
+      toast.error(caught instanceof Error ? caught.message : "Не удалось построить отчёт");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // Debounced Live Preview
+  useEffect(() => {
+    if (!root || activeTab !== "builder") return;
+
+    if (previewTimerRef.current) {
+      window.clearTimeout(previewTimerRef.current);
+    }
+
+    previewTimerRef.current = window.setTimeout(async () => {
+      try {
+        const previewDsl = buildCurrentDsl();
+        const response = await api<{ queued: boolean; result?: ReportResult; job?: ReportJob }>(
+          "/api/reports/execute",
+          jsonRequest("POST", { dsl: previewDsl })
+        );
+        if (!response.queued && response.result) {
+          setResult(response.result);
+        }
+      } catch {
+        // Silent ignore on typing/intermediate preview states
+      }
+    }, 450);
+
+    return () => {
+      if (previewTimerRef.current) {
+        window.clearTimeout(previewTimerRef.current);
+      }
+    };
+  }, [
+    root,
+    mode,
+    columns,
+    rowDimensions,
+    columnDimension,
+    measures,
+    allConditions,
+    sortField,
+    sortDirection,
+    activeTab,
+    buildCurrentDsl,
+  ]);
+
+  // Exports
+  const startExport = async (format: "csv" | "xlsx" | "pdf") => {
+    setBusy(true);
+    try {
+      const currentDsl = buildCurrentDsl();
+      const response = await api<{ job: ReportJob }>("/api/reports/export", {
+        ...jsonRequest("POST", {
+          dsl: currentDsl,
+          format,
+          reportName: name,
+          savedReportId: activeId || null,
+        }),
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": crypto.randomUUID(),
+        },
+      });
+      setJob(response.job);
+      setExports((items) => [response.job, ...items]);
+      setFilesOpen(true);
+      toast.message("Файл поставлен в очередь формирования");
+    } catch (caught) {
+      toast.error(caught instanceof Error ? caught.message : "Не удалось создать файл");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // Export specific drill-down slice directly to Excel (.xlsx)
+  const handleDrillDownExcelExport = async (drillDownDsl: Dsl, filename: string) => {
+    try {
+      const response = await api<{ job: ReportJob }>("/api/reports/export", {
+        ...jsonRequest("POST", {
+          dsl: drillDownDsl,
+          format: "xlsx",
+          reportName: filename,
+        }),
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": crypto.randomUUID(),
+        },
+      });
+      setJob(response.job);
+      setExports((items) => [response.job, ...items]);
+      setFilesOpen(true);
+      toast.success("Выгрузка среза в Excel запущена. Файл откроется в списке выгрузок.");
+    } catch (caught) {
+      toast.error(caught instanceof Error ? caught.message : "Не удалось экспортировать срез");
+    }
+  };
+
+  // Cancel job
+  const cancelJob = async (id: string) => {
+    try {
+      await api(`/api/report-jobs/${id}/cancel`, { method: "POST" });
+      const current = job?.id === id ? job : exports.find((item) => item.id === id);
+      if (!current) return;
+      const next = { ...current, status: "cancelled" };
+      if (job?.id === id) setJob(next);
+      setExports((items) => items.map((item) => (item.id === id ? next : item)));
+      toast.message("Формирование отменено");
+    } catch (caught) {
+      toast.error(caught instanceof Error ? caught.message : "Не удалось отменить формирование");
+    }
+  };
+
+  const requestDownloadLink = (id: string) =>
+    api<{ url: string; expiresAt: string; oneTime: boolean }>(
+      `/api/report-export-jobs/${id}/download-link`,
+      { method: "POST" }
+    );
+
+  const downloadExport = async (id: string) => {
+    try {
+      const link = await requestDownloadLink(id);
+      const anchor = document.createElement("a");
+      anchor.href = link.url;
+      anchor.rel = "noreferrer";
+      document.body.append(anchor);
+      anchor.click();
+      anchor.remove();
+    } catch (caught) {
+      toast.error(caught instanceof Error ? caught.message : "Не удалось скачать файл");
+    }
+  };
+
+  const copyDownloadLink = async (id: string) => {
+    try {
+      const link = await requestDownloadLink(id);
+      await navigator.clipboard.writeText(`${window.location.origin}${link.url}`);
+      toast.success("Одноразовая ссылка скопирована и действует 10 минут");
+    } catch (caught) {
+      toast.error(caught instanceof Error ? caught.message : "Не удалось скопировать ссылку");
+    }
+  };
+
+  const revokeDownloadLinks = async (id: string) => {
+    if (
+      !window.confirm(
+        "Отозвать все неиспользованные ссылки на этот файл? Сам файл останется доступен до окончания срока хранения."
+      )
+    )
+      return;
+    try {
+      await api(`/api/report-export-jobs/${id}/download-links`, { method: "DELETE" });
+      setExports((items) =>
+        items.map((item) =>
+          item.id === id ? { ...item, linksRevokedAt: new Date().toISOString() } : item
+        )
+      );
+      toast.success("Временные ссылки отозваны");
+    } catch (caught) {
+      toast.error(caught instanceof Error ? caught.message : "Не удалось отозвать ссылки");
+    }
+  };
+
+  const updateRetention = async (days: number) => {
+    try {
+      const res = await api<{ retentionDays: number }>(
+        "/api/report-retention",
+        jsonRequest("PUT", { retentionDays: days })
+      );
+      setRetentionDays(res.retentionDays);
+      toast.success("Срок хранения новых файлов обновлён");
+    } catch (caught) {
+      toast.error(caught instanceof Error ? caught.message : "Не удалось изменить срок хранения");
+    }
+  };
+
+  // Save report
+  const save = async () => {
+    setBusy(true);
+    try {
+      const payload = {
+        name,
+        visibility,
+        dsl: buildCurrentDsl(),
+        presentation: { view: "table" },
+      };
+      const response = await api<{ item: SavedReport }>(
+        activeId ? `/api/reports/${activeId}` : "/api/reports",
+        jsonRequest(activeId ? "PUT" : "POST", payload)
+      );
+      setActiveId(response.item.id);
+      setSaveOpen(false);
+      await load(false);
+      toast.success("Отчёт сохранён");
+    } catch (caught) {
+      toast.error(caught instanceof Error ? caught.message : "Не удалось сохранить отчёт");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openSchedules = () => {
+    const selected = activeId || saved[0]?.id || "";
+    setScheduleForm({
+      id: "",
+      savedReportId: selected,
+      name: selected
+        ? `Расписание: ${saved.find((item) => item.id === selected)?.name || "отчёт"}`
+        : "",
+      format: "xlsx",
+      cadence: "weekly",
+      localTime: "09:00",
+      weekday: 1,
+      monthday: 1,
+      recipientMembershipIds: [],
+    });
+    setSchedulesOpen(true);
+  };
+
+  const editSchedule = (item: ReportSchedule) => {
+    setScheduleForm({
+      id: item.id,
+      savedReportId: item.savedReportId,
+      name: item.name,
+      format: item.format,
+      cadence: item.cadence,
+      localTime: item.localTime,
+      weekday: item.weekday || 1,
+      monthday: item.monthday || 1,
+      recipientMembershipIds: item.recipients.map((recipient) => recipient.id),
+    });
+  };
+
+  const saveSchedule = async () => {
+    setScheduleBusy(true);
+    try {
+      const payload = { ...scheduleForm };
+      await api(
+        scheduleForm.id ? `/api/report-schedules/${scheduleForm.id}` : "/api/report-schedules",
+        jsonRequest(scheduleForm.id ? "PUT" : "POST", payload)
+      );
+      await load(false);
+      setScheduleForm((current) => ({ ...current, id: "" }));
+      toast.success(scheduleForm.id ? "Расписание обновлено" : "Расписание создано");
+    } catch (caught) {
+      toast.error(caught instanceof Error ? caught.message : "Не удалось сохранить расписание");
+    } finally {
+      setScheduleBusy(false);
+    }
+  };
+
+  const deactivateSchedule = async (id: string) => {
+    if (!window.confirm("Отключить расписание? Уже созданные файлы останутся у получателей.")) return;
+    try {
+      await api(`/api/report-schedules/${id}`, { method: "DELETE" });
+      await load(false);
+      toast.success("Расписание отключено");
+    } catch (caught) {
+      toast.error(caught instanceof Error ? caught.message : "Не удалось отключить расписание");
+    }
+  };
+
+  const openSaved = (item: SavedReport) => {
+    const nextMode = item.dsl.mode === "list" ? "list" : "aggregate";
+    setActiveId(item.id);
+    setName(item.name);
+    setVisibility(item.visibility);
+    setMode(nextMode);
+    setRoot(item.dsl.rootObject);
+
+    if (nextMode === "list") {
+      setColumns(item.dsl.dimensions || []);
+      setRowDimensions([]);
+      setColumnDimension(null);
+    } else {
+      setColumns([]);
+      setRowDimensions(item.dsl.dimensions || []);
+      setColumnDimension(null);
+    }
+
+    setMeasures(
+      item.dsl.measures.length
+        ? item.dsl.measures
+        : [{ field: "", aggregate: "count", alias: "Количество" }]
+    );
+
+    const filterObj = item.dsl.filter as { op?: string; children?: FilterCondition[]; field?: string } | null;
+    if (filterObj && filterObj.children) {
+      setCustomFilterConditions(filterObj.children);
+    } else if (filterObj && filterObj.field) {
+      setCustomFilterConditions([filterObj as FilterCondition]);
+    } else {
+      setCustomFilterConditions([]);
+    }
+
+    const sort = item.dsl.sorts?.[0];
+    setSortField(sort?.key || "");
+    setSortDirection(sort?.direction === "asc" ? "asc" : "desc");
+
+    setResult(null);
+    setSavedOpen(false);
+  };
+
+  const removeSaved = async (id: string) => {
+    if (
+      !window.confirm("Убрать сохранённый отчёт? История сформированных файлов останется доступна.")
+    )
+      return;
+    try {
+      await api(`/api/reports/${id}`, { method: "DELETE" });
+      if (activeId === id) {
+        setActiveId("");
+        setName("Новый отчёт");
+      }
+      await load(false);
+      toast.success("Отчёт удалён из сохранённых");
+    } catch (caught) {
+      toast.error(caught instanceof Error ? caught.message : "Не удалось удалить отчёт");
+    }
+  };
+
+  const resetReport = () => {
+    setActiveId("");
+    setName("Новый отчёт");
+    setVisibility("personal");
+    setMode("aggregate");
+    setColumns([]);
+    setRowDimensions([]);
+    setColumnDimension(null);
+    setMeasures([{ field: "", aggregate: "count", alias: "Количество" }]);
+    setCustomFilterConditions([]);
+    setSortField("");
+    setSortDirection("asc");
+    setDatePreset("this_month");
+    setResult(null);
+  };
+
+  const applyTemplate = (tpl: ReportTemplate) => {
+    setActiveId("");
+    setName(tpl.name);
+    setMode(tpl.mode);
+    setRoot(tpl.rootObject);
+    setColumns(tpl.columns || []);
+    setRowDimensions(tpl.rowDimensions || []);
+    setColumnDimension(tpl.columnDimension || null);
+    setMeasures(tpl.measures || [{ field: "", aggregate: "count", alias: "Количество" }]);
+    setCustomFilterConditions([]);
+    setDatePreset(tpl.datePreset);
+    if (tpl.dateField) {
+      setCurrentDateField(tpl.dateField);
+      const range = calculateDateRange(tpl.datePreset);
+      if (range) {
+        setDateConditions([
+          { field: tpl.dateField.field, relation: tpl.dateField.relation, operator: "gte", value: range.start },
+          { field: tpl.dateField.field, relation: tpl.dateField.relation, operator: "lt", value: range.end },
+        ]);
+      } else {
+        setDateConditions([]);
+      }
+    }
+    setResult(null);
+    toast.success(`Применён шаблон: ${tpl.name}`);
+  };
+
+  const handleDatePresetChange = (preset: DatePresetCode, dateFieldRef: Ref) => {
+    setDatePreset(preset);
+    setCurrentDateField(dateFieldRef);
+
+    if (preset === "all_time") {
+      setDateConditions([]);
+      return;
+    }
+
+    if (preset === "custom") {
+      if (customStartDate && customEndDate) {
+        setDateConditions([
+          { field: dateFieldRef.field, relation: dateFieldRef.relation, operator: "gte", value: customStartDate },
+          { field: dateFieldRef.field, relation: dateFieldRef.relation, operator: "lt", value: customEndDate },
+        ]);
+      }
+      return;
+    }
+
+    const range = calculateDateRange(preset);
+    if (range) {
+      setDateConditions([
+        { field: dateFieldRef.field, relation: dateFieldRef.relation, operator: "gte", value: range.start },
+        { field: dateFieldRef.field, relation: dateFieldRef.relation, operator: "lt", value: range.end },
+      ]);
+    }
+  };
+
+  const handleCustomDateChange = (start: string, end: string) => {
+    setCustomStartDate(start);
+    setCustomEndDate(end);
+    if (currentDateField && start && end) {
+      setDateConditions([
+        { field: currentDateField.field, relation: currentDateField.relation, operator: "gte", value: start },
+        { field: currentDateField.field, relation: currentDateField.relation, operator: "lt", value: end },
+      ]);
+    }
+  };
+
   const timeZone = catalog?.timeZone || clinicTimeZone || "Europe/Moscow";
-  const measureSummary = mode === "list" ? [dimensions.length ? dimensions.map((value) => fieldLabel(object, value)).join(", ") : "Все поля"] : measures.map((measure) => measure.field ? `${aggregateLabels[measure.aggregate]} · ${fieldLabel(object, measure.field)}` : "Количество");
-  const conditionSummary = [...conditions.filter((item) => item.field).map((item) => { const label = fieldLabel(object, item.field); const operator = operatorLabels[item.operator]?.toLocaleLowerCase("ru") || item.operator; if (["is_empty", "is_not_empty"].includes(item.operator)) return `${label} · ${operator}`; const selected = optionsForRef(item.field).find((option) => option.code === item.value); return `${label} · ${operator} · ${selected?.label || item.value || "—"}`; }), compareEnabled ? "Сравнение периодов" : ""].filter(Boolean);
-  const reportFormula = mode === "list" ? [object?.pluralLabel || "Данные", dimensions.length ? `поля: ${dimensions.map((value) => fieldLabel(object, value)).join(", ")}` : "все поля", "по записям", conditionSummary.length ? conditionSummary.join(" · ") : "без дополнительных условий"] : [object?.pluralLabel || "Данные", measureSummary.join(" + "), dimensions.length ? `по ${dimensions.map((value) => fieldLabel(object, value).toLocaleLowerCase("ru")).join(", ")}` : "общим итогом", conditionSummary.length ? conditionSummary.join(" · ") : "без дополнительных условий"];
-  const metricRow = result && mode === "aggregate" && dimensions.length === 0 && result.rows.length === 1 ? result.rows[0] : null;
 
-  if (loading) return <div className="flex h-64 items-center justify-center text-muted-foreground"><Loader2 className="mr-2 animate-spin"/>Загрузка отчётов…</div>;
-  if (error) return <Card><CardHeader><CardTitle>Отчёты временно недоступны</CardTitle><CardDescription>{error}</CardDescription></CardHeader><CardContent><Button variant="outline" onClick={() => void load()}>Повторить</Button></CardContent></Card>;
-  if (!catalog?.objects.length) return <Card><CardHeader><CardTitle>Нет доступных данных</CardTitle><CardDescription>У вашей роли пока нет данных, из которых можно построить отчёт.</CardDescription></CardHeader></Card>;
+  if (loading) {
+    return (
+      <div className="flex h-64 items-center justify-center text-xs text-muted-foreground">
+        <Loader2 className="mr-2 size-4 animate-spin" />
+        Загрузка конструктора отчётов…
+      </div>
+    );
+  }
 
-  return <div className="min-w-0 space-y-4">
-    <div className="flex flex-wrap items-start justify-between gap-4">
-      <div className="min-w-0"><p className="mb-1 text-xs font-medium uppercase tracking-[0.12em] text-muted-foreground">Отчёты</p><h1 className="truncate text-2xl font-semibold tracking-tight">{activeSaved?.name || "Новый отчёт"}</h1><p className="mt-1 text-sm text-muted-foreground">Соберите отчёт из доступных вам данных клиники.</p></div>
-      <div className="flex flex-wrap gap-2"><Button variant="outline" onClick={() => setSavedOpen(true)}><FolderOpen/>Открыть{saved.length > 0 ? ` · ${saved.length}` : ""}</Button><Button variant="outline" onClick={resetReport}><Plus/>Новый</Button><Button variant="outline" onClick={() => setSaveOpen(true)}><Save/>Сохранить</Button><Popover><PopoverTrigger render={<Button size="icon" variant="outline" aria-label="Дополнительные действия"/>}><MoreHorizontal/></PopoverTrigger><PopoverContent align="end" className="w-60 space-y-1"><Button variant="ghost" className="w-full justify-start" onClick={() => setFilesOpen(true)}><Download/>Готовые файлы{exports.length > 0 ? ` · ${exports.length}` : ""}</Button>{canManage && <Button variant="ghost" className="w-full justify-start" onClick={openSchedules}><CalendarClock/>Выгрузки по расписанию{schedules.filter((item) => item.status === "active").length ? ` · ${schedules.filter((item) => item.status === "active").length}` : ""}</Button>}</PopoverContent></Popover></div>
-    </div>
+  if (error) {
+    return (
+      <Card className="border-destructive/30">
+        <CardHeader className="py-4">
+          <CardTitle className="text-sm font-semibold">Отчёты временно недоступны</CardTitle>
+          <CardDescription className="text-xs">{error}</CardDescription>
+        </CardHeader>
+        <CardContent className="pb-4">
+          <Button size="sm" variant="outline" onClick={() => void load()}>
+            Повторить
+          </Button>
+        </CardContent>
+      </Card>
+    );
+  }
 
-    <Card className="overflow-hidden border-border/70 bg-muted/20 shadow-none">
-      <CardContent className="space-y-4 p-3 sm:p-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="inline-flex rounded-lg border bg-background p-0.5">
-            <button type="button" aria-pressed={mode === "aggregate"} onClick={() => setMode("aggregate")} className={`rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${mode === "aggregate" ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"}`}>Сводные итоги</button>
-            <button type="button" aria-pressed={mode === "list"} onClick={() => { setMode("list"); setCompareEnabled(false); }} className={`rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${mode === "list" ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"}`}>Список записей</button>
+  if (!catalog?.objects.length) {
+    return (
+      <Card>
+        <CardHeader className="py-4">
+          <CardTitle className="text-sm font-semibold">Нет доступных данных</CardTitle>
+          <CardDescription className="text-xs">
+            У вашей роли пока нет разделов, из которых можно построить отчёт.
+          </CardDescription>
+        </CardHeader>
+      </Card>
+    );
+  }
+
+  return (
+    <div className="min-w-0 space-y-2.5 text-xs">
+      {/* Top Header: InSales / Professional SaaS Navigation */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/80 pb-2.5 dark:border-slate-800">
+        <div className="flex min-w-0 items-center gap-3">
+          <h1 className="text-lg font-bold tracking-tight text-slate-900 dark:text-white">
+            {activeTab === "overview" ? "Сводка" : "Отчёты клиники"}
+          </h1>
+
+          {/* Clean Segmented Switcher */}
+          <div className="inline-flex h-8 rounded-lg border border-slate-200 bg-slate-100/70 p-0.5 dark:border-slate-800 dark:bg-slate-900 shadow-2xs">
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab("gallery");
+                setSelectedGalleryReport(null);
+              }}
+              className={`flex items-center gap-1.5 rounded-md px-3 text-xs font-medium transition-all ${
+                activeTab === "gallery"
+                  ? "bg-white text-slate-900 shadow-xs font-semibold dark:bg-slate-800 dark:text-white"
+                  : "text-slate-500 hover:text-slate-900 dark:text-slate-400"
+              }`}
+            >
+              <BarChart3 className="size-3.5 text-indigo-600" />
+              Готовые отчёты
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab("overview")}
+              className={`flex items-center gap-1.5 rounded-md px-3 text-xs font-medium transition-all ${
+                activeTab === "overview"
+                  ? "bg-white text-slate-900 shadow-xs font-semibold dark:bg-slate-800 dark:text-white"
+                  : "text-slate-500 hover:text-slate-900 dark:text-slate-400"
+              }`}
+            >
+              <LineChart className="size-3.5 text-blue-600" />
+              Сводка
+            </button>
           </div>
-          <p className="text-xs text-muted-foreground">{mode === "list" ? "Каждая строка — отдельная запись, удобно для выгрузки данных." : "Суммарные показатели, при необходимости — по группам."}</p>
-        </div>
-        <div className="grid gap-3 lg:grid-cols-3">
-          <button type="button" aria-pressed={editorSection === "source"} onClick={() => setEditorSection(editorSection === "source" ? null : "source")} className={`group rounded-xl border bg-background p-4 text-left transition-all hover:border-foreground/20 hover:shadow-sm ${editorSection === "source" ? "border-primary/50 ring-2 ring-primary/10" : "border-border/70"}`}>
-            <span className="flex items-start justify-between gap-3"><span className="flex size-9 items-center justify-center rounded-lg bg-blue-500/10 text-blue-600"><Database className="size-4"/></span><span className="text-xs font-medium text-muted-foreground">01</span></span>
-            <span className="mt-4 block text-xs font-medium uppercase tracking-[0.1em] text-muted-foreground">Данные</span><span className="mt-1 block truncate text-lg font-semibold">{object?.pluralLabel || "Выберите раздел"}</span><span className="mt-2 flex items-center gap-1 text-sm text-muted-foreground">Что анализируем <ArrowRight className="size-3 transition-transform group-hover:translate-x-0.5"/></span>
-          </button>
-          <button type="button" aria-pressed={editorSection === "measures"} onClick={() => setEditorSection(editorSection === "measures" ? null : "measures")} className={`group rounded-xl border bg-background p-4 text-left transition-all hover:border-foreground/20 hover:shadow-sm ${editorSection === "measures" ? "border-primary/50 ring-2 ring-primary/10" : "border-border/70"}`}>
-            <span className="flex items-start justify-between gap-3"><span className="flex size-9 items-center justify-center rounded-lg bg-violet-500/10 text-violet-600"><Sigma className="size-4"/></span><span className="text-xs font-medium text-muted-foreground">02</span></span>
-            <span className="mt-4 block text-xs font-medium uppercase tracking-[0.1em] text-muted-foreground">{mode === "list" ? "Поля" : "Показатели"}</span><span className="mt-1 block truncate text-lg font-semibold">{measureSummary.join(" · ")}</span><span className="mt-2 flex items-center gap-1 text-sm text-muted-foreground">{mode === "list" ? (dimensions.length ? `Выводятся поля: ${dimensions.map((value) => fieldLabel(object, value)).join(", ")}` : "Все доступные поля") : (dimensions.length ? `Группировка: ${dimensions.map((value) => fieldLabel(object, value)).join(", ")}` : "Общий итог без группировки")} <ArrowRight className="size-3 transition-transform group-hover:translate-x-0.5"/></span>
-          </button>
-          <button type="button" aria-pressed={editorSection === "conditions"} onClick={() => setEditorSection(editorSection === "conditions" ? null : "conditions")} className={`group rounded-xl border bg-background p-4 text-left transition-all hover:border-foreground/20 hover:shadow-sm ${editorSection === "conditions" ? "border-primary/50 ring-2 ring-primary/10" : "border-border/70"}`}>
-            <span className="flex items-start justify-between gap-3"><span className="flex size-9 items-center justify-center rounded-lg bg-amber-500/10 text-amber-600"><Filter className="size-4"/></span><span className="text-xs font-medium text-muted-foreground">03</span></span>
-            <span className="mt-4 block text-xs font-medium uppercase tracking-[0.1em] text-muted-foreground">Условия</span><span className="mt-1 block truncate text-lg font-semibold">{conditionSummary.length ? conditionSummary.join(" · ") : "Без условий"}</span><span className="mt-2 flex items-center gap-1 text-sm text-muted-foreground">Отбор и сравнение периодов <ArrowRight className="size-3 transition-transform group-hover:translate-x-0.5"/></span>
-          </button>
+
+          {activeTab === "builder" && activeSaved && (
+            <span className="rounded-full border px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+              {activeSaved.visibility === "shared" ? "Общий" : "Личный"}
+            </span>
+          )}
         </div>
 
-        {editorSection && <section className="rounded-xl border border-border/70 bg-background p-4 sm:p-5">
-          <div className="mb-5 flex items-start justify-between gap-4"><div><h2 className="font-semibold">{editorSection === "source" ? "Что анализируем?" : editorSection === "measures" ? "Что показать в отчёте?" : "Какие данные учитывать?"}</h2><p className="mt-1 text-sm text-muted-foreground">{editorSection === "source" ? "Выберите один доступный раздел CRM." : editorSection === "measures" ? "Добавьте показатели и разбейте результат на понятные группы." : "Ограничьте выборку или сопоставьте два периода."}</p></div><Button size="sm" variant="ghost" onClick={() => setEditorSection(null)}><Check/>Готово</Button></div>
-          {editorSection === "source" && <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">{catalog.objects.map((item) => <button type="button" key={item.code} onClick={() => { setRoot(item.code); setDimensions([]); setMeasures(mode === "list" ? [] : [{ field: "", aggregate: "count", alias: "Количество" }]); setConditions([]); setSortField(""); setCompareEnabled(false); setPeriodField(""); setResult(null); }} className={`flex min-h-20 items-center gap-3 rounded-lg border p-3 text-left transition-colors ${root === item.code ? "border-primary bg-primary/5" : "hover:bg-muted/50"}`}><span className={`flex size-9 shrink-0 items-center justify-center rounded-lg ${root === item.code ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground"}`}><Database className="size-4"/></span><span className="min-w-0"><span className="block truncate font-medium">{item.pluralLabel}</span><span className="block text-xs text-muted-foreground">{fieldsCountLabel(item.fields.length)}</span></span>{root === item.code && <Check className="ml-auto size-4 text-primary"/>}</button>)}</div>}
-          {editorSection === "measures" && mode === "aggregate" && <div className="grid gap-6 lg:grid-cols-2"><div className="space-y-3"><div><Label>Показатели</Label><p className="mt-1 text-xs text-muted-foreground">Что нужно посчитать</p></div>{measures.map((measure, index) => <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_190px_auto]" key={index}><FieldSelect value={measure.field} object={object} emptyLabel="Все записи" onChange={(field) => setMeasures((items) => items.map((item, itemIndex) => itemIndex === index ? { ...item, field, aggregate: field ? item.aggregate : "count" } : item))}/><Select value={measure.aggregate} onValueChange={(aggregate) => setMeasures((items) => items.map((item, itemIndex) => itemIndex === index ? { ...item, aggregate: String(aggregate) } : item))}><SelectTrigger><SelectValue>{aggregateLabels[measure.aggregate]}</SelectValue></SelectTrigger><SelectContent>{Object.keys(aggregateLabels).filter((aggregate) => measure.field || aggregate === "count").map((aggregate) => <SelectItem key={aggregate} value={aggregate}>{aggregateLabels[aggregate]}</SelectItem>)}</SelectContent></Select><Button size="icon" variant="ghost" disabled={measures.length === 1} aria-label="Удалить показатель" onClick={() => setMeasures((items) => items.filter((_, itemIndex) => itemIndex !== index))}><Trash2/></Button></div>)}<Button variant="outline" size="sm" disabled={measures.length >= 8} onClick={() => setMeasures((items) => [...items, { field: "", aggregate: "count", alias: "Количество" }])}><Plus/>Добавить показатель</Button></div><div className="space-y-3"><div><Label>Разбивка результата</Label><p className="mt-1 text-xs text-muted-foreground">По чему сравнивать строки</p></div>{dimensions.length === 0 && <div className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">Сейчас отчёт покажет один общий итог.</div>}{dimensions.map((value, index) => <div className="flex gap-2" key={`${value}-${index}`}><div className="flex-1"><FieldSelect value={value} object={object} onChange={(next) => setDimensions((items) => items.map((item, itemIndex) => itemIndex === index ? next : item))}/></div><Button size="icon" variant="ghost" aria-label="Удалить группировку" onClick={() => setDimensions((items) => items.filter((_, itemIndex) => itemIndex !== index))}><Trash2/></Button></div>)}<Button variant="outline" size="sm" disabled={dimensions.length >= 8} onClick={() => setDimensions((items) => [...items, `root:${object?.fields[0]?.code || "id"}`])}><Plus/>Добавить группировку</Button></div></div>}
-          {editorSection === "measures" && mode === "list" && <div className="space-y-3"><div><Label>Поля для вывода</Label><p className="mt-1 text-xs text-muted-foreground">Пусто — выводятся все доступные вам поля объекта. Выберите только нужные.</p></div>{dimensions.length === 0 && <div className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">Будут выведены все поля «{object?.pluralLabel}»{object ? ` — ${fieldsCountLabel(object.fields.length)}` : ""}.</div>}{dimensions.map((value, index) => <div className="flex gap-2" key={`${value}-${index}`}><div className="flex-1"><FieldSelect value={value} object={object} onChange={(next) => setDimensions((items) => items.map((item, itemIndex) => itemIndex === index ? next : item))}/></div><Button size="icon" variant="ghost" aria-label="Убрать поле" onClick={() => setDimensions((items) => items.filter((_, itemIndex) => itemIndex !== index))}><Trash2/></Button></div>)}<div className="flex items-center gap-2"><FieldSelect value="" object={object} emptyLabel="Добавить поле" onChange={(next) => { if (!next) return; setDimensions((items) => items.includes(next) ? items : [...items, next]); }}/>{dimensions.length > 0 && <Button variant="outline" size="sm" onClick={() => setDimensions([])}>Все поля</Button>}</div></div>}
-{editorSection === "conditions" && <div className="space-y-5"><div className="space-y-2"><div className="flex flex-wrap items-center gap-2"><Label>Условия</Label><span className="text-xs text-muted-foreground">отбирают записи перед расчётом</span></div><div className="flex items-center gap-2"><span className="text-sm text-muted-foreground">Показывать записи, где выполнены</span><Select value={filterJoin} onValueChange={(value) => setFilterJoin(value as "and" | "or")}><SelectTrigger className="w-40"><SelectValue>{filterJoin === "and" ? "все условия" : "любое из условий"}</SelectValue></SelectTrigger><SelectContent><SelectItem value="and">все условия</SelectItem><SelectItem value="or">любое из условий</SelectItem></SelectContent></Select></div>{conditions.length === 0 && <div className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">Без условий — в отчёт попадут все доступные записи.</div>}{conditions.map((condition, index) => { const fieldOptions = optionsForRef(condition.field); const noValue = ["is_empty", "is_not_empty"].includes(condition.operator); return <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_190px_minmax(0,1fr)_auto]" key={index}><FieldSelect value={condition.field} object={object} emptyLabel="Выберите поле" onChange={(field) => setConditions((items) => items.map((item, itemIndex) => itemIndex === index ? { ...item, field, value: field && fieldOptions.some((option) => option.code === item.value) ? item.value : "" } : item))}/>{condition.field && <><Select value={condition.operator} onValueChange={(value) => setConditions((items) => items.map((item, itemIndex) => itemIndex === index ? { ...item, operator: String(value) } : item))}><SelectTrigger><SelectValue>{operatorLabels[condition.operator]}</SelectValue></SelectTrigger><SelectContent>{Object.keys(operatorLabels).map((operator) => <SelectItem key={operator} value={operator}>{operatorLabels[operator]}</SelectItem>)}</SelectContent></Select>{noValue ? <div/> : fieldOptions.length ? <Select value={condition.value} onValueChange={(value) => setConditions((items) => items.map((item, itemIndex) => itemIndex === index ? { ...item, value: String(value) } : item))}><SelectTrigger><SelectValue>{fieldOptions.find((option) => option.code === condition.value)?.label || "Выберите значение"}</SelectValue></SelectTrigger><SelectContent>{fieldOptions.map((option) => <SelectItem key={option.code} value={option.code}>{option.label}</SelectItem>)}</SelectContent></Select> : <Input value={condition.value} onChange={(event) => setConditions((items) => items.map((item, itemIndex) => itemIndex === index ? { ...item, value: event.target.value } : item))} placeholder="Значение"/>}</>}{condition.field && <Button size="icon" variant="ghost" aria-label="Убрать условие" onClick={() => setConditions((items) => items.filter((_, itemIndex) => itemIndex !== index))}><Trash2/></Button>}</div>; })}<Button variant="outline" size="sm" disabled={conditions.length >= 8} onClick={() => setConditions((items) => [...items, { field: "", operator: "eq", value: "" }])}><Plus/>Добавить условие</Button></div><div className="rounded-lg bg-muted/40 p-4"><div><Label>Сортировка</Label><p className="text-xs text-muted-foreground">Порядок строк в результате отчёта.</p></div><div className="mt-3 flex flex-wrap items-center gap-2"><Select value={sortField || "__none__"} onValueChange={(value) => setSortField(value === "__none__" ? "" : String(value))}><SelectTrigger className="w-64"><SelectValue>{sortOptions.find((option) => option.value === sortField)?.label || "Без сортировки"}</SelectValue></SelectTrigger><SelectContent><SelectItem value="__none__">Без сортировки</SelectItem>{sortOptions.map((option) => <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>)}</SelectContent></Select><Select value={sortDirection} disabled={!sortField} onValueChange={(value) => setSortDirection(value as "asc" | "desc")}><SelectTrigger className="w-40"><SelectValue>{sortDirection === "asc" ? "По возрастанию" : "По убыванию"}</SelectValue></SelectTrigger><SelectContent><SelectItem value="asc">По возрастанию</SelectItem><SelectItem value="desc">По убыванию</SelectItem></SelectContent></Select></div></div>{mode !== "list" && dateFields.length > 0 && <div className="rounded-lg bg-muted/40 p-4"><div className="flex items-center justify-between gap-3"><div><Label htmlFor="compare-periods">Сравнить с другим периодом</Label><p className="text-xs text-muted-foreground">Например, текущий месяц с предыдущим.</p></div><Switch id="compare-periods" checked={compareEnabled} onCheckedChange={setCompareEnabled}/></div>{compareEnabled && <div className="mt-4 space-y-3"><FieldSelect value={periodField} object={object} emptyLabel="Выберите поле с датой" onChange={setPeriodField}/><div className="grid gap-3 sm:grid-cols-2"><div className="space-y-1.5"><Label>Основной период</Label><div className="grid grid-cols-2 gap-2"><Input type="date" aria-label="Начало основного периода" value={period.start} onChange={(event) => setPeriod((current) => ({ ...current, start: event.target.value }))}/><Input type="date" aria-label="Конец основного периода" value={period.end} onChange={(event) => setPeriod((current) => ({ ...current, end: event.target.value }))}/></div></div><div className="space-y-1.5"><Label>Период для сравнения</Label><div className="grid grid-cols-2 gap-2"><Input type="date" aria-label="Начало периода сравнения" value={period.compareStart} onChange={(event) => setPeriod((current) => ({ ...current, compareStart: event.target.value }))}/><Input type="date" aria-label="Конец периода сравнения" value={period.compareEnd} onChange={(event) => setPeriod((current) => ({ ...current, compareEnd: event.target.value }))}/></div></div></div></div>}</div>}</div>}
-        </section>}
+        {activeTab === "builder" && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => setSavedOpen(true)}>
+              <FolderOpen className="size-3.5 mr-1" />
+              Открыть
+              {saved.length > 0 && (
+                <span className="ml-1 rounded bg-muted px-1 text-[10px] font-mono">{saved.length}</span>
+              )}
+            </Button>
 
-        <div className="flex flex-col items-center justify-between gap-3 rounded-xl border border-dashed border-border/80 bg-background px-4 py-3 sm:flex-row"><div className="flex min-w-0 flex-wrap items-center gap-2 text-sm"><span className="font-medium">{reportFormula[0]}</span>{reportFormula.slice(1).map((part) => <span className="contents" key={part}><ArrowRight className="size-3.5 shrink-0 text-muted-foreground"/><span className="text-muted-foreground">{part}</span></span>)}</div><Button className="shrink-0" disabled={busy || !root || (mode === "aggregate" && !measures.length)} onClick={() => { setEditorSection(null); void run(); }}>{busy ? <Loader2 className="animate-spin"/> : <Play/>}Построить отчёт</Button></div>
-      </CardContent>
-    </Card>
+            <Button size="sm" variant="outline" className="h-7 text-xs" onClick={resetReport}>
+              <Plus className="size-3.5 mr-1" />
+              Новый
+            </Button>
 
-    <Card className="overflow-hidden shadow-none"><CardHeader className="gap-3 border-b bg-muted/15 sm:flex-row sm:items-start sm:justify-between"><div><CardTitle className="flex items-center gap-2 text-base"><BarChart3 className="size-4"/>Результат</CardTitle><CardDescription>{job?.kind === "query" && !terminalStatuses.has(job.status) ? `Отчёт строится · ${job.progress}%` : result ? `${result.sourceRows} записей учтено · ${new Date(result.generatedAt).toLocaleString("ru-RU")}${result.truncated ? ` · показаны первые ${mode === "list" ? catalog.limits.listResultRows : catalog.limits.resultRows} строк` : ""}` : "Сначала настройте формулу отчёта и постройте результат."}</CardDescription></div><div className="shrink-0"><Popover><PopoverTrigger render={<Button variant="outline" disabled={busy || !root}/>}>Скачать<ChevronDown/></PopoverTrigger><PopoverContent align="end" className="w-52"><p className="px-2 pb-1 text-xs text-muted-foreground">Выберите формат</p><Button variant="ghost" className="justify-start" onClick={() => void startExport("csv")}><FileSpreadsheet/>CSV</Button><Button variant="ghost" className="justify-start" onClick={() => void startExport("xlsx")}><FileSpreadsheet/>Excel</Button><Button variant="ghost" className="justify-start" onClick={() => void startExport("pdf")}><FileText/>PDF</Button></PopoverContent></Popover></div></CardHeader><CardContent className="p-4 sm:p-5">{job?.kind === "query" && !terminalStatuses.has(job.status) ? <div className="space-y-3 py-8 text-center"><Loader2 className="mx-auto size-7 animate-spin text-primary"/><p className="font-medium">Собираем отчёт</p><div className="mx-auto h-2 max-w-xl overflow-hidden rounded-full bg-muted"><div className="h-full bg-primary transition-all" style={{ width: `${job.progress}%` }}/></div></div> : !result ? <div className="rounded-xl border border-dashed bg-muted/10 py-14 text-center"><span className="mx-auto mb-4 flex size-12 items-center justify-center rounded-xl bg-muted"><BarChart3 className="size-5 text-muted-foreground"/></span><p className="font-medium">Здесь появится результат</p><p className="mt-1 text-sm text-muted-foreground">{mode === "list" ? "Выберите объект, при необходимости поля и условия, затем нажмите «Построить отчёт»." : "Для начала достаточно показателя «Количество»."}</p></div> : result.rows.length === 0 ? <div className="rounded-xl border border-dashed py-14 text-center"><p className="font-medium">По выбранным условиям данных нет</p><p className="mt-1 text-sm text-muted-foreground">Измените период или уберите дополнительное условие.</p></div> : <div className="space-y-5">{metricRow && <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">{columns.map((column, index) => <div className="rounded-xl border bg-muted/15 p-4" key={`${column.key}-${index}`}><p className="text-sm text-muted-foreground">{column.label}</p><p className="mt-2 truncate text-2xl font-semibold tracking-tight">{formatResultValue(metricRow[column.key], column.dataType, timeZone)}</p></div>)}</div>}{!metricRow && <div className="overflow-x-auto rounded-lg border"><table className="w-full min-w-[560px] text-sm"><thead className="bg-muted/40"><tr>{columns.map((column, index) => <th className="whitespace-nowrap px-4 py-3 text-left font-medium" key={`${column.key}-${index}`}>{column.label}</th>)}</tr></thead><tbody>{result.rows.map((row, index) => <tr className="border-t hover:bg-muted/20" key={index}>{columns.map((column) => <td className="px-4 py-3" key={column.key}>{formatResultValue(row[column.key], column.dataType, timeZone)}</td>)}</tr>)}</tbody></table></div>}</div>}{result?.comparison && <div className="mt-5 border-t pt-4"><p className="mb-2 font-medium">Период для сравнения · {result.comparison.sourceRows} записей</p>{result.comparison.rows.length === 0 ? <p className="text-sm text-muted-foreground">В этом периоде данных нет.</p> : <div className="overflow-x-auto rounded-lg border"><table className="w-full min-w-[560px] text-sm"><tbody>{result.comparison.rows.map((row, index) => <tr className="border-b last:border-0" key={index}>{columns.map((column) => <td className="px-4 py-3" key={column.key}>{formatResultValue(row[column.key], column.dataType, timeZone)}</td>)}</tr>)}</tbody></table></div>}</div>}</CardContent></Card>
+            <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => setSaveOpen(true)}>
+              <Save className="size-3.5 mr-1" />
+              Сохранить
+            </Button>
 
-    <Dialog open={savedOpen} onOpenChange={setSavedOpen}><DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl"><DialogHeader><DialogTitle>Мои отчёты</DialogTitle><DialogDescription>Откройте личный или доступный общий отчёт.</DialogDescription></DialogHeader><div className="relative"><Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"/><Input className="pl-9" value={savedSearch} onChange={(event) => setSavedSearch(event.target.value)} placeholder="Найти отчёт"/></div><Tabs defaultValue="mine"><TabsList><TabsTrigger value="mine">Мои</TabsTrigger><TabsTrigger value="shared">Общие</TabsTrigger></TabsList>{(["mine", "shared"] as const).map((tab) => { const items = filteredSaved.filter((item) => tab === "mine" ? item.isOwner : item.visibility === "shared" && !item.isOwner); return <TabsContent key={tab} value={tab} className="space-y-2">{items.length === 0 ? <div className="rounded-lg border border-dashed py-10 text-center text-muted-foreground">{savedSearch ? "Ничего не найдено" : tab === "mine" ? "Сохранённых отчётов пока нет" : "Общих отчётов пока нет"}</div> : items.map((item) => <div className="flex items-center gap-3 rounded-lg border p-3" key={item.id}><button type="button" className="min-w-0 flex-1 text-left" onClick={() => openSaved(item)}><span className="block truncate font-medium">{item.name}</span><span className="text-xs text-muted-foreground">{catalog.objects.find((source) => source.code === item.dsl.rootObject)?.pluralLabel || "Отчёт"} · обновлён {new Date(item.updatedAt).toLocaleDateString("ru-RU")}</span></button>{(item.isOwner || canManage) && <Button size="icon-sm" variant="ghost" aria-label={`Удалить отчёт ${item.name}`} onClick={() => void removeSaved(item.id)}><Trash2/></Button>}</div>)}</TabsContent>; })}</Tabs></DialogContent></Dialog>
-    <Dialog open={saveOpen} onOpenChange={setSaveOpen}><DialogContent><DialogHeader><DialogTitle>{activeId ? "Сохранить изменения" : "Сохранить отчёт"}</DialogTitle><DialogDescription>Отчёт можно будет быстро открыть из списка «Мои отчёты».</DialogDescription></DialogHeader><div className="space-y-4"><div className="space-y-1.5"><Label htmlFor="report-name">Название</Label><Input id="report-name" value={name} onChange={(event) => setName(event.target.value)} autoFocus/></div><div className="space-y-1.5"><Label>Кому доступен</Label><Select value={visibility} onValueChange={(value) => setVisibility(value as "personal" | "shared")}><SelectTrigger><SelectValue>{visibility === "shared" ? "Всем сотрудникам с доступом к данным" : "Только мне"}</SelectValue></SelectTrigger><SelectContent><SelectItem value="personal">Только мне</SelectItem>{canManage && <SelectItem value="shared">Всем сотрудникам с доступом к данным</SelectItem>}</SelectContent></Select></div></div><DialogFooter><Button variant="outline" onClick={() => setSaveOpen(false)}>Отмена</Button><Button disabled={busy || !name.trim()} onClick={() => void save()}>{busy && <Loader2 className="animate-spin"/>}Сохранить</Button></DialogFooter></DialogContent></Dialog>
-    <Dialog open={schedulesOpen} onOpenChange={setSchedulesOpen}><DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-3xl"><DialogHeader><DialogTitle>Выгрузки по расписанию</DialogTitle><DialogDescription>Время задаётся для клиники: {clinicTimeZone}. Файл появляется внутри CRM только у сотрудников, которым доступны все данные отчёта.</DialogDescription></DialogHeader>{saved.length === 0 ? <div className="rounded-lg border border-dashed p-8 text-center"><p className="font-medium">Сначала сохраните отчёт</p><p className="mt-1 text-sm text-muted-foreground">Расписание использует проверенную сохранённую конфигурацию.</p></div> : <div className="grid gap-5 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]"><div className="space-y-4"><div className="space-y-1.5"><Label>Сохранённый отчёт</Label><Select value={scheduleForm.savedReportId} onValueChange={(value) => setScheduleForm((current) => ({ ...current, savedReportId: String(value), recipientMembershipIds: [] }))}><SelectTrigger><SelectValue>{saved.find((item) => item.id === scheduleForm.savedReportId)?.name || "Выберите отчёт"}</SelectValue></SelectTrigger><SelectContent>{saved.map((item) => <SelectItem key={item.id} value={item.id}>{item.name}</SelectItem>)}</SelectContent></Select></div><div className="space-y-1.5"><Label htmlFor="schedule-name">Название расписания</Label><Input id="schedule-name" value={scheduleForm.name} onChange={(event) => setScheduleForm((current) => ({ ...current, name: event.target.value }))}/></div><div className="grid grid-cols-2 gap-3"><div className="space-y-1.5"><Label>Формат</Label><Select value={scheduleForm.format} onValueChange={(value) => setScheduleForm((current) => ({ ...current, format: value as ScheduleForm["format"] }))}><SelectTrigger><SelectValue>{scheduleForm.format === "xlsx" ? "Excel" : scheduleForm.format.toUpperCase()}</SelectValue></SelectTrigger><SelectContent><SelectItem value="csv">CSV</SelectItem><SelectItem value="xlsx">Excel</SelectItem><SelectItem value="pdf">PDF</SelectItem></SelectContent></Select></div><div className="space-y-1.5"><Label htmlFor="schedule-time">Время</Label><Input id="schedule-time" type="time" value={scheduleForm.localTime} onChange={(event) => setScheduleForm((current) => ({ ...current, localTime: event.target.value }))}/></div></div><div className="space-y-1.5"><Label>Периодичность</Label><Select value={scheduleForm.cadence} onValueChange={(value) => setScheduleForm((current) => ({ ...current, cadence: value as ScheduleForm["cadence"] }))}><SelectTrigger><SelectValue>{scheduleForm.cadence === "daily" ? "Каждый день" : scheduleForm.cadence === "weekly" ? "Каждую неделю" : "Каждый месяц"}</SelectValue></SelectTrigger><SelectContent><SelectItem value="daily">Каждый день</SelectItem><SelectItem value="weekly">Каждую неделю</SelectItem><SelectItem value="monthly">Каждый месяц</SelectItem></SelectContent></Select>{scheduleForm.cadence === "weekly" && <Select value={String(scheduleForm.weekday)} onValueChange={(value) => setScheduleForm((current) => ({ ...current, weekday: Number(value) }))}><SelectTrigger><SelectValue>{["Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье"][scheduleForm.weekday - 1]}</SelectValue></SelectTrigger><SelectContent>{["Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье"].map((label, index) => <SelectItem key={label} value={String(index + 1)}>{label}</SelectItem>)}</SelectContent></Select>}{scheduleForm.cadence === "monthly" && <div className="space-y-1.5"><Label htmlFor="schedule-monthday">День месяца</Label><Input id="schedule-monthday" type="number" min={1} max={28} value={scheduleForm.monthday} onChange={(event) => setScheduleForm((current) => ({ ...current, monthday: Number(event.target.value) }))}/><p className="text-xs text-muted-foreground">Дни 1–28 выполняются в каждом месяце.</p></div>}</div><fieldset className="space-y-2"><legend className="text-sm font-medium">Получатели</legend>{scheduleRecipients.length === 0 ? <p className="rounded-md border border-dashed p-3 text-sm text-muted-foreground">Нет активных сотрудников с доступом ко всем полям этого отчёта.</p> : scheduleRecipients.map((recipient) => <label className="flex cursor-pointer items-center gap-3 rounded-md border p-2.5 text-sm" key={recipient.id}><input type="checkbox" checked={scheduleForm.recipientMembershipIds.includes(recipient.id)} onChange={(event) => setScheduleForm((current) => ({ ...current, recipientMembershipIds: event.target.checked ? [...current.recipientMembershipIds, recipient.id] : current.recipientMembershipIds.filter((id) => id !== recipient.id) }))}/><span className="min-w-0"><span className="block truncate font-medium">{recipient.name}</span><span className="text-xs text-muted-foreground">Доступ проверяется повторно перед каждой доставкой</span></span></label>)}</fieldset><Button className="w-full" disabled={scheduleBusy || !scheduleForm.savedReportId || !scheduleForm.name.trim() || !scheduleForm.recipientMembershipIds.length} onClick={() => void saveSchedule()}>{scheduleBusy && <Loader2 className="animate-spin"/>}{scheduleForm.id ? "Сохранить изменения" : "Создать расписание"}</Button></div><div className="space-y-2"><p className="text-sm font-medium">Текущие расписания</p>{schedules.length === 0 ? <div className="rounded-lg border border-dashed py-10 text-center text-sm text-muted-foreground">Расписаний пока нет</div> : schedules.map((item) => <div className="rounded-lg border p-3" key={item.id}><div className="flex items-start gap-2"><button type="button" className="min-w-0 flex-1 text-left" onClick={() => editSchedule(item)}><span className="block truncate font-medium">{item.name}</span><span className="block text-xs text-muted-foreground">{item.reportName} · {item.format === "xlsx" ? "Excel" : item.format.toUpperCase()} · {item.recipients.length} получ.</span><span className="mt-1 block text-xs text-muted-foreground">{item.status === "active" && item.nextRunAt ? `Следующий: ${new Date(item.nextRunAt).toLocaleString("ru-RU", { timeZone: item.timeZone })} (${item.timeZone})` : item.status === "blocked" ? "Остановлено политикой доступа" : "Отключено"}</span></button>{item.status !== "deactivated" && <Button size="icon-sm" variant="ghost" aria-label={`Отключить расписание ${item.name}`} onClick={() => void deactivateSchedule(item.id)}><X/></Button>}</div></div>)}</div></div>}</DialogContent></Dialog>
-    <Dialog open={filesOpen} onOpenChange={setFilesOpen}><DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-3xl"><DialogHeader><DialogTitle>Готовые файлы</DialogTitle><DialogDescription>Файлы доступны только вам. Скачивание и передача используют одноразовую ссылку на 10 минут с повторной проверкой прав.</DialogDescription></DialogHeader><div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-muted/30 p-3"><div><p className="text-sm font-medium">Хранение новых файлов</p><p className="text-xs text-muted-foreground">После срока файл очищается, а история и контрольная сумма остаются.</p></div>{canManage ? <Select value={String(retentionDays)} onValueChange={(value) => void updateRetention(Number(value))}><SelectTrigger className="w-40"><SelectValue>{retentionDays === 1 ? "1 день" : `${retentionDays} дней`}</SelectValue></SelectTrigger><SelectContent><SelectItem value="1">1 день</SelectItem><SelectItem value="7">7 дней</SelectItem><SelectItem value="30">30 дней</SelectItem></SelectContent></Select> : <span className="text-sm text-muted-foreground">{retentionDays === 1 ? "1 день" : `${retentionDays} дней`}</span>}</div>{exports.length === 0 ? <div className="rounded-lg border border-dashed py-10 text-center text-muted-foreground">Файлов пока нет</div> : <div className="space-y-2">{exports.map((item) => <ExportRow key={item.id} item={item} cancel={(id) => void cancelJob(id)} download={(id) => void downloadExport(id)} copyLink={(id) => void copyDownloadLink(id)} revokeLinks={(id) => void revokeDownloadLinks(id)}/>)}</div>}</DialogContent></Dialog>
-  </div>;
+            <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => setFilesOpen(true)}>
+              <Download className="size-3.5 mr-1" />
+              Файлы
+              {exports.length > 0 && (
+                <span className="ml-1 rounded bg-muted px-1 text-[10px] font-mono">{exports.length}</span>
+              )}
+            </Button>
+
+            {canManage && (
+              <Button size="sm" variant="outline" className="h-7 text-xs" onClick={openSchedules}>
+                <CalendarClock className="size-3.5 mr-1" />
+                Расписания
+              </Button>
+            )}
+
+            <Popover>
+              <PopoverTrigger render={<Button size="icon-sm" variant="ghost" className="size-7" aria-label="Быстрый экспорт"/>}>
+                <MoreHorizontal className="size-3.5" />
+              </PopoverTrigger>
+              <PopoverContent align="end" className="w-48 p-1">
+                <div className="px-2 py-1 text-[10px] font-semibold tracking-wider text-muted-foreground uppercase">
+                  Экспорт отчёта
+                </div>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-7 w-full justify-start text-xs"
+                  disabled={busy || !root}
+                  onClick={() => void startExport("csv")}
+                >
+                  <FileSpreadsheet className="size-3.5 mr-1.5 text-blue-500" />
+                  CSV (Таблица)
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-7 w-full justify-start text-xs"
+                  disabled={busy || !root}
+                  onClick={() => void startExport("xlsx")}
+                >
+                  <FileSpreadsheet className="size-3.5 mr-1.5 text-emerald-600" />
+                  Excel (.xlsx)
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-7 w-full justify-start text-xs"
+                  disabled={busy || !root}
+                  onClick={() => void startExport("pdf")}
+                >
+                  <FileText className="size-3.5 mr-1.5 text-rose-500" />
+                  PDF Документ
+                </Button>
+              </PopoverContent>
+            </Popover>
+          </div>
+        )}
+      </div>
+
+      {/* Tab 1: Overview */}
+      {activeTab === "overview" && <AnalyticsOverview />}
+
+      {/* Tab 2: Reports Gallery & Direct Viewer */}
+      {activeTab === "gallery" && (
+        selectedGalleryReport ? (
+          <ReportViewer
+            report={selectedGalleryReport}
+            catalog={catalog}
+            onBack={() => setSelectedGalleryReport(null)}
+          />
+        ) : (
+          <ReportsGallery
+            onSelectReport={(report) => setSelectedGalleryReport(report)}
+          />
+        )
+      )}
+
+      {/* Tab 3: Modern 3-Panel Builder (Advanced OLAP) */}
+      {activeTab === "builder" && (
+        <div className="space-y-2.5">
+          {/* Quick Starter Templates Ribbon */}
+          <div className="flex items-center gap-1.5 overflow-x-auto rounded-lg border bg-muted/20 px-2.5 py-1.5 text-xs">
+            <span className="shrink-0 text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">
+              Готовые сценарии:
+            </span>
+            {CLINIC_REPORT_TEMPLATES.map((tpl) => (
+              <button
+                key={tpl.id}
+                type="button"
+                onClick={() => applyTemplate(tpl)}
+                className="shrink-0 rounded-md border border-border/70 bg-background px-2.5 py-1 text-xs font-medium text-foreground hover:border-primary/60 hover:bg-primary/5 transition-all shadow-2xs"
+                title={tpl.description}
+              >
+                {tpl.name}
+              </button>
+            ))}
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-[260px_1fr] gap-3 items-start">
+          {/* Left Column: Field Palette */}
+          <div className="rounded-lg border bg-card shadow-2xs overflow-hidden h-[calc(100vh-140px)] sticky top-2">
+            <FieldPalette
+              object={object}
+              mode={mode}
+              onAddColumn={(ref) => setColumns((cur) => [...cur, ref])}
+              onAddRowDimension={(ref) => setRowDimensions((cur) => [...cur, ref])}
+              onAddColumnDimension={(ref) => setColumnDimension(ref)}
+              onAddMeasure={(m) =>
+                setMeasures((cur) => [
+                  ...cur,
+                  {
+                    field: m.field,
+                    relation: m.relation,
+                    aggregate: m.aggregate,
+                    alias: `${m.aggregate.toUpperCase()} (${getFieldLabel(object, m)})`,
+                  },
+                ])
+              }
+              onAddFilter={(ref) =>
+                setCustomFilterConditions((cur) => [
+                  ...cur,
+                  { field: ref.field, relation: ref.relation, operator: "eq", value: "" },
+                ])
+              }
+            />
+          </div>
+
+          {/* Right Area: Control Ribbon + DropZones + FilterBar + Live Canvas */}
+          <div className="space-y-2.5 min-w-0">
+            {/* Command Bar: Object & Mode Selector */}
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card/60 p-2 shadow-2xs backdrop-blur">
+              <div className="flex flex-wrap items-center gap-2">
+                {/* Object selector */}
+                <div className="flex items-center gap-1.5 rounded-md border bg-muted/40 px-2 py-1">
+                  <Database className="size-3.5 text-blue-500" />
+                  <span className="text-[11px] font-medium text-muted-foreground">Раздел:</span>
+                  <Select
+                    value={root}
+                    onValueChange={(code) => {
+                      if (!code) return;
+                      setRoot(code);
+                      setColumns([]);
+                      setRowDimensions([]);
+                      setColumnDimension(null);
+                      setMeasures([{ field: "", aggregate: "count", alias: "Количество" }]);
+                      setCustomFilterConditions([]);
+                      setSortField("");
+                      setResult(null);
+                    }}
+                  >
+                    <SelectTrigger className="h-6 border-none bg-transparent px-1 font-semibold shadow-none focus:ring-0 text-xs">
+                      <SelectValue>{object?.pluralLabel || "Выберите"}</SelectValue>
+                    </SelectTrigger>
+                    <SelectContent>
+                      {catalog.objects.map((obj) => (
+                        <SelectItem key={obj.code} value={obj.code} className="text-xs">
+                          <span className="font-medium">{obj.pluralLabel}</span>
+                          <span className="ml-2 font-mono text-[10px] text-muted-foreground">
+                            ({obj.fields.length} полей)
+                          </span>
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                {/* Segmented Mode Control */}
+                <div className="inline-flex h-7 rounded-md border bg-muted/30 p-0.5">
+                  <button
+                    type="button"
+                    aria-pressed={mode === "aggregate"}
+                    onClick={() => setMode("aggregate")}
+                    className={`rounded px-2.5 text-[11px] font-medium transition-colors ${
+                      mode === "aggregate"
+                        ? "bg-background text-foreground shadow-2xs font-semibold"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    Сводная матрица (Итоги)
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={mode === "list"}
+                    onClick={() => setMode("list")}
+                    className={`rounded px-2.5 text-[11px] font-medium transition-colors ${
+                      mode === "list"
+                        ? "bg-background text-foreground shadow-2xs font-semibold"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    Реестр записей (Список)
+                  </button>
+                </div>
+              </div>
+
+              {/* Action Buttons: Run & Live Indicator */}
+              <div className="flex items-center gap-1.5">
+                <span className="inline-flex items-center gap-1 rounded bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
+                  <Sparkles className="size-3" />
+                  Живой предпросмотр
+                </span>
+
+                <Button
+                  size="sm"
+                  className="h-7 gap-1.5 bg-primary px-3 text-xs font-semibold text-primary-foreground shadow-2xs hover:bg-primary/90"
+                  disabled={busy || !root}
+                  onClick={() => void runFullQuery()}
+                >
+                  {busy ? <Loader2 className="size-3.5 animate-spin" /> : <Play className="size-3.5 fill-current" />}
+                  Построить целиком
+                </Button>
+              </div>
+            </div>
+
+            {/* DropZones (Rows, Matrix Columns, Values / Columns) */}
+            <DropZones
+              object={object}
+              mode={mode}
+              columns={columns}
+              onAddColumn={(col) => setColumns((cur) => [...cur, col])}
+              onRemoveColumn={(idx) => setColumns((cur) => cur.filter((_, i) => i !== idx))}
+              rowDimensions={rowDimensions}
+              columnDimension={columnDimension}
+              measures={measures}
+              onAddRowDimension={(dim) => setRowDimensions((cur) => [...cur, dim])}
+              onRemoveRowDimension={(idx) => setRowDimensions((cur) => cur.filter((_, i) => i !== idx))}
+              onSetColumnDimension={(dim) => setColumnDimension(dim)}
+              onAddMeasure={(m) => setMeasures((cur) => [...cur, m])}
+              onUpdateMeasure={(idx, m) =>
+                setMeasures((cur) => cur.map((it, i) => (i === idx ? m : it)))
+              }
+              onRemoveMeasure={(idx) => setMeasures((cur) => cur.filter((_, i) => i !== idx))}
+            />
+
+            {/* Smart Filter Bar */}
+            <FilterBar
+              object={object}
+              conditions={customFilterConditions}
+              onAddCondition={(c) => setCustomFilterConditions((cur) => [...cur, c])}
+              onUpdateCondition={(idx, c) =>
+                setCustomFilterConditions((cur) => cur.map((it, i) => (i === idx ? c : it)))
+              }
+              onRemoveCondition={(idx) =>
+                setCustomFilterConditions((cur) => cur.filter((_, i) => i !== idx))
+              }
+              onClearConditions={() => setCustomFilterConditions([])}
+              datePreset={datePreset}
+              onDatePresetChange={handleDatePresetChange}
+              currentDateField={currentDateField}
+              customStartDate={customStartDate}
+              customEndDate={customEndDate}
+              onCustomDateChange={handleCustomDateChange}
+            />
+
+            {/* Results Grid Container */}
+            <div className="rounded-lg border bg-card shadow-2xs overflow-hidden">
+              {/* Results Status Header */}
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/20 px-3 py-1.5">
+                <div className="flex items-center gap-2">
+                  <BarChart3 className="size-3.5 text-muted-foreground" />
+                  <span className="font-semibold text-foreground">Результат</span>
+                  {result && (
+                    <span className="text-muted-foreground text-[11px] font-mono">
+                      {result.sourceRows} записей · {new Intl.DateTimeFormat("ru-RU", { hour: "2-digit", minute: "2-digit", second: "2-digit" }).format(new Date(result.generatedAt))}
+                      {result.truncated && ` (показаны первые ${result.rows.length})`}
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <span className="text-[10px] text-muted-foreground italic">
+                    Кликните по любой ячейке для аудита первичных строк
+                  </span>
+                </div>
+              </div>
+
+              {/* Data Grid Body */}
+              {busy && !result ? (
+                <div className="space-y-2 py-16 text-center">
+                  <Loader2 className="mx-auto size-6 animate-spin text-primary" />
+                  <p className="font-medium text-xs">Расчёт отчёта по всей клинике…</p>
+                </div>
+              ) : !result ? (
+                <div className="py-16 text-center text-muted-foreground">
+                  <BarChart3 className="mx-auto mb-2 size-8 text-muted-foreground/50" />
+                  <p className="font-medium text-xs">Отчёт готов к построению</p>
+                  <p className="mt-1 text-[11px]">Выберите поля или измените фильтры для отображения данных.</p>
+                </div>
+              ) : (
+                <PivotGrid
+                  result={result}
+                  mode={mode}
+                  rowDimensions={rowDimensions}
+                  columnDimension={columnDimension}
+                  measures={measures}
+                  timeZone={timeZone}
+                  onCellDrillDown={(req) => {
+                    setDrillDownRequest(req);
+                    setDrillDownOpen(true);
+                  }}
+                  onSortChange={(key) => {
+                    if (sortField === key) {
+                      setSortDirection((cur) => (cur === "asc" ? "desc" : "asc"));
+                    } else {
+                      setSortField(key);
+                      setSortDirection("asc");
+                    }
+                  }}
+                />
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+      )}
+
+      {/* Drill-down Slide-over Drawer with Direct Excel Export */}
+      <DrillDownDrawer
+        open={drillDownOpen}
+        onOpenChange={setDrillDownOpen}
+        request={drillDownRequest}
+        baseDsl={buildCurrentDsl()}
+        timeZone={timeZone}
+        onExportExcel={handleDrillDownExcelExport}
+      />
+
+      {/* Dialog: Save Report */}
+      <Dialog open={saveOpen} onOpenChange={setSaveOpen}>
+        <DialogContent className="sm:max-w-md text-xs">
+          <DialogHeader className="pb-2">
+            <DialogTitle className="text-base">Сохранить отчёт</DialogTitle>
+            <DialogDescription className="text-xs">
+              Сохранённый отчёт сохраняет выбранные поля, фильтры и группировку.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 py-2">
+            <div className="space-y-1">
+              <Label htmlFor="report-name" className="text-xs">
+                Название отчёта
+              </Label>
+              <Input
+                id="report-name"
+                className="h-8 text-xs"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="Например: Выработка врачей за месяц"
+              />
+            </div>
+
+            {canManage && (
+              <div className="space-y-1">
+                <Label className="text-xs">Видимость</Label>
+                <Select
+                  value={visibility}
+                  onValueChange={(val) => setVisibility(val as "personal" | "shared")}
+                >
+                  <SelectTrigger className="h-8 text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="personal">Личный (только для меня)</SelectItem>
+                    <SelectItem value="shared">Общий (для всех сотрудников клиники)</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
+          </div>
+          <DialogFooter className="pt-2">
+            <Button size="sm" variant="outline" onClick={() => setSaveOpen(false)}>
+              Отмена
+            </Button>
+            <Button size="sm" disabled={busy || !name.trim()} onClick={() => void save()}>
+              {busy ? <Loader2 className="size-3.5 animate-spin mr-1" /> : null}
+              Сохранить
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Dialog: Open Saved Reports */}
+      <Dialog open={savedOpen} onOpenChange={setSavedOpen}>
+        <DialogContent className="sm:max-w-xl text-xs">
+          <DialogHeader className="pb-2">
+            <DialogTitle className="text-base">Сохранённые отчёты</DialogTitle>
+            <DialogDescription className="text-xs">
+              Выберите отчёт для продолжения работы.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2 py-2">
+            <div className="relative">
+              <Search className="absolute left-2 top-2.5 size-3.5 text-muted-foreground" />
+              <Input
+                value={savedSearch}
+                onChange={(e) => setSavedSearch(e.target.value)}
+                placeholder="Поиск по названию..."
+                className="h-8 pl-7 text-xs"
+              />
+            </div>
+            <div className="max-h-72 overflow-y-auto space-y-1 divide-y divide-border">
+              {saved.length === 0 ? (
+                <p className="py-8 text-center text-muted-foreground text-xs">
+                  Сохранённых отчётов пока нет.
+                </p>
+              ) : (
+                saved
+                  .filter((s) => s.name.toLowerCase().includes(savedSearch.toLowerCase()))
+                  .map((item) => (
+                    <div
+                      key={item.id}
+                      className="flex items-center justify-between p-2 hover:bg-muted/40 rounded transition-colors"
+                    >
+                      <button
+                        type="button"
+                        className="flex-1 text-left min-w-0 pr-2"
+                        onClick={() => openSaved(item)}
+                      >
+                        <span className="block font-medium truncate text-foreground text-xs">
+                          {item.name}
+                        </span>
+                        <span className="block text-[10px] text-muted-foreground">
+                          {item.visibility === "shared" ? "Общий" : "Личный"} · Обновлён{" "}
+                          {new Date(item.updatedAt).toLocaleDateString("ru-RU")}
+                        </span>
+                      </button>
+                      <Button
+                        size="icon-sm"
+                        variant="ghost"
+                        className="size-7 text-muted-foreground hover:text-destructive"
+                        onClick={() => void removeSaved(item.id)}
+                      >
+                        <Trash2 className="size-3.5" />
+                      </Button>
+                    </div>
+                  ))
+              )}
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Dialog: Schedules */}
+      <Dialog open={schedulesOpen} onOpenChange={setSchedulesOpen}>
+        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-3xl text-xs">
+          <DialogHeader className="pb-2">
+            <DialogTitle className="text-base">Регламентные расписания отчётов</DialogTitle>
+            <DialogDescription className="text-xs">
+              Автоматическая генерация и рассылка отчётов сотрудникам по расписанию.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="grid gap-4 md:grid-cols-2 py-2">
+            {/* Form */}
+            <div className="space-y-3">
+              <div className="space-y-1">
+                <Label className="text-xs">Отчёт</Label>
+                <Select
+                  value={scheduleForm.savedReportId}
+                  onValueChange={(val) =>
+                    setScheduleForm((cur) => ({ ...cur, savedReportId: val || "" }))
+                  }
+                >
+                  <SelectTrigger className="h-8 text-xs">
+                    <SelectValue placeholder="Выберите сохранённый отчёт" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {saved.map((item) => (
+                      <SelectItem key={item.id} value={item.id} className="text-xs">
+                        {item.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div className="space-y-1">
+                <Label htmlFor="schedule-name" className="text-xs">
+                  Название расписания
+                </Label>
+                <Input
+                  id="schedule-name"
+                  className="h-8 text-xs"
+                  value={scheduleForm.name}
+                  onChange={(e) => setScheduleForm((cur) => ({ ...cur, name: e.target.value }))}
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div className="space-y-1">
+                  <Label className="text-xs">Формат</Label>
+                  <Select
+                    value={scheduleForm.format}
+                    onValueChange={(val) =>
+                      setScheduleForm((cur) => ({
+                        ...cur,
+                        format: val as ScheduleForm["format"],
+                      }))
+                    }
+                  >
+                    <SelectTrigger className="h-8 text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="xlsx">Excel (.xlsx)</SelectItem>
+                      <SelectItem value="pdf">PDF</SelectItem>
+                      <SelectItem value="csv">CSV</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="schedule-time" className="text-xs">
+                    Время
+                  </Label>
+                  <Input
+                    id="schedule-time"
+                    type="time"
+                    className="h-8 text-xs"
+                    value={scheduleForm.localTime}
+                    onChange={(e) =>
+                      setScheduleForm((cur) => ({ ...cur, localTime: e.target.value }))
+                    }
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <Label className="text-xs">Периодичность</Label>
+                <Select
+                  value={scheduleForm.cadence}
+                  onValueChange={(val) =>
+                    setScheduleForm((cur) => ({
+                      ...cur,
+                      cadence: val as ScheduleForm["cadence"],
+                    }))
+                  }
+                >
+                  <SelectTrigger className="h-8 text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="daily">Каждый день</SelectItem>
+                    <SelectItem value="weekly">Каждую неделю</SelectItem>
+                    <SelectItem value="monthly">Каждый месяц</SelectItem>
+                  </SelectContent>
+                </Select>
+                {scheduleForm.cadence === "weekly" && (
+                  <Select
+                    value={String(scheduleForm.weekday)}
+                    onValueChange={(val) =>
+                      setScheduleForm((cur) => ({ ...cur, weekday: Number(val) }))
+                    }
+                  >
+                    <SelectTrigger className="h-8 text-xs mt-1">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {[
+                        "Понедельник",
+                        "Вторник",
+                        "Среда",
+                        "Четверг",
+                        "Пятница",
+                        "Суббота",
+                        "Воскресенье",
+                      ].map((label, idx) => (
+                        <SelectItem key={label} value={String(idx + 1)}>
+                          {label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                )}
+              </div>
+
+              <fieldset className="space-y-1.5">
+                <legend className="font-medium text-foreground text-xs">Получатели</legend>
+                {scheduleRecipients.length === 0 ? (
+                  <p className="rounded border border-dashed p-2 text-[11px] text-muted-foreground">
+                    Нет активных сотрудников с доступом к полям отчёта.
+                  </p>
+                ) : (
+                  scheduleRecipients.map((rec) => (
+                    <label
+                      key={rec.id}
+                      className="flex cursor-pointer items-center gap-2 rounded border p-1.5 text-xs hover:bg-muted/30"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={scheduleForm.recipientMembershipIds.includes(rec.id)}
+                        onChange={(e) =>
+                          setScheduleForm((cur) => ({
+                            ...cur,
+                            recipientMembershipIds: e.target.checked
+                              ? [...cur.recipientMembershipIds, rec.id]
+                              : cur.recipientMembershipIds.filter((id) => id !== rec.id),
+                          }))
+                        }
+                      />
+                      <span className="truncate font-medium">{rec.name}</span>
+                    </label>
+                  ))
+                )}
+              </fieldset>
+
+              <Button
+                size="sm"
+                className="w-full h-8 text-xs"
+                disabled={
+                  scheduleBusy ||
+                  !scheduleForm.savedReportId ||
+                  !scheduleForm.name.trim() ||
+                  !scheduleForm.recipientMembershipIds.length
+                }
+                onClick={() => void saveSchedule()}
+              >
+                {scheduleBusy && <Loader2 className="size-3.5 animate-spin mr-1" />}
+                {scheduleForm.id ? "Сохранить изменения" : "Создать расписание"}
+              </Button>
+            </div>
+
+            {/* Existing Schedules */}
+            <div className="space-y-2 border-t pt-3 md:border-t-0 md:border-l md:pl-4 md:pt-0">
+              <span className="font-semibold text-muted-foreground text-[11px] uppercase tracking-wider">
+                Текущие расписания ({schedules.length})
+              </span>
+              {schedules.length === 0 ? (
+                <div className="rounded border border-dashed py-8 text-center text-muted-foreground text-xs">
+                  Расписаний пока нет
+                </div>
+              ) : (
+                schedules.map((item) => (
+                  <div key={item.id} className="rounded border p-2 text-xs">
+                    <div className="flex items-start gap-2">
+                      <button
+                        type="button"
+                        className="min-w-0 flex-1 text-left"
+                        onClick={() => editSchedule(item)}
+                      >
+                        <span className="block truncate font-medium text-foreground">{item.name}</span>
+                        <span className="block text-[10px] text-muted-foreground">
+                          {item.reportName} · {item.format.toUpperCase()} · {item.recipients.length} получ.
+                        </span>
+                        <span className="block text-[10px] text-muted-foreground">
+                          {item.status === "active" && item.nextRunAt
+                            ? `След.: ${new Date(item.nextRunAt).toLocaleString("ru-RU", {
+                                timeZone: item.timeZone,
+                              })}`
+                            : item.status === "blocked"
+                            ? "Остановлено политикой"
+                            : "Отключено"}
+                        </span>
+                      </button>
+                      {item.status !== "deactivated" && (
+                        <Button
+                          size="icon-sm"
+                          variant="ghost"
+                          className="size-6 text-muted-foreground hover:text-destructive"
+                          onClick={() => void deactivateSchedule(item.id)}
+                        >
+                          <X className="size-3.5" />
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Dialog: Ready Files */}
+      <Dialog open={filesOpen} onOpenChange={setFilesOpen}>
+        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-3xl text-xs">
+          <DialogHeader className="pb-2">
+            <DialogTitle className="text-base">Готовые файлы и выгрузки</DialogTitle>
+            <DialogDescription className="text-xs">
+              Файлы доступны только вам. Ссылка на скачивание действует 10 минут.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded border bg-muted/20 px-3 py-2">
+            <div>
+              <p className="font-medium text-foreground">Срок хранения новых файлов</p>
+              <p className="text-[11px] text-muted-foreground">
+                После очистки контрольная сумма и аудит сохраняются.
+              </p>
+            </div>
+            {canManage ? (
+              <Select
+                value={String(retentionDays)}
+                onValueChange={(val) => void updateRetention(Number(val))}
+              >
+                <SelectTrigger className="h-7 w-32 text-xs">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="1">1 день</SelectItem>
+                  <SelectItem value="7">7 дней</SelectItem>
+                  <SelectItem value="30">30 дней</SelectItem>
+                </SelectContent>
+              </Select>
+            ) : (
+              <span className="font-mono text-xs">{retentionDays} дн.</span>
+            )}
+          </div>
+
+          {exports.length === 0 ? (
+            <div className="rounded border border-dashed py-8 text-center text-muted-foreground text-xs">
+              Файлов пока нет
+            </div>
+          ) : (
+            <div className="space-y-1.5">
+              {exports.map((item) => (
+                <ExportRow
+                  key={item.id}
+                  item={item}
+                  cancel={(id) => void cancelJob(id)}
+                  download={(id) => void downloadExport(id)}
+                  copyLink={(id) => void copyDownloadLink(id)}
+                  revokeLinks={(id) => void revokeDownloadLinks(id)}
+                />
+              ))}
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
 }

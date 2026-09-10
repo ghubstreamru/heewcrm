@@ -161,14 +161,14 @@ export const ClinicFeatureFlagsDialog: React.FC<ClinicFeatureFlagsDialogProps> =
           </DialogHeader>
 
           {globallyDisabled && (
-            <div className="p-3 rounded-xl border border-destructive/30 bg-destructive/10 text-destructive text-xs flex items-center gap-2 font-medium">
+            <div className="p-2.5 rounded border border-destructive/30 bg-destructive/10 text-destructive text-xs flex items-center gap-2 font-medium">
               <ShieldAlert className="h-4 w-4 shrink-0" />
               <span>Внимание: На платформе активен глобальный Kill-Switch. Все флаги метаданных принудительно отключены.</span>
             </div>
           )}
 
-          <div className="p-3 rounded-xl border border-primary/20 bg-primary/5 text-foreground text-xs flex items-start gap-2.5">
-            <span className="p-1 rounded-lg bg-primary/10 text-primary text-xs shrink-0"><Lightbulb className="h-3.5 w-3.5" /></span>
+          <div className="p-2.5 rounded border border-primary/20 bg-primary/5 text-foreground text-xs flex items-start gap-2">
+            <span className="p-1 rounded bg-primary/10 text-primary text-xs shrink-0"><Lightbulb className="h-3.5 w-3.5" /></span>
             <div className="space-y-0.5 text-[11px] leading-relaxed">
               <p className="font-semibold text-primary">Безопасная цепочка зависимостей:</p>
               <p className="text-muted-foreground">
@@ -178,7 +178,7 @@ export const ClinicFeatureFlagsDialog: React.FC<ClinicFeatureFlagsDialogProps> =
             </div>
           </div>
 
-          <div className="py-2 space-y-3">
+          <div className="py-2 space-y-2">
             {isLoading ? (
               <div className="flex justify-center py-12">
                 <RefreshCw className="h-6 w-6 animate-spin text-primary opacity-60" />
@@ -189,7 +189,7 @@ export const ClinicFeatureFlagsDialog: React.FC<ClinicFeatureFlagsDialogProps> =
               flags.map((flag) => (
                 <div
                   key={flag.code}
-                  className={`p-4 rounded-xl border transition-colors ${
+                  className={`p-3 rounded border transition-colors ${
                     flag.storedEnabled
                       ? 'border-primary/30 bg-primary/5'
                       : 'border-border/60 bg-card hover:bg-muted/30'
@@ -198,13 +198,13 @@ export const ClinicFeatureFlagsDialog: React.FC<ClinicFeatureFlagsDialogProps> =
                   <div className="flex items-start justify-between gap-4">
                     <div className="space-y-1">
                       <div className="flex items-center gap-2 flex-wrap">
-                        <span className="font-bold text-sm text-foreground">{flag.label}</span>
+                        <span className="font-bold text-xs text-foreground">{flag.label}</span>
                         <code className="text-[10px] bg-muted px-1.5 py-0.5 rounded text-muted-foreground font-mono">
                           {flag.code}
                         </code>
                         {getRiskBadge(flag.risk)}
                       </div>
-                      <p className="text-xs text-muted-foreground leading-relaxed">
+                      <p className="text-[11px] text-muted-foreground leading-relaxed">
                         {flag.description}
                       </p>
                       {flag.dependencies && flag.dependencies.length > 0 && (
@@ -226,7 +226,7 @@ export const ClinicFeatureFlagsDialog: React.FC<ClinicFeatureFlagsDialogProps> =
           </div>
 
           <DialogFooter>
-            <Button variant="outline" onClick={() => onOpenChange(false)} className="rounded-lg h-9 text-xs font-semibold">
+            <Button variant="outline" onClick={() => onOpenChange(false)} className="rounded h-8 text-xs font-semibold">
               Закрыть
             </Button>
           </DialogFooter>
@@ -257,7 +257,7 @@ export const ClinicFeatureFlagsDialog: React.FC<ClinicFeatureFlagsDialogProps> =
                 onChange={(e) => setReason(e.target.value)}
                 placeholder="Например: Запрос владельца на тестирование конструктора метаданных..."
                 rows={3}
-                className="text-xs rounded-lg bg-background/50"
+                className="text-xs rounded bg-background/50"
                 required
               />
               <p className="text-[10px] text-muted-foreground">
@@ -271,14 +271,14 @@ export const ClinicFeatureFlagsDialog: React.FC<ClinicFeatureFlagsDialogProps> =
                 variant="outline"
                 onClick={() => setConfirmingFlag(null)}
                 disabled={isSaving}
-                className="h-9 text-xs rounded-lg font-semibold"
+                className="h-8 text-xs rounded font-semibold"
               >
                 Отмена
               </Button>
               <Button
                 type="submit"
                 disabled={isSaving || reason.trim().length < 10}
-                className={`h-9 text-xs rounded-lg font-bold ${
+                className={`h-8 text-xs rounded font-bold ${
                   confirmingFlag?.targetEnabled ? 'bg-primary text-primary-foreground' : 'bg-destructive text-destructive-foreground'
                 }`}
               >

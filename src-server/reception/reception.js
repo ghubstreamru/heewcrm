@@ -233,6 +233,10 @@ export function registerReceptionRoutes({ app, db, requirePermission }) {
     else if (STATUSES.has(status)) { where.push("r.status=?"); params.push(status); }
     const source = String(req.query.source || "");
     if (SOURCES.has(source)) { where.push("r.source=?"); params.push(source); }
+    const branchId = optionalId(req.query.branchId, "Филиал");
+    if (branchId) { where.push("r.branch_id=?"); params.push(branchId); }
+    const assignedMembershipId = optionalId(req.query.assignedMembershipId, "Ответственный");
+    if (assignedMembershipId) { where.push("r.assigned_membership_id=?"); params.push(assignedMembershipId); }
     const query = String(req.query.query || "").trim();
     if (query) {
       const smart = buildSmartCondition(
@@ -344,12 +348,39 @@ export function registerReceptionRoutes({ app, db, requirePermission }) {
   }));
 
   app.get("/api/reception/metrics", ...requirePermission("reception.metrics"), route(async (req, res) => {
-    const current = actor(req), days = [7, 30, 90].includes(Number(req.query.days)) ? Number(req.query.days) : 30;
-    const rows = await db.all(`${CASE_SELECT} WHERE r.clinic_id=? AND datetime(r.created_at)>=datetime('now',?) ORDER BY datetime(r.created_at)`, [current.clinicId, `-${days - 1} days`]);
-    const activeRows = await db.all(`${CASE_SELECT} WHERE r.clinic_id=? AND r.status NOT IN ('closed','cancelled') ORDER BY datetime(r.created_at)`, [current.clinicId]);
-    const events = await db.all("SELECT case_id,event_type,from_status,to_status,payload_json,created_at FROM reception_case_events WHERE clinic_id=? AND datetime(created_at)>=datetime('now',?) ORDER BY id", [current.clinicId, `-${days - 1} days`]);
+    const current = actor(req);
+    const days = [1, 7, 30, 90].includes(Number(req.query.days)) ? Number(req.query.days) : 30;
+    const branchId = optionalId(req.query.branchId, "Филиал");
+    const timeModifier = days === 1 ? "-24 hours" : `-${days - 1} days`;
+
+    const whereClauses = ["r.clinic_id=?", "datetime(r.created_at)>=datetime('now',?)"];
+    const whereParams = [current.clinicId, timeModifier];
+    if (branchId) {
+      whereClauses.push("r.branch_id=?");
+      whereParams.push(branchId);
+    }
+    const rows = await db.all(`${CASE_SELECT} WHERE ${whereClauses.join(" AND ")} ORDER BY datetime(r.created_at)`, whereParams);
+
+    const activeClauses = ["r.clinic_id=?", "r.status NOT IN ('closed','cancelled')"];
+    const activeParams = [current.clinicId];
+    if (branchId) {
+      activeClauses.push("r.branch_id=?");
+      activeParams.push(branchId);
+    }
+    const activeRows = await db.all(`${CASE_SELECT} WHERE ${activeClauses.join(" AND ")} ORDER BY datetime(r.created_at)`, activeParams);
+
+    const eventsClauses = ["clinic_id=?", "datetime(created_at)>=datetime('now',?)"];
+    const eventsParams = [current.clinicId, timeModifier];
+    const events = await db.all(`SELECT case_id,event_type,from_status,to_status,payload_json,created_at FROM reception_case_events WHERE ${eventsClauses.join(" AND ")} ORDER BY id`, eventsParams);
+    const caseIdSet = new Set(rows.map((r) => r.id));
+    const relevantEvents = branchId ? events.filter((e) => caseIdSet.has(e.case_id)) : events;
+
     const eventsByCase = new Map();
-    for (const event of events) { if (!eventsByCase.has(event.case_id)) eventsByCase.set(event.case_id, []); eventsByCase.get(event.case_id).push(event); }
+    for (const event of relevantEvents) {
+      if (!eventsByCase.has(event.case_id)) eventsByCase.set(event.case_id, []);
+      eventsByCase.get(event.case_id).push(event);
+    }
+
     const claimDurations = rows.map((row) => durationMinutes(row.created_at, row.claimed_at)).filter((value) => value != null);
     const resolutionDurations = rows.map((row) => durationMinutes(row.created_at, row.resolved_at)).filter((value) => value != null);
     const waitingDurations = rows.map((row) => durationMinutes(row.arrived_at, row.resolved_at || row.updated_at)).filter((value) => value != null);
@@ -357,38 +388,102 @@ export function registerReceptionRoutes({ app, db, requirePermission }) {
       const assigned = (eventsByCase.get(row.id) || []).find((event) => event.event_type === "doctor.assigned");
       return durationMinutes(row.arrived_at, assigned?.created_at);
     }).filter((value) => value != null);
+
     const live = activeRows.map(caseDto);
     const sourceMap = new Map(), outcomeMap = new Map(), dailyMap = new Map(), heatmapMap = new Map(), branchMap = new Map(), staffMap = new Map();
+    const sourceStats = new Map();
     const timezone = (await db.get("SELECT timezone FROM clinics WHERE id=?", [current.clinicId]))?.timezone || "Europe/Moscow";
     const formatter = new Intl.DateTimeFormat("en-CA", { timeZone: timezone, weekday: "short", hour: "2-digit", hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit" });
+
     for (const row of rows) {
       sourceMap.set(row.source, (sourceMap.get(row.source) || 0) + 1);
-      const branchKey = row.branch_name || "Без филиала"; branchMap.set(branchKey, (branchMap.get(branchKey) || 0) + 1);
+      const srcStat = sourceStats.get(row.source) || { count: 0, scheduled: 0, completed: 0 };
+      srcStat.count += 1;
+      if (row.appointment_id || row.status === "scheduled") srcStat.scheduled += 1;
+      if (row.status === "closed" && (row.outcome === "scheduled" || row.outcome === "handled")) srcStat.completed += 1;
+      sourceStats.set(row.source, srcStat);
+
+      const branchKey = row.branch_name || "Без филиала";
+      branchMap.set(branchKey, (branchMap.get(branchKey) || 0) + 1);
+
       const staffKey = row.assigned_name || "Без ответственного";
-      const staff = staffMap.get(staffKey) || { name: staffKey, total: 0, active: 0, closed: 0, overdue: 0 };
-      staff.total += 1; staff.active += TERMINAL_STATUSES.has(row.status) ? 0 : 1; staff.closed += row.status === "closed" ? 1 : 0; staffMap.set(staffKey, staff);
-      const outcome = row.outcome || (TERMINAL_STATUSES.has(row.status) ? row.status : "open"); outcomeMap.set(outcome, (outcomeMap.get(outcome) || 0) + 1);
+      const staff = staffMap.get(staffKey) || {
+        name: staffKey,
+        membershipId: row.assigned_membership_id || null,
+        total: 0,
+        active: 0,
+        closed: 0,
+        overdue: 0,
+        scheduled: 0,
+        claimDurations: [],
+      };
+      staff.total += 1;
+      staff.active += TERMINAL_STATUSES.has(row.status) ? 0 : 1;
+      staff.closed += row.status === "closed" ? 1 : 0;
+      if (row.appointment_id || row.status === "scheduled") staff.scheduled += 1;
+      const cDur = durationMinutes(row.created_at, row.claimed_at);
+      if (cDur != null) staff.claimDurations.push(cDur);
+      staffMap.set(staffKey, staff);
+
+      const outcome = row.outcome || (TERMINAL_STATUSES.has(row.status) ? row.status : "open");
+      outcomeMap.set(outcome, (outcomeMap.get(outcome) || 0) + 1);
+
       const parts = Object.fromEntries(formatter.formatToParts(new Date(timestamp(row.created_at))).map((part) => [part.type, part.value]));
-      const day = `${parts.year}-${parts.month}-${parts.day}`; dailyMap.set(day, (dailyMap.get(day) || 0) + 1);
-      const heatKey = `${parts.weekday}|${parts.hour}`; heatmapMap.set(heatKey, (heatmapMap.get(heatKey) || 0) + 1);
+      const day = `${parts.year}-${parts.month}-${parts.day}`;
+      dailyMap.set(day, (dailyMap.get(day) || 0) + 1);
+      const heatKey = `${parts.weekday}|${parts.hour}`;
+      heatmapMap.set(heatKey, (heatmapMap.get(heatKey) || 0) + 1);
     }
-    const total = rows.length, identified = rows.filter((row) => row.client_id && row.pet_id).length;
+
+    const total = rows.length;
+    const identified = rows.filter((row) => row.client_id && row.pet_id).length;
     const scheduled = rows.filter((row) => row.appointment_id || row.status === "scheduled").length;
     const arrived = rows.filter((row) => row.arrived_at).length;
-    let started = 0, completed = 0;
+
+    const appointmentStatusMap = new Map();
     if (rows.some((row) => row.appointment_id)) {
-      const ids = rows.map((row) => row.appointment_id).filter(Boolean);
+      const ids = [...new Set(rows.map((row) => row.appointment_id).filter(Boolean))];
       const appointments = ids.length ? await db.all(`SELECT id,status FROM clinic_appointments WHERE subdomain=? AND id IN (${ids.map(() => "?").join(",")})`, [current.subdomain, ...ids]) : [];
-      started = appointments.filter((item) => ["in_progress", "completed"].includes(item.status)).length;
-      completed = appointments.filter((item) => item.status === "completed").length;
+      for (const item of appointments) {
+        appointmentStatusMap.set(item.id, item.status);
+      }
     }
+    const started = rows.filter((row) => row.appointment_id && ["in_progress", "completed"].includes(appointmentStatusMap.get(row.appointment_id))).length;
+    const completed = rows.filter((row) => row.appointment_id && appointmentStatusMap.get(row.appointment_id) === "completed").length;
+
+    // Separate Remote vs Walk-in flows
+    const remoteRows = rows.filter((r) => r.source !== "walk_in");
+    const walkInRows = rows.filter((r) => r.source === "walk_in");
+    const remoteScheduled = remoteRows.filter((r) => r.appointment_id || r.status === "scheduled").length;
+    const remoteFunnel = {
+      created: remoteRows.length,
+      identified: remoteRows.filter((r) => r.client_id && r.pet_id).length,
+      scheduled: remoteScheduled,
+      completed: remoteRows.filter((r) => (r.appointment_id && appointmentStatusMap.get(r.appointment_id) === "completed") || (r.status === "closed" && r.outcome === "scheduled")).length,
+      conversionPercent: remoteRows.length ? Math.round((remoteScheduled / remoteRows.length) * 100) : 0,
+    };
+    const walkInDoctor = walkInRows.filter((r) => r.assigned_doctor_id || (eventsByCase.get(r.id) || []).some((e) => e.event_type === "doctor.assigned")).length;
+    const walkInStarted = walkInRows.filter((r) => (r.appointment_id && ["in_progress", "completed"].includes(appointmentStatusMap.get(r.appointment_id))) || ["in_progress", "closed"].includes(r.status)).length;
+    const walkInCompleted = walkInRows.filter((r) => (r.appointment_id && appointmentStatusMap.get(r.appointment_id) === "completed") || (r.status === "closed" && ["handled", "scheduled"].includes(r.outcome))).length;
+    const walkInFunnel = {
+      created: walkInRows.length,
+      identified: walkInRows.filter((r) => r.client_id && r.pet_id).length,
+      assignedDoctor: walkInDoctor,
+      started: walkInStarted,
+      completed: walkInCompleted,
+      completionPercent: walkInRows.length ? Math.round((walkInCompleted / walkInRows.length) * 100) : 0,
+    };
+
     const missingPhone = rows.filter((row) => !row.phone && !row.client_phone).length;
     const unlinked = rows.filter((row) => !row.client_id || !row.pet_id).length;
-    const duplicateRisks = Number((await db.get(`SELECT COUNT(*) count FROM reception_cases r WHERE r.clinic_id=? AND datetime(r.created_at)>=datetime('now',?) AND r.client_id IS NULL AND r.phone_normalized!='' AND EXISTS (SELECT 1 FROM clients c WHERE c.clinic_id=r.clinic_id AND c.status='active' AND c.phone_normalized=r.phone_normalized)`, [current.clinicId, `-${days - 1} days`]))?.count || 0);
+    const duplicateRisks = Number((await db.get(`SELECT COUNT(*) count FROM reception_cases r WHERE r.clinic_id=? AND datetime(r.created_at)>=datetime('now',?) AND r.client_id IS NULL AND r.phone_normalized!='' AND EXISTS (SELECT 1 FROM clients c WHERE c.clinic_id=r.clinic_id AND c.status='active' AND c.phone_normalized=r.phone_normalized)`, [current.clinicId, timeModifier]))?.count || 0);
+
     const segmentTiming = (labelFor) => {
       const grouped = new Map();
       for (const row of rows) {
-        const label = labelFor(row); if (!grouped.has(label)) grouped.set(label, []); grouped.get(label).push(row);
+        const label = labelFor(row);
+        if (!grouped.has(label)) grouped.set(label, []);
+        grouped.get(label).push(row);
       }
       return [...grouped].map(([label, segmentRows]) => {
         const claim = segmentRows.map((row) => durationMinutes(row.created_at, row.claimed_at)).filter((value) => value != null);
@@ -396,21 +491,77 @@ export function registerReceptionRoutes({ app, db, requirePermission }) {
         return { label, count: segmentRows.length, claimMedian: percentile(claim, .5), claimP90: percentile(claim, .9), resolutionMedian: percentile(resolution, .5), resolutionP90: percentile(resolution, .9) };
       });
     };
+
     for (const row of rows.filter((candidate) => caseDto(candidate).slaBreached)) {
       const key = row.assigned_name || "Без ответственного";
-      const staff = staffMap.get(key); if (staff) staff.overdue += 1;
+      const staff = staffMap.get(key);
+      if (staff) staff.overdue += 1;
     }
-    const reopened = events.filter((event) => event.event_type === "case.status_changed" && ["closed", "cancelled"].includes(event.from_status) && event.to_status === "in_progress").length;
-    const transfers = events.filter((event) => event.event_type === "case.transferred").length;
+
+    const reopened = relevantEvents.filter((event) => event.event_type === "case.status_changed" && ["closed", "cancelled"].includes(event.from_status) && event.to_status === "in_progress").length;
+    const transfers = relevantEvents.filter((event) => event.event_type === "case.transferred").length;
+
+    // Peak interval
+    let peak = null;
+    for (const [key, count] of heatmapMap) {
+      if (!peak || count > peak.count) {
+        const [weekday, hour] = key.split("|");
+        peak = { weekday, hour: Number(hour), count };
+      }
+    }
+
+    // Unmet demand details
+    const unmetDetails = {
+      noSlot: rows.filter((row) => row.outcome === "no_slot").length,
+      noDoctor: rows.filter((row) => row.outcome === "no_doctor").length,
+      cancelled: rows.filter((row) => row.status === "cancelled" || row.outcome === "rejected").length,
+      unassigned: rows.filter((row) => row.status === "unassigned").length,
+      overdueCallbacks: live.filter((item) => item.status === "callback" && item.slaBreached).length,
+    };
+    const unmetDemand = unmetDetails.noSlot + unmetDetails.noDoctor + unmetDetails.cancelled + unmetDetails.unassigned + unmetDetails.overdueCallbacks;
+
     res.json({
       periodDays: days,
-      live: { total: live.length, new: live.filter((item) => item.status === "new").length, waitingRoom: live.filter((item) => item.status === "waiting_room").length, unassigned: live.filter((item) => item.status === "unassigned").length, callbacks: live.filter((item) => item.status === "callback").length, overdue: live.filter((item) => item.slaBreached).length, oldestMinutes: live.length ? Math.max(...live.map((item) => item.ageMinutes)) : 0 },
+      selectedBranchId: branchId,
+      conversionPercent: total ? Math.round((scheduled / total) * 100) : 0,
+      live: {
+        total: live.length,
+        new: live.filter((item) => item.status === "new").length,
+        waitingRoom: live.filter((item) => item.status === "waiting_room").length,
+        unassigned: live.filter((item) => item.status === "unassigned").length,
+        callbacks: live.filter((item) => item.status === "callback").length,
+        overdue: live.filter((item) => item.slaBreached).length,
+        oldestMinutes: live.length ? Math.max(...live.map((item) => item.ageMinutes)) : 0,
+      },
       funnel: { created: total, identified, scheduled, arrived, started, completed },
-      timing: { claim: { median: percentile(claimDurations, .5), p90: percentile(claimDurations, .9), coverage: claimDurations.length }, resolution: { median: percentile(resolutionDurations, .5), p90: percentile(resolutionDurations, .9), coverage: resolutionDurations.length }, waitingRoom: { median: percentile(waitingDurations, .5), p90: percentile(waitingDurations, .9), coverage: waitingDurations.length }, assignment: { median: percentile(assignmentDurations, .5), p90: percentile(assignmentDurations, .9), coverage: assignmentDurations.length } },
-      sources: [...sourceMap].map(([source, count]) => ({ source, count, coverage: source === "mango" ? "automatic" : "heew_event" })),
+      remoteFunnel,
+      walkInFunnel,
+      timing: {
+        claim: { median: percentile(claimDurations, .5), p90: percentile(claimDurations, .9), coverage: claimDurations.length },
+        resolution: { median: percentile(resolutionDurations, .5), p90: percentile(resolutionDurations, .9), coverage: resolutionDurations.length },
+        waitingRoom: { median: percentile(waitingDurations, .5), p90: percentile(waitingDurations, .9), coverage: waitingDurations.length },
+        assignment: { median: percentile(assignmentDurations, .5), p90: percentile(assignmentDurations, .9), coverage: assignmentDurations.length },
+      },
+      sources: [...sourceStats].map(([source, data]) => ({
+        source,
+        count: data.count,
+        scheduled: data.scheduled,
+        conversionPercent: data.count ? Math.round((data.scheduled / data.count) * 100) : 0,
+        coverage: source === "mango" ? "automatic" : "heew_event",
+      })),
       outcomes: [...outcomeMap].map(([outcome, count]) => ({ outcome, count })),
       branches: [...branchMap].map(([branch, count]) => ({ branch, count })),
-      staff: [...staffMap].map(([, value]) => value),
+      staff: [...staffMap.values()].map((s) => ({
+        name: s.name,
+        membershipId: s.membershipId,
+        total: s.total,
+        active: s.active,
+        closed: s.closed,
+        overdue: s.overdue,
+        scheduled: s.scheduled,
+        conversionPercent: s.total ? Math.round((s.scheduled / s.total) * 100) : 0,
+        claimMedian: percentile(s.claimDurations, .5),
+      })),
       segments: {
         sources: segmentTiming((row) => row.source),
         branches: segmentTiming((row) => row.branch_name || "Без филиала"),
@@ -418,8 +569,10 @@ export function registerReceptionRoutes({ app, db, requirePermission }) {
       },
       daily: [...dailyMap].map(([date, count]) => ({ date, count })),
       heatmap: [...heatmapMap].map(([key, count]) => { const [weekday, hour] = key.split("|"); return { weekday, hour: Number(hour), count }; }),
+      peak,
       quality: { missingPhone, unlinked, duplicateRisks, reopened, transfers, completenessPercent: total ? Math.round(((total - unlinked) / total) * 100) : 100 },
-      unmetDemand: rows.filter((row) => row.status === "unassigned" || row.outcome === "no_slot" || row.outcome === "no_doctor").length,
+      unmetDemand,
+      unmetDetails,
     });
   }));
 }

@@ -1224,18 +1224,18 @@ export const AdminWikiTab: React.FC = () => {
       {!selectedArticleId ? (
         <div className="space-y-6">
           {/* 1.1. Главный баннер портала & Полноразмерный поиск */}
-          <div className="bg-card border border-border/80 p-6 sm:p-7 rounded-xl shadow-xs space-y-5">
-            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
-              <div className="space-y-1.5 max-w-2xl">
+          <div className="bg-card border border-border/80 p-5 rounded shadow-xs space-y-4">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div className="space-y-1 max-w-2xl">
                 <div className="flex items-center gap-2 flex-wrap">
-                  <span className="px-2 py-0.5 rounded text-[10px] font-mono font-semibold bg-muted text-muted-foreground border border-border/80">
+                  <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold bg-muted text-muted-foreground border border-border/80">
                     [ZERO-EMOJI STANDARD]
                   </span>
-                  <span className="px-2 py-0.5 rounded text-[10px] font-mono font-semibold bg-muted text-foreground border border-border/80">
+                  <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold bg-muted text-foreground border border-border/80">
                     HEEW KNOWLEDGE BASE & OPERATIONS CENTER
                   </span>
                 </div>
-                <h1 className="text-2xl font-bold tracking-tight text-foreground">
+                <h1 className="text-xl font-bold tracking-tight text-foreground">
                   База Знаний & Инженерный Центр
                 </h1>
                 <p className="text-xs text-muted-foreground leading-relaxed">
@@ -1244,22 +1244,22 @@ export const AdminWikiTab: React.FC = () => {
               </div>
 
               {/* Метрики готовности платформы */}
-              <div className="flex items-center gap-2.5 shrink-0">
-                <div className="p-3.5 rounded-lg bg-muted/30 border border-border/70 text-center min-w-[90px]">
-                  <span className="text-xl font-bold text-foreground font-mono">18</span>
-                  <span className="block text-[10px] font-medium uppercase tracking-wider text-muted-foreground mt-0.5">
+              <div className="flex items-center gap-2 shrink-0">
+                <div className="p-2.5 rounded bg-muted/30 border border-border/70 text-center min-w-[75px]">
+                  <span className="text-lg font-bold text-foreground font-mono">18</span>
+                  <span className="block text-[9px] font-medium uppercase tracking-wider text-muted-foreground mt-0.5">
                     Модулей CRM
                   </span>
                 </div>
-                <div className="p-3.5 rounded-lg bg-muted/30 border border-border/70 text-center min-w-[90px]">
-                  <span className="text-xl font-bold text-foreground font-mono">23</span>
-                  <span className="block text-[10px] font-medium uppercase tracking-wider text-muted-foreground mt-0.5">
+                <div className="p-2.5 rounded bg-muted/30 border border-border/70 text-center min-w-[75px]">
+                  <span className="text-lg font-bold text-foreground font-mono">23</span>
+                  <span className="block text-[9px] font-medium uppercase tracking-wider text-muted-foreground mt-0.5">
                     Ранбука
                   </span>
                 </div>
-                <div className="p-3.5 rounded-lg bg-muted/30 border border-border/70 text-center min-w-[90px]">
-                  <span className="text-xl font-bold text-foreground font-mono">7</span>
-                  <span className="block text-[10px] font-medium uppercase tracking-wider text-muted-foreground mt-0.5">
+                <div className="p-2.5 rounded bg-muted/30 border border-border/70 text-center min-w-[75px]">
+                  <span className="text-lg font-bold text-foreground font-mono">7</span>
+                  <span className="block text-[9px] font-medium uppercase tracking-wider text-muted-foreground mt-0.5">
                     Тренажеров
                   </span>
                 </div>
@@ -1268,17 +1268,17 @@ export const AdminWikiTab: React.FC = () => {
 
             {/* Omni-Search Поисковая строка во всю ширину */}
             <div className="relative">
-              <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 size-4 text-muted-foreground" />
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 size-3.5 text-muted-foreground" />
               <Input
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Omni-Search: введите номер статьи (1.3, 2.1, 4.6), функцию, код ошибки (500, SQLITE_BUSY, 429) или симптом..."
-                className="pl-10 pr-4 bg-background h-11 text-xs rounded-lg border-border/80 focus:border-foreground"
+                className="pl-9 pr-4 bg-background h-8 text-xs rounded border-border/80 focus:border-foreground"
               />
               {searchQuery && (
                 <button
                   onClick={() => setSearchQuery('')}
-                  className="absolute right-3.5 top-1/2 -translate-y-1/2 text-xs text-muted-foreground hover:text-foreground font-mono"
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-muted-foreground hover:text-foreground font-mono"
                 >
                   Очистить
                 </button>
@@ -1286,11 +1286,11 @@ export const AdminWikiTab: React.FC = () => {
             </div>
 
             {/* Фильтры по категориям и уровням */}
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-border/60">
-              <div className="flex flex-wrap items-center gap-1.5 p-1 bg-muted/30 border border-border/70 rounded-lg">
+            <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2 border-t border-border/60">
+              <div className="flex flex-wrap items-center gap-1 p-0.5 bg-muted/30 border border-border/70 rounded">
                 <button
                   onClick={() => setActiveFilterTab('all')}
-                  className={`px-3 py-1 rounded-md text-xs font-semibold transition-all ${
+                  className={`px-2.5 py-1 rounded text-xs font-semibold transition-all ${
                     activeFilterTab === 'all'
                       ? 'bg-card text-foreground shadow-xs border border-border/80'
                       : 'text-muted-foreground hover:text-foreground'
@@ -1300,7 +1300,7 @@ export const AdminWikiTab: React.FC = () => {
                 </button>
                 <button
                   onClick={() => setActiveFilterTab('functional')}
-                  className={`px-3 py-1 rounded-md text-xs font-semibold transition-all flex items-center gap-1.5 ${
+                  className={`px-2.5 py-1 rounded text-xs font-semibold transition-all flex items-center gap-1 ${
                     activeFilterTab === 'functional'
                       ? 'bg-card text-foreground shadow-xs border border-border/80'
                       : 'text-muted-foreground hover:text-foreground'
@@ -1311,7 +1311,7 @@ export const AdminWikiTab: React.FC = () => {
                 </button>
                 <button
                   onClick={() => setActiveFilterTab('runbooks')}
-                  className={`px-3 py-1 rounded-md text-xs font-semibold transition-all flex items-center gap-1.5 ${
+                  className={`px-2.5 py-1 rounded text-xs font-semibold transition-all flex items-center gap-1 ${
                     activeFilterTab === 'runbooks'
                       ? 'bg-card text-foreground shadow-xs border border-border/80'
                       : 'text-muted-foreground hover:text-foreground'
@@ -1322,7 +1322,7 @@ export const AdminWikiTab: React.FC = () => {
                 </button>
                 <button
                   onClick={() => setActiveFilterTab('trainers')}
-                  className={`px-3 py-1 rounded-md text-xs font-semibold transition-all flex items-center gap-1.5 ${
+                  className={`px-2.5 py-1 rounded text-xs font-semibold transition-all flex items-center gap-1 ${
                     activeFilterTab === 'trainers'
                       ? 'bg-card text-foreground shadow-xs border border-border/80'
                       : 'text-muted-foreground hover:text-foreground'
@@ -1333,7 +1333,7 @@ export const AdminWikiTab: React.FC = () => {
                 </button>
                 <button
                   onClick={() => setActiveFilterTab('architecture')}
-                  className={`px-3 py-1 rounded-md text-xs font-semibold transition-all flex items-center gap-1.5 ${
+                  className={`px-2.5 py-1 rounded text-xs font-semibold transition-all flex items-center gap-1 ${
                     activeFilterTab === 'architecture'
                       ? 'bg-card text-foreground shadow-xs border border-border/80'
                       : 'text-muted-foreground hover:text-foreground'
@@ -1388,7 +1388,7 @@ export const AdminWikiTab: React.FC = () => {
                   <button
                     key={item.id}
                     onClick={() => setSelectedArticleId(item.id)}
-                    className="p-3.5 rounded-lg border border-border/80 bg-card hover:bg-muted/30 hover:border-foreground/40 transition-all text-left space-y-2 group shadow-xs"
+                    className="p-3 rounded border border-border/80 bg-card hover:bg-muted/30 hover:border-foreground/40 transition-all text-left space-y-2 group shadow-xs"
                   >
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-1.5">
@@ -1475,7 +1475,7 @@ export const AdminWikiTab: React.FC = () => {
                         <button
                           key={art.id}
                           onClick={() => setSelectedArticleId(art.id)}
-                          className="p-4 rounded-lg border border-border/80 bg-card hover:bg-muted/20 hover:border-foreground/30 transition-all text-left flex flex-col justify-between group space-y-3 shadow-xs"
+                          className="p-3.5 rounded border border-border/80 bg-card hover:bg-muted/20 hover:border-foreground/30 transition-all text-left flex flex-col justify-between group space-y-3 shadow-xs"
                         >
                           <div className="space-y-2">
                             <div className="flex items-center justify-between gap-2">

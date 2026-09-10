@@ -1,37 +1,121 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  AlertTriangle, CalendarClock, CheckCircle2, ChevronRight, CircleAlert, Clock3,
-  ListFilter, MessageSquareText, RefreshCw, SearchX, Send, Settings, UsersRound,
+  AlertTriangle, CalendarClock, Check, CheckCircle2, ChevronRight,
+  Clock3, MessageSquare, MessageSquareText, PhoneCall, RefreshCw,
+  Search, Settings, Sparkles, X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/context/auth-context";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { safeLabel } from "@/lib/domain-labels";
 import { cn } from "@/lib/utils";
 
-type Delivery = { id: string; clientName: string; channel: string; status: string; attempts: number; error?: string; providerPrice?: number; providerCurrency?: string; queuedAt: string };
-type Waitlist = { id: number; clientName: string; petName: string; reason: string; windowFrom: string; windowTo: string; priority: number; status: string };
-type FollowUp = { id: number; clientName: string; petName: string; reason: string; dueFrom: string; dueTo: string; status: string };
-type ConfirmationIssue = { id: number; clientName: string; petName: string; appointmentAt: string; status: string };
-type DuplicateGroup = { key: string; count: number; ids: number[] };
-type Overview = { deliveries: Delivery[]; waitlist: Waitlist[]; followUps: FollowUp[]; confirmationIssues: ConfirmationIssue[]; duplicateGroups: DuplicateGroup[] };
-type QueueFilter = "attention" | "appointments" | "messages" | "waitlist" | "followups" | "duplicates";
-type Tone = "neutral" | "info" | "warning" | "danger" | "success";
+type Delivery = {
+  id: string;
+  clientId: number;
+  clientName: string;
+  clientPhone?: string;
+  channel: string;
+  status: string;
+  attempts: number;
+  error?: string;
+  providerPrice?: number;
+  providerCurrency?: string;
+  queuedAt: string;
+};
+
+type Waitlist = {
+  id: number;
+  clientId: number;
+  clientName: string;
+  clientPhone?: string;
+  petId: number;
+  petName: string;
+  reason: string;
+  windowFrom: string;
+  windowTo: string;
+  priority: number;
+  status: string;
+};
+
+type FollowUp = {
+  id: number;
+  clientId: number;
+  clientName: string;
+  clientPhone?: string;
+  petId: number;
+  petName: string;
+  reason: string;
+  dueFrom: string;
+  dueTo: string;
+  status: string;
+  bookedAppointmentId?: number;
+  preferredBranchId?: number;
+  preferredDoctorId?: number;
+};
+
+type ConfirmationIssue = {
+  id: number;
+  branchId: number;
+  branchName: string;
+  doctorName: string;
+  clientName: string;
+  clientPhone: string;
+  petName: string;
+  appointmentAt: string;
+  durationMinutes: number;
+  reason: string;
+  appointmentStatus: string;
+  status: string;
+};
+
+type Overview = {
+  deliveries: Delivery[];
+  waitlist: Waitlist[];
+  followUps: FollowUp[];
+  confirmationIssues: ConfirmationIssue[];
+};
+
+type MainTab = "confirmations" | "care" | "waitlist" | "deliveries";
 
 const MINUTE = 60_000;
 const HOUR = 3_600_000;
 const DAY = 86_400_000;
 
-const dateTime = (value: string) => new Intl.DateTimeFormat("ru-RU", { dateStyle: "short", timeStyle: "short" }).format(new Date(value));
-const statusLabel: Record<string, string> = { queued: "В очереди", sent: "Отправлено", delivered: "Доставлено", failed: "Ошибка", active: "Ожидает", offered: "Предложено", booked: "Записан", pending: "Ожидает", contacted: "Связались", cancelled: "Отменено", expired: "Истекло" };
-const channelLabel: Record<string, string> = { sms: "SMS", email: "Email", whatsapp: "WhatsApp", telegram: "Telegram" };
+const dateTime = (value: string) =>
+  new Intl.DateTimeFormat("ru-RU", { dateStyle: "short", timeStyle: "short" }).format(new Date(value));
 
-function plural(count: number, one: string, few: string, many: string) {
-  const mod10 = count % 10; const mod100 = count % 100;
-  if (mod10 === 1 && mod100 !== 11) return one;
-  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return few;
-  return many;
+const statusLabel: Record<string, string> = {
+  queued: "В очереди",
+  sent: "Отправлено",
+  delivered: "Доставлено",
+  failed: "Ошибка",
+  active: "Ожидает",
+  offered: "Предложено",
+  booked: "Записан",
+  pending: "Ожидает звонка",
+  contacted: "Связались",
+  cancelled: "Отменено",
+  expired: "Истекло",
+};
+
+const channelLabel: Record<string, string> = {
+  sms: "SMS",
+  email: "Email",
+  whatsapp: "WhatsApp",
+  telegram: "Telegram",
+};
+
+function cleanPhone(phone?: string): string {
+  if (!phone) return "";
+  return phone.replace(/[^\d+]/g, "");
 }
 
 function spanLabel(ms: number) {
@@ -57,15 +141,22 @@ function relTime(value: string) {
 function isToday(value: string) {
   const date = new Date(value);
   const now = new Date();
-  return date.getFullYear() === now.getFullYear() && date.getMonth() === now.getMonth() && date.getDate() === now.getDate();
+  return (
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate()
+  );
 }
 
-function toneForStatus(status: string): Tone {
-  if (status === "failed") return "danger";
-  if (["not_sent", "pending", "active"].includes(status)) return "warning";
-  if (["queued", "sent", "offered", "contacted"].includes(status)) return "info";
-  if (["delivered", "booked"].includes(status)) return "success";
-  return "neutral";
+function isTomorrow(value: string) {
+  const date = new Date(value);
+  const tomorrow = new Date();
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  return (
+    date.getFullYear() === tomorrow.getFullYear() &&
+    date.getMonth() === tomorrow.getMonth() &&
+    date.getDate() === tomorrow.getDate()
+  );
 }
 
 export function ClientOperationsPage({ navigate }: { navigate?: (path: string) => void }) {
@@ -73,162 +164,850 @@ export function ClientOperationsPage({ navigate }: { navigate?: (path: string) =
   const [data, setData] = useState<Overview | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [filter, setFilter] = useState<QueueFilter>("attention");
+  const [activeTab, setActiveTab] = useState<MainTab>("confirmations");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [confirmDateFilter, setConfirmDateFilter] = useState<"all" | "today" | "tomorrow">("today");
+
+  // Move Appointment Dialog State
+  const [rescheduleTarget, setRescheduleTarget] = useState<ConfirmationIssue | null>(null);
+  const [rescheduleDate, setRescheduleDate] = useState("");
+  const [rescheduling, setRescheduling] = useState(false);
+
   const canSendMessages = Boolean(user?.permissions.includes("communications.send"));
   const canManageFollowUps = Boolean(user?.permissions.includes("followups.manage"));
+  const canUpdateAppointments = Boolean(user?.permissions.includes("appointments.update"));
+  const canMoveAppointments = Boolean(user?.permissions.includes("appointments.move"));
 
   const load = useCallback(async () => {
-    setLoading(true); setError("");
+    setLoading(true);
+    setError("");
     try {
       const response = await fetch("/api/client-operations/overview", { credentials: "same-origin" });
       const body = await response.json();
-      if (!response.ok) throw new Error(body.message || "Не удалось загрузить клиентские операции");
+      if (!response.ok) throw new Error(body.message || "Не удалось загрузить данные");
       setData(body);
     } catch (loadError) {
       const message = loadError instanceof Error ? loadError.message : "Ошибка загрузки";
-      setError(message); toast.error(message);
-    } finally { setLoading(false); }
+      setError(message);
+      toast.error(message);
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  // Actions
+  const handleConfirmAppointment = async (id: number) => {
+    try {
+      const response = await fetch(`/api/client-operations/appointments/${id}/confirmation`, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: "confirmed", note: "Подтверждено через диспетчерскую" }),
+      });
+      if (!response.ok) throw new Error("Не удалось подтвердить приём");
+      toast.success("Визит подтверждён");
+      void load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Ошибка сохранения");
+    }
+  };
+
+  const handleDeclineAppointment = async (id: number) => {
+    try {
+      const response = await fetch(`/api/client-operations/appointments/${id}/confirmation`, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: "declined", autoCancel: true, note: "Отказ через диспетчерскую" }),
+      });
+      if (!response.ok) throw new Error("Не удалось отметить отказ");
+      toast.success("Визит отменён клиентом");
+      void load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Ошибка сохранения");
+    }
+  };
+
+  const handleRescheduleSubmit = async () => {
+    if (!rescheduleTarget || !rescheduleDate) return;
+    setRescheduling(true);
+    try {
+      const response = await fetch(`/api/appointments/${rescheduleTarget.id}/move`, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          appointmentAt: new Date(rescheduleDate).toISOString(),
+          durationMinutes: rescheduleTarget.durationMinutes || 30,
+          branchId: rescheduleTarget.branchId,
+        }),
+      });
+      const body = await response.json();
+      if (!response.ok) throw new Error(body.error || "Не удалось перенести приём");
+      toast.success("Приём успешно перенесён");
+      setRescheduleTarget(null);
+      setRescheduleDate("");
+      void load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Ошибка переноса");
+    } finally {
+      setRescheduling(false);
+    }
+  };
 
   const setFollowUpStatus = async (id: number, status: "contacted" | "cancelled") => {
-    const response = await fetch(`/api/client-operations/follow-ups/${id}/status`, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ status, reason: "Из рабочего центра" }) });
-    const body = await response.json().catch(() => ({}));
-    if (!response.ok) { toast.error(body.message || "Не удалось изменить план"); return; }
-    toast.success("План повторного визита обновлён"); void load();
+    try {
+      const response = await fetch(`/api/client-operations/follow-ups/${id}/status`, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status, reason: "Отмечено в диспетчерской" }),
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(body.message || "Не удалось обновить статус");
+      toast.success(status === "contacted" ? "Отмечено: с клиентом связались" : "Контроль отменён");
+      void load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Ошибка сохранения");
+    }
   };
 
   const updateDelivery = async (delivery: Delivery) => {
     const action = delivery.status === "failed" ? "retry" : "refresh";
-    const response = await fetch(`/api/client-operations/messages/${delivery.id}/${action}`, { method: "POST", credentials: "same-origin" });
-    const body = await response.json().catch(() => ({}));
-    if (!response.ok) { toast.error(body.message || body.error || "Не удалось обновить доставку"); return; }
-    toast.success(action === "retry" ? "Сообщение повторно отправлено" : "Статус доставки обновлён");
-    void load();
+    try {
+      const response = await fetch(`/api/client-operations/messages/${delivery.id}/${action}`, {
+        method: "POST",
+        credentials: "same-origin",
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(body.message || body.error || "Не удалось обновить доставку");
+      toast.success(action === "retry" ? "Сообщение отправлено повторно" : "Статус доставки обновлён");
+      void load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Ошибка обновления доставки");
+    }
   };
 
+  // Filtered counts
   const counts = useMemo(() => {
-    const deliveries = data?.deliveries || [];
-    const waitlist = data?.waitlist || [];
-    const followUps = data?.followUps || [];
-    const deliveryErrors = deliveries.filter((item) => item.status === "failed").length;
-    const activeWaitlist = waitlist.filter((item) => ["active", "offered"].includes(item.status)).length;
-    const activeFollowUps = followUps.filter((item) => ["pending", "contacted"].includes(item.status)).length;
-    const attention = (data?.confirmationIssues.length || 0) + deliveryErrors + activeWaitlist + activeFollowUps + (data?.duplicateGroups.length || 0);
-    return { attention, appointments: data?.confirmationIssues.length || 0, messages: deliveries.length, deliveryErrors, waitlist: activeWaitlist, followups: activeFollowUps, duplicates: data?.duplicateGroups.length || 0 };
+    const confirmations = data?.confirmationIssues || [];
+    const followUps = (data?.followUps || []).filter((f) => ["pending", "contacted"].includes(f.status));
+    const waitlist = (data?.waitlist || []).filter((w) => ["active", "offered"].includes(w.status));
+    const failedDeliveries = (data?.deliveries || []).filter((d) => d.status === "failed");
+    return {
+      confirmations: confirmations.length,
+      care: followUps.length,
+      waitlist: waitlist.length,
+      deliveries: (data?.deliveries || []).length,
+      failedDeliveries: failedDeliveries.length,
+    };
   }, [data]);
 
-  const daySummary = useMemo(() => {
-    const today = (data?.deliveries || []).filter((item) => isToday(item.queuedAt));
-    const delivered = today.filter((item) => item.status === "delivered").length;
-    return { sent: today.length, delivered };
-  }, [data]);
+  // Filtered Confirmation issues
+  const filteredConfirmations = useMemo(() => {
+    let items = data?.confirmationIssues || [];
+    if (confirmDateFilter === "today") {
+      items = items.filter((i) => isToday(i.appointmentAt));
+    } else if (confirmDateFilter === "tomorrow") {
+      items = items.filter((i) => isTomorrow(i.appointmentAt));
+    }
+    if (searchQuery.trim()) {
+      const q = searchQuery.toLowerCase();
+      items = items.filter(
+        (i) =>
+          i.clientName.toLowerCase().includes(q) ||
+          i.petName.toLowerCase().includes(q) ||
+          i.clientPhone.includes(q) ||
+          (i.doctorName || "").toLowerCase().includes(q),
+      );
+    }
+    return items;
+  }, [data?.confirmationIssues, confirmDateFilter, searchQuery]);
 
-  const filters: Array<{ id: QueueFilter; label: string; value: number; note: string; icon: typeof CircleAlert; tone?: Tone }> = [
-    { id: "attention", label: "Требует внимания", value: counts.attention, note: counts.attention ? `нужно ${plural(counts.attention, "действие", "действия", "действий")}` : "очередь пуста", icon: CircleAlert, tone: counts.attention ? "warning" : "success" },
-    { id: "appointments", label: "Подтверждения", value: counts.appointments, note: "не отправлено или ошибка", icon: CalendarClock, tone: counts.appointments ? "warning" : "neutral" },
-    { id: "messages", label: "Сообщения", value: counts.messages, note: counts.deliveryErrors ? `${counts.deliveryErrors} с ошибкой` : "ошибок доставки нет", icon: MessageSquareText, tone: counts.deliveryErrors ? "danger" : "neutral" },
-    { id: "waitlist", label: "Лист ожидания", value: counts.waitlist, note: "активных запросов", icon: Clock3 },
-    { id: "followups", label: "Повторные визиты", value: counts.followups, note: "в работе", icon: RefreshCw },
-    { id: "duplicates", label: "Возможные дубли", value: counts.duplicates, note: "групп по телефону", icon: UsersRound, tone: counts.duplicates ? "warning" : "neutral" },
-  ];
+  // Filtered Care issues
+  const filteredFollowUps = useMemo(() => {
+    let items = (data?.followUps || []).filter((f) => ["pending", "contacted"].includes(f.status));
+    if (searchQuery.trim()) {
+      const q = searchQuery.toLowerCase();
+      items = items.filter(
+        (f) =>
+          f.clientName.toLowerCase().includes(q) ||
+          f.petName.toLowerCase().includes(q) ||
+          (f.clientPhone || "").includes(q) ||
+          f.reason.toLowerCase().includes(q),
+      );
+    }
+    return items.sort((a, b) => a.dueTo.localeCompare(b.dueTo));
+  }, [data?.followUps, searchQuery]);
 
-  const visibleCount = filter === "attention" ? counts.attention : counts[filter];
+  // Filtered Waitlist
+  const filteredWaitlist = useMemo(() => {
+    let items = (data?.waitlist || []).filter((w) => ["active", "offered"].includes(w.status));
+    if (searchQuery.trim()) {
+      const q = searchQuery.toLowerCase();
+      items = items.filter(
+        (w) =>
+          w.clientName.toLowerCase().includes(q) ||
+          w.petName.toLowerCase().includes(q) ||
+          (w.clientPhone || "").includes(q) ||
+          w.reason.toLowerCase().includes(q),
+      );
+    }
+    return items.sort((a, b) => b.priority - a.priority || a.windowFrom.localeCompare(b.windowFrom));
+  }, [data?.waitlist, searchQuery]);
+
+  // Filtered Deliveries
+  const filteredDeliveries = useMemo(() => {
+    let items = data?.deliveries || [];
+    if (searchQuery.trim()) {
+      const q = searchQuery.toLowerCase();
+      items = items.filter(
+        (d) =>
+          d.clientName.toLowerCase().includes(q) ||
+          (d.clientPhone || "").includes(q) ||
+          d.channel.toLowerCase().includes(q),
+      );
+    }
+    return items;
+  }, [data?.deliveries, searchQuery]);
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-        <div className="min-w-0"><h1 className="text-2xl font-semibold">Коммуникации</h1><p className="text-sm text-muted-foreground">Рабочая очередь подтверждений, сообщений и повторных контактов.</p></div>
-        <div className="flex flex-wrap gap-2 sm:justify-end">{user?.permissions.includes("communications.manage") && navigate && <Button variant="outline" size="sm" onClick={() => navigate("/settings/integrations")}><Settings className="size-4" />Интеграции</Button>}<Button variant="outline" size="sm" onClick={() => void load()} disabled={loading}><RefreshCw className={cn("size-4", loading && "animate-spin")} />Обновить</Button></div>
+      {/* Top Header */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <h1 className="text-2xl font-semibold">Диспетчерская коммуникаций</h1>
+          <p className="text-sm text-muted-foreground">
+            Подтверждения визитов, контроль после приёмов и управление связью с клиентами.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {user?.permissions.includes("communications.manage") && navigate && (
+            <Button variant="outline" size="sm" onClick={() => navigate("/settings/integrations")}>
+              <Settings className="size-4" />
+              Интеграции
+            </Button>
+          )}
+          <Button variant="outline" size="sm" onClick={() => void load()} disabled={loading}>
+            <RefreshCw className={cn("size-4", loading && "animate-spin")} />
+            Обновить
+          </Button>
+        </div>
       </div>
 
-      <div className="flex max-w-full gap-1 overflow-x-auto rounded-xl border bg-card p-1.5 shadow-sm md:grid md:grid-cols-3 md:overflow-visible xl:grid-cols-6" aria-label="Сводка коммуникаций">
-        {filters.map((item) => <MetricButton key={item.id} {...item} active={filter === item.id} onClick={() => setFilter(item.id)} />)}
+      {/* Main Tabs Navigation */}
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+        <TabCard
+          active={activeTab === "confirmations"}
+          onClick={() => setActiveTab("confirmations")}
+          icon={CalendarClock}
+          title="Подтверждения визитов"
+          badge={counts.confirmations}
+          badgeTone={counts.confirmations > 0 ? "warning" : "neutral"}
+          subtitle="Неподтверждённые приёмы"
+        />
+        <TabCard
+          active={activeTab === "care"}
+          onClick={() => setActiveTab("care")}
+          icon={Sparkles}
+          title="Забота и контроль"
+          badge={counts.care}
+          badgeTone={counts.care > 0 ? "info" : "neutral"}
+          subtitle="После приёмов и операций"
+        />
+        <TabCard
+          active={activeTab === "waitlist"}
+          onClick={() => setActiveTab("waitlist")}
+          icon={Clock3}
+          title="Лист ожидания"
+          badge={counts.waitlist}
+          badgeTone="neutral"
+          subtitle="Ждут освобождения окон"
+        />
+        <TabCard
+          active={activeTab === "deliveries"}
+          onClick={() => setActiveTab("deliveries")}
+          icon={MessageSquareText}
+          title="Журнал сообщений"
+          badge={counts.failedDeliveries > 0 ? `${counts.failedDeliveries} ошибок` : counts.deliveries}
+          badgeTone={counts.failedDeliveries > 0 ? "danger" : "neutral"}
+          subtitle="SMS и мессенджеры"
+        />
       </div>
 
+      {/* Main Card Content */}
       <Card className="overflow-hidden">
-        <CardHeader className="gap-3 border-b pb-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div><CardTitle className="text-base">Рабочая очередь</CardTitle><p className="mt-1 text-xs text-muted-foreground">Внутри блоков — от самого срочного к менее срочному.</p></div>
-            <div className="inline-flex items-center gap-1 rounded-lg bg-muted px-2.5 py-1 text-xs text-muted-foreground"><ListFilter className="size-3.5" />{filters.find((item) => item.id === filter)?.label}<b className="ml-1 tabular-nums text-foreground">{visibleCount}</b></div>
+        <CardHeader className="gap-3 border-b pb-3">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            {/* Context Filters */}
+            {activeTab === "confirmations" ? (
+              <div className="flex items-center gap-1">
+                <Button
+                  size="sm"
+                  variant={confirmDateFilter === "today" ? "secondary" : "ghost"}
+                  onClick={() => setConfirmDateFilter("today")}
+                >
+                  Сегодня
+                </Button>
+                <Button
+                  size="sm"
+                  variant={confirmDateFilter === "tomorrow" ? "secondary" : "ghost"}
+                  onClick={() => setConfirmDateFilter("tomorrow")}
+                >
+                  Завтра
+                </Button>
+                <Button
+                  size="sm"
+                  variant={confirmDateFilter === "all" ? "secondary" : "ghost"}
+                  onClick={() => setConfirmDateFilter("all")}
+                >
+                  Все ({counts.confirmations})
+                </Button>
+              </div>
+            ) : (
+              <CardTitle className="text-base font-medium">
+                {activeTab === "care" && "Контрольные контакты и повторные визиты"}
+                {activeTab === "waitlist" && "Пациенты в листе ожидания"}
+                {activeTab === "deliveries" && "Исходящие сообщения и статус шлюзов"}
+              </CardTitle>
+            )}
+
+            {/* Quick Search */}
+            <div className="relative w-full sm:w-64">
+              <Search className="absolute left-2.5 top-2.5 size-4 text-muted-foreground" />
+              <Input
+                placeholder="Поиск по клиенту, питомцу, тел…"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="h-9 pl-8 text-sm"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery("")}
+                  className="absolute right-2.5 top-2.5 text-muted-foreground hover:text-foreground"
+                >
+                  <X className="size-4" />
+                </button>
+              )}
+            </div>
           </div>
         </CardHeader>
+
         <CardContent className="p-0">
-          {!data && loading ? <State icon={<RefreshCw className="size-7 animate-spin" />} title="Загружаем коммуникации…" />
-            : error && !data ? <State icon={<AlertTriangle className="size-8 text-destructive" />} title="Не удалось загрузить очередь" detail={error} action={<Button variant="outline" onClick={() => void load()}>Повторить</Button>} />
-              : <QueueContent filter={filter} data={data!} daySummary={daySummary} navigate={navigate} canSendMessages={canSendMessages} canManageFollowUps={canManageFollowUps} updateDelivery={updateDelivery} setFollowUpStatus={setFollowUpStatus} />}
+          {loading && !data ? (
+            <div className="flex h-56 items-center justify-center text-sm text-muted-foreground">
+              <RefreshCw className="mr-2 size-5 animate-spin" />
+              Загружаем данные диспетчерской…
+            </div>
+          ) : error ? (
+            <div className="grid min-h-56 place-items-center p-6 text-center">
+              <div>
+                <AlertTriangle className="mx-auto mb-2 size-8 text-destructive" />
+                <p className="font-medium">Не удалось загрузить данные</p>
+                <p className="text-sm text-muted-foreground">{error}</p>
+                <Button variant="outline" className="mt-4" onClick={() => void load()}>
+                  Повторить
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <>
+              {/* TAB 1: CONFIRMATIONS */}
+              {activeTab === "confirmations" && (
+                filteredConfirmations.length === 0 ? (
+                  <EmptyState
+                    title="Все визиты подтверждены"
+                    detail={
+                      confirmDateFilter === "today"
+                        ? "На сегодня нет неподтверждённых приёмов. Отличная работа!"
+                        : confirmDateFilter === "tomorrow"
+                          ? "На завтра неподтверждённых приёмов нет."
+                          : "В очереди нет неподтверждённых визитов."
+                    }
+                  />
+                ) : (
+                  <div className="divide-y">
+                    {filteredConfirmations.map((item) => (
+                      <article
+                        key={item.id}
+                        className="flex flex-col gap-3 p-4 transition-colors hover:bg-muted/30 sm:flex-row sm:items-center sm:justify-between"
+                      >
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-semibold text-foreground">
+                              {dateTime(item.appointmentAt)}
+                            </span>
+                            <span className="rounded-full bg-amber-500/10 px-2 py-0.5 text-xs font-medium text-amber-700 dark:text-amber-400">
+                              {untilLabel(item.appointmentAt)}
+                            </span>
+                            {item.status === "failed" && (
+                              <span className="rounded-full bg-destructive/10 px-2 py-0.5 text-xs font-medium text-destructive">
+                                Сбой доставки SMS
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-x-2 text-sm">
+                            <span className="font-medium text-foreground">{item.clientName}</span>
+                            <span className="text-muted-foreground">·</span>
+                            <span className="font-medium text-primary">{item.petName}</span>
+                            {item.branchName && (
+                              <>
+                                <span className="text-muted-foreground">·</span>
+                                <span className="text-muted-foreground">{item.branchName}</span>
+                              </>
+                            )}
+                            {item.doctorName && (
+                              <>
+                                <span className="text-muted-foreground">·</span>
+                                <span className="text-muted-foreground">Врач: {item.doctorName}</span>
+                              </>
+                            )}
+                          </div>
+                          <p className="text-xs text-muted-foreground">
+                            Причина: {item.reason || "Ветеринарный прием"}
+                          </p>
+                        </div>
+
+                        {/* Quick Action Buttons */}
+                        <div className="flex flex-wrap items-center gap-2 pt-2 sm:pt-0">
+                          {item.clientPhone ? (
+                            <>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="h-8 gap-1.5"
+                                asChild
+                              >
+                                <a href={`tel:${cleanPhone(item.clientPhone)}`}>
+                                  <PhoneCall className="size-3.5 text-emerald-600" />
+                                  <span>{item.clientPhone}</span>
+                                </a>
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="h-8 gap-1 text-emerald-700 hover:text-emerald-800"
+                                asChild
+                              >
+                                <a
+                                  href={`https://wa.me/${cleanPhone(item.clientPhone).replace("+", "")}`}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                >
+                                  <MessageSquare className="size-3.5" />
+                                  WhatsApp
+                                </a>
+                              </Button>
+                            </>
+                          ) : (
+                            <span className="text-xs text-muted-foreground">Телефон не указан</span>
+                          )}
+
+                          {canUpdateAppointments && (
+                            <>
+                              <Button
+                                size="sm"
+                                className="h-8 bg-emerald-600 hover:bg-emerald-700 text-white gap-1"
+                                onClick={() => handleConfirmAppointment(item.id)}
+                              >
+                                <Check className="size-3.5" />
+                                Подтвердил
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                className="h-8 text-destructive hover:bg-destructive/10"
+                                onClick={() => handleDeclineAppointment(item.id)}
+                              >
+                                Отказ
+                              </Button>
+                            </>
+                          )}
+
+                          {canMoveAppointments && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-8"
+                              onClick={() => {
+                                setRescheduleTarget(item);
+                                setRescheduleDate(item.appointmentAt.slice(0, 16));
+                              }}
+                            >
+                              Перенести
+                            </Button>
+                          )}
+
+                          {navigate && (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="h-8 px-2"
+                              onClick={() => navigate(`/appointments/${item.id}`)}
+                              title="Открыть карточку приема"
+                            >
+                              <ChevronRight className="size-4" />
+                            </Button>
+                          )}
+                        </div>
+                      </article>
+                    ))}
+                  </div>
+                )
+              )}
+
+              {/* TAB 2: CARE & FOLLOW-UPS */}
+              {activeTab === "care" && (
+                filteredFollowUps.length === 0 ? (
+                  <EmptyState
+                    title="Все контрольные звонки выполнены"
+                    detail="На данный момент нет активных планов наблюдения после приёмов или стационара."
+                  />
+                ) : (
+                  <div className="divide-y">
+                    {filteredFollowUps.map((item) => {
+                      const left = new Date(item.dueTo).getTime() - Date.now();
+                      const isOverdue = left < 0;
+                      return (
+                        <article
+                          key={item.id}
+                          className="flex flex-col gap-3 p-4 transition-colors hover:bg-muted/30 sm:flex-row sm:items-center sm:justify-between"
+                        >
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-semibold text-foreground">{item.reason}</span>
+                              <span
+                                className={cn(
+                                  "rounded-full px-2 py-0.5 text-xs font-medium",
+                                  isOverdue
+                                    ? "bg-destructive/10 text-destructive font-semibold"
+                                    : "bg-sky-500/10 text-sky-700 dark:text-sky-400",
+                                )}
+                              >
+                                {isOverdue ? `Просрочено на ${spanLabel(left)}` : `Окно до ${dateTime(item.dueTo)}`}
+                              </span>
+                              <span className="rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground">
+                                {safeLabel(statusLabel, item.status, "Ожидает")}
+                              </span>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-x-2 text-sm">
+                              <span className="font-medium text-foreground">{item.clientName}</span>
+                              <span className="text-muted-foreground">·</span>
+                              <span className="font-medium text-primary">Пациент: {item.petName}</span>
+                            </div>
+                          </div>
+
+                          {/* Quick Action Buttons */}
+                          <div className="flex flex-wrap items-center gap-2 pt-2 sm:pt-0">
+                            {item.clientPhone && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="h-8 gap-1.5"
+                                asChild
+                              >
+                                <a href={`tel:${cleanPhone(item.clientPhone)}`}>
+                                  <PhoneCall className="size-3.5 text-emerald-600" />
+                                  <span>{item.clientPhone}</span>
+                                </a>
+                              </Button>
+                            )}
+
+                            {canManageFollowUps && (
+                              <>
+                                <Button
+                                  size="sm"
+                                  className="h-8 bg-emerald-600 hover:bg-emerald-700 text-white gap-1"
+                                  onClick={() => setFollowUpStatus(item.id, "contacted")}
+                                >
+                                  <Check className="size-3.5" />
+                                  Связались (всё в порядке)
+                                </Button>
+                                {navigate && (
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    className="h-8"
+                                    onClick={() => navigate(`/appointments`)}
+                                  >
+                                    Записать на приём
+                                  </Button>
+                                )}
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  className="h-8 text-muted-foreground hover:text-destructive"
+                                  onClick={() => setFollowUpStatus(item.id, "cancelled")}
+                                >
+                                  Отменить
+                                </Button>
+                              </>
+                            )}
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+                )
+              )}
+
+              {/* TAB 3: WAITLIST */}
+              {activeTab === "waitlist" && (
+                filteredWaitlist.length === 0 ? (
+                  <EmptyState
+                    title="Лист ожидания пуст"
+                    detail="Нет клиентов, ожидающих освобождения окон в расписании."
+                  />
+                ) : (
+                  <div className="divide-y">
+                    {filteredWaitlist.map((item) => {
+                      const windowFrom = new Date(item.windowFrom).getTime() - Date.now();
+                      const windowNote =
+                        item.status === "offered"
+                          ? "Окно уже предложено клиенту"
+                          : windowFrom > 0
+                            ? `Окно с ${dateTime(item.windowFrom)}`
+                            : `Окно открыто до ${dateTime(item.windowTo)}`;
+                      return (
+                        <article
+                          key={item.id}
+                          className="flex flex-col gap-3 p-4 transition-colors hover:bg-muted/30 sm:flex-row sm:items-center sm:justify-between"
+                        >
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-semibold text-foreground">{item.reason}</span>
+                              {item.priority > 0 && (
+                                <span className="rounded-full bg-amber-500/10 px-2 py-0.5 text-xs font-semibold text-amber-700">
+                                  Приоритет {item.priority}
+                                </span>
+                              )}
+                              <span className="rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground">
+                                {windowNote}
+                              </span>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-x-2 text-sm">
+                              <span className="font-medium text-foreground">{item.clientName}</span>
+                              <span className="text-muted-foreground">·</span>
+                              <span className="font-medium text-primary">{item.petName}</span>
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2 pt-2 sm:pt-0">
+                            {item.clientPhone && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="h-8 gap-1.5"
+                                asChild
+                              >
+                                <a href={`tel:${cleanPhone(item.clientPhone)}`}>
+                                  <PhoneCall className="size-3.5 text-emerald-600" />
+                                  <span>{item.clientPhone}</span>
+                                </a>
+                              </Button>
+                            )}
+                            {navigate && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="h-8"
+                                onClick={() => navigate("/appointments")}
+                              >
+                                Подобрать слот в расписании
+                              </Button>
+                            )}
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+                )
+              )}
+
+              {/* TAB 4: DELIVERIES LOG */}
+              {activeTab === "deliveries" && (
+                filteredDeliveries.length === 0 ? (
+                  <EmptyState
+                    title="Журнал сообщений пуст"
+                    detail="Исходящих SMS или сообщений мессенджеров пока не зафиксировано."
+                  />
+                ) : (
+                  <div className="divide-y">
+                    {filteredDeliveries.map((item) => {
+                      const isFailed = item.status === "failed";
+                      const price = item.providerPrice
+                        ? ` · ${item.providerPrice} ${item.providerCurrency || "₽"}`
+                        : "";
+                      return (
+                        <article
+                          key={item.id}
+                          className="flex flex-col gap-3 p-4 transition-colors hover:bg-muted/30 sm:flex-row sm:items-center sm:justify-between"
+                        >
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-medium text-foreground">{item.clientName}</span>
+                              <span className="rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground">
+                                {safeLabel(channelLabel, item.channel, "Канал")}
+                              </span>
+                              <span
+                                className={cn(
+                                  "rounded-full px-2 py-0.5 text-xs font-medium",
+                                  isFailed
+                                    ? "bg-destructive/10 text-destructive font-semibold"
+                                    : item.status === "delivered"
+                                      ? "bg-emerald-500/10 text-emerald-700"
+                                      : "bg-muted text-muted-foreground",
+                                )}
+                              >
+                                {safeLabel(statusLabel, item.status, item.status)}
+                              </span>
+                            </div>
+                            <p className="text-xs text-muted-foreground">
+                              В очереди: {relTime(item.queuedAt)} · Попыток: {item.attempts}
+                              {price}
+                            </p>
+                            {item.error && (
+                              <p className="text-xs font-medium text-destructive">
+                                Ошибка: {item.error}
+                              </p>
+                            )}
+                          </div>
+
+                          <div className="flex items-center gap-2 pt-2 sm:pt-0">
+                            {canSendMessages && (
+                              <Button
+                                size="sm"
+                                variant={isFailed ? "default" : "outline"}
+                                className={cn("h-8", isFailed && "bg-destructive text-destructive-foreground hover:bg-destructive/90")}
+                                onClick={() => void updateDelivery(item)}
+                              >
+                                {isFailed ? "Повторить отправку" : "Проверить статус"}
+                              </Button>
+                            )}
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+                )
+              )}
+            </>
+          )}
         </CardContent>
       </Card>
+
+      {/* Reschedule Dialog */}
+      <Dialog open={Boolean(rescheduleTarget)} onOpenChange={(open) => !open && setRescheduleTarget(null)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Перенос приёма</DialogTitle>
+            <DialogDescription>
+              {rescheduleTarget?.clientName} · {rescheduleTarget?.petName}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4 py-2">
+            <div className="space-y-2">
+              <Label htmlFor="reschedule-datetime">Новая дата и время визита</Label>
+              <Input
+                id="reschedule-datetime"
+                type="datetime-local"
+                value={rescheduleDate}
+                onChange={(e) => setRescheduleDate(e.target.value)}
+              />
+            </div>
+            {rescheduleTarget?.doctorName && (
+              <p className="text-xs text-muted-foreground">
+                Врач: <b>{rescheduleTarget.doctorName}</b> ({rescheduleTarget.branchName})
+              </p>
+            )}
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setRescheduleTarget(null)} disabled={rescheduling}>
+              Отмена
+            </Button>
+            <Button onClick={handleRescheduleSubmit} disabled={!rescheduleDate || rescheduling}>
+              {rescheduling ? "Переносим…" : "Сохранить перенос"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
 
-function QueueContent({ filter, data, daySummary, navigate, canSendMessages, canManageFollowUps, updateDelivery, setFollowUpStatus }: { filter: QueueFilter; data: Overview; daySummary: { sent: number; delivered: number }; navigate?: (path: string) => void; canSendMessages: boolean; canManageFollowUps: boolean; updateDelivery: (item: Delivery) => Promise<void>; setFollowUpStatus: (id: number, status: "contacted" | "cancelled") => Promise<void> }) {
-  const failedDeliveries = useMemo(() => data.deliveries.filter((item) => item.status === "failed").sort((left, right) => left.queuedAt.localeCompare(right.queuedAt)), [data.deliveries]);
-  const appointments = useMemo(() => [...data.confirmationIssues].sort((left, right) => left.appointmentAt.localeCompare(right.appointmentAt)), [data.confirmationIssues]);
-  const activeWaitlist = useMemo(() => data.waitlist.filter((item) => ["active", "offered"].includes(item.status)).sort((left, right) => right.priority - left.priority || left.windowFrom.localeCompare(right.windowFrom)), [data.waitlist]);
-  const activeFollowUps = useMemo(() => data.followUps.filter((item) => ["pending", "contacted"].includes(item.status)).sort((left, right) => left.dueTo.localeCompare(right.dueTo)), [data.followUps]);
-
-  if (filter === "attention") {
-    const groups: Array<{ id: string; label: string; items: ReactNode[] }> = [
-      { id: "delivery", label: "Ошибки доставки", items: failedDeliveries.map((item) => <DeliveryRow key={item.id} item={item} canAct={canSendMessages} updateDelivery={updateDelivery} />) },
-      { id: "appointment", label: "Подтверждения приёмов", items: appointments.map((item) => <AppointmentRow key={item.id} item={item} navigate={navigate} />) },
-      { id: "waitlist", label: "Лист ожидания", items: activeWaitlist.map((item) => <WaitlistRow key={item.id} item={item} />) },
-      { id: "followup", label: "Повторные визиты", items: activeFollowUps.map((item) => <FollowUpRow key={item.id} item={item} canAct={canManageFollowUps} setStatus={setFollowUpStatus} />) },
-      { id: "duplicate", label: "Возможные дубли", items: data.duplicateGroups.map((item) => <DuplicateRow key={item.key} item={item} navigate={navigate} />) },
-    ].filter((group) => group.items.length);
-    if (!groups.length) {
-      const summary = daySummary.sent
-        ? `Сегодня отправлено ${daySummary.sent} ${plural(daySummary.sent, "сообщение", "сообщения", "сообщений")}, доставлено ${daySummary.delivered}.`
-        : "Сегодня сообщений пока не отправлялось.";
-      return <State icon={<CheckCircle2 className="size-9 text-emerald-600" />} title="Очередь разобрана" detail={`Ошибок доставки, неподтверждённых приёмов и активных повторных контактов нет. ${summary}`} />;
-    }
-    return <div>
-      {groups.map((group, index) => <div key={group.id}>
-        <div className={cn("flex items-center gap-2 bg-muted/50 px-4 py-2 text-xs font-medium text-muted-foreground", index === 0 ? "border-b" : "border-y")}>{group.label}<span className="rounded-full bg-background px-1.5 py-0.5 tabular-nums">{group.items.length}</span></div>
-        <div className="divide-y">{group.items}</div>
-      </div>)}
-    </div>;
-  }
-  if (filter === "appointments") return appointments.length ? <div className="divide-y">{appointments.map((item) => <AppointmentRow key={item.id} item={item} navigate={navigate} />)}</div> : <EmptyFor label="Неподтверждённых приёмов нет" />;
-  if (filter === "messages") return data.deliveries.length ? <div className="divide-y">{data.deliveries.map((item) => <DeliveryRow key={item.id} item={item} canAct={canSendMessages} updateDelivery={updateDelivery} />)}</div> : <EmptyFor label="Сообщений пока нет" />;
-  if (filter === "waitlist") return data.waitlist.length ? <div className="divide-y">{data.waitlist.map((item) => <WaitlistRow key={item.id} item={item} />)}</div> : <EmptyFor label="Запросов в листе ожидания нет" />;
-  if (filter === "followups") return data.followUps.length ? <div className="divide-y">{data.followUps.map((item) => <FollowUpRow key={item.id} item={item} canAct={canManageFollowUps} setStatus={setFollowUpStatus} />)}</div> : <EmptyFor label="Планов повторного визита нет" />;
-  return data.duplicateGroups.length ? <div className="divide-y">{data.duplicateGroups.map((item) => <DuplicateRow key={item.key} item={item} navigate={navigate} />)}</div> : <EmptyFor label="Возможных дублей не найдено" />;
+function TabCard({
+  active,
+  onClick,
+  icon: Icon,
+  title,
+  subtitle,
+  badge,
+  badgeTone = "neutral",
+}: {
+  active: boolean;
+  onClick: () => void;
+  icon: typeof CalendarClock;
+  title: string;
+  subtitle: string;
+  badge: number | string;
+  badgeTone?: "neutral" | "info" | "warning" | "danger" | "success";
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={cn(
+        "flex flex-col justify-between rounded-xl border p-3.5 text-left transition-all hover:bg-muted/40",
+        active
+          ? "border-primary bg-primary/5 ring-1 ring-primary shadow-sm"
+          : "bg-card text-card-foreground shadow-xs",
+      )}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span
+          className={cn(
+            "grid size-8 place-items-center rounded-lg",
+            active ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground",
+          )}
+        >
+          <Icon className="size-4" />
+        </span>
+        <span
+          className={cn(
+            "rounded-full px-2 py-0.5 text-xs font-semibold tabular-nums",
+            badgeTone === "warning" && "bg-amber-500/15 text-amber-800 dark:text-amber-400",
+            badgeTone === "danger" && "bg-destructive/15 text-destructive font-bold",
+            badgeTone === "info" && "bg-sky-500/15 text-sky-800 dark:text-sky-400",
+            badgeTone === "neutral" && "bg-muted text-muted-foreground",
+          )}
+        >
+          {badge}
+        </span>
+      </div>
+      <div className="mt-3">
+        <p className="font-semibold text-sm leading-tight text-foreground">{title}</p>
+        <p className="mt-0.5 text-xs text-muted-foreground truncate">{subtitle}</p>
+      </div>
+    </button>
+  );
 }
 
-function AppointmentRow({ item, navigate }: { item: ConfirmationIssue; navigate?: (path: string) => void }) {
-  return <QueueRow icon={<CalendarClock />} title={`${item.clientName} · ${item.petName}`} subtitle={`Приём ${dateTime(item.appointmentAt)} · ${untilLabel(item.appointmentAt)}`} status={item.status === "failed" ? "Ошибка доставки" : "Не отправлено"} tone={item.status === "failed" ? "danger" : "warning"} action={navigate && <Button size="sm" variant="ghost" onClick={() => navigate(`/appointments/${item.id}`)}>Открыть приём<ChevronRight /></Button>} />;
-}
-function DeliveryRow({ item, canAct, updateDelivery }: { item: Delivery; canAct: boolean; updateDelivery: (item: Delivery) => Promise<void> }) {
-  const price = item.providerPrice ? ` · ${item.providerPrice} ${item.providerCurrency || ""}` : "";
-  const waiting = item.status === "queued" ? `в очереди ${relTime(item.queuedAt).replace(" назад", "")}` : relTime(item.queuedAt);
-  return <QueueRow icon={<Send />} title={item.clientName} subtitle={`${safeLabel(channelLabel, item.channel, "Канал не определён")} · ${waiting} · попыток: ${item.attempts}${price}`} detail={item.error} status={safeLabel(statusLabel, item.status, "Статус не определён")} tone={toneForStatus(item.status)} action={canAct && item.status !== "delivered" && <Button size="sm" variant="outline" onClick={() => void updateDelivery(item)}>{item.status === "failed" ? "Повторить" : "Проверить"}</Button>} />;
-}
-function WaitlistRow({ item }: { item: Waitlist }) {
-  const windowFrom = new Date(item.windowFrom).getTime() - Date.now();
-  const windowNote = item.status === "offered" ? "окно предложено" : windowFrom > 0 ? `окно откроется через ${spanLabel(windowFrom)}` : `окно открыто, до ${dateTime(item.windowTo)}`;
-  return <QueueRow icon={<Clock3 />} title={`${item.clientName} · ${item.petName}`} subtitle={`${item.reason} · ${windowNote}`} status={safeLabel(statusLabel, item.status, "Статус не определён")} tone={toneForStatus(item.status)} meta={item.priority > 0 ? `Приоритет ${item.priority}` : undefined} />;
-}
-function FollowUpRow({ item, canAct, setStatus }: { item: FollowUp; canAct: boolean; setStatus: (id: number, status: "contacted" | "cancelled") => Promise<void> }) {
-  const active = ["pending", "contacted"].includes(item.status);
-  const left = new Date(item.dueTo).getTime() - Date.now();
-  const dueNote = left < 0 ? `просрочено на ${spanLabel(left)}` : `осталось ${spanLabel(left)}`;
-  return <QueueRow icon={<RefreshCw />} title={`${item.clientName} · ${item.petName}`} subtitle={`${item.reason} · окно до ${dateTime(item.dueTo)} · ${dueNote}`} status={safeLabel(statusLabel, item.status, "Статус не определён")} tone={left < 0 && active ? "warning" : toneForStatus(item.status)} action={active && canAct && <div className="flex flex-wrap justify-end gap-1.5">{item.status === "pending" && <Button size="sm" variant="outline" onClick={() => void setStatus(item.id, "contacted")}>Связались</Button>}<Button size="sm" variant="ghost" onClick={() => void setStatus(item.id, "cancelled")}>Отменить</Button></div>} />;
-}
-function DuplicateRow({ item, navigate }: { item: DuplicateGroup; navigate?: (path: string) => void }) {
-  return <QueueRow icon={<UsersRound />} title={item.key} subtitle={`Совпадает телефон у ${item.count} ${plural(item.count, "карточки", "карточек", "карточек")} клиентов`} status="Нужна проверка" tone="warning" action={navigate && <Button size="sm" variant="ghost" onClick={() => navigate(`/clients?search=${encodeURIComponent(item.key)}`)}>Проверить в реестре<ChevronRight /></Button>} />;
+function EmptyState({ title, detail }: { title: string; detail: string }) {
+  return (
+    <div className="grid min-h-56 place-items-center p-8 text-center">
+      <div className="max-w-md">
+        <div className="mx-auto mb-3 grid size-12 place-items-center rounded-2xl bg-emerald-50 text-emerald-600 dark:bg-emerald-950/40">
+          <CheckCircle2 className="size-6" />
+        </div>
+        <h3 className="text-base font-semibold text-foreground">{title}</h3>
+        <p className="mt-1 text-sm text-muted-foreground">{detail}</p>
+      </div>
+    </div>
+  );
 }
 
-function MetricButton({ icon: Icon, label, value, note, tone = "neutral", active, onClick }: { icon: typeof CircleAlert; label: string; value: number; note: string; tone?: Tone; active: boolean; onClick: () => void }) {
-  return <button type="button" onClick={onClick} className={cn("flex min-w-[168px] flex-1 items-center gap-2.5 rounded-lg px-3 py-2 text-left transition-colors hover:bg-muted md:min-w-0", active && "bg-primary/10 ring-1 ring-inset ring-primary/20", tone === "danger" && value > 0 && "text-rose-700", tone === "warning" && value > 0 && "text-amber-700", tone === "success" && "text-emerald-700")}><span className={cn("grid size-8 shrink-0 place-items-center rounded-lg bg-muted", active && "bg-background")}><Icon className="size-4" /></span><span className="min-w-0"><span className="flex items-baseline gap-2"><span className="truncate text-xs text-muted-foreground">{label}</span><b className="tabular-nums text-foreground">{value}</b></span><span className="block truncate text-[11px] text-muted-foreground">{note}</span></span></button>;
-}
-function QueueRow({ icon, title, subtitle, detail, status, tone, meta, action }: { icon: ReactNode; title: string; subtitle: string; detail?: string; status: string; tone: Tone; meta?: string; action?: ReactNode }) {
-  return <article className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-2 px-4 py-3.5 transition-colors hover:bg-muted/25 sm:flex sm:items-center sm:gap-3"><span className={cn("grid size-9 shrink-0 place-items-center rounded-lg bg-muted [&_svg]:size-4", tone === "danger" && "bg-rose-50 text-rose-700", tone === "warning" && "bg-amber-50 text-amber-700", tone === "info" && "bg-sky-50 text-sky-700", tone === "success" && "bg-emerald-50 text-emerald-700")}>{icon}</span><div className="min-w-0 flex-1"><div className="flex min-w-0 flex-wrap items-center gap-2"><p className="truncate text-sm font-medium">{title}</p>{meta && <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] text-muted-foreground">{meta}</span>}</div><p className="mt-0.5 text-xs text-muted-foreground">{subtitle}</p>{detail && <p className="mt-1 text-xs text-destructive">{detail}</p>}</div><div className="col-span-2 flex shrink-0 flex-wrap items-center justify-between gap-2 pl-12 sm:col-auto sm:justify-end sm:pl-0"><StatusBadge tone={tone}>{status}</StatusBadge>{action}</div></article>;
-}
-function StatusBadge({ tone, children }: { tone: Tone; children: ReactNode }) {
-  return <span className={cn("inline-flex rounded-full bg-muted px-2.5 py-1 text-[11px] font-medium text-muted-foreground", tone === "danger" && "bg-rose-50 text-rose-700", tone === "warning" && "bg-amber-50 text-amber-700", tone === "info" && "bg-sky-50 text-sky-700", tone === "success" && "bg-emerald-50 text-emerald-700")}>{children}</span>;
-}
-function EmptyFor({ label }: { label: string }) { return <State icon={<SearchX className="size-8 text-muted-foreground/50" />} title={label} detail="Здесь появятся записи, когда они потребуют работы." />; }
-function State({ icon, title, detail, action }: { icon: ReactNode; title: string; detail?: string; action?: ReactNode }) { return <div className="grid min-h-56 place-items-center p-6 text-center"><div><div className="mx-auto mb-3 grid size-11 place-items-center rounded-xl bg-muted text-muted-foreground">{icon}</div><p className="font-medium">{title}</p>{detail && <p className="mx-auto mt-1 max-w-md text-sm text-muted-foreground">{detail}</p>}{action && <div className="mt-4">{action}</div>}</div></div>; }

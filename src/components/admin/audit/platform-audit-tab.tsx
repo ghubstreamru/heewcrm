@@ -113,44 +113,48 @@ export const PlatformAuditTab: React.FC = () => {
 
   return (
     <div className="space-y-6 animate-fade-in">
-      <Card className="border-border/60 shadow-xl bg-card rounded-2xl overflow-hidden">
-        <CardHeader className="pb-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <Card className="border-border/80 shadow-xs bg-card rounded overflow-hidden">
+        <CardHeader className="pb-3 border-b border-border/60">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
-              <CardTitle className="text-xl font-bold flex items-center gap-2">
-                <FileText className="h-5 w-5 text-primary" />
-                Глобальный журнал аудита платформы ({total})
+              <CardTitle className="text-xs font-bold uppercase tracking-wider flex items-center gap-2 text-foreground">
+                <FileText className="h-3.5 w-3.5 text-primary" />
+                Журнал аудита действий (Audit Trail)
               </CardTitle>
               <CardDescription className="text-xs">
-                Неизменяемый след всех действий администраторов, врачей и системных процессов (D5).
+                Все события создания, изменения, удаления записей, смены Feature Flags и входа под чужими учетными записями.
               </CardDescription>
             </div>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={fetchLogs}
-              disabled={isLoading}
-              className="h-9 gap-1.5 text-xs font-semibold shrink-0 rounded-lg"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${isLoading ? 'animate-spin' : ''}`} />
-              Обновить
-            </Button>
+            <div className="flex items-center gap-2">
+              <span className="text-xs text-muted-foreground font-mono">
+                Записей: <strong className="text-foreground">{total}</strong>
+              </span>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={fetchLogs}
+                disabled={isLoading}
+                className="h-8 gap-1.5 text-xs rounded"
+              >
+                <RefreshCw className={`h-3 w-3 ${isLoading ? 'animate-spin' : ''}`} />
+                Обновить
+              </Button>
+            </div>
           </div>
 
-          {/* Фильтры и поиск */}
-          <div className="pt-4 grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-3">
             <div className="relative">
-              <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+              <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
               <Input
-                placeholder="Поиск по действию, объекту или актору..."
+                placeholder="Поиск по актору, клинике, действию..."
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                className="pl-9 bg-background/50 h-9 rounded-lg text-xs"
+                className="pl-8 bg-background h-8 text-xs rounded"
               />
             </div>
 
             <Select value={actionFilter} onValueChange={(val) => setActionFilter(val || 'all')}>
-              <SelectTrigger className="h-9 rounded-lg bg-background/50 text-xs">
+              <SelectTrigger className="h-8 rounded bg-background text-xs">
                 <SelectValue placeholder="Действие" />
               </SelectTrigger>
               <SelectContent>
@@ -164,7 +168,7 @@ export const PlatformAuditTab: React.FC = () => {
             </Select>
 
             <Select value={entityFilter} onValueChange={(val) => setEntityFilter(val || 'all')}>
-              <SelectTrigger className="h-9 rounded-lg bg-background/50 text-xs">
+              <SelectTrigger className="h-8 rounded bg-background text-xs">
                 <SelectValue placeholder="Тип сущности" />
               </SelectTrigger>
               <SelectContent>
@@ -264,23 +268,50 @@ export const PlatformAuditTab: React.FC = () => {
         </CardContent>
       </Card>
 
-      {/* Диалог просмотра Payload */}
+      {/* Модальное окно просмотра Payload */}
       <Dialog open={!!selectedPayloadLog} onOpenChange={(open) => !open && setSelectedPayloadLog(null)}>
-        <DialogContent className="sm:max-w-[600px] max-h-[85vh] overflow-y-auto">
+        <DialogContent className="sm:max-w-[650px] max-h-[85vh] overflow-y-auto rounded">
           <DialogHeader>
-            <div className="flex items-center gap-2">
-              <Code className="h-5 w-5 text-primary" />
-              <DialogTitle className="text-base font-bold">Данные события аудита #{selectedPayloadLog?.id}</DialogTitle>
-            </div>
+            <DialogTitle className="text-sm font-bold flex items-center gap-2">
+              <Code className="h-4 w-4 text-primary" />
+              Детали события аудита #{selectedPayloadLog?.id}
+            </DialogTitle>
             <DialogDescription className="text-xs">
-              {selectedPayloadLog?.action} на объекте {selectedPayloadLog?.entityType} ({selectedPayloadLog?.createdAt ? new Date(selectedPayloadLog.createdAt).toLocaleString() : ''})
+              Действие: <strong>{selectedPayloadLog?.action}</strong> · Сущность:{' '}
+              <strong>{selectedPayloadLog?.entityType} #{selectedPayloadLog?.entityId}</strong>
             </DialogDescription>
           </DialogHeader>
 
-          <div className="p-3 bg-muted/60 rounded-xl overflow-x-auto border">
-            <pre className="text-xs font-mono text-foreground leading-relaxed whitespace-pre-wrap">
-              {JSON.stringify(selectedPayloadLog?.payload, null, 2)}
-            </pre>
+          <div className="space-y-3 py-2 text-xs">
+            <div className="grid grid-cols-2 gap-2 p-2.5 rounded bg-muted/30 border border-border/60 font-mono text-[11px]">
+              <div>
+                <span className="text-muted-foreground">Клиника:</span>{' '}
+                <span className="text-foreground font-semibold">{selectedPayloadLog?.clinicName}</span>
+              </div>
+              <div>
+                <span className="text-muted-foreground">Актор:</span>{' '}
+                <span className="text-foreground font-semibold">{selectedPayloadLog?.actor.name}</span>
+              </div>
+              <div>
+                <span className="text-muted-foreground">Роль:</span>{' '}
+                <span className="text-foreground font-semibold">{selectedPayloadLog?.actor.role || '—'}</span>
+              </div>
+              <div>
+                <span className="text-muted-foreground">Время:</span>{' '}
+                <span className="text-foreground font-semibold">
+                  {selectedPayloadLog?.createdAt ? new Date(selectedPayloadLog.createdAt).toLocaleString() : '—'}
+                </span>
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <span className="font-bold text-[11px] uppercase tracking-wider text-muted-foreground">
+                Payload (JSON):
+              </span>
+              <pre className="p-3 rounded bg-muted/40 border border-border/60 overflow-x-auto text-[11px] font-mono text-foreground max-h-72">
+                {JSON.stringify(selectedPayloadLog?.payload, null, 2)}
+              </pre>
+            </div>
           </div>
         </DialogContent>
       </Dialog>

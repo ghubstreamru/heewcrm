@@ -12,9 +12,9 @@ import React, {
 import { toast } from "sonner";
 import {
   AlertTriangle,
+  ArrowLeft,
   BarChart3,
   Bed,
-  Box,
   Building2,
   Boxes,
   CalendarDays,
@@ -23,20 +23,17 @@ import {
   Check,
   Clock3,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   CircleHelp,
   CircleUserRound,
   Columns3,
   Copy,
   CreditCard,
-  FileText,
-  FileUp,
   FileHeart,
   FlaskConical,
-  GitBranch,
   GripVertical,
   LayoutDashboard,
-  KeyRound,
   ListTodo,
   LogOut,
   Menu,
@@ -48,13 +45,11 @@ import {
   PhoneCall,
   Pin,
   PinOff,
-  Plug,
   Plus,
   RefreshCw,
   Rows3,
   Search,
   Settings,
-  ShieldCheck,
   Stethoscope,
   Syringe,
   Table2,
@@ -69,7 +64,6 @@ import {
 } from "lucide-react";
 import { useAuth } from "@/context/auth-context";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import {
   Dialog,
@@ -102,6 +96,7 @@ import { PublicApiSettingsPage } from "@/components/settings/public-api-settings
 import { SubscriptionSettingsPage } from "@/components/settings/subscription-settings-page";
 import { WorkflowsSettingsPage } from "@/components/settings/workflows-settings-page";
 import { IntegrationsSettingsPage } from "@/components/settings/integrations-settings-page";
+import { SettingsHubPage } from "@/components/settings/settings-hub-page";
 import { CustomObjectPage } from "@/components/custom-objects/custom-object-page";
 import { MetadataIcon } from "@/components/metadata/metadata-icon";
 import { setClinicTimezone } from "@/lib/clinic-time";
@@ -122,29 +117,26 @@ const PrintTemplatesPage = lazy(() =>
   })),
 );
 
-const settingsNavClass = (active: boolean) =>
-  cn(
-    "flex w-auto shrink-0 items-center gap-2.5 whitespace-nowrap rounded-lg px-3.5 py-2 text-left text-sm font-medium transition-all xl:w-full",
-    active
-      ? "bg-primary/10 text-primary font-semibold shadow-xs"
-      : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
-  );
-
 function settingsEntryPath(permissions: string[] = []) {
   const allowed = new Set(permissions);
-  if (allowed.has("clinic_settings.manage")) return "/settings/general";
-  if (allowed.has("documents.manage")) return "/settings/documents";
-  if (allowed.has("appointment_reasons.manage")) return "/settings/appointment-reasons";
-  if (allowed.has("resources.manage")) return "/settings/resources";
-  if (allowed.has("telephony.manage")) return "/settings/telephony";
-  if (allowed.has("communications.manage")) return "/settings/integrations";
-  if (allowed.has("views.manage") || allowed.has("layouts.manage")) return "/settings/views-layouts";
-  if (allowed.has("objects.manage")) return "/settings/objects";
-  if (allowed.has("workflow.manage") || allowed.has("workflow.run")) return "/settings/workflows";
-  if (allowed.has("imports.manage")) return "/settings/imports";
-  if (allowed.has("api.manage")) return "/settings/api";
-  if (["ai.use", "ai.clinical", "ai.builder", "ai.manage"].some((permission) => allowed.has(permission))) return "/settings/ai";
-  if (allowed.has("staff.manage")) return "/settings/access";
+  const hasAnySettingsPermission =
+    allowed.has("clinic_settings.manage") ||
+    allowed.has("documents.manage") ||
+    allowed.has("appointment_reasons.manage") ||
+    allowed.has("resources.manage") ||
+    allowed.has("telephony.manage") ||
+    allowed.has("communications.manage") ||
+    allowed.has("views.manage") ||
+    allowed.has("layouts.manage") ||
+    allowed.has("objects.manage") ||
+    allowed.has("workflow.manage") ||
+    allowed.has("workflow.run") ||
+    allowed.has("imports.manage") ||
+    allowed.has("api.manage") ||
+    allowed.has("staff.manage") ||
+    ["ai.use", "ai.clinical", "ai.builder", "ai.manage"].some((p) => allowed.has(p));
+
+  if (hasAnySettingsPermission) return "/settings";
   return null;
 }
 
@@ -1897,6 +1889,14 @@ export const OwnerDashboard: React.FC = () => {
   const [customObjectsLoaded, setCustomObjectsLoaded] = useState(false);
   const [telephonyEnabled, setTelephonyEnabled] = useState(false);
   const [unisenderReportsEnabled, setUnisenderReportsEnabled] = useState<boolean | null>(null);
+  const [clinicSubscriptionInfo, setClinicSubscriptionInfo] = useState<{
+    status?: string;
+    daysRemaining?: number;
+    currentPeriodEndsAt?: string;
+    isTrustActive?: boolean;
+    trustDaysRemaining?: number;
+    trustUntil?: string | null;
+  } | null>(null);
   const profileMenuRef = useRef<HTMLDivElement>(null);
   const latestTabsRef = useRef(tabs);
   latestTabsRef.current = tabs;
@@ -2026,9 +2026,27 @@ export const OwnerDashboard: React.FC = () => {
     if (!user) return;
 
     const permissions = user.permissions;
+    const hasAnySettingsPermission =
+      permissions.includes("clinic_settings.manage") ||
+      permissions.includes("documents.manage") ||
+      permissions.includes("appointment_reasons.manage") ||
+      permissions.includes("resources.manage") ||
+      permissions.includes("telephony.manage") ||
+      permissions.includes("communications.manage") ||
+      permissions.includes("views.manage") ||
+      permissions.includes("layouts.manage") ||
+      permissions.includes("objects.manage") ||
+      permissions.includes("workflow.manage") ||
+      permissions.includes("workflow.run") ||
+      permissions.includes("imports.manage") ||
+      permissions.includes("api.manage") ||
+      permissions.includes("staff.manage") ||
+      user?.role === "clinic_owner" ||
+      ["ai.use", "ai.clinical", "ai.builder", "ai.manage"].some((permission) => permissions.includes(permission));
+
     const canOpenSettings =
-      ((currentPath === "/settings/general" || currentPath === "/settings") &&
-        permissions.includes("clinic_settings.manage")) ||
+      (currentPath === "/settings" && hasAnySettingsPermission) ||
+      (currentPath === "/settings/general" && permissions.includes("clinic_settings.manage")) ||
       ((currentPath === "/settings/documents" || currentPath === "/documents") &&
         permissions.includes("documents.manage")) ||
       (currentPath === "/settings/appointment-reasons" &&
@@ -2181,6 +2199,32 @@ export const OwnerDashboard: React.FC = () => {
       .then((data) => data?.timezone && setClinicTimezone(data.timezone))
       .catch(() => {});
   }, [user?.id]);
+
+  useEffect(() => {
+    if (!user) return;
+    const canSeeSubscriptionBanner =
+      user.role === "clinic_owner" ||
+      user.role === "manager" ||
+      user.role === "registrar" ||
+      user.permissions.includes("clinic_settings.manage");
+    if (!canSeeSubscriptionBanner) return;
+
+    fetch("/api/platform/subscription", { credentials: "same-origin" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((payload) => {
+        if (payload?.subscription) {
+          setClinicSubscriptionInfo({
+            status: payload.subscription.status,
+            daysRemaining: payload.subscription.daysRemaining,
+            currentPeriodEndsAt: payload.subscription.currentPeriodEndsAt,
+            isTrustActive: payload.subscription.isTrustActive,
+            trustDaysRemaining: payload.subscription.trustDaysRemaining,
+            trustUntil: payload.subscription.trustUntil,
+          });
+        }
+      })
+      .catch(() => {});
+  }, [user]);
 
   useEffect(() => {
     if (!user) return;
@@ -2989,7 +3033,49 @@ export const OwnerDashboard: React.FC = () => {
               ) : isSettingsRoute ? (
                 <div className="flex h-full items-center gap-2 px-4 text-sm font-medium">
                   <Settings className="size-4 text-muted-foreground" />
-                  Настройки
+                  {currentPath === "/settings" ? (
+                    <span>Настройки</span>
+                  ) : (
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => navigate("/settings")}
+                        className="text-muted-foreground hover:text-foreground transition-colors"
+                      >
+                        Настройки
+                      </button>
+                      <ChevronRight className="size-3.5 text-muted-foreground/60" />
+                      <span className="text-foreground">
+                        {currentPath === "/settings/general"
+                          ? "Профиль клиники"
+                          : currentPath === "/settings/subscription"
+                          ? "Подписка и тариф"
+                          : currentPath === "/settings/documents" || currentPath === "/documents"
+                          ? "Шаблоны документов"
+                          : currentPath === "/settings/appointment-reasons"
+                          ? "Причины приёма"
+                          : currentPath === "/settings/resources"
+                          ? "Кабинеты и ресурсы"
+                          : currentPath === "/settings/objects"
+                          ? "Пользовательские объекты"
+                          : currentPath === "/settings/views-layouts"
+                          ? "Макеты и виды"
+                          : currentPath === "/settings/workflows"
+                          ? "Автоматизации"
+                          : currentPath === "/settings/imports"
+                          ? "Импорт данных"
+                          : currentPath === "/settings/access"
+                          ? "Роли и полномочия"
+                          : currentPath === "/settings/integrations" ||
+                            currentPath === "/settings/telephony" ||
+                            currentPath === "/settings/ai"
+                          ? "Интеграции"
+                          : currentPath === "/settings/api"
+                          ? "Public API"
+                          : "Раздел"}
+                      </span>
+                    </div>
+                  )}
                 </div>
               ) : (
                 tabs.map((tab) => (
@@ -3220,6 +3306,53 @@ export const OwnerDashboard: React.FC = () => {
 
         {telephonyEnabled && <IncomingCallPanel navigate={navigate} />}
 
+        {/* Плашка активного обещанного платежа (траста) с кнопкой быстрой оплаты */}
+        {clinicSubscriptionInfo?.isTrustActive && (
+          <div className="mx-3 lg:mx-4 mt-2 px-4 py-2.5 rounded-xl border border-indigo-300 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
+            <div className="flex items-center gap-2.5 text-indigo-950 dark:text-indigo-200 text-xs sm:text-sm">
+              <Clock3 className="size-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+              <span>
+                Активен обещанный платеж (траст). Доступ продлен на{' '}
+                <strong className="font-bold">{clinicSubscriptionInfo.trustDaysRemaining} дн.</strong>
+                {clinicSubscriptionInfo.trustUntil && (
+                  <> (до {new Date(clinicSubscriptionInfo.trustUntil).toLocaleDateString('ru-RU')})</>
+                )}
+                . Пожалуйста, оплатите подписку, чтобы работа клиники не приостановилась.
+              </span>
+            </div>
+            <Button
+              size="sm"
+              onClick={() => navigate('/settings/subscription')}
+              className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold h-8 text-xs shrink-0 rounded-lg shadow-xs"
+            >
+              Оплатить подписку
+            </Button>
+          </div>
+        )}
+
+        {/* Информационная плашка за неделю (<= 7 дней) до конца тарифа — БЕЗ кнопки */}
+        {!clinicSubscriptionInfo?.isTrustActive &&
+          typeof clinicSubscriptionInfo?.daysRemaining === 'number' &&
+          clinicSubscriptionInfo.daysRemaining <= 7 &&
+          clinicSubscriptionInfo.daysRemaining >= 0 &&
+          clinicSubscriptionInfo.status !== 'canceled' && (
+            <div className="mx-3 lg:mx-4 mt-2 px-4 py-2.5 rounded-xl border border-amber-200 dark:border-amber-800/60 bg-amber-50 dark:bg-amber-950/30 flex items-center gap-2.5 text-amber-950 dark:text-amber-200 text-xs sm:text-sm shadow-xs">
+              <AlertTriangle className="size-4 text-amber-600 dark:text-amber-400 shrink-0" />
+              <span>
+                Подписка на тариф истекает{' '}
+                {clinicSubscriptionInfo.currentPeriodEndsAt ? (
+                  <strong className="font-bold">
+                    {new Date(clinicSubscriptionInfo.currentPeriodEndsAt).toLocaleDateString('ru-RU')} (осталось{' '}
+                    {clinicSubscriptionInfo.daysRemaining} дн.)
+                  </strong>
+                ) : (
+                  <strong>через {clinicSubscriptionInfo.daysRemaining} дн.</strong>
+                )}
+                . Не забудьте оплатить счет заранее, чтобы работа клиники не вставала.
+              </span>
+            </div>
+          )}
+
         <main className={cn(
           "min-w-0 space-y-3 p-3 lg:p-4",
           isDashboardRoute && "min-h-[calc(100vh-3rem)] bg-zinc-50/70",
@@ -3276,193 +3409,65 @@ export const OwnerDashboard: React.FC = () => {
           ) : isCustomObjectRoute ? (
             <CustomObjectPage objectCode={customObjectCode} navigate={navigate} />
           ) : isSettingsRoute ? (
-            <div className="grid min-w-0 gap-6 xl:grid-cols-[260px_minmax(0,1fr)]">
-              <Card className="h-fit min-w-0">
-                <CardHeader>
-                  <CardTitle className="text-sm">Настройки клиники</CardTitle>
-                </CardHeader>
-                <CardContent className="space-y-4">
-                  <div>
-                    <p className="px-3 pb-1 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                      Клиника
-                    </p>
-                    <div className="flex gap-1 overflow-x-auto pb-1 xl:flex-col xl:gap-0 xl:space-y-1 xl:overflow-visible xl:pb-0">
-                      {(user?.role === "clinic_owner" || user?.permissions.includes("clinic_settings.manage")) && (
-                        <button
-                          onClick={() => navigate("/settings/subscription")}
-                          className={settingsNavClass(currentPath === "/settings/subscription")}
-                        >
-                          <CreditCard className="size-4" />
-                          Подписка и тариф
-                        </button>
-                      )}
-                      {user?.permissions.includes("clinic_settings.manage") && (
-                        <button
-                          onClick={() => navigate("/settings/general")}
-                          className={settingsNavClass(
-                            currentPath === "/settings/general" ||
-                              currentPath === "/settings",
-                          )}
-                        >
-                          <Settings className="size-4" />
-                          Основные
-                        </button>
-                      )}
-                      {user?.permissions.includes("documents.manage") && (
-                        <button
-                          onClick={() => navigate("/settings/documents")}
-                          className={settingsNavClass(
-                            currentPath === "/settings/documents",
-                          )}
-                        >
-                          <FileText className="size-4" />
-                          Документы и печать
-                        </button>
-                      )}
-                      {user?.permissions.includes(
-                        "appointment_reasons.manage",
-                      ) && (
-                        <button
-                          onClick={() =>
-                            navigate("/settings/appointment-reasons")
-                          }
-                          className={settingsNavClass(
-                            currentPath === "/settings/appointment-reasons",
-                          )}
-                        >
-                          <CalendarDays className="size-4" />
-                          Причины приема
-                        </button>
-                      )}
-                      {user?.permissions.includes("resources.manage") && (
-                        <button
-                          onClick={() => navigate("/settings/resources")}
-                          className={settingsNavClass(
-                            currentPath === "/settings/resources",
-                          )}
-                        >
-                          <Building2 className="size-4" />
-                          Кабинеты и ресурсы
-                        </button>
-                      )}
-                      {(user?.permissions.includes("views.manage") || user?.permissions.includes("layouts.manage")) && (
-                        <button
-                          onClick={() => navigate("/settings/views-layouts")}
-                          className={settingsNavClass(currentPath === "/settings/views-layouts")}
-                        >
-                          <Columns3 className="size-4" />
-                          Представления и макеты
-                        </button>
-                      )}
-                      {user?.permissions.includes("objects.manage") && (
-                        <button
-                          onClick={() => navigate("/settings/objects")}
-                          className={settingsNavClass(currentPath === "/settings/objects")}
-                        >
-                          <Box className="size-4 shrink-0" strokeWidth={2} />
-                          Пользовательские объекты
-                        </button>
-                      )}
-                      {(user?.permissions.includes("workflow.manage") ||
-                        user?.permissions.includes("workflow.run")) && (
-                        <button
-                          onClick={() => navigate("/settings/workflows")}
-                          className={settingsNavClass(currentPath === "/settings/workflows")}
-                        >
-                          <GitBranch className="size-4 shrink-0" />
-                          Автоматизации
-                        </button>
-                      )}
-                      {user?.permissions.includes("imports.manage") && (
-                        <button
-                          onClick={() => navigate("/settings/imports")}
-                          className={settingsNavClass(currentPath === "/settings/imports")}
-                        >
-                          <FileUp className="size-4 shrink-0" />
-                          Импорт данных
-                        </button>
-                      )}
-                      {user?.permissions.includes("api.manage") && (
-                        <button
-                          onClick={() => navigate("/settings/api")}
-                          className={settingsNavClass(currentPath === "/settings/api")}
-                        >
-                          <KeyRound className="size-4 shrink-0" />
-                          Public API
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                  <div>
-                    <p className="px-3 pb-1 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                      Роли и интеграции
-                    </p>
-                    <div className="flex gap-1 overflow-x-auto pb-1 xl:flex-col xl:gap-0 xl:space-y-1 xl:overflow-visible xl:pb-0">
-                      {user?.permissions.includes("staff.manage") && (
-                        <button
-                          onClick={() => navigate("/settings/access")}
-                          className={settingsNavClass(
-                            currentPath === "/settings/access",
-                          )}
-                        >
-                          <ShieldCheck className="size-4" />
-                          Роли и полномочия
-                        </button>
-                      )}
-                      {(user?.permissions.includes("communications.manage") || user?.permissions.includes("telephony.manage") || user?.permissions.some((permission) => ["ai.use", "ai.clinical", "ai.builder", "ai.manage"].includes(permission))) && (
-                        <button
-                          onClick={() => navigate("/settings/integrations")}
-                          className={settingsNavClass(
-                            ["/settings/integrations", "/settings/telephony", "/settings/ai"].includes(currentPath),
-                          )}
-                        >
-                          <Plug className="size-4" />
-                          Интеграции
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                </CardContent>
-              </Card>
-              {currentPath === "/settings/subscription" ? (
-                <SubscriptionSettingsPage navigate={navigate} />
-              ) : currentPath === "/settings/access" ? (
-                <AccessSettingsPage />
-              ) : currentPath === "/settings/appointment-reasons" ? (
-                <AppointmentReasonsPage />
-              ) : currentPath === "/settings/resources" ? (
-                <ResourcesPage />
-              ) : currentPath === "/settings/general" ||
-                currentPath === "/settings" ? (
-                <ClinicPreferencesPage />
-              ) : currentPath === "/settings/integrations" ? (
-                <IntegrationsSettingsPage navigate={navigate} />
-              ) : currentPath === "/settings/telephony" ? (
-                <IntegrationsSettingsPage initialTab="mango" navigate={navigate} />
-              ) : currentPath === "/settings/views-layouts" ? (
-                <ViewsLayoutsSettingsPage />
-              ) : currentPath === "/settings/objects" ? (
-                <CustomObjectsSettingsPage navigate={navigate} />
-              ) : currentPath === "/settings/workflows" ? (
-                <WorkflowsSettingsPage />
-              ) : currentPath === "/settings/ai" ? (
-                <IntegrationsSettingsPage initialTab="ai" navigate={navigate} />
-              ) : currentPath === "/settings/imports" ? (
-                <ImportJobsPage />
-              ) : currentPath === "/settings/api" ? (
-                <PublicApiSettingsPage />
-              ) : (
-                <Suspense
-                  fallback={
-                    <div className="flex h-64 items-center justify-center text-sm text-muted-foreground">
-                      Загрузка редактора…
-                    </div>
-                  }
-                >
-                  <PrintTemplatesPage />
-                </Suspense>
-              )}
-            </div>
+            currentPath === "/settings" ? (
+              <SettingsHubPage navigate={navigate} user={user} />
+            ) : (
+              <div className="flex flex-col min-w-0 gap-4">
+                {/* Компактная полоса возврата в центр настроек */}
+                <div className="flex items-center justify-between border-b border-border/60 pb-3">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => navigate("/settings")}
+                    className="gap-2 text-xs font-medium text-muted-foreground hover:text-foreground -ml-2"
+                  >
+                    <ArrowLeft className="size-3.5" />
+                    Все настройки клиники
+                  </Button>
+                </div>
+
+                {/* Полноэкранный контент подраздела настроек */}
+                <div className="min-w-0">
+                  {currentPath === "/settings/subscription" ? (
+                    <SubscriptionSettingsPage navigate={navigate} />
+                  ) : currentPath === "/settings/access" ? (
+                    <AccessSettingsPage />
+                  ) : currentPath === "/settings/appointment-reasons" ? (
+                    <AppointmentReasonsPage />
+                  ) : currentPath === "/settings/resources" ? (
+                    <ResourcesPage />
+                  ) : currentPath === "/settings/general" ? (
+                    <ClinicPreferencesPage />
+                  ) : currentPath === "/settings/integrations" ? (
+                    <IntegrationsSettingsPage navigate={navigate} />
+                  ) : currentPath === "/settings/telephony" ? (
+                    <IntegrationsSettingsPage initialTab="mango" navigate={navigate} />
+                  ) : currentPath === "/settings/views-layouts" ? (
+                    <ViewsLayoutsSettingsPage />
+                  ) : currentPath === "/settings/objects" ? (
+                    <CustomObjectsSettingsPage navigate={navigate} />
+                  ) : currentPath === "/settings/workflows" ? (
+                    <WorkflowsSettingsPage />
+                  ) : currentPath === "/settings/ai" ? (
+                    <IntegrationsSettingsPage initialTab="ai" navigate={navigate} />
+                  ) : currentPath === "/settings/imports" ? (
+                    <ImportJobsPage />
+                  ) : currentPath === "/settings/api" ? (
+                    <PublicApiSettingsPage />
+                  ) : (
+                    <Suspense
+                      fallback={
+                        <div className="flex h-64 items-center justify-center text-sm text-muted-foreground">
+                          Загрузка редактора…
+                        </div>
+                      }
+                    >
+                      <PrintTemplatesPage />
+                    </Suspense>
+                  )}
+                </div>
+              </div>
+            )
           ) : (
             <>
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/80 bg-card px-3 py-2.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">

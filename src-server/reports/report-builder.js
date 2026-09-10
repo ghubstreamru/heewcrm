@@ -41,6 +41,7 @@ const SYSTEM_ADAPTERS = Object.freeze({
   invoice: { table: "clinic_invoices", tenant: "subdomain", fields: { id: "id", client_id: "canonical_client_id", status: "status", total: "amount", created_at: "invoice_date", updated_at: "updated_at" } },
   payment: { table: "clinic_payments", tenant: "subdomain", fields: { id: "id", invoice_id: "invoice_id", amount: "amount", created_at: "payment_date" } },
   membership: { table: "memberships", tenant: "clinic_id", fields: { id: "id", clinic_id: "clinic_id", account_id: "account_id", role: "role", created_at: "created_at", updated_at: "updated_at" } },
+  branch: { table: "clinic_branches", tenant: "subdomain", fields: { id: "id", name: "name", status: "status", created_at: "created_at", updated_at: "updated_at" } },
   task: { table: "clinic_tasks", tenant: "clinic_id", fields: { id: "id", title: "title", status: "status", created_at: "created_at", updated_at: "updated_at" } },
   encounter_order_line: { table: "encounter_order_lines", tenant: "clinic_id", fields: { id: "id", appointment_id: "appointment_id", name: "item_name_snapshot", item_type: "item_type", quantity: "quantity", total: "total_minor", status: "status", created_at: "created_at", updated_at: "updated_at" }, transforms: { total: (value) => Number(value || 0) / 100 } },
 });
@@ -258,8 +259,19 @@ export function createReportBuilderService(db) {
       }
       items.push({ code: object.code, label: object.singular_label, pluralLabel: object.plural_label, definitionType: object.definition_type, fields, relations });
     }
-    const clinic = await db.get("SELECT timezone FROM clinics WHERE id=?", [actor.clinicId]);
-    return { version: await schemaVersion(actor.clinicId), objects: items, timeZone: clinic?.timezone || "Europe/Moscow", limits: { dimensions: 8, measures: 8, filters: 20, relationHops: 1, synchronousSourceRows: 1000, resultRows: 200, listSourceRows: LIST_SOURCE_ROWS, listResultRows: LIST_RESULT_ROWS } };
+    const clinic = await db.get("SELECT timezone, subdomain FROM clinics WHERE id=?", [actor.clinicId]);
+    const branchCols = new Set((await db.all("PRAGMA table_info(clinic_branches)")).map((item) => item.name));
+    const hasStatus = branchCols.has("status");
+    const branches = await db.all(`SELECT id, name FROM clinic_branches WHERE subdomain=? ${hasStatus ? "AND (status IS NULL OR status='active')" : ""} ORDER BY id`, [clinic?.subdomain || ""]);
+    const doctors = await db.all("SELECT m.id, a.name FROM memberships m JOIN accounts a ON a.id=m.account_id WHERE m.clinic_id=? AND m.is_banned=0 AND a.is_banned=0 AND m.role IN ('doctor','owner','clinic_owner','registrar','assistant','manager') ORDER BY a.name", [actor.clinicId]);
+    return {
+      version: await schemaVersion(actor.clinicId),
+      objects: items,
+      branches: branches.map((b) => ({ id: b.id, name: b.name })),
+      doctors: doctors.map((d) => ({ id: d.id, name: d.name })),
+      timeZone: clinic?.timezone || "Europe/Moscow",
+      limits: { dimensions: 8, measures: 8, filters: 20, relationHops: 1, synchronousSourceRows: 1000, resultRows: 200, listSourceRows: LIST_SOURCE_ROWS, listResultRows: LIST_RESULT_ROWS }
+    };
   }
 
   function normalizeRef(raw, name) {
@@ -552,5 +564,6 @@ export function registerReportBuilderRoutes({ app, service, requirePermission })
   app.post("/api/report-export-jobs/:id/download-link", ...requirePermission("reports.view"), route(async (req, res) => res.status(201).json(await service.createDownloadLink(req.params.id, actorFrom(req)))));
   app.delete("/api/report-export-jobs/:id/download-links", ...requirePermission("reports.view"), route(async (req, res) => { await service.revokeDownloadLinks(req.params.id, actorFrom(req)); res.status(204).end(); }));
   app.get("/api/report-export-jobs/:id/download", ...requirePermission("reports.view"), route(async (req, res) => { const file = await service.download(req.params.id, actorFrom(req)); res.setHeader("Content-Type", file.mediaType); res.setHeader("Content-Disposition", `attachment; filename*=UTF-8''${encodeURIComponent(file.fileName)}`); res.setHeader("Cache-Control", "private, no-store"); res.send(file.body); }));
+  app.get("/api/report-jobs/:id/download", ...requirePermission("reports.view"), route(async (req, res) => { const file = await service.download(req.params.id, actorFrom(req)); res.setHeader("Content-Type", file.mediaType); res.setHeader("Content-Disposition", `attachment; filename*=UTF-8''${encodeURIComponent(file.fileName)}`); res.setHeader("Cache-Control", "private, no-store"); res.send(file.body); }));
   app.get("/api/report-downloads/:token", route(async (req, res) => { const file = await service.consumeDownloadToken(req.params.token); res.setHeader("Content-Type", file.mediaType); res.setHeader("Content-Disposition", `attachment; filename*=UTF-8''${encodeURIComponent(file.fileName)}`); res.setHeader("Cache-Control", "private, no-store, max-age=0"); res.setHeader("Referrer-Policy", "no-referrer"); res.send(file.body); }));
 }

@@ -33,6 +33,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { ExpensesTab } from "./expenses-tab";
 import { useAuth } from "@/context/auth-context";
 import { formatClinicDate, formatClinicDateTime } from "@/lib/clinic-time";
 
@@ -273,7 +274,7 @@ export function BillingPage() {
   const canViewPayments = has("billing.payments.view"),
     canViewReports = has("billing.reports.view");
   const [tab, setTab] = useState<
-    "today" | "invoices" | "payments" | "services" | "cash" | "reports"
+    "today" | "invoices" | "payments" | "services" | "cash" | "expenses" | "reports"
   >("today");
   const [options, setOptions] = useState<Options>({
     branches: [],
@@ -832,6 +833,12 @@ export function BillingPage() {
       visible: canViewServices,
     },
     {
+      id: "expenses",
+      label: "Расходы",
+      icon: Wallet,
+      visible: canViewInvoices,
+    },
+    {
       id: "reports",
       label: "Отчёты",
       icon: BarChart3,
@@ -1367,6 +1374,11 @@ export function BillingPage() {
             />
           </SectionCard>
         </div>
+      ) : tab === "expenses" ? (
+        <ExpensesTab
+          branches={options.branches}
+          canManage={canIssueInvoice}
+        />
       ) : tab === "reports" ? (
         <div className="space-y-3">
           {report && (

@@ -3,6 +3,11 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { loadMetadataFeatureFlags } from '../features/metadata-flags.js';
 import { getRedisStatus } from '../cache/redis.js';
+import {
+  getClinicSubscription,
+  getClinicTrustHistory,
+  getClinicPlanHistory,
+} from '../platform-billing/platform-subscription-service.js';
 
 /**
  * Get aggregated platform overview metrics.
@@ -233,11 +238,49 @@ export async function getClinicDetails(db, clinicId) {
     aiSettings = null;
   }
 
-  // Stats
-  const appointmentsCount = (await db.get('SELECT COUNT(*) as count FROM clinic_appointments WHERE clinic_id = ?', [actualId]))?.count || 0;
-  const invoicesCount = (await db.get('SELECT COUNT(*) as count FROM clinic_invoices WHERE clinic_id = ?', [actualId]))?.count || 0;
-  const clientsCount = (await db.get('SELECT COUNT(*) as count FROM memberships WHERE clinic_id = ? AND role = "client"', [actualId]))?.count || 0;
-  const petsCount = (await db.get('SELECT COUNT(*) as count FROM pets WHERE clinic_id = ?', [actualId]))?.count || 0;
+  // Subscription & Billing Details
+  let subscription = null;
+  let trustHistory = [];
+  let planHistory = [];
+  try {
+    subscription = await getClinicSubscription(db, actualId);
+    trustHistory = await getClinicTrustHistory(db, actualId, 20);
+    planHistory = await getClinicPlanHistory(db, actualId, 20);
+  } catch {
+    subscription = null;
+    trustHistory = [];
+    planHistory = [];
+  }
+
+  // Stats calculation
+  let appointmentsCount = 0;
+  let invoicesCount = 0;
+  let clientsCount = 0;
+  let petsCount = 0;
+  try {
+    const appRow = await db.get('SELECT COUNT(*) AS count FROM clinic_appointments WHERE clinic_id = ?', [actualId]);
+    appointmentsCount = appRow?.count || 0;
+  } catch {
+    appointmentsCount = 0;
+  }
+  try {
+    const invRow = await db.get('SELECT COUNT(*) AS count FROM clinic_invoices WHERE clinic_id = ?', [actualId]);
+    invoicesCount = invRow?.count || 0;
+  } catch {
+    invoicesCount = 0;
+  }
+  try {
+    const clientRow = await db.get('SELECT COUNT(*) AS count FROM clients WHERE clinic_id = ?', [actualId]);
+    clientsCount = clientRow?.count || 0;
+  } catch {
+    clientsCount = 0;
+  }
+  try {
+    const petRow = await db.get('SELECT COUNT(*) AS count FROM pets WHERE clinic_id = ?', [actualId]);
+    petsCount = petRow?.count || 0;
+  } catch {
+    petsCount = 0;
+  }
 
   return {
     clinic,
@@ -245,6 +288,9 @@ export async function getClinicDetails(db, clinicId) {
     members,
     featureFlags,
     aiSettings,
+    subscription,
+    trustHistory,
+    planHistory,
     stats: {
       appointmentsCount,
       invoicesCount,

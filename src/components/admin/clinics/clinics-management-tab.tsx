@@ -1,5 +1,4 @@
 import React, { useEffect, useState } from 'react';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -33,7 +32,7 @@ import {
   MapPin,
 } from 'lucide-react';
 import { ClinicFeatureFlagsDialog } from './clinic-feature-flags-dialog';
-import { ClinicDetailModal } from './clinic-detail-modal';
+import { ClinicDetailPage } from './clinic-detail-page';
 
 export interface ClinicItem {
   id: number;
@@ -190,65 +189,92 @@ export const ClinicsManagementTab: React.FC<ClinicsManagementTabProps> = ({
     }
   };
 
+  // Если выбрана клиника для детального просмотра, отображаем полноценную страницу клиники
+  if (selectedDetailClinicId) {
+    return (
+      <ClinicDetailPage
+        clinicId={selectedDetailClinicId}
+        onBack={() => {
+          setSelectedDetailClinicId(null);
+          if (typeof window !== 'undefined') {
+            const url = new URL(window.location.href);
+            url.searchParams.delete('id');
+            window.history.pushState({}, '', url.toString());
+          }
+        }}
+        onImpersonate={onImpersonate}
+      />
+    );
+  }
+
   return (
-    <div className="space-y-6 animate-fade-in">
-      <Card className="border-border/60 shadow-xl bg-card rounded-2xl overflow-hidden">
-        <CardHeader className="pb-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div>
-              <CardTitle className="text-xl font-bold flex items-center gap-2">
-                <Building2 className="h-5 w-5 text-primary" />
-                Реестр ветеринарных клиник ({total})
-              </CardTitle>
-              <CardDescription className="text-xs">
-                Управление тенантами, филиалами, фича-флагами и вход в личные кабинеты клиник.
-              </CardDescription>
-            </div>
-            <Button
-              onClick={() => setIsCreateDialogOpen(true)}
-              className="bg-primary hover:bg-primary/95 text-primary-foreground font-semibold shadow-md active:scale-[0.98] flex items-center gap-2 h-10 rounded-lg px-4 shrink-0"
-            >
-              <Plus className="h-4 w-4" />
-              Создать клинику
-            </Button>
+    <div className="space-y-4 animate-fade-in">
+      {/* Компактный Command Bar раздела */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-card p-3 rounded border border-border/80">
+        <div className="flex flex-wrap items-center gap-2 flex-1 min-w-0">
+          <div className="relative w-full sm:w-72">
+            <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
+            <Input
+              placeholder="Поиск по названию или поддомену..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              className="pl-8 bg-background h-8 text-xs rounded border-border/70"
+            />
           </div>
 
-          <div className="pt-3">
-            <div className="relative">
-              <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-              <Input
-                placeholder="Поиск по названию клиники или поддомену..."
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                className="pl-9 bg-background/50 h-10 rounded-lg"
-              />
-            </div>
+          <div className="flex items-center gap-1.5 text-xs text-muted-foreground font-mono px-2 py-1 rounded bg-muted/40">
+            <span>Всего:</span>
+            <strong className="text-foreground">{total}</strong>
           </div>
-        </CardHeader>
+        </div>
 
-        <CardContent className="p-0">
-          {isLoading ? (
-            <div className="flex justify-center items-center py-16">
-              <RefreshCw className="h-8 w-8 animate-spin text-primary opacity-60" />
-            </div>
-          ) : clinics.length === 0 ? (
-            <div className="text-center py-12 text-sm text-muted-foreground">
-              {search ? 'Клиники по вашему запросу не найдены' : 'Клиники отсутствуют'}
-            </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <Table>
-                <TableHeader className="bg-muted/40 border-b border-border/50">
-                  <TableRow>
-                    <TableHead className="font-bold py-3.5 text-foreground">Клиника / Поддомен</TableHead>
-                    <TableHead className="font-bold py-3.5 text-foreground">Владелец</TableHead>
-                    <TableHead className="font-bold py-3.5 text-foreground">Филиалы</TableHead>
-                    <TableHead className="font-bold py-3.5 text-foreground">Сотрудники</TableHead>
-                    <TableHead className="font-bold py-3.5 text-foreground">Приемы</TableHead>
-                    <TableHead className="font-bold py-3.5 text-foreground">AI Баланс</TableHead>
-                    <TableHead className="font-bold py-3.5 text-right text-foreground">Действия</TableHead>
-                  </TableRow>
-                </TableHeader>
+        <div className="flex items-center gap-2 shrink-0">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={fetchClinics}
+            disabled={isLoading}
+            className="h-8 text-xs gap-1.5 rounded border-border/70"
+          >
+            <RefreshCw className={`h-3 w-3 ${isLoading ? 'animate-spin' : ''}`} />
+            <span className="hidden sm:inline">Обновить</span>
+          </Button>
+
+          <Button
+            onClick={() => setIsCreateDialogOpen(true)}
+            size="sm"
+            className="bg-primary hover:bg-primary/95 text-primary-foreground font-semibold shadow-xs flex items-center gap-1.5 h-8 rounded text-xs px-3"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            Создать клинику
+          </Button>
+        </div>
+      </div>
+
+      {/* Таблица клиник (High-Density) */}
+      <div className="rounded border border-border/80 bg-card overflow-hidden">
+        {isLoading ? (
+          <div className="flex justify-center items-center py-16">
+            <RefreshCw className="h-6 w-6 animate-spin text-primary opacity-60" />
+          </div>
+        ) : clinics.length === 0 ? (
+          <div className="text-center py-12 text-xs text-muted-foreground">
+            {search ? 'Клиники по вашему запросу не найдены' : 'Клиники отсутствуют'}
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <Table>
+              <TableHeader className="bg-muted/30 border-b border-border/70">
+                <TableRow className="hover:bg-transparent">
+                  <TableHead className="font-semibold text-xs py-2.5 text-muted-foreground uppercase tracking-wider">Клиника / Поддомен</TableHead>
+                  <TableHead className="font-semibold text-xs py-2.5 text-muted-foreground uppercase tracking-wider">Владелец</TableHead>
+                  <TableHead className="font-semibold text-xs py-2.5 text-muted-foreground uppercase tracking-wider">Филиалы</TableHead>
+                  <TableHead className="font-semibold text-xs py-2.5 text-muted-foreground uppercase tracking-wider">Сотрудники</TableHead>
+                  <TableHead className="font-semibold text-xs py-2.5 text-muted-foreground uppercase tracking-wider">Приемы</TableHead>
+                  <TableHead className="font-semibold text-xs py-2.5 text-muted-foreground uppercase tracking-wider">AI Баланс</TableHead>
+                  <TableHead className="font-semibold text-xs py-2.5 text-right text-muted-foreground uppercase tracking-wider">Действия</TableHead>
+                </TableRow>
+              </TableHeader>
                 <TableBody>
                   {clinics.map((c) => (
                     <TableRow key={c.id} className="hover:bg-muted/40 transition-colors">
@@ -348,8 +374,7 @@ export const ClinicsManagementTab: React.FC<ClinicsManagementTabProps> = ({
               </Table>
             </div>
           )}
-        </CardContent>
-      </Card>
+        </div>
 
       {/* Диалог создания клиники */}
       <Dialog open={isCreateDialogOpen} onOpenChange={handleCloseCreateDialog}>
@@ -488,13 +513,6 @@ export const ClinicsManagementTab: React.FC<ClinicsManagementTabProps> = ({
         onOpenChange={(open) => !open && setSelectedFlagsClinic(null)}
       />
 
-      {/* Детальная карточка клиники */}
-      <ClinicDetailModal
-        clinicId={selectedDetailClinicId}
-        open={!!selectedDetailClinicId}
-        onOpenChange={(open) => !open && setSelectedDetailClinicId(null)}
-        onImpersonate={onImpersonate}
-      />
     </div>
   );
 };

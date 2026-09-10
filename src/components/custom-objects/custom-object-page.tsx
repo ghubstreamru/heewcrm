@@ -1,5 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Archive, Loader2, Plus, RotateCcw, Search } from "lucide-react";
+import {
+  Archive,
+  Loader2,
+  Plus,
+  RotateCcw,
+  Search,
+  Settings,
+  Sparkles,
+  X,
+} from "lucide-react";
 import { toast } from "sonner";
 import { UniversalRecordView } from "@/components/metadata/universal-record-view";
 import { Button } from "@/components/ui/button";
@@ -244,6 +253,22 @@ export function CustomObjectPage({
   >({});
   const [saving, setSaving] = useState(false);
   const [evaluation, setEvaluation] = useState<Evaluation | null>(null);
+  const [bannerDismissed, setBannerDismissed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(`crm_dismiss_obj_banner_${objectCode}`) === "true";
+    } catch {
+      return false;
+    }
+  });
+
+  const dismissBanner = () => {
+    setBannerDismissed(true);
+    try {
+      localStorage.setItem(`crm_dismiss_obj_banner_${objectCode}`, "true");
+    } catch {
+      // ignore
+    }
+  };
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -472,6 +497,53 @@ export function CustomObjectPage({
           </Button>
         )}
       </div>
+
+      {!bannerDismissed && (
+        <div className="relative flex flex-col gap-3 rounded-xl border border-primary/20 bg-primary/5 p-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-start gap-3">
+            <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
+              <Sparkles className="size-5" />
+            </div>
+            <div className="space-y-0.5">
+              <div className="flex items-center gap-2">
+                <h2 className="text-sm font-semibold text-foreground">
+                  Это настраиваемый объект клиники
+                </h2>
+                <span className="inline-flex items-center rounded-sm bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+                  Конструктор No-Code
+                </span>
+              </div>
+              <p className="text-xs text-muted-foreground leading-relaxed max-w-3xl">
+                В Heew владельцы клиник могут самостоятельно создавать любые нужные разделы — например,
+                страховые полисы (ДМС), диспансеризацию, направления в лабораторию, учёт оборудования или передержку.
+                Вы сами определяете набор полей, типы данных и связи с клиентами и питомцами.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2 self-end sm:self-center">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => navigate("/settings/objects")}
+              className="gap-1.5 text-xs bg-background shadow-xs hover:bg-muted"
+            >
+              <Settings className="size-3.5" />
+              Конструктор объектов
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={dismissBanner}
+              className="size-8 text-muted-foreground hover:text-foreground"
+              title="Скрыть подсказку"
+            >
+              <X className="size-4" />
+            </Button>
+          </div>
+        </div>
+      )}
+
       <div className="flex flex-wrap gap-2">
         <div className="relative min-w-64 flex-1">
           <Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />

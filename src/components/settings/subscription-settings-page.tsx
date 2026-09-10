@@ -14,7 +14,7 @@ import {
   ArrowUpRight,
   Receipt,
   FileText,
-  Zap,
+  Download,
 } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -48,6 +48,7 @@ interface Plan {
   price_monthly_rub: number;
   price_yearly_rub: number;
   limits: PlanLimits;
+  features?: Record<string, boolean>;
 }
 
 interface SubscriptionUsage {
@@ -73,6 +74,11 @@ interface SubscriptionData {
   daysRemaining: number;
   isGracePeriodActive: boolean;
   isPastDue: boolean;
+  isArchived?: boolean;
+  isTrustActive?: boolean;
+  trustDaysRemaining?: number;
+  trustUntil?: string | null;
+  trustComment?: string;
   priceMonthlyRub: number;
   priceYearlyRub: number;
   limits: PlanLimits;
@@ -108,9 +114,11 @@ export function SubscriptionSettingsPage({ navigate: _navigate }: SubscriptionSe
   // Checkout Dialog
   const [checkoutModalOpen, setCheckoutModalOpen] = useState(false);
   const [selectedPlan, setSelectedPlan] = useState<Plan | null>(null);
-  const [paymentMethod, setPaymentMethod] = useState<"card" | "sbp" | "invoice">("card");
+  const [paymentMethod, setPaymentMethod] = useState<"yookassa" | "bank_transfer">("yookassa");
   const [submittingInvoice, setSubmittingInvoice] = useState(false);
   const [pendingInvoice, setPendingInvoice] = useState<InvoiceItem | null>(null);
+  const [pendingPaymentUrl, setPendingPaymentUrl] = useState<string | null>(null);
+  const [paymentSucceeded, setPaymentSucceeded] = useState(false);
 
   const loadSubscriptionData = useCallback(async () => {
     try {
@@ -152,6 +160,8 @@ export function SubscriptionSettingsPage({ navigate: _navigate }: SubscriptionSe
   const handleOpenUpgrade = (plan: Plan) => {
     setSelectedPlan(plan);
     setPendingInvoice(null);
+    setPendingPaymentUrl(null);
+    setPaymentSucceeded(false);
     setCheckoutModalOpen(true);
   };
 
@@ -174,9 +184,22 @@ export function SubscriptionSettingsPage({ navigate: _navigate }: SubscriptionSe
         throw new Error(data.error || "Ошибка выставления счета");
       }
 
-      setPendingInvoice(data.invoice);
-      toast.success(`Счет ${data.invoice.invoice_number} успешно сформирован`);
-      // Обновляем список счетов
+      const inv = data.invoice;
+      setPendingInvoice(inv);
+      const pay = inv?.payment;
+
+      if (pay?.paymentUrl) {
+        // ЮKassa: открываем платёжную форму и ждём webhook
+        setPendingPaymentUrl(pay.paymentUrl);
+      } else if (pay?.status === "succeeded") {
+        // Песочница (mock): платёж сразу успешен, подписка активирована
+        setPaymentSucceeded(true);
+        toast.success("Оплата успешно зафиксирована. Подписка активирована!");
+        loadSubscriptionData();
+      } else {
+        // Оплата по счёту (bank_transfer): ожидаем поступление средств
+        toast.success(`Счет ${inv.invoice_number} сформирован`);
+      }
       loadSubscriptionData();
     } catch (err: any) {
       toast.error(err.message || "Не удалось выставить счет");
@@ -184,6 +207,35 @@ export function SubscriptionSettingsPage({ navigate: _navigate }: SubscriptionSe
       setSubmittingInvoice(false);
     }
   };
+
+  // Поллинг статуса счёта после перехода на платёжную форму ЮKassa
+  useEffect(() => {
+    if (!pendingPaymentUrl || !pendingInvoice || pendingInvoice.status !== "pending") return;
+    let cancelled = false;
+    const timer = setInterval(async () => {
+      try {
+        const res = await fetch("/api/platform/subscription/invoices", { credentials: "same-origin" });
+        if (!res.ok) return;
+        const data = await res.json();
+        const updated = (data.invoices || []).find((i: InvoiceItem) => i.id === pendingInvoice.id);
+        if (updated && updated.status === "paid") {
+          setPendingInvoice(updated);
+          setPaymentSucceeded(true);
+          setPendingPaymentUrl(null);
+          toast.success("Оплата получена. Подписка активирована!");
+          loadSubscriptionData();
+          if (!cancelled) clearInterval(timer);
+        }
+      } catch {
+        // временная ошибка сети — продолжаем опрос
+      }
+    }, 4000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingPaymentUrl, pendingInvoice?.id]);
 
   const handleSimulatePayment = async (invoiceId: string) => {
     try {
@@ -199,6 +251,8 @@ export function SubscriptionSettingsPage({ navigate: _navigate }: SubscriptionSe
           invoiceId,
           paymentProvider: "mock_provider",
           providerPaymentId: `mock_${Date.now()}`,
+          paymentMethod: "bank_transfer",
+          paidBy: "legal",
         }),
       });
 
@@ -210,6 +264,8 @@ export function SubscriptionSettingsPage({ navigate: _navigate }: SubscriptionSe
       toast.success("Оплата успешно зафиксирована. Подписка активирована!");
       setCheckoutModalOpen(false);
       setPendingInvoice(null);
+      setPendingPaymentUrl(null);
+      setPaymentSucceeded(false);
       await loadSubscriptionData();
     } catch (err: any) {
       toast.error(err.message || "Сбой при оплате");
@@ -298,11 +354,22 @@ export function SubscriptionSettingsPage({ navigate: _navigate }: SubscriptionSe
                       Требуется продление
                     </span>
                   )}
+                  {subscription.isTrustActive && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-indigo-100 px-2.5 py-0.5 text-xs font-semibold text-indigo-800 dark:bg-indigo-950/50 dark:text-indigo-400">
+                      <Clock className="size-3.5" />
+                      Обещанный платеж (осталось {subscription.trustDaysRemaining} дн.)
+                    </span>
+                  )}
+                  {subscription.isArchived && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-zinc-200 px-2.5 py-0.5 text-xs font-semibold text-zinc-800 dark:bg-zinc-800 dark:text-zinc-300">
+                      (Архив)
+                    </span>
+                  )}
                 </div>
 
                 <div className="flex items-baseline gap-3">
                   <h2 className="text-3xl font-extrabold tracking-tight">
-                    {subscription.planName}
+                    {subscription.planName} {subscription.isArchived && <span className="text-sm font-normal text-muted-foreground">(Архивный)</span>}
                   </h2>
                   <span className="text-sm text-muted-foreground">
                     {subscription.priceMonthlyRub.toLocaleString("ru-RU")} руб. / месяц
@@ -596,16 +663,40 @@ export function SubscriptionSettingsPage({ navigate: _navigate }: SubscriptionSe
                         AI Copilot: <strong>{p.limits.max_ai_requests_per_month.toLocaleString("ru-RU")}</strong> зап./мес.
                       </span>
                     </div>
-                    {p.limits.has_inpatient === 1 && (
+                    {(p.features?.inpatient || p.limits.has_inpatient === 1) && (
                       <div className="flex items-center gap-2">
                         <CheckCircle2 className="size-3.5 text-emerald-600" />
                         <span>Круглосуточный стационар</span>
                       </div>
                     )}
-                    {p.limits.has_payroll === 1 && (
+                    {(p.features?.payroll || p.limits.has_payroll === 1) && (
                       <div className="flex items-center gap-2">
                         <CheckCircle2 className="size-3.5 text-emerald-600" />
                         <span>Модуль зарплаты и KPI</span>
+                      </div>
+                    )}
+                    {p.features?.service_recipes && (
+                      <div className="flex items-center gap-2">
+                        <CheckCircle2 className="size-3.5 text-emerald-600" />
+                        <span>Складской учёт и автосписания</span>
+                      </div>
+                    )}
+                    {p.features?.owner_portal && (
+                      <div className="flex items-center gap-2">
+                        <CheckCircle2 className="size-3.5 text-emerald-600" />
+                        <span>Личный кабинет владельца</span>
+                      </div>
+                    )}
+                    {p.features?.telephony && (
+                      <div className="flex items-center gap-2">
+                        <CheckCircle2 className="size-3.5 text-emerald-600" />
+                        <span>Интеграция IP-телефонии</span>
+                      </div>
+                    )}
+                    {p.features?.external_labs && (
+                      <div className="flex items-center gap-2">
+                        <CheckCircle2 className="size-3.5 text-emerald-600" />
+                        <span>Интеграция внешних лабораторий</span>
                       </div>
                     )}
                   </div>
@@ -692,28 +783,40 @@ export function SubscriptionSettingsPage({ navigate: _navigate }: SubscriptionSe
                         )}
                       </td>
                       <td className="px-4 py-3 text-right">
-                        {inv.status === "pending" && (
+                        <div className="flex items-center justify-end gap-1.5">
                           <Button
                             size="sm"
-                            variant="default"
-                            className="h-7 text-[11px]"
-                            onClick={() => handleSimulatePayment(inv.id)}
-                            disabled={submittingInvoice}
-                          >
-                            Оплатить счет
-                          </Button>
-                        )}
-                        {inv.status === "paid" && (
-                          <Button
-                            size="sm"
-                            variant="ghost"
+                            variant="outline"
                             className="h-7 gap-1 text-[11px]"
-                            onClick={() => toast.success(`Чек по счету ${inv.invoice_number} сформирован`)}
+                            onClick={() => window.open(`/api/platform/subscription/invoices/${inv.id}/pdf`, "_blank")}
+                            title="Скачать официальный счёт на оплату (PDF)"
                           >
-                            <FileText className="size-3.5" />
-                            Квитанция
+                            <Download className="size-3" />
+                            Счёт PDF
                           </Button>
-                        )}
+                          {inv.status === "pending" && (
+                            <Button
+                              size="sm"
+                              variant="default"
+                              className="h-7 text-[11px]"
+                              onClick={() => handleSimulatePayment(inv.id)}
+                              disabled={submittingInvoice}
+                            >
+                              Оплатить счет
+                            </Button>
+                          )}
+                          {inv.status === "paid" && (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="h-7 gap-1 text-[11px]"
+                              onClick={() => toast.success(`Чек по счету ${inv.invoice_number} сформирован`)}
+                            >
+                              <FileText className="size-3.5" />
+                              Квитанция
+                            </Button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -764,45 +867,32 @@ export function SubscriptionSettingsPage({ navigate: _navigate }: SubscriptionSe
                 <label className="text-xs font-semibold uppercase text-muted-foreground">
                   Способ оплаты
                 </label>
-                <div className="grid grid-cols-3 gap-2">
+                <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
-                    onClick={() => setPaymentMethod("card")}
+                    onClick={() => setPaymentMethod("yookassa")}
                     className={cn(
                       "flex flex-col items-center justify-center rounded-lg border p-2.5 text-xs transition-colors",
-                      paymentMethod === "card"
+                      paymentMethod === "yookassa"
                         ? "border-primary bg-primary/5 font-semibold text-primary"
                         : "hover:bg-muted/50"
                     )}
                   >
                     <CreditCard className="mb-1 size-4" />
-                    Карта РФ
+                    Картой онлайн (ЮKassa)
                   </button>
                   <button
                     type="button"
-                    onClick={() => setPaymentMethod("sbp")}
+                    onClick={() => setPaymentMethod("bank_transfer")}
                     className={cn(
                       "flex flex-col items-center justify-center rounded-lg border p-2.5 text-xs transition-colors",
-                      paymentMethod === "sbp"
-                        ? "border-primary bg-primary/5 font-semibold text-primary"
-                        : "hover:bg-muted/50"
-                    )}
-                  >
-                    <Zap className="mb-1 size-4" />
-                    СБП (QR)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPaymentMethod("invoice")}
-                    className={cn(
-                      "flex flex-col items-center justify-center rounded-lg border p-2.5 text-xs transition-colors",
-                      paymentMethod === "invoice"
+                      paymentMethod === "bank_transfer"
                         ? "border-primary bg-primary/5 font-semibold text-primary"
                         : "hover:bg-muted/50"
                     )}
                   >
                     <FileText className="mb-1 size-4" />
-                    Безнал (счет)
+                    По счёту (безнал)
                   </button>
                 </div>
               </div>
@@ -832,16 +922,43 @@ export function SubscriptionSettingsPage({ navigate: _navigate }: SubscriptionSe
                 </div>
                 <div className="flex justify-between text-xs text-muted-foreground">
                   <span>Статус:</span>
-                  <span className="font-medium text-amber-600">Ожидает подтверждения платежа</span>
+                  {paymentSucceeded || pendingInvoice.status === "paid" ? (
+                    <span className="font-medium text-emerald-600">Оплачен</span>
+                  ) : pendingInvoice.payment_method === "bank_transfer" ? (
+                    <span className="font-medium text-amber-600">Ожидает поступления средств</span>
+                  ) : (
+                    <span className="font-medium text-amber-600">Ожидает оплаты</span>
+                  )}
                 </div>
               </div>
 
-              <div className="rounded-lg border border-primary/20 bg-primary/5 p-3 text-xs">
-                <p className="font-medium text-primary">Тестовый шлюз (Sandbox Mode)</p>
-                <p className="mt-1 text-muted-foreground text-[11px]">
-                  Для мгновенного тестирования подписки клиники нажмите кнопку «Оплатить счет сейчас».
-                </p>
-              </div>
+              {pendingPaymentUrl && !paymentSucceeded && pendingInvoice.status !== "paid" && (
+                <div className="rounded-lg border border-primary/20 bg-primary/5 p-3 text-xs">
+                  <p className="font-medium text-primary">Оплата через ЮKassa</p>
+                  <p className="mt-1 text-muted-foreground text-[11px]">
+                    Вы будете перенаправлены на защищённую платёжную форму ЮKassa. После оплаты статус счёта обновится автоматически.
+                  </p>
+                </div>
+              )}
+
+              {pendingInvoice.payment_method === "bank_transfer" && !paymentSucceeded && pendingInvoice.status !== "paid" && (
+                <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-3 text-xs">
+                  <p className="font-medium text-amber-700 dark:text-amber-400">Оплата по счёту</p>
+                  <p className="mt-1 text-muted-foreground text-[11px]">
+                    Счёт на оплату сформирован и доступен для безналичного перевода по реквизитам. Подписка активируется после поступления средств и подписания акта.
+                  </p>
+                </div>
+              )}
+
+              {paymentSucceeded && (
+                <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs">
+                  <div className="flex items-center gap-1.5 font-semibold text-emerald-700 dark:text-emerald-400">
+                    <CheckCircle2 className="size-4" />
+                    Оплата получена
+                  </div>
+                  <p className="mt-1 text-[11px] opacity-90">Подписка активирована, закрывающие документы доступны в истории счетов.</p>
+                </div>
+              )}
             </div>
           )}
 
@@ -855,18 +972,49 @@ export function SubscriptionSettingsPage({ navigate: _navigate }: SubscriptionSe
                   {submittingInvoice ? "Формирование…" : "Выставить счет"}
                 </Button>
               </>
+            ) : paymentSucceeded || pendingInvoice.status === "paid" ? (
+              <Button
+                onClick={() => {
+                  setCheckoutModalOpen(false);
+                  setPendingInvoice(null);
+                  setPendingPaymentUrl(null);
+                  setPaymentSucceeded(false);
+                }}
+              >
+                Готово
+              </Button>
+            ) : pendingPaymentUrl ? (
+              <>
+                <Button variant="outline" onClick={() => setCheckoutModalOpen(false)}>
+                  Позже
+                </Button>
+                <Button onClick={() => window.open(pendingPaymentUrl, "_blank", "noopener,noreferrer")} className="gap-1.5">
+                  <CreditCard className="size-4" />
+                  Перейти к оплате
+                </Button>
+              </>
             ) : (
               <>
                 <Button variant="outline" onClick={() => setCheckoutModalOpen(false)}>
                   Закрыть
                 </Button>
+                {pendingInvoice.payment_method === "bank_transfer" && (
+                  <Button
+                    variant="outline"
+                    onClick={() => window.open(`/api/platform/subscription/invoices/${pendingInvoice.id}/pdf`, "_blank")}
+                    className="gap-1.5"
+                  >
+                    <Download className="size-4" />
+                    Скачать счёт (PDF)
+                  </Button>
+                )}
                 <Button
                   onClick={() => handleSimulatePayment(pendingInvoice.id)}
                   disabled={submittingInvoice}
                   className="gap-1.5"
                 >
                   <CheckCircle2 className="size-4" />
-                  {submittingInvoice ? "Обработка…" : "Оплатить счет сейчас"}
+                  {submittingInvoice ? "Обработка…" : "Отметить оплату (тест)"}
                 </Button>
               </>
             )}

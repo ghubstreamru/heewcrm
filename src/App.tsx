@@ -148,9 +148,24 @@ const AppContent: React.FC = () => {
           </Button>
         </div>
 
-        {/* Боевой экран клиники */}
+        {/* Боевой экран клиники или кабинет клиента */}
         <div className="flex-1">
-          <OwnerDashboard />
+          {user.role === 'client' ? (
+            <Suspense
+              fallback={
+                <div className="flex min-h-[50vh] items-center justify-center bg-[#f7f7f4] text-[#17191c]">
+                  <div className="flex flex-col items-center gap-3 text-muted-foreground">
+                    <img src="/favicon.svg" alt="Heew" className="size-8 animate-pulse" />
+                    <span className="text-sm">Открываем кабинет…</span>
+                  </div>
+                </div>
+              }
+            >
+              <OwnerPortalPage />
+            </Suspense>
+          ) : (
+            <OwnerDashboard />
+          )}
         </div>
       </div>
     );

@@ -2541,9 +2541,45 @@ export const ClientsPage: React.FC<ClientsPageProps> = ({
               client_type: client.clientType, source: client.source, discount: client.discount,
               status: client.status, created_at: client.createdAt,
             })}
-            renderValue={(fieldCode, _value, client) => fieldCode === "pet_names"
-              ? <ClientPets pets={client.pets} fallback={client.petNames || "—"} />
-              : undefined}
+            renderValue={(fieldCode, value, client) => {
+              if (fieldCode === "pet_names") {
+                return <ClientPets pets={client.pets} fallback={client.petNames || "—"} />;
+              }
+              if (fieldCode === "client_type") {
+                const typeLabels: Record<string, string> = {
+                  permanent: "Постоянный",
+                  temporary: "Временный",
+                  vip: "VIP",
+                  new: "Новый",
+                };
+                const label = typeLabels[String(value || "")] || String(value || "—");
+                const isVip = value === "vip";
+                return (
+                  <span className={cn(
+                    "inline-flex items-center rounded-md px-2 py-0.5 text-xs font-medium",
+                    isVip ? "bg-amber-500/10 text-amber-700 border border-amber-500/20 dark:text-amber-400"
+                          : "bg-muted text-muted-foreground"
+                  )}>
+                    {label}
+                  </span>
+                );
+              }
+              if (fieldCode === "debt" && typeof value === "number") {
+                return (
+                  <span className={cn(value > 0 && "font-medium text-destructive")}>
+                    {value.toLocaleString("ru-RU")} ₽
+                  </span>
+                );
+              }
+              if (fieldCode === "status") {
+                return client.status === "archived" ? (
+                  <span className="text-muted-foreground">В архиве</span>
+                ) : (
+                  <span>Активен</span>
+                );
+              }
+              return undefined;
+            }}
             onOpenRecord={(client) => setSelectedClientId(client.id)}
             getRecordActions={(client) => [{
               id: "open",

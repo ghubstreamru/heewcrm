@@ -13,23 +13,22 @@ import {
   X,
   ShieldCheck,
   FileText,
-  Layers,
-  Plus,
   BookOpen,
   LineChart,
+  CreditCard,
+  Zap,
 } from 'lucide-react';
 import { PlatformOverviewTab } from './overview/platform-overview-tab';
 import { ClinicsManagementTab } from './clinics/clinics-management-tab';
 import { UsersManagementTab } from './users/users-management-tab';
+import { BillingManagementTab } from './billing/billing-management-tab';
 import { AiPlatformSettings } from './ai-platform-settings';
 import { SystemHealthTab } from './system/system-health-tab';
 import { PlatformSettingsTab } from './settings/platform-settings-tab';
 import { PlatformAuditTab } from './audit/platform-audit-tab';
-import { BackgroundJobsTab } from './jobs/background-jobs-tab';
 import { AdminWikiTab } from './wiki/admin-wiki-tab';
 import { TelemetryTab } from './telemetry/telemetry-tab';
 import { IncidentsTab } from './incidents/incidents-tab';
-import { Zap } from 'lucide-react';
 
 export const AdminShell: React.FC = () => {
   const {
@@ -89,31 +88,37 @@ export const AdminShell: React.FC = () => {
     }
   };
 
-  // Ролевая фильтрация навигации
+  // Ролевая фильтрация навигации (4 логических блока Control Plane)
   const allNavSections = [
     {
-      title: 'Управление платформой',
+      title: 'Тенанты и Бизнес',
       items: [
         { id: 'overview', label: 'Сводка платформы', icon: LayoutDashboard, minRole: 'tech_support_l1' },
         { id: 'clinics', label: 'Клиники (Tenants)', icon: Building2, minRole: 'tech_support_l1' },
-        { id: 'users', label: 'Пользователи и доступ', icon: Users, minRole: 'super_admin' },
+        { id: 'billing', label: 'Биллинг и Финансы', icon: CreditCard, minRole: 'tech_support_l2' },
+        { id: 'directory', label: 'Пользователи клиник', icon: Users, minRole: 'tech_support_l1' },
       ],
     },
     {
-      title: 'Инфраструктура и AI',
+      title: 'Инфраструктура & SRE',
       items: [
-        { id: 'incidents', label: 'Инциденты & Автохилинг', icon: Zap, minRole: 'tech_support_l1' },
-        { id: 'telemetry', label: 'Метрики & Логи (Loki)', icon: LineChart, minRole: 'tech_support_l2' },
-        { id: 'ai', label: 'AI Платформа & Модели', icon: Bot, minRole: 'tech_support_l3' },
-        { id: 'jobs', label: 'Фоновые задачи & Очереди', icon: Layers, minRole: 'tech_support_l2' },
+        { id: 'incidents', label: 'Инциденты & Алерты', icon: Zap, minRole: 'tech_support_l1' },
+        { id: 'telemetry', label: 'Логи и Метрики', icon: LineChart, minRole: 'tech_support_l2' },
+        { id: 'system', label: 'Система & Хранилище', icon: Activity, minRole: 'tech_support_l2' },
+      ],
+    },
+    {
+      title: 'ИИ и Безопасность',
+      items: [
+        { id: 'ai', label: 'AI Платформа', icon: Bot, minRole: 'tech_support_l3' },
+        { id: 'staff', label: 'Команда платформы', icon: ShieldCheck, minRole: 'super_admin' },
         { id: 'audit', label: 'Журнал аудита', icon: FileText, minRole: 'tech_support_l2' },
-        { id: 'system', label: 'Здоровье БД & SQLite', icon: Activity, minRole: 'tech_support_l3' },
       ],
     },
     {
-      title: 'Конфигурация и Справка',
+      title: 'Платформа',
       items: [
-        { id: 'settings', label: 'Настройки платформы', icon: Settings2, minRole: 'super_admin' },
+        { id: 'settings', label: 'Системные настройки', icon: Settings2, minRole: 'super_admin' },
         { id: 'wiki', label: 'База знаний & Wiki', icon: BookOpen, minRole: 'tech_support_l1' },
       ],
     },
@@ -166,58 +171,56 @@ export const AdminShell: React.FC = () => {
     : 'Support L1';
 
   return (
-    <div className="min-h-screen overflow-x-hidden bg-zinc-50/60 dark:bg-background text-foreground">
+    <div className="min-h-screen overflow-x-hidden bg-slate-50/70 dark:bg-zinc-950 text-foreground flex">
       {/* Мобильная подложка */}
       {isMobileMenuOpen && (
         <button
-          className="fixed inset-0 z-40 bg-black/50 lg:hidden backdrop-blur-sm transition-opacity"
+          className="fixed inset-0 z-40 bg-black/50 lg:hidden backdrop-blur-xs transition-opacity"
           aria-label="Закрыть меню"
           onClick={() => setIsMobileMenuOpen(false)}
         />
       )}
 
-      {/* Фиксированный левый сайдбар */}
+      {/* Фиксированный левый сайдбар (High-Density Enterprise) */}
       <aside
-        className={`fixed inset-y-0 left-0 z-50 w-64 border-r border-border/80 bg-card flex flex-col justify-between transition-transform duration-200 lg:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-50 w-60 border-r border-border/80 bg-card flex flex-col justify-between transition-transform duration-200 lg:translate-x-0 ${
           isMobileMenuOpen ? 'translate-x-0 shadow-2xl' : '-translate-x-full lg:translate-x-0'
         }`}
       >
         <div className="flex flex-col h-full overflow-hidden">
-          {/* Логотип и заголовок */}
-          <div className="flex h-16 items-center justify-between border-b border-border/80 px-5 shrink-0 bg-card">
-            <div className="flex items-center gap-3">
-              <img src="/favicon.svg" alt="" className="size-8 shrink-0 drop-shadow-sm" />
-              <div>
-                <div className="flex items-center gap-1.5">
-                  <p className="text-base font-black text-foreground tracking-tight">Heew</p>
-                  <span className="px-1.5 py-0.2 text-[9px] font-black rounded bg-primary/10 text-primary border border-primary/20 uppercase tracking-widest">
-                    {roleBadgeLabel}
-                  </span>
-                </div>
-                <p className="text-[10px] text-muted-foreground font-semibold uppercase tracking-wider">
-                  Control Plane
-                </p>
+          {/* Логотип и брендинг */}
+          <div className="flex h-12 items-center justify-between border-b border-border/70 px-4 shrink-0 bg-card">
+            <div className="flex items-center gap-2.5">
+              <img src="/favicon.svg" alt="" className="size-6 shrink-0" />
+              <div className="flex items-center gap-1.5">
+                <span className="text-sm font-bold tracking-tight text-foreground">Heew</span>
+                <span className="text-[10px] font-mono text-muted-foreground font-semibold uppercase tracking-wider">
+                  CP
+                </span>
+                <span className="px-1.5 py-0.5 text-[9px] font-mono font-bold rounded bg-primary/10 text-primary uppercase">
+                  {roleBadgeLabel}
+                </span>
               </div>
             </div>
             {isMobileMenuOpen && (
               <button
                 onClick={() => setIsMobileMenuOpen(false)}
-                className="lg:hidden p-1 rounded-lg text-muted-foreground hover:bg-muted"
+                className="lg:hidden p-1 rounded text-muted-foreground hover:bg-muted"
                 aria-label="Закрыть"
               >
-                <X className="size-5" />
+                <X className="size-4" />
               </button>
             )}
           </div>
 
-          {/* Быстрый доступ к тестовой клинике / песочнице */}
-          <div className="p-3 border-b border-border/60 bg-muted/10">
+          {/* Быстрый доступ к тестовой песочнице */}
+          <div className="p-2 border-b border-border/60 bg-muted/20">
             <Button
               variant="outline"
               size="sm"
               onClick={handleOpenOrCreateSandbox}
               disabled={isCreatingSandbox}
-              className="w-full justify-start text-xs font-semibold gap-2 border-primary/30 text-primary hover:bg-primary/10 h-8.5 rounded-xl shadow-2xs"
+              className="w-full justify-start text-[11px] font-medium gap-2 border-border/70 hover:bg-muted h-7 px-2 rounded"
             >
               <Building2 className="size-3.5 shrink-0 text-primary" />
               <span className="truncate">
@@ -230,11 +233,11 @@ export const AdminShell: React.FC = () => {
             </Button>
           </div>
 
-          {/* Навигационное дерево */}
-          <nav className="flex-1 space-y-5 overflow-y-auto p-3" aria-label="Основная навигация">
+          {/* Навигационное дерево (High-Density) */}
+          <nav className="flex-1 space-y-4 overflow-y-auto p-2" aria-label="Основная навигация">
             {navSections.map((section) => (
-              <div key={section.title} className="space-y-1">
-                <p className="px-3 text-[10px] font-bold uppercase tracking-[0.12em] text-muted-foreground/75 mb-1.5">
+              <div key={section.title} className="space-y-0.5">
+                <p className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-muted-foreground/70">
                   {section.title}
                 </p>
                 <div className="space-y-0.5">
@@ -246,13 +249,13 @@ export const AdminShell: React.FC = () => {
                         key={item.id}
                         type="button"
                         onClick={() => handleTabChange(item.id)}
-                        className={`flex min-h-9 w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold transition-all ${
+                        className={`flex h-7.5 w-full items-center gap-2 rounded px-2 text-left text-xs font-medium transition-colors ${
                           isActive
-                            ? 'bg-zinc-900 text-white shadow-sm dark:bg-zinc-100 dark:text-zinc-900'
-                            : 'text-muted-foreground hover:bg-muted/70 hover:text-foreground'
+                            ? 'bg-primary/10 text-primary font-semibold border-l-2 border-primary pl-1.5'
+                            : 'text-muted-foreground hover:bg-muted hover:text-foreground'
                         }`}
                       >
-                        <Icon className={`size-4 shrink-0 ${isActive ? 'text-inherit' : 'text-primary'}`} />
+                        <Icon className={`size-3.5 shrink-0 ${isActive ? 'text-primary' : 'text-muted-foreground'}`} />
                         <span className="truncate">{item.label}</span>
                       </button>
                     );
@@ -262,25 +265,22 @@ export const AdminShell: React.FC = () => {
             ))}
           </nav>
 
-          {/* Нижний блок: статус изоляции и профиль */}
-          <div className="p-3 border-t border-border/80 bg-muted/20 space-y-3 shrink-0">
-            <div className="px-3 py-2 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center gap-2">
-              <ShieldCheck className="size-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-              <div className="min-w-0">
-                <p className="text-[11px] font-bold text-emerald-800 dark:text-emerald-300 truncate">
-                  Изоляция активна
-                </p>
-                <p className="text-[9px] text-muted-foreground truncate">Строгий tenant-boundary</p>
-              </div>
+          {/* Нижний блок: статус изоляции и профиль администратора */}
+          <div className="p-2 border-t border-border/70 bg-card shrink-0 space-y-2">
+            <div className="px-2 py-1 rounded bg-emerald-500/10 border border-emerald-500/20 flex items-center gap-1.5">
+              <span className="size-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+              <p className="text-[10px] font-mono text-emerald-700 dark:text-emerald-400 font-semibold truncate">
+                Изоляция активна
+              </p>
             </div>
 
-            <div className="flex items-center justify-between gap-2 px-2">
+            <div className="flex items-center justify-between gap-1.5 px-1 pt-1">
               <div className="flex items-center gap-2 min-w-0">
-                <div className="size-8 rounded-full bg-primary/10 border border-primary/20 flex items-center justify-center text-primary font-bold text-xs shrink-0">
+                <div className="size-6 rounded bg-primary/10 border border-primary/20 flex items-center justify-center text-primary font-bold text-[11px] shrink-0 font-mono">
                   {user?.name?.[0] || 'A'}
                 </div>
                 <div className="min-w-0">
-                  <p className="text-xs font-bold text-foreground truncate">{user?.name || 'Администратор'}</p>
+                  <p className="text-xs font-semibold text-foreground truncate">{user?.name || 'Администратор'}</p>
                   <p className="text-[10px] text-muted-foreground font-mono truncate">@{user?.username}</p>
                 </div>
               </div>
@@ -290,9 +290,9 @@ export const AdminShell: React.FC = () => {
                 size="sm"
                 onClick={logout}
                 title="Выйти из аккаунта"
-                className="size-8 p-0 text-muted-foreground hover:text-destructive hover:bg-destructive/10 rounded-lg shrink-0"
+                className="size-7 p-0 text-muted-foreground hover:text-destructive hover:bg-destructive/10 rounded shrink-0"
               >
-                <LogOut className="size-4" />
+                <LogOut className="size-3.5" />
               </Button>
             </div>
           </div>
@@ -300,88 +300,45 @@ export const AdminShell: React.FC = () => {
       </aside>
 
       {/* Основная рабочая зона */}
-      <div className="lg:pl-64 flex flex-col min-h-screen">
-        {/* Верхняя шапка */}
-        <header className="sticky top-0 z-30 flex h-16 items-center justify-between border-b border-border/80 bg-card/90 px-4 sm:px-8 backdrop-blur-md">
-          <div className="flex items-center gap-3">
+      <div className="lg:pl-60 flex-1 flex flex-col min-w-0">
+        {/* Верхний Header (48px) */}
+        <header className="sticky top-0 z-30 flex h-12 items-center justify-between border-b border-border/80 bg-card/95 px-4 sm:px-6 backdrop-blur-xs">
+          <div className="flex items-center gap-3 min-w-0">
             <button
               onClick={() => setIsMobileMenuOpen(true)}
-              className="lg:hidden p-1.5 rounded-lg border border-border/60 text-muted-foreground hover:bg-muted"
+              className="lg:hidden p-1 rounded border border-border/60 text-muted-foreground hover:bg-muted"
               aria-label="Открыть меню"
             >
-              <Menu className="size-5" />
+              <Menu className="size-4" />
             </button>
-            <div>
-              <div className="flex items-center gap-2 text-xs text-muted-foreground font-medium">
-                <span>Платформа</span>
-                <span>/</span>
-                <span className="text-foreground font-bold">{getActiveTabTitle()}</span>
-              </div>
-              <h1 className="text-sm sm:text-base font-black text-foreground tracking-tight">
-                {getActiveTabTitle()}
-              </h1>
+            <div className="flex items-center gap-1.5 text-xs text-muted-foreground truncate">
+              <span>Платформа</span>
+              <span>/</span>
+              <span className="text-foreground font-semibold truncate">{getActiveTabTitle()}</span>
             </div>
           </div>
 
-          {/* Быстрые действия в шапке */}
-          <div className="flex items-center gap-2 sm:gap-3">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={handleOpenOrCreateSandbox}
-              disabled={isCreatingSandbox}
-              className="h-8 text-xs font-semibold gap-1.5 rounded-lg border-primary/30 text-primary hover:bg-primary/10"
-            >
-              <Building2 className="size-3.5" />
-              <span className="hidden md:inline">
-                {mySandboxWorkspace ? 'Тестовая клиника' : 'Создать тест-клинику'}
-              </span>
-              <span className="md:hidden">Клиника</span>
-            </Button>
+          {/* Системный статус и переключатель справочника */}
+          <div className="flex items-center gap-3">
+            <div className="hidden sm:flex items-center gap-1.5 px-2 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/20 text-emerald-700 dark:text-emerald-400 text-[11px] font-mono">
+              <span className="size-1.5 rounded-full bg-emerald-500" />
+              <span>Все системы в норме</span>
+            </div>
 
             <Button
               variant="outline"
               size="sm"
-              onClick={() => setActiveTab('wiki')}
-              className={`h-8 text-xs font-semibold gap-1.5 rounded-lg ${activeTab === 'wiki' ? 'bg-primary/10 text-primary border-primary/30' : ''}`}
+              onClick={() => handleTabChange('wiki')}
+              className={`h-7 text-xs font-medium gap-1 px-2 rounded border-border/70 ${activeTab === 'wiki' ? 'bg-primary/10 text-primary border-primary/30' : ''}`}
             >
-              <BookOpen className="size-3.5" />
-              База знаний
+              <BookOpen className="size-3" />
+              <span className="hidden sm:inline">База знаний</span>
             </Button>
-
-            {isSuperAdmin && (
-              <>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => {
-                    setActiveTab('users');
-                    setIsCreateUserOpen(true);
-                  }}
-                  className="h-8 text-xs font-semibold gap-1.5 rounded-lg hidden sm:inline-flex"
-                >
-                  <Plus className="size-3.5" />
-                  Пользователь
-                </Button>
-
-                <Button
-                  size="sm"
-                  onClick={() => {
-                    setActiveTab('clinics');
-                    setIsCreateClinicOpen(true);
-                  }}
-                  className="h-8 text-xs font-bold gap-1.5 bg-primary text-primary-foreground rounded-lg shadow-sm hover:bg-primary/90"
-                >
-                  <Plus className="size-3.5" />
-                  Новая клиника
-                </Button>
-              </>
-            )}
           </div>
         </header>
 
-        {/* Контент страницы */}
-        <main className="flex-1 p-4 sm:p-8 w-full max-w-[1600px] mx-auto space-y-6">
+        {/* Контентная область */}
+        <main className="flex-1 p-4 sm:p-6 w-full">
           {activeTab === 'overview' && (
             <PlatformOverviewTab
               onNavigateTab={handleTabChange}
@@ -390,7 +347,7 @@ export const AdminShell: React.FC = () => {
                 setIsCreateClinicOpen(true);
               }}
               onOpenCreateUser={() => {
-                setActiveTab('users');
+                setActiveTab('staff');
                 setIsCreateUserOpen(true);
               }}
             />
@@ -404,11 +361,14 @@ export const AdminShell: React.FC = () => {
             />
           )}
 
-          {activeTab === 'users' && (
+          {activeTab === 'billing' && <BillingManagementTab />}
+
+          {(activeTab === 'directory' || activeTab === 'users' || activeTab === 'staff') && (
             <UsersManagementTab
               onImpersonate={impersonateUser}
               isCreateOpen={isCreateUserOpen}
               onCloseCreate={() => setIsCreateUserOpen(false)}
+              initialFilter={activeTab === 'staff' ? 'staff' : activeTab === 'directory' ? 'tenants' : 'all'}
             />
           )}
 
@@ -417,14 +377,12 @@ export const AdminShell: React.FC = () => {
           {activeTab === 'telemetry' && <TelemetryTab />}
 
           {activeTab === 'ai' && (
-            <div className="space-y-6 animate-fade-in">
+            <div className="space-y-4 animate-fade-in">
               <AiPlatformSettings />
             </div>
           )}
 
           {activeTab === 'audit' && <PlatformAuditTab />}
-
-          {activeTab === 'jobs' && <BackgroundJobsTab />}
 
           {activeTab === 'system' && <SystemHealthTab />}
 

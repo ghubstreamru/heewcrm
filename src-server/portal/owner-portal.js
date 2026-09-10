@@ -46,13 +46,24 @@ async function bindingFor(db, user) {
   );
 
   if (!binding) {
-    const account = await db.get("SELECT email FROM accounts WHERE id=?", [user.account_id]);
-    const matches = account?.email
+    const account = await db.get("SELECT email, phone FROM accounts WHERE id=?", [user.account_id]);
+    let matches = account?.email
       ? await db.all(
         "SELECT id FROM clients WHERE clinic_id=? AND status='active' AND trim(email)<>'' AND lower(trim(email))=lower(trim(?))",
         [user.clinic_id, account.email],
       )
       : [];
+
+    if (matches.length === 0 && account?.phone) {
+      const cleanPhone = account.phone.replace(/\D/g, "");
+      if (cleanPhone.length >= 7) {
+        const last7 = cleanPhone.slice(-7);
+        matches = await db.all(
+          "SELECT id FROM clients WHERE clinic_id=? AND status='active' AND replace(replace(replace(replace(replace(phone, ' ', ''), '-', ''), '(', ''), ')', ''), '+', '') LIKE ?",
+          [user.clinic_id, `%${last7}`],
+        );
+      }
+    }
     if (matches.length === 1) {
       const existing = await db.get(
         "SELECT id FROM client_portal_bindings WHERE clinic_id=? AND membership_id=? AND client_id=?",

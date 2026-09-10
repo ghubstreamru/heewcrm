@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   addDays,
   addMonths,
@@ -368,8 +368,8 @@ const templateTargets: Array<{
   { value: "diagnosis", label: "Диагноз" },
   { value: "recommendation", label: "Рекомендации" },
 ];
-const hours = Array.from({ length: 13 }, (_, index) => index + 8);
-const HOUR_HEIGHT = 72;
+const hours = Array.from({ length: 24 }, (_, index) => index);
+const HOUR_HEIGHT = 60;
 const scheduleTypes: Array<{
   value: ScheduleIntervalType;
   label: string;
@@ -3726,21 +3726,52 @@ function TimeGrid({
   showConfirmationIndicators?: boolean;
   reasonColorOf?: (appointment: Appointment) => string | undefined;
 }) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+
+  // Auto-scroll to 08:00 (or earlier if there are morning/night appointments)
+  useEffect(() => {
+    if (!scrollRef.current) return;
+    const earlyApts = appointments.filter((item) => {
+      const aptDate = new Date(item.appointmentAt);
+      return days.some((d) => isSameDay(d, aptDate)) && aptDate.getHours() < 8;
+    });
+
+    let targetHour = 8;
+    if (earlyApts.length > 0) {
+      const earliestHour = Math.min(...earlyApts.map((a) => new Date(a.appointmentAt).getHours()));
+      targetHour = Math.max(0, earliestHour - 0.5);
+    } else {
+      const todayInDays = days.some((d) => isSameDay(d, new Date()));
+      if (todayInDays) {
+        const currentHour = new Date().getHours();
+        if (currentHour >= 8 && currentHour <= 20) {
+          targetHour = Math.max(7, currentHour - 1);
+        }
+      }
+    }
+
+    const targetTop = targetHour * HOUR_HEIGHT;
+    scrollRef.current.scrollTo({ top: targetTop, behavior: "smooth" });
+  }, [days, appointments]);
+
   return (
-    <div className="min-w-[320px] overflow-auto md:min-w-[760px]">
+    <div
+      ref={scrollRef}
+      className="min-w-[320px] max-h-[calc(100vh-270px)] overflow-auto md:min-w-[760px] relative scroll-smooth"
+    >
       <div
-        className="grid border-b"
+        className="sticky top-0 z-20 grid border-b bg-white dark:bg-card shadow-2xs"
         style={{
           gridTemplateColumns: `64px repeat(${days.length}, minmax(130px, 1fr))`,
         }}
       >
-        <div />
+        <div className="bg-white dark:bg-card" />
         {days.map((day) => (
           <div
             key={day.toISOString()}
             className={cn(
-              "border-l p-2 text-center text-xs",
-              isSameDay(day, new Date()) && "bg-sky-50",
+              "border-l p-2 text-center text-xs bg-white dark:bg-card",
+              isSameDay(day, new Date()) && "bg-sky-50/80 dark:bg-sky-950/20 font-semibold text-primary",
             )}
           >
             <div className="font-semibold">
@@ -3775,7 +3806,7 @@ function TimeGrid({
             {hours.map((hour) => (
               <button
                 key={hour}
-                className="block w-full border-b text-left hover:bg-zinc-50"
+                className="block w-full border-b text-left hover:bg-zinc-50 dark:hover:bg-zinc-900/40"
                 style={{ height: HOUR_HEIGHT }}
                 onDoubleClick={() => openCreate(day, hour)}
                 aria-label={`Создать запись ${format(day, "dd.MM")} ${hour}:00`}
@@ -3789,9 +3820,9 @@ function TimeGrid({
               )
               .map((item) => {
                 const dayStart = new Date(day);
-                dayStart.setHours(8, 0, 0, 0);
+                dayStart.setHours(0, 0, 0, 0);
                 const dayEnd = new Date(day);
-                dayEnd.setHours(21, 0, 0, 0);
+                dayEnd.setHours(24, 0, 0, 0);
                 const start = new Date(
                   Math.max(
                     new Date(item.startsAt).getTime(),
@@ -3831,11 +3862,11 @@ function TimeGrid({
               .map((item) => {
                 const date = new Date(item.appointmentAt);
                 const top =
-                  (((date.getHours() - 8) * 60 + date.getMinutes()) / 60) *
+                  ((date.getHours() * 60 + date.getMinutes()) / 60) *
                   HOUR_HEIGHT;
                 const rawHeight = (item.durationMinutes / 60) * HOUR_HEIGHT;
-                const height = Math.max(28, rawHeight);
-                const showDetails = rawHeight >= 34;
+                const height = Math.max(26, rawHeight);
+                const showDetails = rawHeight >= 32;
                 const rc = reasonColorOf?.(item);
                 return (
                   <button
@@ -3843,7 +3874,7 @@ function TimeGrid({
                     title={`${item.clientName} · ${item.petName} · ${item.reason}`}
                     onClick={() => openEdit(item)}
                     className={cn(
-                      "absolute left-1 right-1 z-10 overflow-hidden rounded-md border px-2 py-0.5 text-left shadow-sm",
+                      "absolute left-1 right-1 z-10 overflow-hidden rounded-md border px-2 py-0.5 text-left shadow-sm transition-all hover:ring-1 hover:ring-primary/40",
                       rc ? "" : statusMeta(item.status).tone,
                     )}
                     style={
@@ -3867,7 +3898,7 @@ function TimeGrid({
                       {item.petName}
                     </div>
                     {showDetails && (
-                      <div className="truncate text-[11px] leading-3">
+                      <div className="truncate text-[11px] leading-3 text-muted-foreground">
                         {item.reason}
                       </div>
                     )}

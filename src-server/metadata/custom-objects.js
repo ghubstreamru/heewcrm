@@ -386,7 +386,7 @@ export function createCustomObjectService(db) {
       const rows = await db.all(`SELECT o.*,
         (SELECT COUNT(*) FROM field_definitions f WHERE f.clinic_id = o.clinic_id AND f.object_definition_id = o.id AND f.status = 'active') as fields_count,
         (SELECT COUNT(*) FROM relation_definitions r WHERE r.clinic_id = o.clinic_id AND r.source_object_definition_id = o.id AND r.status = 'active') as relations_count
-        FROM object_definitions o WHERE o.clinic_id = ? AND o.definition_type = 'custom' ${includeInactive ? "" : "AND o.status = 'active'"} ORDER BY o.plural_label, o.code LIMIT 500`, [tenantId]);
+        FROM object_definitions o WHERE o.clinic_id = ? AND o.definition_type = 'custom' AND o.status <> 'destroyed' ${includeInactive ? "" : "AND o.status = 'active'"} ORDER BY o.plural_label, o.code LIMIT 500`, [tenantId]);
       const items = [];
       for (const row of rows) {
         const permissions = await access(tenantId, row.id, actor);

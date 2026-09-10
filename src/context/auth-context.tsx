@@ -55,6 +55,26 @@ interface PlatformSettings {
   smtp_host: string;
   smtp_port: string;
   smtp_user: string;
+  taxpayer_status?: string;
+  npd_rate_physical?: string;
+  npd_rate_legal?: string;
+  npd_year_limit_rub?: string;
+  payment_gateway_configured?: string;
+  payment_gateway_provider?: string;
+  payment_gateway_shop_id_masked?: string;
+  payment_gateway_has_secret?: boolean;
+  payment_gateway_secret_masked?: string;
+  yookassa_shop_id?: string;
+  yookassa_receipts_enabled?: string;
+  yookassa_tax_system_code?: string;
+  yookassa_vat_code?: string;
+  yookassa_payment_subject?: string;
+  platform_tax_fio?: string;
+  platform_tax_inn?: string;
+  platform_tax_bank_name?: string;
+  platform_tax_bik?: string;
+  platform_tax_corr_account?: string;
+  platform_tax_rs?: string;
 }
 
 interface AuthContextType {
@@ -320,6 +340,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const adminToSave = originalAdminUser || user;
       setOriginalAdminUser(adminToSave);
       setUser(data.user);
+      if (typeof window !== 'undefined') {
+        window.history.replaceState({}, '', '/');
+      }
 
       toast.success(`Вы вошли от имени пользователя: ${data.user.name}`);
     } catch {
@@ -349,6 +372,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const adminToSave = originalAdminUser || user;
       setOriginalAdminUser(adminToSave);
       setUser(data.user);
+      if (typeof window !== 'undefined') {
+        window.history.replaceState({}, '', '/');
+      }
       toast.success(`[РЕЖИМ ПРОСМОТРА] Вход в клинику от имени: ${data.user.name}`);
       return true;
     } catch {

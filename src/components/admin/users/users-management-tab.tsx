@@ -1,5 +1,4 @@
 import React, { useEffect, useState } from 'react';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -28,7 +27,6 @@ import {
 } from '@/components/ui/dialog';
 import { toast } from 'sonner';
 import {
-  Users,
   Plus,
   Search,
   RefreshCw,
@@ -61,18 +59,23 @@ interface UsersManagementTabProps {
   onImpersonate: (userId: number) => void;
   isCreateOpen?: boolean;
   onCloseCreate?: () => void;
+  initialFilter?: 'all' | 'staff' | 'tenants';
 }
 
 export const UsersManagementTab: React.FC<UsersManagementTabProps> = ({
   onImpersonate,
   isCreateOpen,
   onCloseCreate,
+  initialFilter = 'all',
 }) => {
   const { user: currentAdmin, isSuperAdmin } = useAuth();
   const [users, setUsers] = useState<UserRecord[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [search, setSearch] = useState('');
-  const [roleFilter, setRoleFilter] = useState<'all' | 'super_admin' | 'support' | 'clinic_owner' | 'doctor' | 'client'>('all');
+  const [roleFilter, setRoleFilter] = useState<'all' | 'super_admin' | 'support' | 'clinic_owner' | 'doctor' | 'client'>(
+    initialFilter === 'staff' ? 'super_admin' : 'all'
+  );
+  const [scopeTab, setScopeTab] = useState<'all' | 'staff' | 'tenants'>(initialFilter);
 
   // Диалоги
   const [isUserDialogOpen, setIsUserDialogOpen] = useState(false);
@@ -297,6 +300,8 @@ export const UsersManagementTab: React.FC<UsersManagementTabProps> = ({
   const isPlatformRole = (role: string) => role === 'super_admin' || isSupportRole(role);
 
   const filteredUsers = users.filter((u) => {
+    if (scopeTab === 'staff' && !isPlatformRole(u.role)) return false;
+    if (scopeTab === 'tenants' && isPlatformRole(u.role)) return false;
     if (roleFilter === 'support' && !isSupportRole(u.role)) return false;
     if (roleFilter !== 'all' && roleFilter !== 'support' && u.role !== roleFilter) return false;
     if (search.trim()) {
@@ -311,118 +316,94 @@ export const UsersManagementTab: React.FC<UsersManagementTabProps> = ({
   });
 
   return (
-    <div className="space-y-6 animate-fade-in">
-      <Card className="border-border/60 shadow-xl bg-card rounded-2xl overflow-hidden">
-        <CardHeader className="pb-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div>
-              <CardTitle className="text-xl font-bold flex items-center gap-2">
-                <Users className="h-5 w-5 text-primary" />
-                Каталог пользователей платформы ({filteredUsers.length})
-              </CardTitle>
-              <CardDescription className="text-xs">
-                Управление аккаунтами всех уровней: суперадминистраторы, техподдержка (L1-L3), владельцы клиник, врачи и тестовые песочницы.
-              </CardDescription>
-            </div>
-            {isSuperAdmin && (
-              <Button
-                onClick={handleOpenCreateDialog}
-                className="bg-primary hover:bg-primary/95 text-primary-foreground font-semibold shadow-md active:scale-[0.98] flex items-center gap-2 h-10 rounded-lg px-4 shrink-0"
-              >
-                <Plus className="h-4 w-4" />
-                Создать пользователя
-              </Button>
-            )}
+    <div className="space-y-4 animate-fade-in">
+      {/* Компактный Command Bar */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-card p-3 rounded border border-border/80">
+        <div className="flex flex-wrap items-center gap-2 flex-1 min-w-0">
+          <div className="relative w-full sm:w-80">
+            <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
+            <Input
+              placeholder="Поиск по имени, логину, email или поддомену..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              className="pl-8 bg-background h-8 text-xs rounded border-border/70"
+            />
           </div>
 
-          {/* Фильтры и поиск */}
-          <div className="pt-4 flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between">
-            <div className="relative flex-1">
-              <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-              <Input
-                placeholder="Поиск по имени, логину, email или поддомену..."
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                className="pl-9 bg-background/50 h-10 rounded-lg"
-              />
-            </div>
-
-            {/* Сегментные фильтры ролей */}
-            <div className="flex gap-1 p-1 bg-muted rounded-xl text-xs overflow-x-auto">
-              <button
-                onClick={() => setRoleFilter('all')}
-                className={`px-3 py-1.5 rounded-lg font-semibold transition-colors shrink-0 ${
-                  roleFilter === 'all' ? 'bg-background shadow-sm text-foreground' : 'text-muted-foreground hover:text-foreground'
-                }`}
-              >
-                Все ({users.length})
-              </button>
-              <button
-                onClick={() => setRoleFilter('super_admin')}
-                className={`px-3 py-1.5 rounded-lg font-semibold transition-colors shrink-0 ${
-                  roleFilter === 'super_admin' ? 'bg-background shadow-sm text-foreground' : 'text-muted-foreground hover:text-foreground'
-                }`}
-              >
-                Супер Админы
-              </button>
-              <button
-                onClick={() => setRoleFilter('support')}
-                className={`px-3 py-1.5 rounded-lg font-semibold transition-colors shrink-0 ${
-                  roleFilter === 'support' ? 'bg-background shadow-sm text-foreground' : 'text-muted-foreground hover:text-foreground'
-                }`}
-              >
-                Техподдержка L1-L3
-              </button>
-              <button
-                onClick={() => setRoleFilter('clinic_owner')}
-                className={`px-3 py-1.5 rounded-lg font-semibold transition-colors shrink-0 ${
-                  roleFilter === 'clinic_owner' ? 'bg-background shadow-sm text-foreground' : 'text-muted-foreground hover:text-foreground'
-                }`}
-              >
-                Владельцы
-              </button>
-              <button
-                onClick={() => setRoleFilter('doctor')}
-                className={`px-3 py-1.5 rounded-lg font-semibold transition-colors shrink-0 ${
-                  roleFilter === 'doctor' ? 'bg-background shadow-sm text-foreground' : 'text-muted-foreground hover:text-foreground'
-                }`}
-              >
-                Врачи
-              </button>
-              <button
-                onClick={() => setRoleFilter('client')}
-                className={`px-3 py-1.5 rounded-lg font-semibold transition-colors shrink-0 ${
-                  roleFilter === 'client' ? 'bg-background shadow-sm text-foreground' : 'text-muted-foreground hover:text-foreground'
-                }`}
-              >
-                Клиенты
-              </button>
-            </div>
+          {/* Переключатель контура (Все / Команда платформы / Клиники) */}
+          <div className="flex items-center gap-0.5 p-0.5 bg-muted rounded text-[11px] font-medium">
+            <button
+              type="button"
+              onClick={() => { setScopeTab('all'); setRoleFilter('all'); }}
+              className={`px-2.5 py-1 rounded transition-colors ${scopeTab === 'all' ? 'bg-background shadow-xs font-semibold text-foreground' : 'text-muted-foreground hover:text-foreground'}`}
+            >
+              Все
+            </button>
+            <button
+              type="button"
+              onClick={() => { setScopeTab('staff'); setRoleFilter('all'); }}
+              className={`px-2.5 py-1 rounded transition-colors ${scopeTab === 'staff' ? 'bg-background shadow-xs font-semibold text-foreground' : 'text-muted-foreground hover:text-foreground'}`}
+            >
+              Команда платформы
+            </button>
+            <button
+              type="button"
+              onClick={() => { setScopeTab('tenants'); setRoleFilter('all'); }}
+              className={`px-2.5 py-1 rounded transition-colors ${scopeTab === 'tenants' ? 'bg-background shadow-xs font-semibold text-foreground' : 'text-muted-foreground hover:text-foreground'}`}
+            >
+              Пользователи клиник
+            </button>
           </div>
-        </CardHeader>
+        </div>
 
-        <CardContent className="p-0">
-          {isLoading ? (
-            <div className="flex justify-center items-center py-16">
-              <RefreshCw className="h-8 w-8 animate-spin text-primary opacity-60" />
-            </div>
-          ) : filteredUsers.length === 0 ? (
-            <div className="text-center py-12 text-sm text-muted-foreground">
-              Пользователи не найдены
-            </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <Table>
-                <TableHeader className="bg-muted/40 border-b border-border/50">
-                  <TableRow>
-                    <TableHead className="font-bold py-3.5 text-foreground">Имя / Контакты</TableHead>
-                    <TableHead className="font-bold py-3.5 text-foreground">Логин</TableHead>
-                    <TableHead className="font-bold py-3.5 text-foreground">Кабинет / Песочница</TableHead>
-                    <TableHead className="font-bold py-3.5 text-foreground">Роль</TableHead>
-                    <TableHead className="font-bold py-3.5 text-foreground">Статус</TableHead>
-                    <TableHead className="font-bold py-3.5 text-right text-foreground">Действия</TableHead>
-                  </TableRow>
-                </TableHeader>
+        <div className="flex items-center gap-2 shrink-0">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={fetchUsers}
+            disabled={isLoading}
+            className="h-8 gap-1.5 text-xs rounded border-border/70"
+          >
+            <RefreshCw className={`size-3 ${isLoading ? 'animate-spin' : ''}`} />
+            <span className="hidden sm:inline">Обновить</span>
+          </Button>
+
+          {isSuperAdmin && (
+            <Button
+              onClick={handleOpenCreateDialog}
+              size="sm"
+              className="bg-primary hover:bg-primary/95 text-primary-foreground font-semibold shadow-xs h-8 text-xs rounded gap-1.5 px-3"
+            >
+              <Plus className="size-3.5" />
+              Создать пользователя
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {/* Таблица пользователей (High-Density) */}
+      <div className="rounded border border-border/80 bg-card overflow-hidden">
+        {isLoading ? (
+          <div className="flex justify-center items-center py-16">
+            <RefreshCw className="h-6 w-6 animate-spin text-primary opacity-60" />
+          </div>
+        ) : filteredUsers.length === 0 ? (
+          <div className="text-center py-12 text-xs text-muted-foreground">
+            Пользователи не найдены
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <Table>
+              <TableHeader className="bg-muted/30 border-b border-border/70">
+                <TableRow className="hover:bg-transparent">
+                  <TableHead className="font-semibold text-xs py-2.5 text-muted-foreground uppercase tracking-wider">Имя / Контакты</TableHead>
+                  <TableHead className="font-semibold text-xs py-2.5 text-muted-foreground uppercase tracking-wider">Логин</TableHead>
+                  <TableHead className="font-semibold text-xs py-2.5 text-muted-foreground uppercase tracking-wider">Кабинет / Песочница</TableHead>
+                  <TableHead className="font-semibold text-xs py-2.5 text-muted-foreground uppercase tracking-wider">Роль</TableHead>
+                  <TableHead className="font-semibold text-xs py-2.5 text-muted-foreground uppercase tracking-wider">Статус</TableHead>
+                  <TableHead className="font-semibold text-xs py-2.5 text-right text-muted-foreground uppercase tracking-wider">Действия</TableHead>
+                </TableRow>
+              </TableHeader>
                 <TableBody>
                   {filteredUsers.map((u) => (
                     <TableRow
@@ -578,8 +559,7 @@ export const UsersManagementTab: React.FC<UsersManagementTabProps> = ({
               </Table>
             </div>
           )}
-        </CardContent>
-      </Card>
+        </div>
 
       {/* Диалог создания/редактирования пользователя */}
       <Dialog open={isUserDialogOpen} onOpenChange={handleCloseDialog}>

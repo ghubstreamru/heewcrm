@@ -97,6 +97,25 @@ async function api<T>(url: string, options?: RequestInit): Promise<T> {
   return body;
 }
 
+const SYSTEM_VALUE_LABELS: Record<string, string> = {
+  permanent: "Постоянный",
+  temporary: "Временный",
+  vip: "VIP",
+  new: "Новый",
+  active: "Активен",
+  archived: "В архиве",
+  deactivated: "Деактивирован",
+  male: "Самец",
+  female: "Самка",
+  unknown: "Не указан",
+  scheduled: "Запланирован",
+  confirmed: "Подтверждён",
+  completed: "Завершён",
+  canceled: "Отменён",
+  pending: "Ожидает",
+  in_progress: "В работе",
+};
+
 function display(value: unknown, dataType?: string) {
   if (value === null || value === undefined || value === "") return "—";
   if (dataType === "boolean") return value ? "Да" : "Нет";
@@ -107,7 +126,8 @@ function display(value: unknown, dataType?: string) {
   if (dataType === "money") return `${Number(value).toLocaleString("ru-RU")} ₽`;
   if (dataType === "percent") return `${value}%`;
   if (Array.isArray(value)) return value.join(", ") || "—";
-  return String(value);
+  const str = String(value);
+  return SYSTEM_VALUE_LABELS[str] || str;
 }
 
 function compare(left: unknown, right: unknown) {

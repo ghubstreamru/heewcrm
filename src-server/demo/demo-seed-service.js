@@ -5,6 +5,7 @@ import { copyFile, unlink } from "node:fs/promises";
 import { spawn } from "node:child_process";
 
 import { seedRichDemoData, ensureFreshDemoData } from "./rich-demo-seed-service.js";
+import { populateRussianHolidays } from "../payroll/payroll.js";
 
 export { seedRichDemoData, ensureFreshDemoData };
 
@@ -747,22 +748,7 @@ export async function legacySeedDemoData({
   }
 
   // 13. Payroll Holidays and Rates
-  const holidaysDef = [
-    { date: "2026-05-01", name: "Праздник Весны и Труда" },
-    { date: "2026-05-09", name: "День Победы" },
-    { date: "2026-06-12", name: "День России" },
-    { date: "2026-08-15", name: "День ветеринарного врача" },
-  ];
-  for (const h of holidaysDef) {
-    const exists = await db.get("SELECT id FROM payroll_holidays WHERE clinic_id = ? AND holiday_date = ?", [clinicId, h.date]);
-    if (!exists) {
-      await db.run(
-        `INSERT INTO payroll_holidays (id, clinic_id, holiday_date, name, created_by_membership_id)
-         VALUES (?, ?, ?, ?, ?)`,
-        [crypto.randomUUID(), clinicId, h.date, h.name, members.owner?.membershipId || 1]
-      );
-    }
-  }
+  await populateRussianHolidays(db, clinicId, members.owner?.membershipId || 1, [2025, 2026, 2027]);
 
   console.log(`[INFO] Demo seed completed successfully for clinic ID ${clinicId} (${subdomain})`);
 

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  AlertTriangle, BarChart3, CalendarClock, CheckCircle2, Clock3, ExternalLink,
-  Phone, PersonStanding, RefreshCw, Search, UserRoundCheck, UsersRound,
+  AlertTriangle, ArrowRight, BarChart3, CalendarClock, CheckCircle2, Clock3, ExternalLink,
+  Flame, Phone, PersonStanding, RefreshCw, Search, TrendingUp, UserRoundCheck, UsersRound, X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/context/auth-context";
@@ -28,18 +28,24 @@ type Options = {
 
 type Metrics = {
   periodDays: number;
+  selectedBranchId?: number | null;
+  conversionPercent?: number;
   live: { total: number; new: number; waitingRoom: number; unassigned: number; callbacks: number; overdue: number; oldestMinutes: number };
   funnel: { created: number; identified: number; scheduled: number; arrived: number; started: number; completed: number };
+  remoteFunnel?: { created: number; identified: number; scheduled: number; completed: number; conversionPercent: number };
+  walkInFunnel?: { created: number; identified: number; assignedDoctor: number; started: number; completed: number; completionPercent: number };
   timing: Record<"claim" | "resolution" | "waitingRoom" | "assignment", { median: number; p90: number; coverage: number }>;
-  sources: Array<{ source: string; count: number; coverage: string }>;
+  sources: Array<{ source: string; count: number; scheduled?: number; conversionPercent?: number; coverage: string }>;
   outcomes: Array<{ outcome: string; count: number }>;
   branches: Array<{ branch: string; count: number }>;
-  staff: Array<{ name: string; total: number; active: number; closed: number; overdue: number }>;
+  staff: Array<{ name: string; membershipId?: number | null; total: number; active: number; closed: number; overdue: number; scheduled?: number; conversionPercent?: number; claimMedian?: number }>;
   segments: Record<"sources" | "branches" | "outcomes", Array<{ label: string; count: number; claimMedian: number; claimP90: number; resolutionMedian: number; resolutionP90: number }>>;
   daily: Array<{ date: string; count: number }>;
   heatmap: Array<{ weekday: string; hour: number; count: number }>;
+  peak?: { weekday: string; hour: number; count: number } | null;
   quality: { missingPhone: number; unlinked: number; duplicateRisks: number; reopened: number; transfers: number; completenessPercent: number };
   unmetDemand: number;
+  unmetDetails?: { noSlot: number; noDoctor: number; cancelled: number; unassigned: number; overdueCallbacks: number };
 };
 
 type ClientCandidate = { id: number; fullName: string; phone: string };
@@ -103,6 +109,8 @@ export function ReceptionWorkspacePage({ navigate }: { navigate: (path: string) 
   const [options, setOptions] = useState<Options>({ branches: [], staff: [], doctors: [] });
   const [metrics, setMetrics] = useState<Metrics | null>(null);
   const [period, setPeriod] = useState(30);
+  const [selectedBranchId, setSelectedBranchId] = useState("");
+  const [selectedStaffId, setSelectedStaffId] = useState("");
   const [view, setView] = useState<"queue" | "metrics">("queue");
   const [status, setStatus] = useState("active");
   const [query, setQuery] = useState("");
@@ -116,19 +124,28 @@ export function ReceptionWorkspacePage({ navigate }: { navigate: (path: string) 
   const [pets, setPets] = useState<PetCandidate[]>([]);
   const [detail, setDetail] = useState<ReceptionCase | null>(null);
 
+  const handleDrillDown = useCallback(({ status: targetStatus, staffId: targetStaffId, branchId: targetBranchId }: { status?: string; staffId?: string; branchId?: string }) => {
+    if (targetStatus !== undefined) setStatus(targetStatus);
+    if (targetStaffId !== undefined) setSelectedStaffId(targetStaffId);
+    if (targetBranchId !== undefined) setSelectedBranchId(targetBranchId);
+    setView("queue");
+  }, []);
+
   const load = useCallback(async () => {
     setLoading(true); setError("");
     try {
+      const branchQuery = selectedBranchId ? `&branchId=${encodeURIComponent(selectedBranchId)}` : "";
+      const staffQuery = selectedStaffId ? `&assignedMembershipId=${encodeURIComponent(selectedStaffId)}` : "";
       const [casesBody, optionsBody, metricsBody] = await Promise.all([
-        api<{ items: ReceptionCase[] }>(`/api/reception/cases?status=${encodeURIComponent(status === "overdue" ? "active" : status)}&query=${encodeURIComponent(query)}`),
+        api<{ items: ReceptionCase[] }>(`/api/reception/cases?status=${encodeURIComponent(status === "overdue" ? "active" : status)}&query=${encodeURIComponent(query)}${branchQuery}${staffQuery}`),
         api<Options>("/api/reception/options"),
-        canMetrics ? api<Metrics>(`/api/reception/metrics?days=${period}`) : Promise.resolve(null),
+        canMetrics ? api<Metrics>(`/api/reception/metrics?days=${period}${branchQuery}`) : Promise.resolve(null),
       ]);
       setItems(casesBody.items); setOptions(optionsBody); setMetrics(presentReceptionMetrics(metricsBody));
       setLastUpdatedAt(new Date());
     } catch (caught) { setError(caught instanceof Error ? caught.message : "Ошибка загрузки"); }
     finally { setLoading(false); }
-  }, [canMetrics, period, query, status]);
+  }, [canMetrics, period, query, status, selectedBranchId, selectedStaffId]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -231,8 +248,8 @@ export function ReceptionWorkspacePage({ navigate }: { navigate: (path: string) 
       </div>
 
       {error ? <div className="rounded-xl border border-destructive/30 bg-destructive/5 p-8 text-center"><AlertTriangle className="mx-auto mb-2 text-destructive" /><p className="text-sm">{error}</p><Button className="mt-3" variant="outline" onClick={() => void load()}>Повторить</Button></div>
-        : view === "queue" ? <QueueView items={items} loading={loading} status={status} setStatus={setStatus} query={query} setQuery={setQuery} options={options} canManage={canManage} live={metrics?.live || null} onPatch={patchCase} onDetail={setDetail} navigate={navigate} />
-          : filteredMetrics && <><MetricsView metrics={filteredMetrics} period={period} setPeriod={setPeriod} />{filteredMetrics.funnel.created > 0 && <SegmentTiming metrics={filteredMetrics} />}</>}
+        : view === "queue" ? <QueueView items={items} loading={loading} status={status} setStatus={setStatus} query={query} setQuery={setQuery} options={options} canManage={canManage} live={metrics?.live || null} selectedBranchId={selectedBranchId} setSelectedBranchId={setSelectedBranchId} selectedStaffId={selectedStaffId} setSelectedStaffId={setSelectedStaffId} onPatch={patchCase} onDetail={setDetail} navigate={navigate} />
+          : filteredMetrics && <><MetricsView metrics={filteredMetrics} period={period} setPeriod={setPeriod} options={options} selectedBranchId={selectedBranchId} setSelectedBranchId={setSelectedBranchId} onDrillDown={handleDrillDown} />{filteredMetrics.funnel.created > 0 && <SegmentTiming metrics={filteredMetrics} />}</>}
 
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
         <DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-2xl">
@@ -267,7 +284,18 @@ export function ReceptionWorkspacePage({ navigate }: { navigate: (path: string) 
   );
 }
 
-function QueueView({ items, loading, status, setStatus, query, setQuery, options, canManage, live, onPatch, onDetail, navigate }: { items: ReceptionCase[]; loading: boolean; status: string; setStatus: (value: string) => void; query: string; setQuery: (value: string) => void; options: Options; canManage: boolean; live: Metrics["live"] | null; onPatch: (item: ReceptionCase, changes: Record<string, unknown>) => Promise<void>; onDetail: (item: ReceptionCase) => void; navigate: (path: string) => void }) {
+function QueueView({
+  items, loading, status, setStatus, query, setQuery, options, canManage, live,
+  selectedBranchId, setSelectedBranchId, selectedStaffId, setSelectedStaffId,
+  onPatch, onDetail, navigate,
+}: {
+  items: ReceptionCase[]; loading: boolean; status: string; setStatus: (value: string) => void;
+  query: string; setQuery: (value: string) => void; options: Options; canManage: boolean;
+  live: Metrics["live"] | null; selectedBranchId: string; setSelectedBranchId: (id: string) => void;
+  selectedStaffId: string; setSelectedStaffId: (id: string) => void;
+  onPatch: (item: ReceptionCase, changes: Record<string, unknown>) => Promise<void>;
+  onDetail: (item: ReceptionCase) => void; navigate: (path: string) => void;
+}) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const visibleItems = useMemo(() => status === "overdue" ? items.filter((item) => item.slaBreached) : items, [items, status]);
   useEffect(() => {
@@ -283,28 +311,123 @@ function QueueView({ items, loading, status, setStatus, query, setQuery, options
     { value: "callback", label: "Перезвонить", count: live?.callbacks },
     { value: "overdue", label: "Просрочены", count: live?.overdue },
   ];
-  return <div className="space-y-3">
-    <div className="rounded-xl border bg-card p-3">
-      <div className="flex flex-col gap-3 xl:flex-row xl:items-center">
-        <div className="relative min-w-0 flex-1"><Search className="absolute left-3 top-2.5 size-4 text-muted-foreground" /><Input className="pl-9" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Клиент, телефон, питомец или причина" /></div>
-        <div className="flex flex-wrap gap-1.5">{quickFilters.map((filter) => <Button key={filter.value} size="sm" variant={status === filter.value ? "secondary" : "ghost"} onClick={() => setStatus(filter.value)}>{filter.label}{typeof filter.count === "number" && <span className="ml-1 text-[10px] text-muted-foreground">{filter.count}</span>}</Button>)}</div>
-        <select aria-label="Другой статус" className="h-9 rounded-md border bg-background px-3 text-sm" value={quickFilters.some((item) => item.value === status) ? "" : status} onChange={(event) => event.target.value && setStatus(event.target.value)}><option value="">Другие</option><option value="in_progress">В работе</option><option value="needs_clarification">Нужно уточнить</option><option value="scheduled">Записаны</option><option value="closed">Закрытые</option><option value="cancelled">Отменённые</option><option value="all">Все обращения</option></select>
+
+  const activeBranch = options.branches.find((b) => String(b.id) === selectedBranchId);
+  const activeStaff = options.staff.find((s) => String(s.id) === selectedStaffId);
+
+  return (
+    <div className="space-y-3">
+      <div className="rounded-xl border bg-card p-3 space-y-2">
+        <div className="flex flex-col gap-3 xl:flex-row xl:items-center">
+          <div className="relative min-w-0 flex-1">
+            <Search className="absolute left-3 top-2.5 size-4 text-muted-foreground" />
+            <Input className="pl-9" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Клиент, телефон, питомец или причина" />
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {quickFilters.map((filter) => (
+              <Button key={filter.value} size="sm" variant={status === filter.value ? "secondary" : "ghost"} onClick={() => setStatus(filter.value)}>
+                {filter.label}
+                {typeof filter.count === "number" && <span className="ml-1 text-[10px] text-muted-foreground">{filter.count}</span>}
+              </Button>
+            ))}
+          </div>
+          <select aria-label="Другой статус" className="h-9 rounded-md border bg-background px-3 text-sm" value={quickFilters.some((item) => item.value === status) ? "" : status} onChange={(event) => event.target.value && setStatus(event.target.value)}>
+            <option value="">Другие</option>
+            <option value="in_progress">В работе</option>
+            <option value="needs_clarification">Нужно уточнить</option>
+            <option value="scheduled">Записаны</option>
+            <option value="closed">Закрытые</option>
+            <option value="cancelled">Отменённые</option>
+            <option value="all">Все обращения</option>
+          </select>
+        </div>
+        {(selectedBranchId || selectedStaffId) && (
+          <div className="flex flex-wrap items-center gap-2 border-t pt-2 text-xs">
+            <span className="text-muted-foreground">Фильтр из аналитики:</span>
+            {activeBranch && (
+              <span className="inline-flex items-center gap-1 rounded-md bg-muted px-2 py-0.5 font-medium">
+                Филиал: {activeBranch.name}
+                <button type="button" onClick={() => setSelectedBranchId("")} className="text-muted-foreground hover:text-foreground">
+                  <X className="size-3" />
+                </button>
+              </span>
+            )}
+            {activeStaff && (
+              <span className="inline-flex items-center gap-1 rounded-md bg-muted px-2 py-0.5 font-medium">
+                Сотрудник: {activeStaff.name}
+                <button type="button" onClick={() => setSelectedStaffId("")} className="text-muted-foreground hover:text-foreground">
+                  <X className="size-3" />
+                </button>
+              </span>
+            )}
+            <Button size="sm" variant="ghost" className="h-6 px-2 text-[11px]" onClick={() => { setSelectedBranchId(""); setSelectedStaffId(""); }}>
+              Сбросить
+            </Button>
+          </div>
+        )}
+      </div>
+
+      <div className="grid min-h-[430px] gap-3 lg:grid-cols-[minmax(0,1.15fr)_minmax(360px,.85fr)]">
+        <section className="overflow-hidden rounded-xl border bg-card" aria-label="Приоритетная очередь">
+          <div className="flex items-center justify-between border-b px-4 py-3">
+            <div>
+              <h2 className="text-sm font-semibold">Приоритетная очередь</h2>
+              <p className="text-xs text-muted-foreground">Сначала просроченные и ожидающие дольше</p>
+            </div>
+            <span className="rounded-full bg-muted px-2.5 py-1 text-xs font-medium">{visibleItems.length}</span>
+          </div>
+          {loading ? (
+            <div className="space-y-2 p-3">{Array.from({ length: 5 }, (_, index) => <div key={index} className="h-20 animate-pulse rounded-lg bg-muted/50" />)}</div>
+          ) : visibleItems.length === 0 ? (
+            <div className="grid min-h-80 place-items-center p-8 text-center">
+              <div>
+                <UserRoundCheck className="mx-auto mb-3 size-9 text-emerald-500" />
+                <p className="font-medium">Очередь свободна</p>
+                <p className="mt-1 text-sm text-muted-foreground">Новых обращений в выбранном состоянии нет.</p>
+              </div>
+            </div>
+          ) : (
+            <div className="divide-y">
+              {visibleItems.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => { if (window.matchMedia("(min-width: 1024px)").matches) setSelectedId(item.id); else onDetail(item); }}
+                  className={`relative grid w-full gap-2 px-4 py-3 text-left transition-colors hover:bg-muted/50 sm:grid-cols-[minmax(0,1fr)_auto] ${selectedId === item.id ? "bg-primary/5" : ""}`}
+                >
+                  <span className={`absolute inset-y-3 left-0 w-1 rounded-r-full ${item.slaBreached ? "bg-rose-500" : item.status === "waiting_room" ? "bg-violet-500" : item.priority >= 75 ? "bg-amber-400" : "bg-transparent"}`} />
+                  <span className="min-w-0">
+                    <span className="flex min-w-0 items-center gap-2">
+                      <strong className="truncate text-sm">{item.contactName || item.phone || "Неизвестный клиент"}</strong>
+                      <span className="min-w-0 truncate text-xs text-muted-foreground">· {item.petName || "без питомца"}</span>
+                    </span>
+                    <span className="mt-1 block truncate text-sm text-muted-foreground">{item.reason}</span>
+                    <span className="mt-1 block truncate text-xs text-muted-foreground">{sourceLabels[item.source]}{item.branchName ? ` · ${item.branchName}` : ""}{item.doctorName ? ` · ${item.doctorName}` : ""}</span>
+                  </span>
+                  <span className="flex items-center justify-between gap-3 sm:flex-col sm:items-end sm:justify-center">
+                    <StatusPill item={item} />
+                    <span className={item.slaBreached ? "flex items-center gap-1 text-xs font-medium text-rose-700" : "text-xs text-muted-foreground"}>
+                      {item.slaBreached && <AlertTriangle className="size-3" />}
+                      {formatAge(item.ageMinutes)}
+                    </span>
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
+        <aside className="hidden lg:block">
+          <div className="sticky top-4 rounded-xl border bg-card p-5">
+            {selected ? (
+              <CaseWorkspace item={selected} options={options} canManage={canManage} onPatch={onPatch} navigate={navigate} />
+            ) : (
+              <div className="grid min-h-80 place-items-center text-center text-sm text-muted-foreground">Выберите обращение слева</div>
+            )}
+          </div>
+        </aside>
       </div>
     </div>
-    <div className="grid min-h-[430px] gap-3 lg:grid-cols-[minmax(0,1.15fr)_minmax(360px,.85fr)]">
-      <section className="overflow-hidden rounded-xl border bg-card" aria-label="Приоритетная очередь">
-        <div className="flex items-center justify-between border-b px-4 py-3"><div><h2 className="text-sm font-semibold">Приоритетная очередь</h2><p className="text-xs text-muted-foreground">Сначала просроченные и ожидающие дольше</p></div><span className="rounded-full bg-muted px-2.5 py-1 text-xs font-medium">{visibleItems.length}</span></div>
-        {loading ? <div className="space-y-2 p-3">{Array.from({ length: 5 }, (_, index) => <div key={index} className="h-20 animate-pulse rounded-lg bg-muted/50" />)}</div>
-          : visibleItems.length === 0 ? <div className="grid min-h-80 place-items-center p-8 text-center"><div><UserRoundCheck className="mx-auto mb-3 size-9 text-emerald-500" /><p className="font-medium">Очередь свободна</p><p className="mt-1 text-sm text-muted-foreground">Новых обращений в выбранном состоянии нет.</p></div></div>
-            : <div className="divide-y">{visibleItems.map((item) => <button key={item.id} type="button" onClick={() => { if (window.matchMedia("(min-width: 1024px)").matches) setSelectedId(item.id); else onDetail(item); }} className={`relative grid w-full gap-2 px-4 py-3 text-left transition-colors hover:bg-muted/50 sm:grid-cols-[minmax(0,1fr)_auto] ${selectedId === item.id ? "bg-primary/5" : ""}`}>
-              <span className={`absolute inset-y-3 left-0 w-1 rounded-r-full ${item.slaBreached ? "bg-rose-500" : item.status === "waiting_room" ? "bg-violet-500" : item.priority >= 75 ? "bg-amber-400" : "bg-transparent"}`} />
-              <span className="min-w-0"><span className="flex min-w-0 items-center gap-2"><strong className="truncate text-sm">{item.contactName || item.phone || "Неизвестный клиент"}</strong><span className="min-w-0 truncate text-xs text-muted-foreground">· {item.petName || "без питомца"}</span></span><span className="mt-1 block truncate text-sm text-muted-foreground">{item.reason}</span><span className="mt-1 block truncate text-xs text-muted-foreground">{sourceLabels[item.source]}{item.branchName ? ` · ${item.branchName}` : ""}{item.doctorName ? ` · ${item.doctorName}` : ""}</span></span>
-              <span className="flex items-center justify-between gap-3 sm:flex-col sm:items-end sm:justify-center"><StatusPill item={item} /><span className={item.slaBreached ? "flex items-center gap-1 text-xs font-medium text-rose-700" : "text-xs text-muted-foreground"}>{item.slaBreached && <AlertTriangle className="size-3" />}{formatAge(item.ageMinutes)}</span></span>
-            </button>)}</div>}
-      </section>
-      <aside className="hidden lg:block"><div className="sticky top-4 rounded-xl border bg-card p-5">{selected ? <CaseWorkspace item={selected} options={options} canManage={canManage} onPatch={onPatch} navigate={navigate} /> : <div className="grid min-h-80 place-items-center text-center text-sm text-muted-foreground">Выберите обращение слева</div>}</div></aside>
-    </div>
-  </div>;
+  );
 }
 
 function StatusPill({ item }: { item: ReceptionCase }) {
@@ -322,19 +445,528 @@ function CaseWorkspace({ item, options, canManage, onPatch, navigate, showTitle 
   </div>;
 }
 
-function MetricsView({ metrics, period, setPeriod }: { metrics: Metrics; period: number; setPeriod: (period: number) => void }) {
-  const funnel = Object.entries(metrics.funnel) as Array<[keyof Metrics["funnel"], number]>;
-  const funnelLabels = { created: "Обращения", identified: "Клиент и питомец", scheduled: "Записаны", arrived: "Прибыли", started: "Приём начат", completed: "Завершены" };
+function MetricsView({
+  metrics,
+  period,
+  setPeriod,
+  options,
+  selectedBranchId,
+  setSelectedBranchId,
+  onDrillDown,
+}: {
+  metrics: Metrics;
+  period: number;
+  setPeriod: (period: number) => void;
+  options: Options;
+  selectedBranchId: string;
+  setSelectedBranchId: (id: string) => void;
+  onDrillDown: (params: { status?: string; staffId?: string; branchId?: string }) => void;
+}) {
+  const periodLabel = period === 1 ? "За последние 24 часа" : `За последние ${period} дней`;
   const maxHeat = Math.max(1, ...metrics.heatmap.map((item) => item.count));
-  return <div className="space-y-4">
-    <div className="flex justify-end gap-1">{[7, 30, 90].map((days) => <Button key={days} size="sm" variant={period === days ? "secondary" : "ghost"} onClick={() => setPeriod(days)}>{days} дней</Button>)}</div>
-    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4"><MetricCard icon={UsersRound} label="В работе сейчас" value={metrics.live.total} note={`${metrics.live.new} новых`} /><MetricCard icon={PersonStanding} label="У стойки" value={metrics.live.waitingRoom} note={`старейшее: ${formatAge(metrics.live.oldestMinutes)}`} /><MetricCard icon={AlertTriangle} label="Нарушен SLA" value={metrics.live.overdue} note={`${metrics.live.unassigned} без врача`} danger={metrics.live.overdue > 0} /><MetricCard icon={CalendarClock} label="Неудовлетворённый спрос" value={metrics.unmetDemand} note={`${metrics.live.callbacks} обратных звонков`} /></div>
-    {!metrics.funnel.created ? <div className="grid min-h-72 place-items-center rounded-xl border border-dashed bg-card p-8 text-center"><div><BarChart3 className="mx-auto mb-3 size-9 text-muted-foreground/40" /><p className="font-medium">За выбранный период обращений нет</p><p className="mt-1 max-w-md text-sm text-muted-foreground">Воронка, скорость и качество данных появятся после первого реального обращения. Нулевые показатели не считаются оценкой качества.</p></div></div> : <>
-      <div><h2 className="mb-3 text-sm font-semibold">Путь обращения</h2><div className="grid gap-4 xl:grid-cols-2"><Card><CardHeader><CardTitle className="text-base">Воронка обращения</CardTitle></CardHeader><CardContent className="space-y-3">{funnel.map(([key, value]) => <div key={key}><div className="mb-1 flex justify-between text-xs"><span>{funnelLabels[key]}</span><b>{value}</b></div><div className="h-2 rounded-full bg-muted"><div className="h-2 rounded-full bg-emerald-500" style={{ width: `${Math.max(value ? 3 : 0, value / metrics.funnel.created * 100)}%` }} /></div></div>)}</CardContent></Card><Card><CardHeader><CardTitle className="text-base">Скорость обработки, минут</CardTitle></CardHeader><CardContent className="grid gap-3 sm:grid-cols-2"><Timing label="До взятия" value={metrics.timing.claim} /><Timing label="До назначения врача" value={metrics.timing.assignment} /><Timing label="До результата" value={metrics.timing.resolution} /><Timing label="У стойки" value={metrics.timing.waitingRoom} /></CardContent></Card></div></div>
-      <div><h2 className="mb-3 text-sm font-semibold">Качество и распределение</h2><div className="grid gap-4 xl:grid-cols-2"><Card><CardHeader><CardTitle className="text-base">Источники и достоверность</CardTitle></CardHeader><CardContent className="space-y-2">{metrics.sources.map((item) => <div key={item.source} className="flex items-center justify-between rounded-lg border p-3 text-sm"><span>{sourceLabels[item.source] || item.source}</span><span><b>{item.count}</b><small className="ml-2 text-muted-foreground">{item.coverage === "automatic" ? "автоматически" : "события Heew"}</small></span></div>)}</CardContent></Card><Card><CardHeader><CardTitle className="text-base">Качество данных</CardTitle></CardHeader><CardContent><div className="mb-4 flex items-end justify-between"><div><div className="text-3xl font-semibold">{metrics.quality.completenessPercent}%</div><div className="text-xs text-muted-foreground">связаны клиент и питомец</div></div><UserRoundCheck className="size-8 text-emerald-500" /></div><div className="grid grid-cols-2 gap-2 text-center text-xs sm:grid-cols-5"><Quality value={metrics.quality.unlinked} label="не связаны" /><Quality value={metrics.quality.duplicateRisks} label="дубли" /><Quality value={metrics.quality.missingPhone} label="без телефона" /><Quality value={metrics.quality.reopened} label="переоткрыты" /><Quality value={metrics.quality.transfers} label="передачи" /></div></CardContent></Card><BreakdownCard title="Нагрузка по филиалам" items={metrics.branches.map((item) => ({ label: item.branch, value: item.count }))} /><BreakdownCard title="Результаты обращений" items={metrics.outcomes.map((item) => ({ label: item.outcome, value: item.count }))} /><Card className="xl:col-span-2"><CardHeader><CardTitle className="text-base">Нагрузка смены без рейтинга</CardTitle></CardHeader><CardContent className="grid gap-2 md:grid-cols-2 xl:grid-cols-3">{metrics.staff.map((item) => <div key={item.name} className="rounded-lg border p-3"><div className="font-medium">{item.name}</div><div className="mt-1 text-xs text-muted-foreground">Всего {item.total} · активных {item.active} · закрыто {item.closed}{item.overdue ? ` · SLA ${item.overdue}` : ""}</div></div>)}</CardContent></Card></div></div>
-      <Card><CardHeader><CardTitle className="text-base">Когда обращаются чаще</CardTitle></CardHeader><CardContent><div className="overflow-x-auto"><div className="grid min-w-[720px] grid-cols-[40px_repeat(12,minmax(44px,1fr))] gap-1 text-[10px]"><div />{Array.from({ length: 12 }, (_, index) => <div key={index} className="text-center text-muted-foreground">{index * 2}:00</div>)}{["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].flatMap((day) => [<div key={`${day}-label`} className="py-2 text-muted-foreground">{weekdayLabels[day]}</div>, ...Array.from({ length: 12 }, (_, index) => { const count = metrics.heatmap.filter((item) => item.weekday === day && item.hour >= index * 2 && item.hour < index * 2 + 2).reduce((sum, item) => sum + item.count, 0); return <div key={`${day}-${index}`} title={`${weekdayLabels[day]} ${index * 2}:00 · ${count}`} className="grid h-8 place-items-center rounded" style={{ backgroundColor: count ? `rgb(16 185 129 / ${0.12 + count / maxHeat * .75})` : "rgb(244 244 245)" }}>{count || ""}</div>; })])}</div></div></CardContent></Card>
-    </>}
-  </div>;
+  const operationalHours = [8, 10, 12, 14, 16, 18, 20];
+  const weekdays = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+  return (
+    <div className="space-y-5">
+      {/* Панель фильтров: филиал + выбор периода */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card p-3">
+        <div className="flex items-center gap-2">
+          <span className="text-xs font-medium text-muted-foreground">Филиал:</span>
+          <select
+            className="h-8 rounded-md border bg-background px-2.5 text-xs font-medium"
+            value={selectedBranchId}
+            onChange={(event) => setSelectedBranchId(event.target.value)}
+          >
+            <option value="">Все филиалы</option>
+            {options.branches.map((branch) => (
+              <option key={branch.id} value={branch.id}>{branch.name}</option>
+            ))}
+          </select>
+        </div>
+        <div className="flex items-center gap-1">
+          <span className="mr-1 text-xs text-muted-foreground">Период:</span>
+          {[1, 7, 30, 90].map((days) => (
+            <Button
+              key={days}
+              size="sm"
+              variant={period === days ? "secondary" : "ghost"}
+              onClick={() => setPeriod(days)}
+              className="h-8 px-3 text-xs"
+            >
+              {days === 1 ? "Сегодня" : `${days} дн`}
+            </Button>
+          ))}
+        </div>
+      </div>
+
+      {/* 1. ПУЛЬС СМЕНЫ (Live прямо сейчас) */}
+      <div className="rounded-xl border bg-card p-4 space-y-3">
+        <div className="flex items-center justify-between">
+          <div>
+            <h2 className="text-sm font-semibold">Оперативный пульс</h2>
+            <p className="text-xs text-muted-foreground">Текущее состояние смены · нажмите на карточку для перехода в очередь</p>
+          </div>
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300">
+            <span className="size-2 rounded-full bg-emerald-500 animate-pulse" />
+            В реальном времени
+          </span>
+        </div>
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          <button
+            type="button"
+            onClick={() => onDrillDown({ status: "active" })}
+            className="group flex items-center justify-between rounded-xl border p-3.5 text-left transition hover:border-primary/60 hover:bg-muted/40"
+          >
+            <div className="flex items-center gap-3">
+              <div className="rounded-lg bg-primary/10 p-2.5 text-primary group-hover:bg-primary group-hover:text-primary-foreground transition">
+                <UsersRound className="size-4" />
+              </div>
+              <div>
+                <p className="text-xs text-muted-foreground">В работе сейчас</p>
+                <p className="text-2xl font-semibold">{metrics.live.total}</p>
+                <p className="text-xs text-muted-foreground">{metrics.live.new} новых обращений</p>
+              </div>
+            </div>
+            <ArrowRight className="size-4 text-muted-foreground/40 group-hover:text-foreground transition" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onDrillDown({ status: "waiting_room" })}
+            className="group flex items-center justify-between rounded-xl border p-3.5 text-left transition hover:border-violet-400/60 hover:bg-muted/40"
+          >
+            <div className="flex items-center gap-3">
+              <div className="rounded-lg bg-violet-100 p-2.5 text-violet-700 group-hover:bg-violet-600 group-hover:text-white transition">
+                <PersonStanding className="size-4" />
+              </div>
+              <div>
+                <p className="text-xs text-muted-foreground">У стойки (в клинике)</p>
+                <p className="text-2xl font-semibold">{metrics.live.waitingRoom}</p>
+                <p className="text-xs text-muted-foreground">Старейшее: {formatAge(metrics.live.oldestMinutes)}</p>
+              </div>
+            </div>
+            <ArrowRight className="size-4 text-muted-foreground/40 group-hover:text-foreground transition" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onDrillDown({ status: "overdue" })}
+            className={`group flex items-center justify-between rounded-xl border p-3.5 text-left transition ${
+              metrics.live.overdue > 0
+                ? "border-rose-300 bg-rose-50/40 hover:bg-rose-50 dark:border-rose-900 dark:bg-rose-950/20"
+                : "hover:border-primary/60 hover:bg-muted/40"
+            }`}
+          >
+            <div className="flex items-center gap-3">
+              <div className={`rounded-lg p-2.5 transition ${metrics.live.overdue > 0 ? "bg-rose-100 text-rose-700 group-hover:bg-rose-600 group-hover:text-white" : "bg-muted text-muted-foreground"}`}>
+                <AlertTriangle className="size-4" />
+              </div>
+              <div>
+                <p className="text-xs text-muted-foreground">Нарушен SLA</p>
+                <p className={`text-2xl font-semibold ${metrics.live.overdue > 0 ? "text-rose-700 dark:text-rose-400" : ""}`}>{metrics.live.overdue}</p>
+                <p className="text-xs text-muted-foreground">{metrics.live.unassigned} ждут врача</p>
+              </div>
+            </div>
+            <ArrowRight className="size-4 text-muted-foreground/40 group-hover:text-foreground transition" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onDrillDown({ status: "callback" })}
+            className="group flex items-center justify-between rounded-xl border p-3.5 text-left transition hover:border-sky-400/60 hover:bg-muted/40"
+          >
+            <div className="flex items-center gap-3">
+              <div className="rounded-lg bg-sky-100 p-2.5 text-sky-700 group-hover:bg-sky-600 group-hover:text-white transition">
+                <CalendarClock className="size-4" />
+              </div>
+              <div>
+                <p className="text-xs text-muted-foreground">Ждут звонка</p>
+                <p className="text-2xl font-semibold">{metrics.live.callbacks}</p>
+                <p className="text-xs text-muted-foreground">Обратные звонки клиентам</p>
+              </div>
+            </div>
+            <ArrowRight className="size-4 text-muted-foreground/40 group-hover:text-foreground transition" />
+          </button>
+        </div>
+      </div>
+
+      {/* 2. ИТОГИ ЗА ВЫБРАННЫЙ ПЕРИОД */}
+      <div className="space-y-3">
+        <div className="flex items-center justify-between">
+          <h2 className="text-sm font-semibold">{periodLabel}</h2>
+          <span className="text-xs text-muted-foreground">Сводные показатели эффективности</span>
+        </div>
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          <Card>
+            <CardContent className="p-4">
+              <div className="flex items-center justify-between text-xs text-muted-foreground">
+                <span>Всего обращений</span>
+                <UsersRound className="size-4 text-muted-foreground/60" />
+              </div>
+              <p className="mt-2 text-2xl font-semibold">{metrics.funnel.created}</p>
+              <p className="mt-1 text-xs text-muted-foreground">Все каналы за выбранный период</p>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardContent className="p-4">
+              <div className="flex items-center justify-between text-xs text-muted-foreground">
+                <span>Конверсия в запись</span>
+                <TrendingUp className="size-4 text-emerald-600" />
+              </div>
+              <p className="mt-2 text-2xl font-semibold text-emerald-600">{metrics.conversionPercent || 0}%</p>
+              <p className="mt-1 text-xs text-muted-foreground">{metrics.funnel.scheduled} обращений перешли в приём</p>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardContent className="p-4">
+              <div className="flex items-center justify-between text-xs text-muted-foreground">
+                <span>Время реакции</span>
+                <Clock3 className="size-4 text-muted-foreground/60" />
+              </div>
+              <p className="mt-2 text-2xl font-semibold">{metrics.timing.claim.median} мин</p>
+              <p className="mt-1 text-xs text-muted-foreground">В 90% случаев: до {metrics.timing.claim.p90} мин</p>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardContent className="p-4">
+              <div className="flex items-center justify-between text-xs text-muted-foreground">
+                <span>Потерянный спрос</span>
+                <CalendarClock className="size-4 text-amber-600" />
+              </div>
+              <p className="mt-2 text-2xl font-semibold text-amber-600">{metrics.unmetDemand}</p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                {metrics.unmetDetails?.noSlot || 0} нет окон · {metrics.unmetDetails?.cancelled || 0} отказов
+              </p>
+            </CardContent>
+          </Card>
+        </div>
+      </div>
+
+      {!metrics.funnel.created ? (
+        <div className="grid min-h-72 place-items-center rounded-xl border border-dashed bg-card p-8 text-center">
+          <div>
+            <BarChart3 className="mx-auto mb-3 size-9 text-muted-foreground/40" />
+            <p className="font-medium">За выбранный период обращений нет</p>
+            <p className="mt-1 max-w-md text-sm text-muted-foreground">
+              Воронка, скорость и качество данных появятся после первого обращения в выбранном филиале за этот период.
+            </p>
+          </div>
+        </div>
+      ) : (
+        <>
+          {/* 3. ДВА ПОТОКА ОБРАЩЕНИЙ: УДАЛЕННЫЙ vs ОЧНЫЙ */}
+          <div>
+            <div className="mb-3 flex items-center justify-between">
+              <div>
+                <h2 className="text-sm font-semibold">Потоки обращений</h2>
+                <p className="text-xs text-muted-foreground">Раздельный учёт удалённых звонков/заявок и живой очереди у стойки</p>
+              </div>
+            </div>
+            <div className="grid gap-4 xl:grid-cols-2">
+              {/* Удаленный поток */}
+              <Card>
+                <CardHeader className="pb-3">
+                  <div className="flex items-center justify-between">
+                    <CardTitle className="text-base">Звонки и онлайн-заявки</CardTitle>
+                    <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-semibold text-emerald-800">
+                      Конверсия в запись: {metrics.remoteFunnel?.conversionPercent || 0}%
+                    </span>
+                  </div>
+                </CardHeader>
+                <CardContent className="space-y-3">
+                  <FunnelStage
+                    label="Поступило обращений"
+                    count={metrics.remoteFunnel?.created || 0}
+                    total={metrics.remoteFunnel?.created || 1}
+                    colorClass="bg-sky-500"
+                  />
+                  <FunnelStage
+                    label="Клиент и питомец заполнены"
+                    count={metrics.remoteFunnel?.identified || 0}
+                    total={metrics.remoteFunnel?.created || 1}
+                    colorClass="bg-indigo-500"
+                  />
+                  <FunnelStage
+                    label="Записаны на приём"
+                    count={metrics.remoteFunnel?.scheduled || 0}
+                    total={metrics.remoteFunnel?.created || 1}
+                    colorClass="bg-emerald-500"
+                  />
+                  <FunnelStage
+                    label="Приём состоялся"
+                    count={metrics.remoteFunnel?.completed || 0}
+                    total={metrics.remoteFunnel?.created || 1}
+                    colorClass="bg-teal-600"
+                  />
+                </CardContent>
+              </Card>
+
+              {/* Очный поток: Живая очередь */}
+              <Card>
+                <CardHeader className="pb-3">
+                  <div className="flex items-center justify-between">
+                    <CardTitle className="text-base">Живая очередь (у стойки)</CardTitle>
+                    <span className="rounded-full bg-violet-100 px-2.5 py-0.5 text-xs font-semibold text-violet-800">
+                      Обслужено: {metrics.walkInFunnel?.completionPercent || 0}%
+                    </span>
+                  </div>
+                </CardHeader>
+                <CardContent className="space-y-3">
+                  <FunnelStage
+                    label="Прибыли в клинику"
+                    count={metrics.walkInFunnel?.created || 0}
+                    total={metrics.walkInFunnel?.created || 1}
+                    colorClass="bg-violet-500"
+                  />
+                  <FunnelStage
+                    label="Оформлены в базе"
+                    count={metrics.walkInFunnel?.identified || 0}
+                    total={metrics.walkInFunnel?.created || 1}
+                    colorClass="bg-purple-500"
+                  />
+                  <FunnelStage
+                    label="Переданы врачу"
+                    count={metrics.walkInFunnel?.assignedDoctor || 0}
+                    total={metrics.walkInFunnel?.created || 1}
+                    colorClass="bg-amber-500"
+                  />
+                  <FunnelStage
+                    label="Приём начат"
+                    count={metrics.walkInFunnel?.started || 0}
+                    total={metrics.walkInFunnel?.created || 1}
+                    colorClass="bg-emerald-500"
+                  />
+                  <FunnelStage
+                    label="Приём завершён"
+                    count={metrics.walkInFunnel?.completed || 0}
+                    total={metrics.walkInFunnel?.created || 1}
+                    colorClass="bg-teal-600"
+                  />
+                </CardContent>
+              </Card>
+            </div>
+          </div>
+
+          {/* 4. НАГРУЗКА И КАНАЛЫ ОБРАЩЕНИЯ */}
+          <div className="grid gap-4 xl:grid-cols-2">
+            {/* Тепловая карта часов пик */}
+            <Card>
+              <CardHeader className="pb-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <CardTitle className="text-base">Когда обращаются чаще</CardTitle>
+                  {metrics.peak && metrics.peak.count > 0 ? (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-medium text-amber-800">
+                      <Flame className="size-3" />
+                      Пик: {weekdayLabels[metrics.peak.weekday] || metrics.peak.weekday}, {metrics.peak.hour}:00–{metrics.peak.hour + 2}:00 ({metrics.peak.count} обр.)
+                    </span>
+                  ) : (
+                    <span className="text-xs text-muted-foreground">Равномерное распределение</span>
+                  )}
+                </div>
+              </CardHeader>
+              <CardContent>
+                <div className="overflow-x-auto">
+                  <div className="grid min-w-[540px] grid-cols-[36px_repeat(7,minmax(48px,1fr))] gap-1 text-[11px]">
+                    <div />
+                    {operationalHours.map((hour) => (
+                      <div key={hour} className="text-center text-xs font-medium text-muted-foreground">
+                        {hour}:00
+                      </div>
+                    ))}
+                    {weekdays.flatMap((day) => [
+                      <div key={`${day}-label`} className="py-2 font-medium text-muted-foreground">
+                        {weekdayLabels[day]}
+                      </div>,
+                      ...operationalHours.map((hour) => {
+                        const count = metrics.heatmap
+                          .filter((item) => item.weekday === day && item.hour >= hour && item.hour < hour + 2)
+                          .reduce((sum, item) => sum + item.count, 0);
+                        return (
+                          <div
+                            key={`${day}-${hour}`}
+                            title={`${weekdayLabels[day]} ${hour}:00–${hour + 2}:00 · Обращений: ${count}`}
+                            className="grid h-8 place-items-center rounded transition-colors"
+                            style={{
+                              backgroundColor: count
+                                ? `rgb(16 185 129 / ${Math.min(1, 0.15 + (count / maxHeat) * 0.85)})`
+                                : "rgb(244 244 245)",
+                              color: count && count / maxHeat > 0.5 ? "white" : "inherit",
+                              fontWeight: count ? 600 : 400,
+                            }}
+                          >
+                            {count || ""}
+                          </div>
+                        );
+                      }),
+                    ])}
+                  </div>
+                </div>
+                <p className="mt-3 text-right text-[11px] text-muted-foreground">
+                  Показаны рабочие часы клиники (08:00–22:00)
+                </p>
+              </CardContent>
+            </Card>
+
+            {/* Источники обращений */}
+            <Card>
+              <CardHeader className="pb-2">
+                <CardTitle className="text-base">Источники обращений</CardTitle>
+              </CardHeader>
+              <CardContent>
+                <div className="divide-y text-sm">
+                  {metrics.sources.map((item) => (
+                    <div key={item.source} className="flex items-center justify-between py-2.5 first:pt-0 last:pb-0">
+                      <div>
+                        <span className="font-medium">{sourceLabels[item.source] || item.source}</span>
+                        <span className="ml-2 rounded-md bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                          {item.coverage === "automatic" ? "автоматически" : "события Heew"}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-4 text-xs">
+                        <span>Записано: <b>{item.scheduled || 0}</b></span>
+                        <span className="font-semibold text-emerald-600">
+                          {item.conversionPercent !== undefined ? `${item.conversionPercent}%` : "—"}
+                        </span>
+                        <span className="w-12 text-right font-medium">{item.count} обр.</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </CardContent>
+            </Card>
+          </div>
+
+          {/* 5. РАБОТА СОТРУДНИКОВ СМЕНЫ */}
+          <Card>
+            <CardHeader className="pb-3">
+              <div className="flex items-center justify-between">
+                <div>
+                  <CardTitle className="text-base">Нагрузка и дисциплина администраторов</CardTitle>
+                  <p className="text-xs text-muted-foreground">Количество обращений, конверсия в запись и время ответа</p>
+                </div>
+              </div>
+            </CardHeader>
+            <CardContent>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b text-muted-foreground">
+                    <tr>
+                      <th className="pb-2 font-medium">Сотрудник</th>
+                      <th className="pb-2 text-center font-medium">В работе</th>
+                      <th className="pb-2 text-center font-medium">Всего</th>
+                      <th className="pb-2 text-center font-medium">Записано на приём</th>
+                      <th className="pb-2 text-center font-medium">Конверсия</th>
+                      <th className="pb-2 text-center font-medium">Время реакции</th>
+                      <th className="pb-2 text-center font-medium">Превышений SLA</th>
+                      <th className="pb-2 text-right font-medium">Действие</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y">
+                    {metrics.staff.map((item) => (
+                      <tr key={item.name} className="hover:bg-muted/30 transition-colors">
+                        <td className="py-3 font-medium">{item.name}</td>
+                        <td className="py-3 text-center">{item.active}</td>
+                        <td className="py-3 text-center">{item.total}</td>
+                        <td className="py-3 text-center font-semibold text-foreground">{item.scheduled || 0}</td>
+                        <td className="py-3 text-center">
+                          <span className={`inline-flex items-center rounded-md px-1.5 py-0.5 font-medium ${
+                            (item.conversionPercent || 0) >= 50
+                              ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300"
+                              : "bg-muted text-muted-foreground"
+                          }`}>
+                            {item.conversionPercent || 0}%
+                          </span>
+                        </td>
+                        <td className="py-3 text-center text-muted-foreground">
+                          {typeof item.claimMedian === "number" && item.claimMedian > 0 ? `${item.claimMedian} мин` : "—"}
+                        </td>
+                        <td className="py-3 text-center">
+                          {item.overdue > 0 ? (
+                            <span className="inline-flex items-center gap-1 rounded-md bg-rose-50 px-1.5 py-0.5 font-medium text-rose-700 dark:bg-rose-950/40 dark:text-rose-300">
+                              <AlertTriangle className="size-3" />
+                              {item.overdue}
+                            </span>
+                          ) : (
+                            <span className="text-muted-foreground">0</span>
+                          )}
+                        </td>
+                        <td className="py-3 text-right">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-7 px-2 text-[11px]"
+                            onClick={() => onDrillDown({ staffId: item.membershipId ? String(item.membershipId) : undefined })}
+                          >
+                            К обращениям
+                          </Button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </CardContent>
+          </Card>
+
+          {/* 6. КАЧЕСТВО ДАННЫХ И СКОРОСТЬ ОБРАБОТКИ */}
+          <div className="grid gap-4 xl:grid-cols-2">
+            <Card>
+              <CardHeader className="pb-3">
+                <CardTitle className="text-base">Качество данных</CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <div className="flex items-end justify-between">
+                  <div>
+                    <div className="text-3xl font-semibold">{metrics.quality.completenessPercent}%</div>
+                    <div className="text-xs text-muted-foreground">связаны клиент и питомец</div>
+                  </div>
+                  <UserRoundCheck className="size-8 text-emerald-500" />
+                </div>
+                <div className="grid grid-cols-2 gap-2 text-center text-xs sm:grid-cols-5">
+                  <Quality value={metrics.quality.unlinked} label="не связаны" />
+                  <Quality value={metrics.quality.duplicateRisks} label="дубли" />
+                  <Quality value={metrics.quality.missingPhone} label="без телефона" />
+                  <Quality value={metrics.quality.reopened} label="переоткрыты" />
+                  <Quality value={metrics.quality.transfers} label="передачи" />
+                </div>
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader className="pb-3">
+                <CardTitle className="text-base">Скорость обработки обращений</CardTitle>
+              </CardHeader>
+              <CardContent className="grid gap-3 sm:grid-cols-2">
+                <Timing label="До взятия в работу" value={metrics.timing.claim} />
+                <Timing label="До назначения врача" value={metrics.timing.assignment} />
+                <Timing label="До закрытия обращения" value={metrics.timing.resolution} />
+                <Timing label="Ожидание у стойки" value={metrics.timing.waitingRoom} />
+              </CardContent>
+            </Card>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+function FunnelStage({ label, count, total, colorClass }: { label: string; count: number; total: number; colorClass: string }) {
+  const percent = total > 0 ? Math.round((count / total) * 100) : 0;
+  return (
+    <div>
+      <div className="mb-1 flex justify-between text-xs">
+        <span className="font-medium">{label}</span>
+        <span><b>{count}</b> <span className="text-muted-foreground font-normal">({percent}%)</span></span>
+      </div>
+      <div className="h-2 rounded-full bg-muted overflow-hidden">
+        <div className={`h-full rounded-full ${colorClass}`} style={{ width: `${Math.max(count ? 3 : 0, percent)}%` }} />
+      </div>
+    </div>
+  );
 }
 
 function SegmentTiming({ metrics }: { metrics: Metrics }) {
@@ -343,13 +975,52 @@ function SegmentTiming({ metrics }: { metrics: Metrics }) {
     { key: "branches" as const, title: "Скорость по филиалам", label: (value: string) => value },
     { key: "outcomes" as const, title: "Скорость по результатам", label: (value: string) => value === "open" ? "Открытые" : value === "handled" ? "Обработаны" : value },
   ];
-  return <div className="grid gap-4 xl:grid-cols-3">{groups.map((group) => <Card key={group.key}><CardHeader><CardTitle className="text-base">{group.title}</CardTitle></CardHeader><CardContent className="overflow-x-auto"><div className="min-w-[360px] space-y-2">{metrics.segments[group.key].map((item) => <div key={item.label} className="grid grid-cols-[minmax(100px,1fr)_38px_64px_64px] items-center gap-2 border-b pb-2 text-xs last:border-0"><span className="truncate font-medium">{group.label(item.label)}</span><span className="text-right">n={item.count}</span><span className="text-right text-muted-foreground" title="Median до взятия">M {item.claimMedian}</span><span className="text-right text-muted-foreground" title="P90 до результата">P90 {item.resolutionP90}</span></div>)}</div></CardContent></Card>)}</div>;
+  return (
+    <div className="grid gap-4 xl:grid-cols-3">
+      {groups.map((group) => (
+        <Card key={group.key}>
+          <CardHeader className="pb-2">
+            <CardTitle className="text-base">{group.title}</CardTitle>
+          </CardHeader>
+          <CardContent className="overflow-x-auto">
+            <div className="min-w-[320px]">
+              <div className="grid grid-cols-[minmax(100px,1fr)_40px_70px_70px] pb-1.5 text-[11px] font-medium text-muted-foreground border-b">
+                <span>Категория</span>
+                <span className="text-right">Кол-во</span>
+                <span className="text-right" title="Обычно (медиана)">До взятия</span>
+                <span className="text-right" title="90% обращений">До закрытия</span>
+              </div>
+              <div className="divide-y">
+                {metrics.segments[group.key].map((item) => (
+                  <div key={item.label} className="grid grid-cols-[minmax(100px,1fr)_40px_70px_70px] items-center py-2 text-xs">
+                    <span className="truncate font-medium">{group.label(item.label)}</span>
+                    <span className="text-right text-muted-foreground">{item.count}</span>
+                    <span className="text-right font-medium">{item.claimMedian} мин</span>
+                    <span className="text-right text-muted-foreground">{item.resolutionP90} мин</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+      ))}
+    </div>
+  );
 }
 
 function Field({ label, className = "", children }: { label: string; className?: string; children: React.ReactNode }) { return <div className={className}><Label className="mb-1.5 block">{label}</Label>{children}</div>; }
 function Info({ label, value, danger }: { label: string; value: string; danger?: boolean }) { return <div className="rounded-lg border p-3"><div className="text-xs text-muted-foreground">{label}</div><div className={danger ? "mt-1 font-medium text-amber-700" : "mt-1 font-medium"}>{value}</div></div>; }
-function MetricCard({ icon: Icon, label, value, note, danger }: { icon: typeof Clock3; label: string; value: number; note: string; danger?: boolean }) { return <Card><CardContent className="flex items-center gap-3 p-4"><div className={danger ? "rounded-lg bg-amber-100 p-2 text-amber-700" : "rounded-lg bg-muted p-2"}><Icon className="size-4" /></div><div><p className="text-xs text-muted-foreground">{label}</p><p className="text-xl font-semibold">{value}</p><p className="text-xs text-muted-foreground">{note}</p></div></CardContent></Card>; }
-function Timing({ label, value }: { label: string; value: { median: number; p90: number; coverage: number } }) { return <div className="rounded-xl bg-muted p-3"><p className="text-xs text-muted-foreground">{label}</p><p className="mt-1 text-xl font-semibold">{value.median}</p><p className="text-xs text-muted-foreground">P90: {value.p90} · n={value.coverage}</p></div>; }
+function Timing({ label, value }: { label: string; value: { median: number; p90: number; coverage: number } }) {
+  return (
+    <div className="rounded-xl border bg-muted/30 p-3">
+      <p className="text-xs text-muted-foreground">{label}</p>
+      <div className="mt-1 flex items-baseline gap-1.5">
+        <span className="text-2xl font-semibold">{value.median}</span>
+        <span className="text-xs text-muted-foreground">мин обычно</span>
+      </div>
+      <p className="mt-0.5 text-[11px] text-muted-foreground">В 90% случаев: до {value.p90} мин · n={value.coverage}</p>
+    </div>
+  );
+}
 function Quality({ value, label }: { value: number; label: string }) { return <div className="rounded-lg bg-muted p-2"><b className="block text-base">{value}</b><span className="text-muted-foreground">{label}</span></div>; }
-function BreakdownCard({ title, items }: { title: string; items: Array<{ label: string; value: number }> }) { const max = Math.max(1, ...items.map((item) => item.value)); return <Card><CardHeader><CardTitle className="text-base">{title}</CardTitle></CardHeader><CardContent className="space-y-3">{items.length ? items.map((item) => <div key={item.label}><div className="mb-1 flex justify-between text-xs"><span>{item.label}</span><b>{item.value}</b></div><div className="h-1.5 rounded-full bg-muted"><div className="h-1.5 rounded-full bg-sky-500" style={{ width: `${item.value / max * 100}%` }} /></div></div>) : <Empty text="Нет данных" />}</CardContent></Card>; }
-function Empty({ text }: { text: string }) { return <p className="py-8 text-center text-sm text-muted-foreground">{text}</p>; }
+

@@ -122,6 +122,33 @@ export function PayrollPage() {
     }
   };
 
+  const handleDeleteHoliday = async (id: string) => {
+    try {
+      await api(`/api/payroll/holidays/${id}`, { method: "DELETE" });
+      toast.success("Праздничный день удалён");
+      await load();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Ошибка удаления");
+    }
+  };
+
+  const handlePopulateRuHolidays = async (year?: number) => {
+    try {
+      const res = await api("/api/payroll/holidays/populate-ru", {
+        method: "POST",
+        body: JSON.stringify(year ? { year } : {}),
+      });
+      toast.success(
+        res.addedCount > 0
+          ? `Добавлено ${res.addedCount} праздников РФ (всего: ${res.totalCount})`
+          : `Все праздники РФ уже добавлены (всего: ${res.totalCount})`
+      );
+      await load();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Ошибка заполнения праздников");
+    }
+  };
+
   if (loading) {
     return (
       <div className="flex min-h-[420px] items-center justify-center gap-2.5 text-sm text-muted-foreground">
@@ -309,6 +336,8 @@ export function PayrollPage() {
             holidays={context?.holidays || []}
             canManage={canManage}
             onNewHoliday={() => setDialog("holiday")}
+            onDeleteHoliday={handleDeleteHoliday}
+            onPopulateRuHolidays={handlePopulateRuHolidays}
           />
         </TabsContent>
       </Tabs>

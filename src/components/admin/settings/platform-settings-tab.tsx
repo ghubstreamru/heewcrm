@@ -1,12 +1,12 @@
 import React, { useEffect, useState } from 'react';
-import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { toast } from 'sonner';
-import { Globe, Shield, Server, Save, Mail, Settings, ShieldAlert } from 'lucide-react';
+import { Globe, Shield, Save, Mail, ShieldAlert } from 'lucide-react';
 import { useAuth } from '@/context/auth-context';
 
 export const PlatformSettingsTab: React.FC = () => {
@@ -26,6 +26,27 @@ export const PlatformSettingsTab: React.FC = () => {
     smtp_user: '',
   });
   const [isSaving, setIsSaving] = useState(false);
+  const [committedSettings, setCommittedSettings] = useState<Record<string, unknown> | null>(null);
+  const [isDirty, setIsDirty] = useState(false);
+
+  // Реактивность формы: черновик сравнивается с подтверждённым сервером, а не мутирует эталон
+  useEffect(() => {
+    if (!committedSettings) return;
+    const dirty =
+      settingsForm.platform_name !== (committedSettings.platform_name || '') ||
+      settingsForm.seo_title !== (committedSettings.seo_title || '') ||
+      settingsForm.seo_description !== (committedSettings.seo_description || '') ||
+      settingsForm.seo_keywords !== (committedSettings.seo_keywords || '') ||
+      settingsForm.favicon_emoji !== (committedSettings.favicon_emoji || '') ||
+      settingsForm.allow_owner_registration !== (committedSettings.allow_owner_registration === 'true') ||
+      settingsForm.allow_staff_sandboxes !== (committedSettings.allow_staff_sandboxes !== 'false') ||
+      settingsForm.maintenance_mode !== (committedSettings.maintenance_mode === 'true') ||
+      settingsForm.maintenance_message !== (committedSettings.maintenance_message || '') ||
+      settingsForm.smtp_host !== (committedSettings.smtp_host || '') ||
+      settingsForm.smtp_port !== (committedSettings.smtp_port || '') ||
+      settingsForm.smtp_user !== (committedSettings.smtp_user || '');
+    setIsDirty(dirty);
+  }, [settingsForm, committedSettings]);
 
   useEffect(() => {
     if (settings) {
@@ -43,27 +64,33 @@ export const PlatformSettingsTab: React.FC = () => {
         smtp_port: settings.smtp_port || '',
         smtp_user: settings.smtp_user || '',
       });
+      setCommittedSettings({ ...settings });
     }
   }, [settings]);
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isDirty) return;
     setIsSaving(true);
     try {
+      const payload: Record<string, string> = {
+        ...settingsForm,
+        allow_owner_registration: String(settingsForm.allow_owner_registration),
+        allow_staff_sandboxes: String(settingsForm.allow_staff_sandboxes),
+        maintenance_mode: String(settingsForm.maintenance_mode),
+      };
+
       const res = await fetch('/api/settings', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'same-origin',
-        body: JSON.stringify({
-          ...settingsForm,
-          allow_owner_registration: String(settingsForm.allow_owner_registration),
-          allow_staff_sandboxes: String(settingsForm.allow_staff_sandboxes),
-          maintenance_mode: String(settingsForm.maintenance_mode),
-        }),
+        body: JSON.stringify(payload),
       });
       const data = await res.json();
       if (res.ok) {
         toast.success('Настройки платформы сохранены');
+        setSettingsForm((prev) => ({ ...prev, yookassa_secret_key: '' }));
+        setCommittedSettings({ ...settingsForm, yookassa_secret_key: '' } as unknown as Record<string, unknown>);
         refreshSettings();
       } else {
         toast.error(data.error || 'Ошибка при сохранении настроек');
@@ -76,22 +103,22 @@ export const PlatformSettingsTab: React.FC = () => {
   };
 
   return (
-    <form onSubmit={handleSaveSettings} className="space-y-6 animate-fade-in">
+    <form onSubmit={handleSaveSettings} className="space-y-4 animate-fade-in">
       {/* Брендинг & SEO */}
-      <Card className="border-border/60 shadow-xl bg-card rounded-2xl overflow-hidden">
-        <CardHeader className="pb-4">
+      <Card className="border-border/80 shadow-xs bg-card rounded overflow-hidden">
+        <CardHeader className="pb-3 border-b border-border/60">
           <div className="flex items-center gap-2">
-            <Globe className="h-5 w-5 text-primary" />
-            <CardTitle className="text-lg font-bold">Брендинг & SEO настройки</CardTitle>
+            <Globe className="h-4 w-4 text-primary" />
+            <CardTitle className="text-xs font-bold uppercase tracking-wider text-foreground">Брендинг & SEO настройки</CardTitle>
           </div>
           <CardDescription className="text-xs">
             Настройте имя и описание вашей платформы Heew. Эти данные влияют на страницу логина и индексацию поисковыми системами.
           </CardDescription>
         </CardHeader>
-        <CardContent className="space-y-4 px-6">
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div className="space-y-1.5">
-              <Label htmlFor="platform_name" className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+        <CardContent className="space-y-3 p-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div className="space-y-1">
+              <Label htmlFor="platform_name" className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
                 Название платформы (Бренд)
               </Label>
               <Input
@@ -99,19 +126,19 @@ export const PlatformSettingsTab: React.FC = () => {
                 value={settingsForm.platform_name}
                 onChange={(e) => setSettingsForm({ ...settingsForm, platform_name: e.target.value })}
                 placeholder="Heew"
-                className="bg-background/50 h-10 rounded-lg"
+                className="bg-background h-8 text-xs rounded"
               />
             </div>
-            <div className="space-y-1.5">
-              <Label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Фирменный знак</Label>
-              <div className="flex h-10 items-center gap-3 rounded-lg border bg-background/50 px-3">
-                <img src="/favicon.svg" alt="" className="h-6 w-auto" />
+            <div className="space-y-1">
+              <Label className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">Фирменный знак</Label>
+              <div className="flex h-8 items-center gap-2.5 rounded border bg-background px-2.5">
+                <img src="/favicon.svg" alt="" className="h-4 w-auto" />
                 <span className="text-xs text-muted-foreground">Единый логотип Heew</span>
               </div>
             </div>
           </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="seo_title" className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+          <div className="space-y-1">
+            <Label htmlFor="seo_title" className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
               SEO Заголовок (Meta Title)
             </Label>
             <Input
@@ -119,11 +146,11 @@ export const PlatformSettingsTab: React.FC = () => {
               value={settingsForm.seo_title}
               onChange={(e) => setSettingsForm({ ...settingsForm, seo_title: e.target.value })}
               placeholder="Heew — Облачная автоматизация ветклиник"
-              className="bg-background/50 h-10 rounded-lg"
+              className="bg-background h-8 text-xs rounded"
             />
           </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="seo_desc" className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+          <div className="space-y-1">
+            <Label htmlFor="seo_desc" className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
               SEO Описание (Meta Description)
             </Label>
             <Textarea
@@ -132,11 +159,11 @@ export const PlatformSettingsTab: React.FC = () => {
               onChange={(e) => setSettingsForm({ ...settingsForm, seo_description: e.target.value })}
               placeholder="Краткое описание платформы для поисковиков..."
               rows={2}
-              className="bg-background/50 rounded-lg text-xs"
+              className="bg-background rounded text-xs"
             />
           </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="seo_keys" className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+          <div className="space-y-1">
+            <Label htmlFor="seo_keys" className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
               SEO Ключевые слова
             </Label>
             <Input
@@ -144,31 +171,30 @@ export const PlatformSettingsTab: React.FC = () => {
               value={settingsForm.seo_keywords}
               onChange={(e) => setSettingsForm({ ...settingsForm, seo_keywords: e.target.value })}
               placeholder="ветклиника, автоматизация, CRM, Heew"
-              className="bg-background/50 h-10 rounded-lg"
+              className="bg-background h-8 text-xs rounded"
             />
           </div>
         </CardContent>
       </Card>
 
       {/* Безопасность & Доступ */}
-      <Card className="border-border/60 shadow-xl bg-card rounded-2xl overflow-hidden">
-        <CardHeader className="pb-4">
+      <Card className="border-border/80 shadow-xs bg-card rounded overflow-hidden">
+        <CardHeader className="pb-3 border-b border-border/60">
           <div className="flex items-center gap-2">
-            <Shield className="h-5 w-5 text-primary" />
-            <CardTitle className="text-lg font-bold">Безопасность & Доступ к платформе</CardTitle>
+            <Shield className="h-4 w-4 text-primary" />
+            <CardTitle className="text-xs font-bold uppercase tracking-wider text-foreground">Безопасность & Доступ к платформе</CardTitle>
           </div>
           <CardDescription className="text-xs">
             Управляйте возможностью регистрации новых владельцев, созданием тестовых песочниц для сотрудников и техническими работами.
           </CardDescription>
         </CardHeader>
-        <CardContent className="space-y-4 px-6">
-          {/* Регистрация владельцев */}
-          <div className="flex items-center justify-between p-4 rounded-xl border border-border/50 bg-muted/20">
-            <div className="space-y-1">
-              <Label htmlFor="allow_owner_reg" className="text-sm font-bold">
+        <CardContent className="space-y-3 p-4">
+          <div className="flex items-center justify-between p-3 rounded border border-border/60 bg-muted/20">
+            <div className="space-y-0.5">
+              <Label htmlFor="allow_owner_reg" className="text-xs font-bold">
                 Публичная регистрация владельцев клиник
               </Label>
-              <p className="text-xs text-muted-foreground max-w-xl">
+              <p className="text-[11px] text-muted-foreground max-w-xl">
                 Если выключено, регистрация на странице входа будет скрыта. Новые клиники сможет добавлять только Супер-администратор.
               </p>
             </div>
@@ -182,13 +208,12 @@ export const PlatformSettingsTab: React.FC = () => {
             />
           </div>
 
-          {/* Тестовые кабинеты для сотрудников (Песочницы) */}
-          <div className="flex items-center justify-between p-4 rounded-xl border border-border/50 bg-muted/20">
-            <div className="space-y-1">
-              <Label htmlFor="allow_sandboxes" className="text-sm font-bold">
+          <div className="flex items-center justify-between p-3 rounded border border-border/60 bg-muted/20">
+            <div className="space-y-0.5">
+              <Label htmlFor="allow_sandboxes" className="text-xs font-bold">
                 Личные тестовые клиники (Песочницы) для сотрудников CRM
               </Label>
-              <p className="text-xs text-muted-foreground max-w-xl">
+              <p className="text-[11px] text-muted-foreground max-w-xl">
                 Разрешает сотрудникам платформы (суперадминистраторам и техподдержке) создавать и использовать персональные тестовые клиники для обучения и проверки сценариев.
               </p>
             </div>
@@ -202,13 +227,12 @@ export const PlatformSettingsTab: React.FC = () => {
             />
           </div>
 
-          {/* Режим обслуживания */}
-          <div className="flex items-center justify-between p-4 rounded-xl border border-destructive/30 bg-destructive/5">
-            <div className="space-y-1">
-              <Label htmlFor="maint_mode" className="text-sm font-bold text-destructive">
+          <div className="flex items-center justify-between p-3 rounded border border-destructive/30 bg-destructive/5">
+            <div className="space-y-0.5">
+              <Label htmlFor="maint_mode" className="text-xs font-bold text-destructive">
                 Режим обслуживания (Maintenance Mode)
               </Label>
-              <p className="text-xs text-muted-foreground max-w-xl">
+              <p className="text-[11px] text-muted-foreground max-w-xl">
                 Включает режим технических работ для всей платформы. Все роли, кроме Супер-админа, увидят сообщение-заглушку.
               </p>
             </div>
@@ -223,7 +247,7 @@ export const PlatformSettingsTab: React.FC = () => {
           </div>
 
           {settingsForm.maintenance_mode && (
-            <div className="space-y-2 animate-fade-in p-4 rounded-xl border border-destructive/20 bg-destructive/5">
+            <div className="space-y-2 animate-fade-in p-3 rounded border border-destructive/20 bg-destructive/5">
               <div className="flex items-center gap-1.5 text-destructive font-bold text-xs uppercase tracking-wider mb-1">
                 <ShieldAlert className="h-4 w-4" />
                 Сообщение о технических работах
@@ -231,88 +255,82 @@ export const PlatformSettingsTab: React.FC = () => {
               <Textarea
                 id="maint_msg"
                 value={settingsForm.maintenance_message}
-                onChange={(e) => setSettingsForm({ ...settingsForm, maintenance_message: e.target.value })}
-                placeholder="Напишите причину и примерное время завершения работ..."
+                onChange={(e) =>
+                  setSettingsForm({ ...settingsForm, maintenance_message: e.target.value })
+                }
+                placeholder="Сервис временно недоступен в связи с плановыми работами..."
                 rows={2}
-                className="bg-background/50 border-destructive/30 focus-visible:ring-destructive rounded-lg text-xs"
+                className="bg-background rounded text-xs"
               />
             </div>
           )}
         </CardContent>
       </Card>
 
-      {/* Почтовый сервер (SMTP) */}
-      <Card className="border-border/60 shadow-xl bg-card rounded-2xl overflow-hidden">
-        <CardHeader className="pb-4">
+      {/* SMTP Настройки */}
+      <Card className="border-border/80 shadow-xs bg-card rounded overflow-hidden">
+        <CardHeader className="pb-3 border-b border-border/60">
           <div className="flex items-center gap-2">
-            <Server className="h-5 w-5 text-primary" />
-            <CardTitle className="text-lg font-bold">Почтовый сервер (SMTP)</CardTitle>
+            <Mail className="h-4 w-4 text-primary" />
+            <CardTitle className="text-xs font-bold uppercase tracking-wider text-foreground">SMTP Настройки (Уведомления)</CardTitle>
           </div>
           <CardDescription className="text-xs">
-            Конфигурация параметров отправки автоматических email-уведомлений о системных событиях и авторизации.
+            Параметры исходящей почты для транзакционных писем платформы (сброс пароля, подтверждение почты, алерты).
           </CardDescription>
         </CardHeader>
-        <CardContent className="grid grid-cols-1 md:grid-cols-3 gap-4 px-6 pb-6">
-          <div className="space-y-1.5">
-            <Label htmlFor="smtp_host" className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
-              SMTP Хост
-            </Label>
-            <div className="relative">
-              <Server className="absolute inset-y-0 left-3 my-auto h-4 w-4 text-muted-foreground pointer-events-none" />
+        <CardContent className="space-y-3 p-4">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div className="space-y-1">
+              <Label htmlFor="smtp_host" className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
+                SMTP Хост
+              </Label>
               <Input
                 id="smtp_host"
                 value={settingsForm.smtp_host}
                 onChange={(e) => setSettingsForm({ ...settingsForm, smtp_host: e.target.value })}
-                placeholder="smtp.heew.com"
-                className="pl-9 bg-background/50 h-10 rounded-lg"
+                placeholder="smtp.yandex.ru"
+                className="bg-background h-8 text-xs rounded"
               />
             </div>
-          </div>
-
-          <div className="space-y-1.5">
-            <Label htmlFor="smtp_port" className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
-              SMTP Порт
-            </Label>
-            <div className="relative">
-              <Settings className="absolute inset-y-0 left-3 my-auto h-4 w-4 text-muted-foreground pointer-events-none" />
+            <div className="space-y-1">
+              <Label htmlFor="smtp_port" className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
+                SMTP Порт
+              </Label>
               <Input
                 id="smtp_port"
                 value={settingsForm.smtp_port}
                 onChange={(e) => setSettingsForm({ ...settingsForm, smtp_port: e.target.value })}
-                placeholder="587"
-                className="pl-9 bg-background/50 h-10 rounded-lg"
+                placeholder="465"
+                className="bg-background h-8 text-xs rounded"
               />
             </div>
-          </div>
-
-          <div className="space-y-1.5">
-            <Label htmlFor="smtp_user" className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
-              Логин / Email отправителя
-            </Label>
-            <div className="relative">
-              <Mail className="absolute inset-y-0 left-3 my-auto h-4 w-4 text-muted-foreground pointer-events-none" />
+            <div className="space-y-1">
+              <Label htmlFor="smtp_user" className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
+                SMTP Пользователь / Email
+              </Label>
               <Input
                 id="smtp_user"
                 value={settingsForm.smtp_user}
                 onChange={(e) => setSettingsForm({ ...settingsForm, smtp_user: e.target.value })}
-                placeholder="noreply@heew.com"
-                type="email"
-                className="pl-9 bg-background/50 h-10 rounded-lg"
+                placeholder="noreply@heew.ru"
+                className="bg-background h-8 text-xs rounded"
               />
             </div>
           </div>
         </CardContent>
-        <CardFooter className="flex justify-end border-t border-border/40 bg-muted/20 px-6 py-4">
-          <Button
-            type="submit"
-            className="bg-primary hover:bg-primary/95 text-primary-foreground font-bold h-10 px-6 active:scale-[0.98] shadow-md rounded-lg flex items-center gap-2"
-            disabled={isSaving}
-          >
-            <Save className="h-4 w-4" />
-            {isSaving ? 'Сохранение...' : 'Сохранить настройки'}
-          </Button>
-        </CardFooter>
       </Card>
+
+      {/* Кнопка сохранения */}
+      <div className="flex justify-end pt-2">
+        <Button
+          type="submit"
+          disabled={isSaving || !isDirty}
+          className="bg-primary hover:bg-primary/95 text-primary-foreground font-semibold shadow-xs flex items-center gap-1.5 h-8 rounded text-xs px-4"
+        >
+          <Save className="h-3.5 w-3.5" />
+          {isSaving ? 'Сохранение...' : 'Сохранить настройки'}
+        </Button>
+      </div>
     </form>
   );
 };

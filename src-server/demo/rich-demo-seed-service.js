@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { populateRussianHolidays } from "../payroll/payroll.js";
 
 // Deterministic bcrypt password hashes for standard users:
 // Passwords: admin123, owner123, doctor123, client123
@@ -55,8 +56,59 @@ export async function seedRichDemoData({
   }
   const clinicId = clinic.id;
 
-  // Safe cleanup for MUTABLE tables only in reverse dependency order (children first)
-  const mutableTables = [
+  // =========================================================================
+  // 1.1 SAFE CLEANUP IN REVERSE DEPENDENCY ORDER
+  // =========================================================================
+  console.log(`[INFO] Cleaning mutable clinic data for [${subdomain}] (clinicId=${clinicId})...`);
+
+  // Temporarily disable immutable triggers to allow resetting demo clinic state
+  const triggersToDrop = [
+    "trg_fiscal_receipts_no_update",
+    "trg_fiscal_receipts_no_delete",
+    "trg_inpatient_observations_no_update",
+    "trg_inpatient_observations_no_delete",
+    "trg_custom_records_no_delete",
+    "trg_custom_object_definition_lifecycle",
+  ];
+  for (const trg of triggersToDrop) {
+    try {
+      await db.exec(`DROP TRIGGER IF EXISTS ${trg}`);
+    } catch (e) {
+      console.warn(`[WARN] Could not drop trigger ${trg}: ${e.message}`);
+    }
+  }
+
+  // Restore any deactivated or destroyed custom object definitions (e.g. lab_referral, insurance_policy)
+  try {
+    await db.run(
+      `UPDATE object_definitions SET status = 'active' WHERE clinic_id = ? AND definition_type = 'custom'`,
+      [clinicId]
+    );
+    await db.run(
+      `UPDATE view_definitions SET status = 'active' WHERE clinic_id = ? AND name = 'Все записи'`,
+      [clinicId]
+    );
+  } catch (e) {
+    console.warn(`[WARN] Could not restore custom objects: ${e.message}`);
+  }
+
+  // Dependent tables in strict reverse-foreign-key order
+  const cleanupTables = [
+    "inpatient_observations",
+    "inpatient_admissions",
+    "laboratory_results",
+    "laboratory_reports",
+    "laboratory_sample_events",
+    "laboratory_samples",
+    "laboratory_order_billing_links",
+    "laboratory_order_tests",
+    "laboratory_orders",
+    "fiscal_receipts",
+    "clinic_finance_operations",
+    "clinic_payments",
+    "clinic_invoice_items",
+    "clinic_invoices",
+    "clinic_cash_shifts",
     "medical_record_items",
     "medical_records",
     "clinical_episodes",
@@ -72,18 +124,39 @@ export async function seedRichDemoData({
     "ai_conversation_messages",
     "ai_conversations",
     "ai_agents",
+    "pet_medication_logs",
+    "pet_health_diary_entries",
+    "pet_access",
     "client_portal_bindings",
+    "client_portal_invitations",
+    "reception_cases",
+    "custom_object_record_values",
+    "custom_object_records",
+    "relation_values",
+    "pets",
+    "clients",
   ];
 
-  for (const tbl of mutableTables) {
+  for (const tbl of cleanupTables) {
     try {
-      if (tbl === "clinic_appointments" || tbl === "clinic_clients") {
+      if (tbl === "clinic_invoice_items") {
+        await db.run(
+          `DELETE FROM clinic_invoice_items WHERE invoice_id IN (SELECT id FROM clinic_invoices WHERE clinic_id = ?)`,
+          [clinicId]
+        );
+      } else if (tbl === "clinic_appointments" || tbl === "clinic_clients") {
         await db.run(`DELETE FROM "${tbl}" WHERE subdomain = ? OR clinic_id = ?`, [subdomain, clinicId]);
+      } else if (tbl === "relation_values") {
+        // Keep system manager relations, clear custom record relations
+        await db.run(
+          `DELETE FROM relation_values WHERE clinic_id = ? AND relation_definition_id != '6c36677a-ac63-4b72-b727-6f59c9c0841c'`,
+          [clinicId]
+        );
       } else {
         await db.run(`DELETE FROM "${tbl}" WHERE clinic_id = ?`, [clinicId]);
       }
     } catch (err) {
-      console.warn(`[WARN] Could not clean mutable table ${tbl}: ${err.message}`);
+      console.warn(`[WARN] Could not clean table ${tbl}: ${err.message}`);
     }
   }
 
@@ -2010,28 +2083,7 @@ export async function seedRichDemoData({
   // 13. PAYROLL AND HOLIDAYS
   // =========================================================================
   console.log("[INFO] Seeding payroll...");
-  const holidaysDef = [
-    { date: "2026-01-01", name: "Новый год" },
-    { date: "2026-02-23", name: "День защитника Отечества" },
-    { date: "2026-03-08", name: "Международный женский день" },
-    { date: "2026-05-01", name: "Праздник Весны и Труда" },
-    { date: "2026-05-09", name: "День Победы" },
-    { date: "2026-06-12", name: "День России" },
-    { date: "2026-08-31", name: "День ветеринарного врача" },
-  ];
-  for (const h of holidaysDef) {
-    const existingH = await db.get(
-      "SELECT id FROM payroll_holidays WHERE clinic_id = ? AND holiday_date = ?",
-      [clinicId, h.date]
-    );
-    if (!existingH) {
-      await db.run(
-        `INSERT INTO payroll_holidays (id, clinic_id, holiday_date, name, created_by_membership_id)
-         VALUES (?, ?, ?, ?, ?)`,
-        [crypto.randomUUID(), clinicId, h.date, h.name, members.owner.membershipId]
-      );
-    }
-  }
+  await populateRussianHolidays(db, clinicId, members.owner?.membershipId || 1, [2025, 2026, 2027]);
 
   // =========================================================================
   // 14. CLINIC TASKS
@@ -2159,6 +2211,246 @@ export async function seedRichDemoData({
      VALUES (?, ?, ?, 'assistant', 'Для кошек терапевтическая доза омепразола составляет 0.7 - 1.0 мг/кг каждые 24 часа. Для кота весом 4.6 кг рекомендуемая разовая суточная доза составляет 4.5 - 5.0 мг (половина содержимого капсулы 10 мг). Препарат необходимо давать за 30-45 минут до утреннего кормления. Препарат полностью совместим с диетой Royal Canin Gastrointestinal, способствуя быстрому снижению кислотности и эпителизации слизистой желудка. Рекомендованный курс: 10-14 дней с дробным кормлением 3-4 раза в сутки.')`,
     [crypto.randomUUID(), clinicId, convId]
   );
+
+  // =========================================================================
+  // 16. RE-CREATE IMMUTABLE TRIGGERS FOR LIFECYCLE INTEGRITY
+  // =========================================================================
+  try {
+    await db.exec(`
+      CREATE TRIGGER IF NOT EXISTS trg_fiscal_receipts_no_update BEFORE UPDATE ON fiscal_receipts BEGIN SELECT RAISE(ABORT,'fiscal receipts are immutable'); END;
+      CREATE TRIGGER IF NOT EXISTS trg_fiscal_receipts_no_delete BEFORE DELETE ON fiscal_receipts BEGIN SELECT RAISE(ABORT,'fiscal receipts are immutable'); END;
+      CREATE TRIGGER IF NOT EXISTS trg_inpatient_observations_no_update BEFORE UPDATE ON inpatient_observations BEGIN SELECT RAISE(ABORT,'inpatient observations are immutable'); END;
+      CREATE TRIGGER IF NOT EXISTS trg_inpatient_observations_no_delete BEFORE DELETE ON inpatient_observations BEGIN SELECT RAISE(ABORT,'inpatient observations are immutable'); END;
+      CREATE TRIGGER IF NOT EXISTS trg_custom_records_no_delete BEFORE DELETE ON custom_object_records BEGIN SELECT RAISE(ABORT, 'custom records cannot be physically deleted'); END;
+      CREATE TRIGGER IF NOT EXISTS trg_custom_object_definition_lifecycle BEFORE UPDATE OF status ON object_definitions
+      WHEN OLD.definition_type = 'custom' AND (
+        (OLD.status = 'destroyed' AND NEW.status <> 'destroyed') OR
+        (OLD.status = 'active' AND NEW.status NOT IN ('active','deactivated')) OR
+        (OLD.status = 'deactivated' AND NEW.status NOT IN ('deactivated','active','destroyed'))
+      ) BEGIN SELECT RAISE(ABORT, 'custom object lifecycle transition is invalid'); END;
+    `);
+  } catch (err) {
+    console.warn(`[WARN] Could not re-create triggers: ${err.message}`);
+  }
+
+  // =========================================================================
+  // 17. SEED CANONICAL CUSTOM OBJECT RECORD (INSURANCE POLICY)
+  // =========================================================================
+  try {
+    const insObj = await db.get(
+      "SELECT id FROM object_definitions WHERE clinic_id = ? AND code = 'insurance_policy'",
+      [clinicId]
+    );
+    if (insObj && clientEntities.maria?.id && petEntities.barsik?.id) {
+      const insRecId = crypto.randomUUID();
+      await db.run(
+        `INSERT INTO custom_object_records (id, clinic_id, object_definition_id, status, position, created_by_membership_id)
+         VALUES (?, ?, ?, 'active', 0, ?)`,
+        [insRecId, clinicId, insObj.id, members.owner.membershipId]
+      );
+
+      const insFields = await db.all(
+        "SELECT id, code FROM field_definitions WHERE clinic_id = ? AND object_definition_id = ?",
+        [clinicId, insObj.id]
+      );
+      const fMap = Object.fromEntries(insFields.map((f) => [f.code, f.id]));
+
+      if (fMap.policy_number) {
+        await db.run(
+          `INSERT INTO custom_object_record_values (clinic_id, record_id, field_definition_id, value_text)
+           VALUES (?, ?, ?, 'POL-2026-00481')`,
+          [clinicId, insRecId, fMap.policy_number]
+        );
+      }
+      if (fMap.insurance_company) {
+        await db.run(
+          `INSERT INTO custom_object_record_values (clinic_id, record_id, field_definition_id, value_text)
+           VALUES (?, ?, ?, 'РЕСО-Гарантия (ВетЗащита)')`,
+          [clinicId, insRecId, fMap.insurance_company]
+        );
+      }
+      if (fMap.coverage_limit) {
+        await db.run(
+          `INSERT INTO custom_object_record_values (clinic_id, record_id, field_definition_id, value_number)
+           VALUES (?, ?, ?, 100000)`,
+          [clinicId, insRecId, fMap.coverage_limit]
+        );
+      }
+      if (fMap.deductible) {
+        await db.run(
+          `INSERT INTO custom_object_record_values (clinic_id, record_id, field_definition_id, value_number)
+           VALUES (?, ?, ?, 2000)`,
+          [clinicId, insRecId, fMap.deductible]
+        );
+      }
+      if (fMap.expires_at) {
+        await db.run(
+          `INSERT INTO custom_object_record_values (clinic_id, record_id, field_definition_id, value_date)
+           VALUES (?, ?, ?, date('now', '+300 days'))`,
+          [clinicId, insRecId, fMap.expires_at]
+        );
+      }
+
+      // Relations to client and pet
+      const relClient = await db.get(
+        "SELECT id FROM relation_definitions WHERE clinic_id = ? AND code = 'insurance_policy_client_id'",
+        [clinicId]
+      );
+      if (relClient) {
+        await db.run(
+          `INSERT INTO relation_values (id, clinic_id, relation_definition_id, source_record_id, target_record_id, status, created_by_account_id)
+           VALUES (?, ?, ?, ?, ?, 'active', ?)`,
+          [crypto.randomUUID(), clinicId, relClient.id, insRecId, String(clientEntities.maria.id), members.owner.accountId]
+        );
+      }
+      const relPet = await db.get(
+        "SELECT id FROM relation_definitions WHERE clinic_id = ? AND code = 'insurance_policy_pet_id'",
+        [clinicId]
+      );
+      if (relPet) {
+        await db.run(
+          `INSERT INTO relation_values (id, clinic_id, relation_definition_id, source_record_id, target_record_id, status, created_by_account_id)
+           VALUES (?, ?, ?, ?, ?, 'active', ?)`,
+          [crypto.randomUUID(), clinicId, relPet.id, insRecId, String(petEntities.barsik.id), members.owner.accountId]
+        );
+      }
+    }
+  } catch (err) {
+    console.warn(`[WARN] Could not seed canonical custom object record: ${err.message}`);
+  }
+
+  // =========================================================================
+  // 18. SEED CANONICAL LABORATORY ORDER (BARSIK BIOCHEMISTRY)
+  // =========================================================================
+  try {
+    const barsikAppt = apptEntities.find((a) => a.pet?.key === "barsik" && a.hasSoap);
+    const biochemTest = await db.get(
+      "SELECT id, code, name, specimen_type, container, turnaround_minutes FROM laboratory_tests WHERE clinic_id = ? AND code = 'TEST-BIOCHEM-12'",
+      [clinicId]
+    );
+    const internalProv = await db.get(
+      "SELECT id FROM laboratory_providers WHERE clinic_id = ? LIMIT 1",
+      [clinicId]
+    );
+    if (barsikAppt && biochemTest && internalProv) {
+      const ep = await db.get(
+        "SELECT id FROM clinical_episodes WHERE clinic_id = ? AND appointment_id = ?",
+        [clinicId, barsikAppt.id]
+      );
+      const mr = await db.get(
+        "SELECT id FROM medical_records WHERE clinic_id = ? AND pet_id = ? ORDER BY id DESC LIMIT 1",
+        [clinicId, petEntities.barsik.id]
+      );
+      const inv = await db.get(
+        "SELECT id FROM clinic_invoices WHERE clinic_id = ? AND pet_id = ? AND amount = 3300",
+        [clinicId, petEntities.barsik.id]
+      );
+
+      if (ep && mr) {
+        const orderId = crypto.randomUUID();
+        const orderTestId = crypto.randomUUID();
+        const sampleId = crypto.randomUUID();
+        const reportId = crypto.randomUUID();
+
+        await db.run(
+          `INSERT INTO laboratory_orders (
+            id, clinic_id, episode_id, appointment_id, medical_record_id, client_id, pet_id,
+            provider_id, priority, clinical_question, status, idempotency_key, invoice_id, created_by_membership_id
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'routine', 'Контроль биохимического профиля при остром гастрите', 'ordered', ?, ?, ?)`,
+          [
+            orderId,
+            clinicId,
+            ep.id,
+            barsikAppt.id,
+            mr.id,
+            clientEntities.maria.id,
+            petEntities.barsik.id,
+            internalProv.id,
+            `DEMO-LAB-BARSIK-${clinicId}`,
+            inv?.id || null,
+            members.anna.membershipId,
+          ]
+        );
+
+        await db.run(
+          `INSERT INTO laboratory_order_tests (
+            id, clinic_id, order_id, test_id, test_code_snapshot, test_name_snapshot,
+            specimen_type_snapshot, container_snapshot, turnaround_minutes_snapshot, status
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ready')`,
+          [
+            orderTestId,
+            clinicId,
+            orderId,
+            biochemTest.id,
+            biochemTest.code,
+            biochemTest.name,
+            biochemTest.specimen_type,
+            biochemTest.container,
+            biochemTest.turnaround_minutes,
+          ]
+        );
+
+        await db.run(
+          `INSERT INTO laboratory_samples (
+            id, clinic_id, order_id, barcode, specimen_type, container, status,
+            collected_by_membership_id, collected_at
+          ) VALUES (?, ?, ?, 'SMP-BARSIK-01', ?, ?, 'received', ?, datetime('now', '-2 hours'))`,
+          [
+            sampleId,
+            clinicId,
+            orderId,
+            biochemTest.specimen_type,
+            biochemTest.container,
+            members.popova.membershipId,
+          ]
+        );
+
+        await db.run(
+          `INSERT INTO laboratory_reports (
+            id, clinic_id, order_test_id, version, status, source, conclusion,
+            created_by_membership_id, verified_by_membership_id, verified_at
+          ) VALUES (?, ?, ?, 1, 'final', 'manual', 'Умеренное повышение амилазы, печеночные и почечные маркеры в пределах физиологической нормы.', ?, ?, datetime('now', '-1 hour'))`,
+          [
+            reportId,
+            clinicId,
+            orderTestId,
+            members.morozov.membershipId,
+            members.morozov.membershipId,
+          ]
+        );
+
+        const altAnalyte = await db.get(
+          "SELECT id, code, name, unit FROM laboratory_test_analytes WHERE clinic_id = ? AND test_id = ? AND code = 'ALT'",
+          [clinicId, biochemTest.id]
+        );
+        if (altAnalyte) {
+          await db.run(
+            `INSERT INTO laboratory_results (
+              id, clinic_id, report_id, analyte_id, analyte_code_snapshot, analyte_name_snapshot,
+              value_type_snapshot, numeric_value, unit_snapshot, reference_low, reference_high, flag
+            ) VALUES (?, ?, ?, ?, ?, ?, 'number', 38.5, ?, 12, 79, 'normal')`,
+            [crypto.randomUUID(), clinicId, reportId, altAnalyte.id, altAnalyte.code, altAnalyte.name, altAnalyte.unit]
+          );
+        }
+
+        const amylAnalyte = await db.get(
+          "SELECT id, code, name, unit FROM laboratory_test_analytes WHERE clinic_id = ? AND test_id = ? AND code = 'AMYL'",
+          [clinicId, biochemTest.id]
+        );
+        if (amylAnalyte) {
+          await db.run(
+            `INSERT INTO laboratory_results (
+              id, clinic_id, report_id, analyte_id, analyte_code_snapshot, analyte_name_snapshot,
+              value_type_snapshot, numeric_value, unit_snapshot, reference_low, reference_high, flag
+            ) VALUES (?, ?, ?, ?, ?, ?, 'number', 1520, ?, 450, 1450, 'abnormal_high')`,
+            [crypto.randomUUID(), clinicId, reportId, amylAnalyte.id, amylAnalyte.code, amylAnalyte.name, amylAnalyte.unit]
+          );
+        }
+      }
+    }
+  } catch (err) {
+    console.warn(`[WARN] Could not seed canonical laboratory order: ${err.message}`);
+  }
 
   console.log(`======================================================================`);
   console.log(`[SUCCESS] Rich demo seed completed cleanly for ${clinicName} (ID: ${clinicId})`);

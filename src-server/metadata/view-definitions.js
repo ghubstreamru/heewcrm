@@ -761,3 +761,156 @@ export async function migrateLegacyViewPreferences(db, clinicId) {
   }
   return Object.freeze({ migrated, skipped });
 }
+
+export const DEFAULT_OBJECT_VIEW_COLUMNS = Object.freeze({
+  client: Object.freeze([
+    { fieldCode: "full_name", width: 220, visible: true, frozen: "left" },
+    { fieldCode: "pet_names", width: 200, visible: true, frozen: "none" },
+    { fieldCode: "phone", width: 160, visible: true, frozen: "none" },
+    { fieldCode: "primary_branch_id", width: 160, visible: true, frozen: "none" },
+    { fieldCode: "last_visit_at", width: 150, visible: true, frozen: "none" },
+    { fieldCode: "debt", width: 120, visible: true, frozen: "none" },
+    { fieldCode: "city", width: 150, visible: false, frozen: "none" },
+    { fieldCode: "client_type", width: 140, visible: false, frozen: "none" },
+    { fieldCode: "source", width: 140, visible: false, frozen: "none" },
+    { fieldCode: "discount", width: 100, visible: false, frozen: "none" },
+    { fieldCode: "email", width: 180, visible: false, frozen: "none" },
+    { fieldCode: "status", width: 120, visible: false, frozen: "none" },
+    { fieldCode: "created_at", width: 150, visible: false, frozen: "none" },
+  ]),
+  pet: Object.freeze([
+    { fieldCode: "alias", width: 200, visible: true, frozen: "left" },
+    { fieldCode: "type", width: 140, visible: true, frozen: "none" },
+    { fieldCode: "breed", width: 160, visible: true, frozen: "none" },
+    { fieldCode: "sex", width: 100, visible: true, frozen: "none" },
+    { fieldCode: "client_id", width: 180, visible: true, frozen: "none" },
+    { fieldCode: "last_visit_at", width: 150, visible: true, frozen: "none" },
+    { fieldCode: "birthday", width: 130, visible: false, frozen: "none" },
+    { fieldCode: "next_vaccine_at", width: 150, visible: false, frozen: "none" },
+    { fieldCode: "next_visit_at", width: 150, visible: false, frozen: "none" },
+    { fieldCode: "status", width: 120, visible: false, frozen: "none" },
+  ]),
+  appointment: Object.freeze([
+    { fieldCode: "starts_at", width: 160, visible: true, frozen: "left" },
+    { fieldCode: "client_id", width: 180, visible: true, frozen: "none" },
+    { fieldCode: "pet_id", width: 160, visible: true, frozen: "none" },
+    { fieldCode: "doctor_id", width: 170, visible: true, frozen: "none" },
+    { fieldCode: "branch_id", width: 150, visible: true, frozen: "none" },
+    { fieldCode: "status", width: 130, visible: true, frozen: "none" },
+    { fieldCode: "reason", width: 220, visible: true, frozen: "none" },
+    { fieldCode: "ends_at", width: 160, visible: false, frozen: "none" },
+    { fieldCode: "created_at", width: 150, visible: false, frozen: "none" },
+  ]),
+});
+
+export async function installDefaultSystemViews(db, clinicId) {
+  const tenantId = requirePositiveInteger(clinicId, "clinicId");
+  const owner = await db.get(
+    `SELECT m.id, m.account_id AS accountId FROM memberships m
+     WHERE m.clinic_id = ? AND m.role = 'clinic_owner' AND m.is_banned = 0 ORDER BY m.id LIMIT 1`,
+    [tenantId],
+  );
+  if (!owner) return 0;
+
+  const registry = createViewDefinitionRegistry(db);
+  let updatedCount = 0;
+
+  for (const [objectCode, configuredColumns] of Object.entries(DEFAULT_OBJECT_VIEW_COLUMNS)) {
+    const object = await db.get(
+      "SELECT id, singular_label AS singularLabel, plural_label AS pluralLabel FROM object_definitions WHERE clinic_id = ? AND code = ? AND status = 'active'",
+      [tenantId, objectCode],
+    );
+    if (!object) continue;
+
+    const fieldRows = await db.all(
+      "SELECT code FROM field_definitions WHERE clinic_id = ? AND object_definition_id = ? AND status = 'active'",
+      [tenantId, object.id],
+    );
+    const existingFieldCodes = new Set(fieldRows.map((f) => f.code));
+
+    // Combine configured columns (filtered by existing fields) with any remaining fields
+    const seen = new Set();
+    const columns = [];
+
+    for (const col of configuredColumns) {
+      if (existingFieldCodes.has(col.fieldCode)) {
+        seen.add(col.fieldCode);
+        columns.push({
+          fieldCode: col.fieldCode,
+          order: columns.length,
+          width: col.width,
+          visible: col.visible,
+          frozen: col.frozen || "none",
+        });
+      }
+    }
+
+    // Append any unconfigured existing fields as hidden
+    for (const code of existingFieldCodes) {
+      if (!seen.has(code) && !["id", "clinic_id"].includes(code)) {
+        seen.add(code);
+        columns.push({
+          fieldCode: code,
+          order: columns.length,
+          width: 160,
+          visible: false,
+          frozen: "none",
+        });
+      }
+    }
+
+    const defaultViewName = `Все ${object.pluralLabel.toLocaleLowerCase("ru")}`;
+    const existingView = await db.get(
+      `SELECT id, name, columns_json FROM view_definitions
+       WHERE clinic_id = ? AND object_definition_id = ? AND view_type = 'table' AND visibility = 'shared'
+       ORDER BY position, id LIMIT 1`,
+      [tenantId, object.id],
+    );
+
+    if (existingView) {
+      // Check if primary columns (full_name / alias / starts_at) are missing or hidden
+      let currentCols = [];
+      try { currentCols = JSON.parse(existingView.columns_json || "[]"); } catch { currentCols = []; }
+      const primaryColCode = configuredColumns[0]?.fieldCode;
+      const primaryVisible = currentCols.some((c) => c.fieldCode === primaryColCode && c.visible);
+
+      if (!primaryVisible) {
+        await registry.update(tenantId, existingView.id, {
+          columns,
+          visibility: "shared",
+        }, {
+          clinicId: tenantId,
+          accountId: owner.accountId,
+          membershipId: owner.id,
+          reason: "Актуализация стандартных колонок представления по умолчанию",
+        });
+        updatedCount += 1;
+      }
+    } else {
+      await registry.create(tenantId, {
+        objectId: object.id,
+        type: "table",
+        ownerMembershipId: owner.id,
+        visibility: "shared",
+        name: defaultViewName,
+        position: 0,
+        columns,
+        filters: [],
+        sorts: [],
+        group: {},
+        rendererConfig: {},
+        isFavorite: true,
+        isPinned: true,
+      }, {
+        clinicId: tenantId,
+        accountId: owner.accountId,
+        membershipId: owner.id,
+        reason: "Создание стандартного представления по умолчанию",
+      });
+      updatedCount += 1;
+    }
+  }
+
+  return updatedCount;
+}
+

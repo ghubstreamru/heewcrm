@@ -1,5 +1,4 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { useAuth } from '@/context/auth-context';
@@ -7,7 +6,6 @@ import { toast } from 'sonner';
 import {
   Activity,
   AlertOctagon,
-  CheckCircle2,
   Clock,
   RefreshCw,
   Search,
@@ -20,7 +18,34 @@ import {
   HardDrive,
   ExternalLink,
   UserCheck,
+  Bell,
+  Smartphone,
+  Shield,
+  Sparkles,
+  CheckSquare,
+  Radio,
 } from 'lucide-react';
+
+interface AlertChannelsConfig {
+  loopWebhookUrl: string;
+  loopChannel: string;
+  loopUsername: string;
+  ntfyTopic: string;
+  customWebhookUrl: string;
+}
+
+interface WeeekConfig {
+  configured: boolean;
+  apiKey: string;
+  apiUrl: string;
+  projectId: string;
+  boardId: string;
+  boardColumnId: string;
+  emergencyColumnId: string;
+  postMortemColumnId: string;
+  autoPostMortem: boolean;
+  autoCriticalTask: boolean;
+}
 
 interface TimelineEvent {
   id: number;
@@ -78,6 +103,7 @@ interface IncidentsTabProps {
 
 export const IncidentsTab: React.FC<IncidentsTabProps> = ({ onNavigateTab }) => {
   const { impersonateClinic } = useAuth();
+  const [activeSubTab, setActiveSubTab] = useState<'incidents' | 'channels'>('incidents');
   const [incidents, setIncidents] = useState<IncidentItem[]>([]);
   const [kpi, setKpi] = useState<IncidentsKpi>({
     totalIncidents: 0,
@@ -97,6 +123,35 @@ export const IncidentsTab: React.FC<IncidentsTabProps> = ({ onNavigateTab }) => 
   const [actionInProgress, setActionInProgress] = useState<boolean>(false);
   const [copiedText, setCopiedText] = useState<boolean>(false);
   const [postMortemInput, setPostMortemInput] = useState<string>('');
+
+  // Каналы оповещений
+  const [alertChannels, setAlertChannels] = useState<AlertChannelsConfig>({
+    loopWebhookUrl: '',
+    loopChannel: '#sre-alerts',
+    loopUsername: 'Heew SRE Alert Bot',
+    ntfyTopic: '',
+    customWebhookUrl: '',
+  });
+  const [isSavingChannels, setIsSavingChannels] = useState(false);
+  const [isSendingTest, setIsSendingTest] = useState(false);
+
+  // WEEEK интеграция
+  const [weeekConfig, setWeeekConfig] = useState<WeeekConfig>({
+    configured: false,
+    apiKey: '',
+    apiUrl: 'https://api.weeek.net/public/v1',
+    projectId: '1',
+    boardId: '1',
+    boardColumnId: '4',
+    emergencyColumnId: '4',
+    postMortemColumnId: '5',
+    autoPostMortem: true,
+    autoCriticalTask: true,
+  });
+  const [weeekProjects, setWeeekProjects] = useState<any[]>([]);
+  const [weeekColumns, setWeeekColumns] = useState<any[]>([]);
+  const [isSavingWeeek, setIsSavingWeeek] = useState(false);
+  const [isTestingWeeek, setIsTestingWeeek] = useState(false);
 
   const fetchIncidents = useCallback(async () => {
     try {
@@ -143,6 +198,136 @@ export const IncidentsTab: React.FC<IncidentsTabProps> = ({ onNavigateTab }) => 
       openIncidentDetails(incidentIdFromUrl);
     }
   }, [fetchIncidents, openIncidentDetails]);
+
+  // Загрузка настроек каналов и WEEEK при открытии вкладки каналов
+  useEffect(() => {
+    if (activeSubTab === 'channels') {
+      fetch('/api/admin/telemetry/alerts', { credentials: 'same-origin' })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (data?.channels) {
+            setAlertChannels((prev) => ({
+              ...prev,
+              loopWebhookUrl: data.channels.loopWebhookUrl || data.channels.mattermostWebhookUrl || prev.loopWebhookUrl,
+              loopChannel: data.channels.loopChannel || data.channels.mattermostChannel || prev.loopChannel,
+              loopUsername: data.channels.loopUsername || data.channels.mattermostUsername || prev.loopUsername,
+              ntfyTopic: data.channels.ntfyTopic || prev.ntfyTopic,
+              customWebhookUrl: data.channels.customWebhookUrl || prev.customWebhookUrl,
+            }));
+          }
+        })
+        .catch(() => {});
+
+      fetch('/api/admin/integrations/weeek/config', { credentials: 'same-origin' })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (data) setWeeekConfig(data);
+        })
+        .catch(() => {});
+
+      fetch('/api/admin/integrations/weeek/projects', { credentials: 'same-origin' })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (data?.projects && Array.isArray(data.projects)) setWeeekProjects(data.projects);
+        })
+        .catch(() => {});
+
+      fetch('/api/admin/integrations/weeek/board-columns?boardId=1', { credentials: 'same-origin' })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (data?.columns && Array.isArray(data.columns)) setWeeekColumns(data.columns);
+        })
+        .catch(() => {});
+    }
+  }, [activeSubTab]);
+
+  const handleSaveAlertChannels = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setIsSavingChannels(true);
+    try {
+      const res = await fetch('/api/admin/telemetry/alerts/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify(alertChannels),
+      });
+      if (res.ok) {
+        toast.success('Настройки каналов оповещений сохранены');
+      } else {
+        toast.error('Ошибка сохранения настроек');
+      }
+    } catch {
+      toast.error('Ошибка сети');
+    } finally {
+      setIsSavingChannels(false);
+    }
+  };
+
+  const handleSaveWeeekConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setIsSavingWeeek(true);
+    try {
+      const res = await fetch('/api/admin/integrations/weeek/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify(weeekConfig),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setWeeekConfig(data);
+        toast.success('Настройки WEEEK сохранены');
+      } else {
+        toast.error('Ошибка сохранения настроек WEEEK');
+      }
+    } catch {
+      toast.error('Ошибка сети');
+    } finally {
+      setIsSavingWeeek(false);
+    }
+  };
+
+  const handleTestWeeekTask = async () => {
+    setIsTestingWeeek(true);
+    try {
+      const res = await fetch('/api/admin/integrations/weeek/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        toast.success(`Тестовая задача #${data.taskId} успешно создана в WEEEK!`);
+      } else {
+        toast.error(data.error || 'Не удалось создать задачу в WEEEK');
+      }
+    } catch (err: any) {
+      toast.error(err?.message || 'Ошибка отправки в WEEEK');
+    } finally {
+      setIsTestingWeeek(false);
+    }
+  };
+
+  const handleSendTestAlert = async () => {
+    setIsSendingTest(true);
+    try {
+      const res = await fetch('/api/admin/telemetry/alerts/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ channel: 'all' }),
+      });
+      if (res.ok) {
+        toast.success('Тестовый сигнал тревоги успешно отправлен во все активные каналы!');
+      } else {
+        toast.error('Не удалось отправить тестовый сигнал');
+      }
+    } catch {
+      toast.error('Ошибка отправки');
+    } finally {
+      setIsSendingTest(false);
+    }
+  };
 
   // Навигация к целевому объекту первопричины (клиника, счет, база данных)
   const handleOpenTargetObject = (deepLink: string) => {
@@ -305,464 +490,1010 @@ export const IncidentsTab: React.FC<IncidentsTabProps> = ({ onNavigateTab }) => 
   };
 
   return (
-    <div className="space-y-6 animate-fade-in">
-      {/* 1. Верхняя панель SRE KPI метрик */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <Card className="p-5 rounded-2xl border bg-card shadow-sm space-y-2">
-          <div className="flex items-center justify-between text-muted-foreground">
-            <span className="text-xs font-bold uppercase tracking-wider">Успешность Автохилинга</span>
-            <Zap className="size-4 text-emerald-500" />
-          </div>
-          <div className="flex items-baseline gap-2">
-            <span className="text-3xl font-black text-foreground font-mono">
-              {kpi.selfHealingSuccessRatePercent}%
-            </span>
-            <span className="text-xs text-emerald-600 font-bold">
-              ({kpi.autoHealedCount} из {kpi.totalIncidents})
-            </span>
-          </div>
-          <p className="text-[11px] text-muted-foreground">Доля сбоев, устраненных роботом без участия человека</p>
-        </Card>
+    <div className="space-y-4">
+      {/* 1. Command Bar & Sub-Tabs */}
+      <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2 border-b border-border/80 pb-3">
+        <div className="flex items-center gap-1 bg-muted/40 p-0.5 rounded border border-border/60">
+          <button
+            type="button"
+            onClick={() => setActiveSubTab('incidents')}
+            className={`px-3 py-1 text-xs font-semibold rounded transition-colors flex items-center gap-1.5 ${
+              activeSubTab === 'incidents'
+                ? 'bg-background text-foreground shadow-xs border border-border/60'
+                : 'text-muted-foreground hover:text-foreground'
+            }`}
+          >
+            <Activity className="size-3.5 text-primary" />
+            Инциденты & Автохилинг
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveSubTab('channels')}
+            className={`px-3 py-1 text-xs font-semibold rounded transition-colors flex items-center gap-1.5 ${
+              activeSubTab === 'channels'
+                ? 'bg-background text-foreground shadow-xs border border-border/60'
+                : 'text-muted-foreground hover:text-foreground'
+            }`}
+          >
+            <Bell className="size-3.5 text-amber-500" />
+            Каналы оповещений & WEEEK
+          </button>
+        </div>
 
-        <Card className="p-5 rounded-2xl border bg-card shadow-sm space-y-2">
-          <div className="flex items-center justify-between text-muted-foreground">
-            <span className="text-xs font-bold uppercase tracking-wider">MTTR Автохилинга</span>
-            <Clock className="size-4 text-primary" />
-          </div>
-          <div className="flex items-baseline gap-2">
-            <span className="text-3xl font-black text-foreground font-mono">
-              {kpi.avgAutoHealDurationMs}
-            </span>
-            <span className="text-xs text-muted-foreground font-bold">миллисекунд</span>
-          </div>
-          <p className="text-[11px] text-muted-foreground">Скорость автоматического восстановления сервиса</p>
-        </Card>
-
-        <Card className="p-5 rounded-2xl border bg-card shadow-sm space-y-2">
-          <div className="flex items-center justify-between text-muted-foreground">
-            <span className="text-xs font-bold uppercase tracking-wider">MTTA (Время реакции)</span>
-            <UserCheck className="size-4 text-amber-500" />
-          </div>
-          <div className="flex items-baseline gap-2">
-            <span className="text-3xl font-black text-foreground font-mono">
-              {kpi.avgMttaMs > 0 ? (kpi.avgMttaMs / 1000).toFixed(1) : '0'}
-            </span>
-            <span className="text-xs text-muted-foreground font-bold">секунд</span>
-          </div>
-          <p className="text-[11px] text-muted-foreground">Время от фиксации сбоя до открытия карточки инженером</p>
-        </Card>
-
-        <Card className="p-5 rounded-2xl border bg-card shadow-sm space-y-2">
-          <div className="flex items-center justify-between text-muted-foreground">
-            <span className="text-xs font-bold uppercase tracking-wider">MTTR Ручного решения</span>
-            <Terminal className="size-4 text-red-500" />
-          </div>
-          <div className="flex items-baseline gap-2">
-            <span className="text-3xl font-black text-foreground font-mono">
-              {kpi.avgManualResolveDurationMs > 0 ? (kpi.avgManualResolveDurationMs / 1000).toFixed(1) : '0'}
-            </span>
-            <span className="text-xs text-muted-foreground font-bold">секунд</span>
-          </div>
-          <p className="text-[11px] text-muted-foreground">Полное время ликвидации аварии и первопричины</p>
-        </Card>
-      </div>
-
-      {/* 2. Интерактивный полигон боевых сценариев */}
-      <Card className="p-5 rounded-2xl border bg-muted/30 shadow-sm space-y-3">
-        <div className="flex items-center justify-between">
+        {activeSubTab === 'incidents' && (
           <div className="flex items-center gap-2">
-            <Play className="size-4 text-primary" />
-            <h3 className="text-xs font-bold uppercase tracking-wider text-foreground">
-              Тестовый полигон сценариев (SRE Validation Suite)
-            </h3>
-          </div>
-          <span className="text-[11px] text-muted-foreground">Проверка работы матрицы решений и Deep-Link алертов</span>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => handleSimulate('sqlite_lock')}
-            className="text-xs h-9 justify-start gap-2 border-emerald-500/30 hover:bg-emerald-500/10 text-foreground"
-          >
-            <HardDrive className="size-3.5 text-emerald-600" />
-            <span>Тест 1: Блокировка SQLite (Auto)</span>
-          </Button>
-
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => handleSimulate('dlq_backlog')}
-            className="text-xs h-9 justify-start gap-2 border-emerald-500/30 hover:bg-emerald-500/10 text-foreground"
-          >
-            <RotateCcw className="size-3.5 text-emerald-600" />
-            <span>Тест 2: Зависание DLQ (Auto)</span>
-          </Button>
-
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => handleSimulate('stuck_mutex')}
-            className="text-xs h-9 justify-start gap-2 border-emerald-500/30 hover:bg-emerald-500/10 text-foreground"
-          >
-            <Activity className="size-3.5 text-emerald-600" />
-            <span>Тест 3: Зависший Mutex (Auto)</span>
-          </Button>
-
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => handleSimulate('fatal_unrecoverable')}
-            className="text-xs h-9 justify-start gap-2 border-red-500/30 hover:bg-red-500/10 text-red-600 dark:text-red-400"
-          >
-            <AlertOctagon className="size-3.5 text-red-600" />
-            <span>Тест 4: Сбой схемы (Manual 2-Phase)</span>
-          </Button>
-        </div>
-      </Card>
-
-      {/* 3. Журнал инцидентов */}
-      <Card className="rounded-2xl border shadow-sm p-6 space-y-5">
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <h3 className="text-base font-bold text-foreground">Журнал Инцидентов и Решений</h3>
             <Button
-              variant="ghost"
+              variant="outline"
               size="sm"
               onClick={fetchIncidents}
               disabled={loading}
-              className="h-8 px-2.5 text-xs text-muted-foreground gap-1.5"
+              className="h-8 text-xs rounded border-border/80 gap-1.5"
             >
-              <RefreshCw className={`size-3.5 ${loading ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`size-3 ${loading ? 'animate-spin' : ''}`} />
               Обновить
             </Button>
           </div>
+        )}
 
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="relative w-full sm:w-64">
-              <Search className="absolute left-3 top-2.5 size-3.5 text-muted-foreground" />
+        {activeSubTab === 'channels' && (
+          <Button
+            size="sm"
+            onClick={handleSendTestAlert}
+            disabled={isSendingTest}
+            className="h-8 text-xs font-semibold rounded gap-1.5 bg-primary text-primary-foreground"
+          >
+            <Sparkles className="size-3.5" />
+            {isSendingTest ? 'Отправка...' : '[TEST] Отправить тестовый алерт'}
+          </Button>
+        )}
+      </div>
+
+      {/* ========================================================================= */}
+      {/* 2. ПОДВКЛАДКА 1: ЦЕНТР ИНЦИДЕНТОВ & АВТОХИЛИНГ */}
+      {/* ========================================================================= */}
+      {activeSubTab === 'incidents' && (
+        <div className="space-y-4">
+          {/* Сетка KPI SRE */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+            <div className="p-3 rounded border border-border/80 bg-card/60 space-y-1">
+              <div className="flex items-center justify-between text-muted-foreground">
+                <span className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">
+                  Автохилинг
+                </span>
+                <Zap className="size-3.5 text-emerald-600" />
+              </div>
+              <div className="flex items-baseline gap-2">
+                <span className="text-xl font-black text-foreground font-mono">
+                  {kpi.selfHealingSuccessRatePercent}%
+                </span>
+                <span className="text-[10px] text-emerald-600 font-semibold font-mono">
+                  ({kpi.autoHealedCount}/{kpi.totalIncidents})
+                </span>
+              </div>
+              <p className="text-[10px] text-muted-foreground">Устранено без участия человека</p>
+            </div>
+
+            <div className="p-3 rounded border border-border/80 bg-card/60 space-y-1">
+              <div className="flex items-center justify-between text-muted-foreground">
+                <span className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">
+                  MTTR Авто
+                </span>
+                <Clock className="size-3.5 text-primary" />
+              </div>
+              <div className="flex items-baseline gap-1.5">
+                <span className="text-xl font-black text-foreground font-mono">
+                  {kpi.avgAutoHealDurationMs}
+                </span>
+                <span className="text-[10px] text-muted-foreground font-mono">мс</span>
+              </div>
+              <p className="text-[10px] text-muted-foreground">Скорость автовосстановления</p>
+            </div>
+
+            <div className="p-3 rounded border border-border/80 bg-card/60 space-y-1">
+              <div className="flex items-center justify-between text-muted-foreground">
+                <span className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">
+                  MTTA Реакция
+                </span>
+                <UserCheck className="size-3.5 text-amber-500" />
+              </div>
+              <div className="flex items-baseline gap-1.5">
+                <span className="text-xl font-black text-foreground font-mono">
+                  {kpi.avgMttaMs > 0 ? (kpi.avgMttaMs / 1000).toFixed(1) : '0'}
+                </span>
+                <span className="text-[10px] text-muted-foreground font-mono">сек</span>
+              </div>
+              <p className="text-[10px] text-muted-foreground">Время открытия карточки инженером</p>
+            </div>
+
+            <div className="p-3 rounded border border-border/80 bg-card/60 space-y-1">
+              <div className="flex items-center justify-between text-muted-foreground">
+                <span className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">
+                  MTTR Ручной
+                </span>
+                <Terminal className="size-3.5 text-red-500" />
+              </div>
+              <div className="flex items-baseline gap-1.5">
+                <span className="text-xl font-black text-foreground font-mono">
+                  {kpi.avgManualResolveDurationMs > 0 ? (kpi.avgManualResolveDurationMs / 1000).toFixed(1) : '0'}
+                </span>
+                <span className="text-[10px] text-muted-foreground font-mono">сек</span>
+              </div>
+              <p className="text-[10px] text-muted-foreground">Полная ликвидация первопричины</p>
+            </div>
+          </div>
+
+          {/* Боевой полигон симуляций */}
+          <div className="p-3 rounded border border-border/80 bg-muted/20 space-y-2">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-1.5">
+                <Play className="size-3 text-primary" />
+                <span className="text-[11px] font-bold uppercase tracking-wider text-foreground">
+                  Тестовый полигон симуляции аварий
+                </span>
+              </div>
+              <span className="text-[10px] text-muted-foreground">
+                Верификация матрицы самоисцеления и триггеров алертов
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => handleSimulate('sqlite_lock')}
+                className="text-xs h-8 justify-start gap-1.5 rounded border-border/80 text-foreground"
+              >
+                <HardDrive className="size-3 text-emerald-600" />
+                <span>Блокировка SQLite (Auto)</span>
+              </Button>
+
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => handleSimulate('dlq_backlog')}
+                className="text-xs h-8 justify-start gap-1.5 rounded border-border/80 text-foreground"
+              >
+                <RotateCcw className="size-3 text-emerald-600" />
+                <span>Зависание DLQ (Auto)</span>
+              </Button>
+
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => handleSimulate('stuck_mutex')}
+                className="text-xs h-8 justify-start gap-1.5 rounded border-border/80 text-foreground"
+              >
+                <Activity className="size-3 text-emerald-600" />
+                <span>Зависший Mutex (Auto)</span>
+              </Button>
+
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => handleSimulate('fatal_unrecoverable')}
+                className="text-xs h-8 justify-start gap-1.5 rounded border-red-500/30 hover:bg-red-500/10 text-red-600 dark:text-red-400"
+              >
+                <AlertOctagon className="size-3 text-red-500" />
+                <span>Сбой схемы (Manual)</span>
+              </Button>
+            </div>
+          </div>
+
+          {/* Фильтры и поиск */}
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2">
+            <div className="relative flex-1 max-w-sm">
+              <Search className="absolute left-2.5 top-2 size-3.5 text-muted-foreground" />
               <Input
                 type="text"
                 placeholder="Поиск по ID, ошибке, эндпоинту..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                className="pl-8 h-8 text-xs rounded-lg"
+                className="pl-8 h-8 text-xs rounded border-border/80"
               />
             </div>
 
-            <select
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-              className="h-8 text-xs px-2.5 rounded-lg border bg-card text-foreground"
-            >
-              <option value="all">Все статусы</option>
-              <option value="auto_healed">AUTO_HEALED</option>
-              <option value="mitigated">MITIGATED (Скорая помощь)</option>
-              <option value="resolved">RESOLVED (Закрыт)</option>
-              <option value="active">ACTIVE</option>
-              <option value="failed">FAILED</option>
-            </select>
+            <div className="flex items-center gap-2">
+              <select
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value)}
+                className="h-8 text-xs px-2 rounded border border-border/80 bg-background text-foreground"
+              >
+                <option value="all">Все статусы</option>
+                <option value="auto_healed">AUTO_HEALED</option>
+                <option value="mitigated">MITIGATED (Скорая помощь)</option>
+                <option value="resolved">RESOLVED (Закрыт)</option>
+                <option value="active">ACTIVE</option>
+                <option value="failed">FAILED</option>
+              </select>
 
-            <select
-              value={severityFilter}
-              onChange={(e) => setSeverityFilter(e.target.value)}
-              className="h-8 text-xs px-2.5 rounded-lg border bg-card text-foreground"
-            >
-              <option value="all">Все приоритеты</option>
-              <option value="critical">CRITICAL</option>
-              <option value="warning">WARNING</option>
-              <option value="info">INFO</option>
-            </select>
+              <select
+                value={severityFilter}
+                onChange={(e) => setSeverityFilter(e.target.value)}
+                className="h-8 text-xs px-2 rounded border border-border/80 bg-background text-foreground"
+              >
+                <option value="all">Все приоритеты</option>
+                <option value="critical">CRITICAL</option>
+                <option value="warning">WARNING</option>
+                <option value="info">INFO</option>
+              </select>
+            </div>
           </div>
-        </div>
 
-        {/* Таблица */}
-        <div className="rounded-xl border overflow-x-auto">
-          <table className="w-full text-left text-xs border-collapse font-mono">
-            <thead>
-              <tr className="border-b bg-muted/40 text-muted-foreground font-bold text-[11px]">
-                <th className="p-3">Инцидент ID / Время</th>
-                <th className="p-3">Локализация & Причина</th>
-                <th className="p-3">Приоритет</th>
-                <th className="p-3">Статус Решения</th>
-                <th className="p-3">MTTR</th>
-                <th className="p-3 text-right">Действие</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y text-foreground font-sans">
-              {incidents.length === 0 ? (
-                <tr>
-                  <td colSpan={6} className="p-8 text-center text-muted-foreground text-xs font-sans">
-                    Инцидентов не зафиксировано. Система работает в штатном режиме.
-                  </td>
+          {/* Таблица инцидентов */}
+          <div className="rounded border border-border/80 overflow-x-auto bg-card">
+            <table className="w-full text-left text-xs border-collapse">
+              <thead>
+                <tr className="border-b border-border/80 bg-muted/40 text-[11px] font-bold text-muted-foreground uppercase tracking-wider">
+                  <th className="py-2 px-3 font-mono">ID / Время</th>
+                  <th className="py-2 px-3">Инцидент & Локализация</th>
+                  <th className="py-2 px-3">Уровень</th>
+                  <th className="py-2 px-3">Статус</th>
+                  <th className="py-2 px-3 font-mono">MTTR</th>
+                  <th className="py-2 px-3 text-right">Действие</th>
                 </tr>
-              ) : (
-                incidents.map((inc) => (
-                  <tr key={inc.id} className="hover:bg-muted/30 transition-colors">
-                    <td className="p-3 font-mono text-[11px]">
-                      <div className="font-bold text-primary">{inc.id}</div>
-                      <div className="text-[10px] text-muted-foreground">
-                        {new Date(inc.started_at).toLocaleTimeString('ru-RU')} МСК
-                      </div>
-                    </td>
-
-                    <td className="p-3">
-                      <div className="font-bold text-foreground text-xs">{inc.title}</div>
-                      <div className="text-[11px] text-muted-foreground font-mono truncate max-w-md">
-                        {inc.route} · {inc.clinic_id ? `Клиника ID ${inc.clinic_id}` : 'Глобально'}
-                      </div>
-                    </td>
-
-                    <td className="p-3">
-                      <span
-                        className={`text-[10px] px-2 py-0.5 rounded font-mono font-bold ${
-                          inc.severity === 'critical'
-                            ? 'bg-red-500/15 text-red-600 border border-red-500/30'
-                            : inc.severity === 'warning'
-                            ? 'bg-amber-500/15 text-amber-600 border border-amber-500/30'
-                            : 'bg-blue-500/15 text-blue-600 border border-blue-500/30'
-                        }`}
-                      >
-                        [{inc.severity.toUpperCase()}]
-                      </span>
-                    </td>
-
-                    <td className="p-3">
-                      <span
-                        className={`text-[10px] px-2 py-0.5 rounded font-mono font-bold ${
-                          inc.status === 'auto_healed'
-                            ? 'bg-emerald-500/15 text-emerald-600 border border-emerald-500/30'
-                            : inc.status === 'mitigated'
-                            ? 'bg-amber-500/15 text-amber-600 border border-amber-500/30'
-                            : inc.status === 'resolved'
-                            ? 'bg-muted text-muted-foreground border'
-                            : 'bg-red-500/15 text-red-600 border border-red-500/30 animate-pulse'
-                        }`}
-                      >
-                        [{inc.status.toUpperCase()}]
-                      </span>
-                    </td>
-
-                    <td className="p-3 font-mono text-xs text-muted-foreground">
-                      {inc.duration_ms > 0 ? (
-                        inc.duration_ms < 1000 ? `${inc.duration_ms} мс` : `${(inc.duration_ms / 1000).toFixed(1)} с`
-                      ) : (
-                        'В процессе'
-                      )}
-                    </td>
-
-                    <td className="p-3 text-right">
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => openIncidentDetails(inc.id)}
-                        className="h-7 text-xs px-2.5 rounded-lg"
-                      >
-                        Анатомия
-                      </Button>
+              </thead>
+              <tbody className="divide-y divide-border/60">
+                {incidents.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="py-8 text-center text-muted-foreground text-xs">
+                      Инцидентов не зафиксировано. Система работает в штатном режиме.
                     </td>
                   </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-      </Card>
+                ) : (
+                  incidents.map((inc) => (
+                    <tr key={inc.id} className="hover:bg-muted/20 transition-colors h-10">
+                      <td className="py-1.5 px-3 font-mono text-[11px]">
+                        <div className="font-bold text-primary">{inc.id}</div>
+                        <div className="text-[10px] text-muted-foreground">
+                          {new Date(inc.started_at).toLocaleTimeString('ru-RU')}
+                        </div>
+                      </td>
 
-      {/* 4. Модальное окно: 2-Phase Resolution & Second-by-Second Timeline */}
+                      <td className="py-1.5 px-3">
+                        <div className="font-semibold text-foreground text-xs leading-tight">{inc.title}</div>
+                        <div className="text-[10px] text-muted-foreground font-mono truncate max-w-sm">
+                          {inc.route} · {inc.clinic_id ? `Клиника #${inc.clinic_id}` : 'Платформа'}
+                        </div>
+                      </td>
+
+                      <td className="py-1.5 px-3">
+                        <span
+                          className={`text-[9px] px-1.5 py-0.5 rounded font-mono font-bold ${
+                            inc.severity === 'critical'
+                              ? 'bg-red-500/15 text-red-600 border border-red-500/30'
+                              : inc.severity === 'warning'
+                              ? 'bg-amber-500/15 text-amber-600 border border-amber-500/30'
+                              : 'bg-blue-500/15 text-blue-600 border border-blue-500/30'
+                          }`}
+                        >
+                          [{inc.severity.toUpperCase()}]
+                        </span>
+                      </td>
+
+                      <td className="py-1.5 px-3">
+                        <span
+                          className={`text-[9px] px-1.5 py-0.5 rounded font-mono font-bold ${
+                            inc.status === 'auto_healed'
+                              ? 'bg-emerald-500/15 text-emerald-600 border border-emerald-500/30'
+                              : inc.status === 'mitigated'
+                              ? 'bg-amber-500/15 text-amber-600 border border-amber-500/30'
+                              : inc.status === 'resolved'
+                              ? 'bg-muted text-muted-foreground border border-border/80'
+                              : 'bg-red-500/15 text-red-600 border border-red-500/30 animate-pulse'
+                          }`}
+                        >
+                          [{inc.status.toUpperCase()}]
+                        </span>
+                      </td>
+
+                      <td className="py-1.5 px-3 font-mono text-[11px] text-muted-foreground">
+                        {inc.duration_ms > 0 ? (
+                          inc.duration_ms < 1000 ? `${inc.duration_ms} мс` : `${(inc.duration_ms / 1000).toFixed(1)} с`
+                        ) : (
+                          'Активен'
+                        )}
+                      </td>
+
+                      <td className="py-1.5 px-3 text-right">
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => openIncidentDetails(inc.id)}
+                          className="h-7 text-xs px-2 rounded border-border/80"
+                        >
+                          Анатомия
+                        </Button>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* 3. ПОДВКЛАДКА 2: КАНАЛЫ ОПОВЕЩЕНИЙ & WEEEK */}
+      {/* ========================================================================= */}
+      {activeSubTab === 'channels' && (
+        <div className="space-y-4">
+          {/* Каналы SRE-оповещений */}
+          <div className="rounded border border-border/80 bg-card p-4 space-y-3">
+            <div className="flex items-center justify-between border-b border-border/60 pb-2">
+              <div className="space-y-0.5">
+                <div className="flex items-center gap-1.5 font-bold text-xs text-foreground">
+                  <Bell className="size-3.5 text-primary" />
+                  Каналы оперативных оповещений платформы
+                </div>
+                <p className="text-[11px] text-muted-foreground">
+                  Маршрутизация критических сбоев, фатальных ошибок и отчетов автохилинга.
+                </p>
+              </div>
+            </div>
+
+            <form onSubmit={handleSaveAlertChannels} className="space-y-3 pt-1">
+              {/* Loop.ru */}
+              <div className="p-3 rounded border border-border/60 bg-muted/20 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-foreground flex items-center gap-1.5">
+                    <Shield className="size-3.5 text-sky-500" />
+                    1. Корпоративный мессенджер Loop (Loop.ru Incoming Webhook)
+                  </span>
+                  <span className="text-[9px] font-mono font-semibold px-1.5 py-0.5 rounded bg-sky-50 dark:bg-sky-950 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800">
+                    Loop.ru
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <div className="sm:col-span-2">
+                    <label className="text-[10px] text-muted-foreground block mb-0.5">Webhook URL:</label>
+                    <Input
+                      type="url"
+                      placeholder="https://your-org.loop.ru/hooks/xxxx..."
+                      value={alertChannels.loopWebhookUrl}
+                      onChange={(e) => setAlertChannels({ ...alertChannels, loopWebhookUrl: e.target.value })}
+                      className="text-xs rounded font-mono h-8 border-border/80"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] text-muted-foreground block mb-0.5">Канал (Channel):</label>
+                    <Input
+                      type="text"
+                      placeholder="#sre-alerts"
+                      value={alertChannels.loopChannel}
+                      onChange={(e) => setAlertChannels({ ...alertChannels, loopChannel: e.target.value })}
+                      className="text-xs rounded font-mono h-8 border-border/80"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Ntfy.sh */}
+              <div className="p-3 rounded border border-border/60 bg-muted/20 space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-foreground flex items-center gap-1.5">
+                    <Smartphone className="size-3.5 text-emerald-600" />
+                    2. Ntfy.sh (Push-сирены дежурным на телефон)
+                  </span>
+                  <span className="text-[9px] font-mono font-semibold px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                    ntfy.sh
+                  </span>
+                </div>
+                <p className="text-[10px] text-muted-foreground">
+                  Пробивает беззвучный режим Android/iOS. Введите название секретного топика:
+                </p>
+                <Input
+                  type="text"
+                  placeholder="heew-sre-alerts-team"
+                  value={alertChannels.ntfyTopic}
+                  onChange={(e) => setAlertChannels({ ...alertChannels, ntfyTopic: e.target.value })}
+                  className="text-xs rounded font-mono h-8 border-border/80"
+                />
+              </div>
+
+              {/* Custom Webhook */}
+              <div className="p-3 rounded border border-border/60 bg-muted/20 space-y-1.5">
+                <span className="text-xs font-bold text-foreground flex items-center gap-1.5">
+                  <Radio className="size-3.5 text-purple-500" />
+                  3. Пользовательский Webhook (Внешние SIEM / ChatOps)
+                </span>
+                <Input
+                  type="url"
+                  placeholder="https://monitoring.internal/webhook"
+                  value={alertChannels.customWebhookUrl}
+                  onChange={(e) => setAlertChannels({ ...alertChannels, customWebhookUrl: e.target.value })}
+                  className="text-xs rounded font-mono h-8 border-border/80"
+                />
+              </div>
+
+              <div className="flex justify-end pt-1">
+                <Button
+                  type="submit"
+                  disabled={isSavingChannels}
+                  className="h-8 px-4 text-xs font-semibold rounded bg-primary text-primary-foreground"
+                >
+                  {isSavingChannels ? 'Сохранение...' : 'Сохранить каналы оповещений'}
+                </Button>
+              </div>
+            </form>
+          </div>
+
+          {/* WEEEK Таск-трекер */}
+          <div className="rounded border border-border/80 bg-card p-4 space-y-3">
+            <div className="flex items-center justify-between border-b border-border/60 pb-2">
+              <div className="space-y-0.5">
+                <div className="flex items-center gap-1.5 font-bold text-xs text-foreground">
+                  <CheckSquare className="size-3.5 text-primary" />
+                  Интеграция с таск-трекером WEEEK (https://weeek.net)
+                </div>
+                <p className="text-[11px] text-muted-foreground">
+                  Автопостановка экстренных задач дежурным инженерам и сбор постмортемов после инцидентов.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <span
+                  className={`text-[9px] font-mono font-bold px-1.5 py-0.5 rounded border ${
+                    weeekConfig.configured
+                      ? 'bg-emerald-500/10 text-emerald-600 border-emerald-500/20'
+                      : 'bg-amber-500/10 text-amber-600 border-amber-500/20'
+                  }`}
+                >
+                  {weeekConfig.configured ? '[ПОДКЛЮЧЕНО]' : '[НЕ НАСТРОЕНО]'}
+                </span>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={handleTestWeeekTask}
+                  disabled={isTestingWeeek}
+                  className="h-7 text-xs rounded border-border/80 gap-1"
+                >
+                  <Sparkles className="size-3" />
+                  {isTestingWeeek ? 'Создание...' : 'Тестовая задача в WEEEK'}
+                </Button>
+              </div>
+            </div>
+
+            <form onSubmit={handleSaveWeeekConfig} className="space-y-3 pt-1">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <div className="sm:col-span-2">
+                  <label className="text-[10px] text-muted-foreground block mb-0.5">WEEEK API Token:</label>
+                  <Input
+                    type="password"
+                    placeholder="Вставьте Access Token из настроек WEEEK"
+                    value={weeekConfig.apiKey}
+                    onChange={(e) => setWeeekConfig({ ...weeekConfig, apiKey: e.target.value })}
+                    className="text-xs rounded font-mono h-8 border-border/80"
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px] text-muted-foreground block mb-0.5">ID проекта (Project ID):</label>
+                  {weeekProjects.length > 0 ? (
+                    <select
+                      value={weeekConfig.projectId}
+                      onChange={(e) => setWeeekConfig({ ...weeekConfig, projectId: e.target.value })}
+                      className="w-full h-8 rounded border border-border/80 bg-background px-2 text-xs font-mono text-foreground"
+                    >
+                      <option value="">(Без проекта)</option>
+                      {weeekProjects.map((p) => (
+                        <option key={p.id} value={String(p.id)}>
+                          {p.name || p.title || `Проект #${p.id}`}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <Input
+                      type="text"
+                      placeholder="1"
+                      value={weeekConfig.projectId}
+                      onChange={(e) => setWeeekConfig({ ...weeekConfig, projectId: e.target.value })}
+                      className="text-xs rounded font-mono h-8 border-border/80"
+                    />
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <div>
+                  <label className="text-[10px] text-muted-foreground block mb-0.5">ID доски (Board ID):</label>
+                  <Input
+                    type="text"
+                    placeholder="1"
+                    value={weeekConfig.boardId}
+                    onChange={(e) => setWeeekConfig({ ...weeekConfig, boardId: e.target.value })}
+                    className="text-xs rounded font-mono h-8 border-border/80"
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px] text-muted-foreground block mb-0.5">Колонка аварий [CRITICAL]:</label>
+                  {weeekColumns.length > 0 ? (
+                    <select
+                      value={weeekConfig.emergencyColumnId}
+                      onChange={(e) => setWeeekConfig({ ...weeekConfig, emergencyColumnId: e.target.value })}
+                      className="w-full h-8 rounded border border-border/80 bg-background px-2 text-xs font-mono text-foreground"
+                    >
+                      {weeekColumns.map((c) => (
+                        <option key={c.id} value={String(c.id)}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <Input
+                      type="text"
+                      placeholder="4"
+                      value={weeekConfig.emergencyColumnId}
+                      onChange={(e) => setWeeekConfig({ ...weeekConfig, emergencyColumnId: e.target.value })}
+                      className="text-xs rounded font-mono h-8 border-border/80"
+                    />
+                  )}
+                </div>
+                <div>
+                  <label className="text-[10px] text-muted-foreground block mb-0.5">Колонка Постмортемов:</label>
+                  {weeekColumns.length > 0 ? (
+                    <select
+                      value={weeekConfig.postMortemColumnId}
+                      onChange={(e) => setWeeekConfig({ ...weeekConfig, postMortemColumnId: e.target.value })}
+                      className="w-full h-8 rounded border border-border/80 bg-background px-2 text-xs font-mono text-foreground"
+                    >
+                      {weeekColumns.map((c) => (
+                        <option key={c.id} value={String(c.id)}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <Input
+                      type="text"
+                      placeholder="5"
+                      value={weeekConfig.postMortemColumnId}
+                      onChange={(e) => setWeeekConfig({ ...weeekConfig, postMortemColumnId: e.target.value })}
+                      className="text-xs rounded font-mono h-8 border-border/80"
+                    />
+                  )}
+                </div>
+              </div>
+
+              {/* Чекбоксы правил */}
+              <div className="pt-2 border-t border-border/60 space-y-1.5">
+                <label className="flex items-center gap-2 text-xs text-foreground cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={weeekConfig.autoPostMortem}
+                    onChange={(e) => setWeeekConfig({ ...weeekConfig, autoPostMortem: e.target.checked })}
+                    className="rounded border-border/80 size-3.5 text-primary"
+                  />
+                  <span>
+                    <strong>Авто-Постмортем:</strong> Создавать задачу анализа и чек-листа при закрытии инцидента (Фаза 2)
+                  </span>
+                </label>
+                <label className="flex items-center gap-2 text-xs text-foreground cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={weeekConfig.autoCriticalTask}
+                    onChange={(e) => setWeeekConfig({ ...weeekConfig, autoCriticalTask: e.target.checked })}
+                    className="rounded border-border/80 size-3.5 text-primary"
+                  />
+                  <span>
+                    <strong>Экстренная задача:</strong> Автоматически создавать задачу со статусом «Срочно» при сбоях <code>[CRITICAL]</code>
+                  </span>
+                </label>
+              </div>
+
+              <div className="flex justify-end pt-1">
+                <Button
+                  type="submit"
+                  disabled={isSavingWeeek}
+                  className="h-8 px-4 text-xs font-semibold rounded bg-primary text-primary-foreground"
+                >
+                  {isSavingWeeek ? 'Сохранение...' : 'Сохранить настройки WEEEK'}
+                </Button>
+              </div>
+</form>
+          </div>
+
+          {/* WEEEK Таск-трекер */}
+          <div className="rounded border border-border/80 bg-card p-4 space-y-3">
+            <div className="flex items-center justify-between border-b border-border/60 pb-2">
+              <div className="space-y-0.5">
+                <div className="flex items-center gap-1.5 font-bold text-xs text-foreground">
+                  <CheckSquare className="size-3.5 text-primary" />
+                  Интеграция с таск-трекером WEEEK (https://weeek.net)
+                </div>
+                <p className="text-[11px] text-muted-foreground">
+                  Автопостановка экстренных задач дежурным инженерам и сбор постмортемов после инцидентов.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <span
+                  className={`text-[9px] font-mono font-bold px-1.5 py-0.5 rounded border ${
+                    weeekConfig.configured
+                      ? 'bg-emerald-500/10 text-emerald-600 border-emerald-500/20'
+                      : 'bg-amber-500/10 text-amber-600 border-amber-500/20'
+                  }`}
+                >
+                  {weeekConfig.configured ? '[ПОДКЛЮЧЕНО]' : '[НЕ НАСТРОЕНО]'}
+                </span>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={handleTestWeeekTask}
+                  disabled={isTestingWeeek}
+                  className="h-7 text-xs rounded border-border/80 gap-1"
+                >
+                  <Sparkles className="size-3" />
+                  {isTestingWeeek ? 'Создание...' : 'Тестовая задача в WEEEK'}
+                </Button>
+              </div>
+            </div>
+
+            <form onSubmit={handleSaveWeeekConfig} className="space-y-3 pt-1">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <div className="sm:col-span-2">
+                  <label className="text-[10px] text-muted-foreground block mb-0.5">WEEEK API Token:</label>
+                  <Input
+                    type="password"
+                    placeholder="Вставьте Access Token из настроек WEEEK"
+                    value={weeekConfig.apiKey}
+                    onChange={(e) => setWeeekConfig({ ...weeekConfig, apiKey: e.target.value })}
+                    className="text-xs rounded font-mono h-8 border-border/80"
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px] text-muted-foreground block mb-0.5">ID проекта (Project ID):</label>
+                  {weeekProjects.length > 0 ? (
+                    <select
+                      value={weeekConfig.projectId}
+                      onChange={(e) => setWeeekConfig({ ...weeekConfig, projectId: e.target.value })}
+                      className="w-full h-8 rounded border border-border/80 bg-background px-2 text-xs font-mono text-foreground"
+                    >
+                      <option value="">(Без проекта)</option>
+                      {weeekProjects.map((p) => (
+                        <option key={p.id} value={String(p.id)}>
+                          {p.name || p.title || `Проект #${p.id}`}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <Input
+                      type="text"
+                      placeholder="1"
+                      value={weeekConfig.projectId}
+                      onChange={(e) => setWeeekConfig({ ...weeekConfig, projectId: e.target.value })}
+                      className="text-xs rounded font-mono h-8 border-border/80"
+                    />
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <div>
+                  <label className="text-[10px] text-muted-foreground block mb-0.5">ID доски (Board ID):</label>
+                  <Input
+                    type="text"
+                    placeholder="1"
+                    value={weeekConfig.boardId}
+                    onChange={(e) => setWeeekConfig({ ...weeekConfig, boardId: e.target.value })}
+                    className="text-xs rounded font-mono h-8 border-border/80"
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px] text-muted-foreground block mb-0.5">Колонка аварий [CRITICAL]:</label>
+                  {weeekColumns.length > 0 ? (
+                    <select
+                      value={weeekConfig.emergencyColumnId}
+                      onChange={(e) => setWeeekConfig({ ...weeekConfig, emergencyColumnId: e.target.value })}
+                      className="w-full h-8 rounded border border-border/80 bg-background px-2 text-xs font-mono text-foreground"
+                    >
+                      {weeekColumns.map((c) => (
+                        <option key={c.id} value={String(c.id)}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <Input
+                      type="text"
+                      placeholder="4"
+                      value={weeekConfig.emergencyColumnId}
+                      onChange={(e) => setWeeekConfig({ ...weeekConfig, emergencyColumnId: e.target.value })}
+                      className="text-xs rounded font-mono h-8 border-border/80"
+                    />
+                  )}
+                </div>
+                <div>
+                  <label className="text-[10px] text-muted-foreground block mb-0.5">Колонка Постмортемов:</label>
+                  {weeekColumns.length > 0 ? (
+                    <select
+                      value={weeekConfig.postMortemColumnId}
+                      onChange={(e) => setWeeekConfig({ ...weeekConfig, postMortemColumnId: e.target.value })}
+                      className="w-full h-8 rounded border border-border/80 bg-background px-2 text-xs font-mono text-foreground"
+                    >
+                      {weeekColumns.map((c) => (
+                        <option key={c.id} value={String(c.id)}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <Input
+                      type="text"
+                      placeholder="5"
+                      value={weeekConfig.postMortemColumnId}
+                      onChange={(e) => setWeeekConfig({ ...weeekConfig, postMortemColumnId: e.target.value })}
+                      className="text-xs rounded font-mono h-8 border-border/80"
+                    />
+                  )}
+                </div>
+              </div>
+
+              {/* Чекбоксы правил */}
+              <div className="pt-2 border-t border-border/60 space-y-1.5">
+                <label className="flex items-center gap-2 text-xs text-foreground cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={weeekConfig.autoPostMortem}
+                    onChange={(e) => setWeeekConfig({ ...weeekConfig, autoPostMortem: e.target.checked })}
+                    className="rounded border-border/80 size-3.5 text-primary"
+                  />
+                  <span>
+                    <strong>Авто-Постмортем:</strong> Создавать задачу анализа и чек-листа при закрытии инцидента (Фаза 2)
+                  </span>
+                </label>
+                <label className="flex items-center gap-2 text-xs text-foreground cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={weeekConfig.autoCriticalTask}
+                    onChange={(e) => setWeeekConfig({ ...weeekConfig, autoCriticalTask: e.target.checked })}
+                    className="rounded border-border/80 size-3.5 text-primary"
+                  />
+                  <span>
+                    <strong>Экстренная задача:</strong> Автоматически создавать задачу со статусом «Срочно» при сбоях <code>[CRITICAL]</code>
+                  </span>
+                </label>
+              </div>
+
+              <div className="flex justify-end pt-1">
+                <Button
+                  type="submit"
+                  disabled={isSavingWeeek}
+                  className="h-8 px-4 text-xs font-semibold rounded bg-primary text-primary-foreground"
+                >
+                  {isSavingWeeek ? 'Сохранение...' : 'Сохранить настройки WEEEK'}
+                </Button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================================= */}      {/* ========================================================================= */}
+      {/* 4. МОДАЛЬНОЕ ОКНО: АНАТОМИЯ СБОЯ & 2-PHASE RESOLUTION */}
+      {/* ========================================================================= */}
       {selectedIncident && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <Card className="w-full max-w-3xl rounded-2xl border bg-card p-6 shadow-2xl space-y-5 animate-scale-in max-h-[90vh] overflow-y-auto">
-            <div className="flex items-start justify-between border-b pb-4">
+          <div className="w-full max-w-3xl rounded border border-border/80 bg-card p-5 shadow-2xl space-y-4 animate-scale-in max-h-[90vh] overflow-y-auto">
+            <div className="flex items-start justify-between border-b border-border/60 pb-3">
               <div>
-                <div className="flex items-center gap-2 mb-1">
-                  <span className="text-[11px] px-2 py-0.5 rounded font-mono font-bold bg-primary/10 text-primary border border-primary/20">
+                <div className="flex items-center gap-1.5 mb-1">
+                  <span className="text-[10px] px-1.5 py-0.5 rounded font-mono font-bold bg-primary/10 text-primary border border-primary/20">
                     #{selectedIncident.id}
                   </span>
                   <span
-                    className={`text-[10px] px-2 py-0.5 rounded font-mono font-bold ${
+                    className={`text-[9px] px-1.5 py-0.5 rounded font-mono font-bold ${
                       selectedIncident.status === 'auto_healed'
                         ? 'bg-emerald-500/15 text-emerald-600 border border-emerald-500/30'
                         : selectedIncident.status === 'mitigated'
                         ? 'bg-amber-500/15 text-amber-600 border border-amber-500/30'
                         : selectedIncident.status === 'resolved'
-                        ? 'bg-muted text-muted-foreground border'
+                        ? 'bg-muted text-muted-foreground border border-border/80'
                         : 'bg-red-500/15 text-red-600 border border-red-500/30'
                     }`}
                   >
                     [{selectedIncident.status.toUpperCase()}]
                   </span>
                 </div>
-                <h3 className="text-lg font-black text-foreground">{selectedIncident.title}</h3>
+                <h3 className="text-base font-bold text-foreground">{selectedIncident.title}</h3>
               </div>
-              <Button variant="ghost" size="sm" onClick={() => setSelectedIncident(null)} className="h-8 w-8 p-0">
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => setSelectedIncident(null)}
+                className="h-7 w-7 p-0 text-muted-foreground hover:text-foreground"
+              >
                 ✕
               </Button>
             </div>
 
-            <div className="space-y-5 text-xs">
-              {/* Локализация и Первопричина */}
-              <div className="p-3.5 rounded-xl border bg-muted/30 space-y-1.5 font-mono text-[11px]">
-                <p className="font-bold text-foreground flex items-center justify-between">
-                  <span>Эндпоинт: {selectedIncident.route}</span>
-                  <span className="text-muted-foreground">
-                    {selectedIncident.clinic_id ? `Клиника ID ${selectedIncident.clinic_id}` : 'Глобальный контур'}
+            {/* Карточка локализации сбоя */}
+            <div className="p-3 rounded border border-border/80 bg-muted/20 space-y-2 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] font-mono">
+                <div>
+                  <span className="text-muted-foreground">Маршрут API: </span>
+                  <span className="text-foreground font-semibold">{selectedIncident.route}</span>
+                </div>
+                <div>
+                  <span className="text-muted-foreground">Файл: </span>
+                  <span className="text-foreground font-semibold">{selectedIncident.file_location}</span>
+                </div>
+                <div>
+                  <span className="text-muted-foreground">Клиника: </span>
+                  <span className="text-foreground font-semibold">
+                    {selectedIncident.clinic_id ? `#${selectedIncident.clinic_id}` : 'Глобально'}
                   </span>
-                </p>
-                <p className="text-muted-foreground text-[10px]">Файл: {selectedIncident.file_location}</p>
-                <p className="text-red-600 dark:text-red-400 pt-1 font-sans">
-                  <strong>Первопричина:</strong> {selectedIncident.root_cause}
-                </p>
+                </div>
+                <div>
+                  <span className="text-muted-foreground">Время старта: </span>
+                  <span className="text-foreground font-semibold">
+                    {new Date(selectedIncident.started_at).toLocaleString('ru-RU')}
+                  </span>
+                </div>
               </div>
 
-              {/* ДВУХФАЗНЫЙ ПУЛЬТ ЛИКВИДАЦИИ АВАРИИ */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {/* ФАЗА 1: СКОРАЯ ПОМОЩЬ */}
-                <div className="p-4 rounded-xl border bg-card space-y-3 border-amber-500/30">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400">
-                      Фаза 1: Скорая помощь (Mitigation)
-                    </span>
-                    {selectedIncident.status === 'mitigated' || selectedIncident.status === 'resolved' || selectedIncident.status === 'auto_healed' ? (
-                      <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-600 font-mono font-bold">
-                        ВЫПОЛНЕНО
-                      </span>
-                    ) : (
-                      <span className="text-[10px] px-2 py-0.5 rounded bg-red-500/15 text-red-600 font-mono font-bold">
-                        ТРЕБУЕТСЯ
-                      </span>
-                    )}
+              <div className="pt-2 border-t border-border/60">
+                <span className="text-muted-foreground block text-[10px] uppercase font-bold tracking-wider mb-0.5">
+                  Первопричина (Root Cause Error):
+                </span>
+                <code className="text-red-600 dark:text-red-400 font-mono text-xs break-all">
+                  {selectedIncident.root_cause}
+                </code>
+              </div>
+
+              {/* Целевой объект сбоя и быстрый переход */}
+              {(selectedIncident.target_entity_type || selectedIncident.clinic_id) && (
+                <div className="pt-2 border-t border-border/60 flex items-center justify-between gap-2">
+                  <div className="text-[11px] text-muted-foreground">
+                    <span>Объект: </span>
+                    <strong className="text-foreground font-mono">
+                      {selectedIncident.target_entity_type || 'клиника'} #{selectedIncident.target_entity_id || selectedIncident.clinic_id}
+                    </strong>
                   </div>
-                  <p className="text-[11px] text-muted-foreground">
-                    Снимает простой клиники за секунды. Сервис восстанавливается, врачи продолжают работу.
-                  </p>
-
-                  <Button
-                    onClick={() => handleMitigate(selectedIncident.id)}
-                    disabled={
-                      actionInProgress ||
-                      selectedIncident.status === 'mitigated' ||
-                      selectedIncident.status === 'resolved' ||
-                      selectedIncident.status === 'auto_healed'
-                    }
-                    className="w-full text-xs h-9 gap-2 bg-amber-600 hover:bg-amber-700 text-white font-bold"
-                  >
-                    <Zap className="size-3.5" />
-                    <span>{selectedIncident.matched_remedy_label}</span>
-                  </Button>
-                </div>
-
-                {/* ФАЗА 2: ГЛОБАЛЬНОЕ ИСПРАВЛЕНИЕ */}
-                <div className="p-4 rounded-xl border bg-card space-y-3 border-primary/30">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-bold uppercase tracking-wider text-primary">
-                      Фаза 2: Устранение первопричины
-                    </span>
-                    {selectedIncident.status === 'resolved' ? (
-                      <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-600 font-mono font-bold">
-                        ЗАКРЫТ
-                      </span>
-                    ) : (
-                      <span className="text-[10px] px-2 py-0.5 rounded bg-muted text-muted-foreground font-mono">
-                        ОЖИДАЕТ
-                      </span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {selectedIncident.target_deep_link && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => handleOpenTargetObject(selectedIncident.target_deep_link)}
+                        className="h-6 text-[10px] px-2 rounded border-border/80 gap-1"
+                      >
+                        <ExternalLink className="size-3 text-primary" />
+                        Перейти к объекту
+                      </Button>
                     )}
-                  </div>
-                  <p className="text-[11px] text-muted-foreground">
-                    Исправление поврежденного объекта в источнике данных клиники.
-                  </p>
-
-                  <div className="space-y-2">
-                    {selectedIncident.clinic_id ? (
+                    {selectedIncident.clinic_id && (
                       <Button
                         type="button"
                         variant="default"
+                        size="sm"
                         onClick={() => handleImpersonateAndOpen(selectedIncident.clinic_id!)}
                         disabled={actionInProgress}
-                        className="w-full text-xs h-8 gap-1.5 font-bold bg-primary hover:bg-primary/90 text-primary-foreground transition-colors shadow-sm"
+                        className="h-6 text-[10px] px-2 rounded bg-primary text-primary-foreground gap-1"
                       >
-                        <UserCheck className="size-3.5" />
-                        <span>Войти в клинику и открыть формулу</span>
+                        <UserCheck className="size-3" />
+                        Войти в клинику
                       </Button>
-                    ) : null}
-
-                    <Button
-                      type="button"
-                      variant="outline"
-                      onClick={() => handleOpenTargetObject(selectedIncident.target_deep_link)}
-                      className="w-full text-xs h-8 gap-1.5 font-medium border hover:bg-muted text-foreground transition-colors"
-                    >
-                      <ExternalLink className="size-3 text-muted-foreground" />
-                      <span>{selectedIncident.clinic_id ? 'Открыть карточку клиники в Backoffice' : 'Открыть объект первопричины'}</span>
-                    </Button>
-
-                    <Button
-                      onClick={() => handleResolveRootCause(selectedIncident.id)}
-                      disabled={actionInProgress || selectedIncident.status === 'resolved'}
-                      className="w-full text-xs h-8 gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold"
-                    >
-                      <CheckCircle2 className="size-3" />
-                      <span>Первопричина устранена</span>
-                    </Button>
+                    )}
                   </div>
                 </div>
-              </div>
+              )}
+            </div>
 
-              {/* Заметка постмортема */}
-              <div className="space-y-1.5">
-                <label className="text-[11px] font-bold text-muted-foreground uppercase tracking-wider">
-                  Заметка постмортема (Что было сделано в источнике):
-                </label>
-                <Input
-                  type="text"
-                  placeholder="Например: Скорректирован синтаксис формулы в карточке питомца..."
-                  value={postMortemInput}
-                  onChange={(e) => setPostMortemInput(e.target.value)}
-                  className="h-8 text-xs font-sans rounded-lg"
-                />
-              </div>
-
-              {/* ПОСЕКУНДНЫЙ ТАЙМЛАЙН */}
-              <div className="space-y-2 pt-2 border-t">
-                <h4 className="font-bold text-foreground text-xs uppercase tracking-wider flex items-center justify-between">
-                  <span>Посекундный аудит таймлайна:</span>
-                  <span className="text-muted-foreground font-mono text-[10px]">
-                    MTTA: {(selectedIncident.mtta_ms / 1000).toFixed(1)}с | MTTR:{' '}
-                    {(selectedIncident.duration_ms / 1000).toFixed(1)}с
-                  </span>
-                </h4>
-                <div className="p-3 rounded-xl border bg-muted/20 space-y-2 max-h-48 overflow-y-auto font-mono text-[11px]">
-                  {selectedIncident.timeline && selectedIncident.timeline.length > 0 ? (
-                    selectedIncident.timeline.map((evt) => (
-                      <div key={evt.id} className="flex items-start gap-2 border-b border-muted pb-1.5 last:border-0 last:pb-0">
-                        <span className="text-muted-foreground text-[10px] whitespace-nowrap">
-                          {new Date(evt.created_at).toLocaleTimeString('ru-RU')}
-                        </span>
-                        <span className="font-bold text-primary text-[10px]">[{evt.event_type}]</span>
-                        <span className="text-foreground text-[11px] font-sans flex-1">{evt.message}</span>
-                      </div>
-                    ))
-                  ) : (
-                    <p className="text-muted-foreground text-xs font-sans">Таймлайн формируется...</p>
-                  )}
+            {/* Двухфазное решение */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {/* Фаза 1 */}
+              <div className="p-3 rounded border border-border/80 bg-card space-y-2 flex flex-col justify-between">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-1.5 text-foreground font-bold text-xs">
+                    <Zap className="size-3.5 text-amber-500 shrink-0" />
+                    Фаза 1: Скорая помощь (Mitigation)
+                  </div>
+                  <p className="text-[11px] text-muted-foreground">
+                    Мгновенная локализация ущерба (сброс кэша, снятие лока или перезапуск задачи).
+                  </p>
+                </div>
+                <div className="pt-2">
+                  <Button
+                    size="sm"
+                    onClick={() => handleMitigate(selectedIncident.id)}
+                    disabled={
+                      actionInProgress ||
+                      selectedIncident.status === 'auto_healed' ||
+                      selectedIncident.status === 'resolved'
+                    }
+                    className="w-full min-h-8 h-auto py-1.5 px-3 text-xs font-semibold rounded bg-amber-600 hover:bg-amber-700 text-white whitespace-normal text-center leading-snug"
+                  >
+                    {actionInProgress ? 'Применение...' : `Применить: ${selectedIncident.matched_remedy_label || 'Скорая помощь'}`}
+                  </Button>
                 </div>
               </div>
 
-              {/* Скрипт для клиентов */}
-              <div className="pt-2">
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => copySupportScript(selectedIncident.support_script)}
-                  className="w-full text-xs h-8 gap-1.5 text-muted-foreground border"
-                >
-                  {copiedText ? <Check className="size-3 text-emerald-600" /> : <Copy className="size-3" />}
-                  Скопировать готовый ответ для чата клиники
-                </Button>
+              {/* Фаза 2 */}
+              <div className="p-3 rounded border border-border/80 bg-card space-y-2 flex flex-col justify-between">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-1.5 text-foreground font-bold text-xs">
+                    <Shield className="size-3.5 text-emerald-600 shrink-0" />
+                    Фаза 2: Закрытие и Постмортем
+                  </div>
+                  <p className="text-[11px] text-muted-foreground">
+                    Устранение корневой причины и фиксация выводов для предотвращения рецидива.
+                  </p>
+                </div>
+                <div className="pt-2">
+                  <Button
+                    size="sm"
+                    onClick={() => handleResolveRootCause(selectedIncident.id)}
+                    disabled={actionInProgress || selectedIncident.status === 'resolved'}
+                    className="w-full min-h-8 h-auto py-1.5 px-3 text-xs font-semibold rounded bg-emerald-600 hover:bg-emerald-700 text-white whitespace-normal text-center leading-snug"
+                  >
+                    {actionInProgress ? 'Закрытие...' : 'Закрыть инцидент (Root Cause Fixed)'}
+                  </Button>
+                </div>
               </div>
             </div>
-          </Card>
+
+            {/* Заметки инженера */}
+            <div className="space-y-1">
+              <label className="text-[10px] text-muted-foreground uppercase font-bold tracking-wider block">
+                Заметки инженера для Постмортема:
+              </label>
+              <textarea
+                value={postMortemInput}
+                onChange={(e) => setPostMortemInput(e.target.value)}
+                rows={2}
+                placeholder="Что было сделано для предотвращения подобного сбоя в будущем..."
+                className="w-full p-2 text-xs rounded border border-border/80 bg-background text-foreground font-mono focus:outline-none focus:ring-1 focus:ring-primary"
+              />
+            </div>
+
+            {/* Скрипт для поддержки */}
+            {selectedIncident.support_script && (
+              <div className="p-3 rounded border border-border/80 bg-muted/20 space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+                    Скрипт для оператора техподдержки
+                  </span>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => copySupportScript(selectedIncident.support_script)}
+                    className="h-6 text-[10px] gap-1 px-1.5"
+                  >
+                    {copiedText ? <Check className="size-3 text-emerald-600" /> : <Copy className="size-3" />}
+                    {copiedText ? 'Скопировано' : 'Копировать'}
+                  </Button>
+                </div>
+                <p className="text-xs text-foreground font-mono bg-background p-2 rounded border border-border/60">
+                  {selectedIncident.support_script}
+                </p>
+              </div>
+            )}
+
+            {/* Таймлайн событий */}
+            {selectedIncident.timeline && selectedIncident.timeline.length > 0 && (
+              <div className="space-y-2 pt-2 border-t border-border/60">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground block">
+                  Таймлайн событий инцидента:
+                </span>
+                <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
+                  {selectedIncident.timeline.map((event) => (
+                    <div
+                      key={event.id}
+                      className="p-2 rounded border border-border/60 bg-muted/10 text-xs flex items-center justify-between font-mono"
+                    >
+                      <div className="space-y-0.5">
+                        <span className="text-primary font-bold text-[11px] block">[{event.event_type}]</span>
+                        <span className="text-muted-foreground text-[10px]">{event.message}</span>
+                      </div>
+                      <div className="text-right text-[10px] text-muted-foreground shrink-0">
+                        <div>{new Date(event.created_at).toLocaleTimeString('ru-RU')}</div>
+                        <div>{event.actor}</div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       )}
     </div>

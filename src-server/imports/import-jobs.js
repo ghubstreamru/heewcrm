@@ -284,7 +284,7 @@ export async function initializeImportJobs(db, storageRoot) {
     CREATE TABLE IF NOT EXISTS import_batches (
       id TEXT PRIMARY KEY,
       clinic_id INTEGER NOT NULL REFERENCES clinics(id) ON DELETE CASCADE,
-      import_job_id TEXT REFERENCES import_jobs(id) ON DELETE RESTRICT,
+      import_job_id TEXT REFERENCES import_jobs(id) ON DELETE SET NULL,
       target_object_code TEXT NOT NULL,
       status TEXT NOT NULL CHECK(status IN ('completed','rolled_back')),
       created_count INTEGER NOT NULL DEFAULT 0,
@@ -343,8 +343,9 @@ export async function initializeImportJobs(db, storageRoot) {
   ]) if (!columns.has(name)) await db.exec(`ALTER TABLE import_jobs ADD COLUMN ${name} ${definition}`);
   await mkdir(storageRoot, { recursive: true });
   await db.run("UPDATE import_jobs SET status='queued', progress=0, started_at=NULL WHERE status='processing'");
-  const expired = await db.all("SELECT stored_path FROM import_jobs WHERE expires_at <= CURRENT_TIMESTAMP");
+  const expired = await db.all("SELECT id, stored_path FROM import_jobs WHERE expires_at <= CURRENT_TIMESTAMP");
   for (const item of expired) await rm(item.stored_path, { force: true }).catch(() => {});
+  await db.run("UPDATE import_batches SET import_job_id = NULL WHERE import_job_id IN (SELECT id FROM import_jobs WHERE expires_at <= CURRENT_TIMESTAMP)");
   await db.run("DELETE FROM import_jobs WHERE expires_at <= CURRENT_TIMESTAMP");
 }
 

@@ -108,7 +108,8 @@ function PetsRegistry({ navigate }: { navigate: Navigate }) {
       objectCode="pet"
       records={items}
       loading={loading}
-      defaultColumnCodes={["alias", "type", "breed", "client_id", "last_visit_at", "next_visit_at", "alerts_count"]}
+      fixedType="table"
+      defaultColumnCodes={["alias", "type", "breed", "sex", "client_id", "last_visit_at"]}
       primaryFieldCode="alias"
       valueMap={(pet) => ({
         id: pet.id, alias: pet.alias, type: animalTypeLabel(pet.type), breed: pet.breed,
@@ -125,13 +126,6 @@ function PetsRegistry({ navigate }: { navigate: Navigate }) {
         id: "archive", label: "Переместить в архив", destructive: true, onSelect: () => setArchiveTarget(pet),
       }] : undefined}
     />
-    <div className="hidden overflow-hidden rounded-xl border bg-card" aria-hidden="true">
-      {loading ? <Empty text="Загружаем пациентов…" /> : items.length ? <div className="divide-y">{items.map(pet => <button key={pet.id} onClick={() => navigate(`/pets/${pet.id}`)} className="grid w-full gap-3 p-4 text-left hover:bg-muted/40 md:grid-cols-[minmax(230px,1.3fr)_minmax(180px,1fr)_150px_150px] md:items-center">
-        <div className="flex min-w-0 items-center gap-3"><PetAvatar pet={pet} /><div className="min-w-0"><div className="flex items-center gap-2"><b className="truncate">{pet.alias}</b><span className="text-xs text-muted-foreground">№{pet.id}</span>{pet.alertsCount > 0 && <AlertTriangle className="size-4 text-red-600" />}</div><div className="truncate text-xs text-muted-foreground"><b className="text-foreground">{animalTypeLabel(pet.type)}</b>{[pet.breed, age(pet.birthday)].filter(Boolean).map(value => ` · ${value}`)}</div></div></div>
-        <div><div className="truncate text-sm font-medium">{pet.clientName}</div><div className="text-xs text-muted-foreground">{pet.clientPhone || "Телефон не указан"}</div></div>
-        <Small label="Последний визит" value={date(pet.lastVisitAt)} /><Small label="Ближайшее событие" value={pet.nextVisitAt ? date(pet.nextVisitAt) : pet.nextVaccineAt ? `Вакцина · ${date(pet.nextVisitAt)}` : "—"} />
-      </button>)}</div> : <Empty text="По выбранным условиям питомцы не найдены" />}
-    </div>
     <ArchiveRecordDialog
       open={Boolean(archiveTarget)}
       onOpenChange={(open) => !open && setArchiveTarget(null)}

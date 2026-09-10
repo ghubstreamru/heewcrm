@@ -16,6 +16,49 @@ async function audit(db,req,action,entityType,entityId,payload={}){const a=actor
 async function staff(db,current,membershipId){const row=await db.get("SELECT m.id,m.role,a.name FROM memberships m JOIN accounts a ON a.id=m.account_id WHERE m.id=? AND m.clinic_id=? AND m.role!='client' AND m.is_banned=0 AND a.is_banned=0",[integer(membershipId,"Сотрудник",{min:1}),current.clinicId]);if(!row)throw problem(404,"staff_not_found","Активный сотрудник не найден");return row;}
 async function runRow(db,current,id){const run=await db.get("SELECT * FROM payroll_runs WHERE id=? AND clinic_id=?",[String(id),current.clinicId]);if(!run)throw problem(404,"payroll_run_not_found","Расчёт не найден");return run;}
 
+export const RU_OFFICIAL_HOLIDAYS = [
+  { monthDay: "01-01", name: "Новогодние каникулы" },
+  { monthDay: "01-02", name: "Новогодние каникулы" },
+  { monthDay: "01-03", name: "Новогодние каникулы" },
+  { monthDay: "01-04", name: "Новогодние каникулы" },
+  { monthDay: "01-05", name: "Новогодние каникулы" },
+  { monthDay: "01-06", name: "Новогодние каникулы" },
+  { monthDay: "01-07", name: "Рождество Христово" },
+  { monthDay: "01-08", name: "Новогодние каникулы" },
+  { monthDay: "02-23", name: "День защитника Отечества" },
+  { monthDay: "03-08", name: "Международный женский день" },
+  { monthDay: "05-01", name: "Праздник Весны и Труда" },
+  { monthDay: "05-09", name: "День Победы" },
+  { monthDay: "06-12", name: "День России" },
+  { monthDay: "08-31", name: "День ветеринарного врача" },
+  { monthDay: "11-04", name: "День народного единства" },
+];
+
+export async function populateRussianHolidays(db, clinicId, createdByMembershipId = null, years = [2025, 2026, 2027]) {
+  let addedCount = 0;
+  for (const year of years) {
+    for (const h of RU_OFFICIAL_HOLIDAYS) {
+      const holidayDate = `${year}-${h.monthDay}`;
+      const existing = await db.get(
+        "SELECT id FROM payroll_holidays WHERE clinic_id = ? AND holiday_date = ?",
+        [clinicId, holidayDate]
+      );
+      if (!existing) {
+        await db.run(
+          "INSERT OR IGNORE INTO payroll_holidays (id, clinic_id, holiday_date, name, created_by_membership_id) VALUES (?, ?, ?, ?, ?)",
+          [crypto.randomUUID(), clinicId, holidayDate, h.name, createdByMembershipId]
+        );
+        addedCount++;
+      }
+    }
+  }
+  const total = await db.get(
+    "SELECT COUNT(*) count FROM payroll_holidays WHERE clinic_id = ?",
+    [clinicId]
+  );
+  return { addedCount, totalCount: total?.count || 0 };
+}
+
 export async function initializePayroll(db){
   await db.exec(`
     CREATE TABLE IF NOT EXISTS payroll_rate_versions (
@@ -70,6 +113,14 @@ export async function initializePayroll(db){
       BEGIN SELECT RAISE(ABORT,'payroll run transition is immutable'); END;
     CREATE TRIGGER IF NOT EXISTS trg_payroll_runs_no_delete BEFORE DELETE ON payroll_runs BEGIN SELECT RAISE(ABORT,'payroll runs are immutable'); END;
   `);
+  try {
+    const clinics = await db.all("SELECT id FROM clinics");
+    for (const c of clinics) {
+      await populateRussianHolidays(db, c.id);
+    }
+  } catch (e) {
+    console.error("[WARN] Failed to auto-populate Russian holidays in initializePayroll:", e.message);
+  }
 }
 
 function localParts(date,timeZone){const parts=Object.fromEntries(new Intl.DateTimeFormat("en-CA",{timeZone,year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hourCycle:"h23"}).formatToParts(date).filter(p=>p.type!=="literal").map(p=>[p.type,p.value]));return{date:`${parts.year}-${parts.month}-${parts.day}`,minutes:Number(parts.hour)*60+Number(parts.minute)};}
@@ -126,6 +177,8 @@ export function registerPayrollRoutes({app,db,requirePermission}){
   app.post("/api/payroll/rates",...requirePermission("payroll.manage"),route(async(req,res)=>{const current=actor(req),member=await staff(db,current,req.body.membershipId),from=iso(req.body.effectiveFrom,"Начало действия"),to=req.body.effectiveTo?iso(req.body.effectiveTo,"Окончание действия"):null;if(to&&to<=from)throw problem(400,"invalid_period","Окончание должно быть позже начала");const hourly=money(req.body.hourlyRate||0,"Ставка за час"),shift=money(req.body.shiftRate||0,"Ставка за смену");if(!hourly&&!shift)throw problem(400,"empty_rate","Укажите ставку за час или смену");const nightStart=String(req.body.nightStart||"22:00"),nightEnd=String(req.body.nightEnd||"06:00");if(!/^([01]\d|2[0-3]):[0-5]\d$/.test(nightStart)||!/^([01]\d|2[0-3]):[0-5]\d$/.test(nightEnd))throw problem(400,"invalid_clock","Некорректный ночной интервал");const overlap=await db.get("SELECT id FROM payroll_rate_versions WHERE clinic_id=? AND membership_id=? AND datetime(effective_from)<datetime(COALESCE(?,'9999-12-31')) AND datetime(COALESCE(effective_to,'9999-12-31'))>datetime(?)",[current.clinicId,member.id,to,from]);if(overlap)throw problem(409,"rate_overlap","Периоды ставок сотрудника пересекаются");const version=(await db.get("SELECT COALESCE(MAX(version),0)+1 value FROM payroll_rate_versions WHERE clinic_id=? AND membership_id=?",[current.clinicId,member.id])).value,id=crypto.randomUUID();await db.run("INSERT INTO payroll_rate_versions (id,clinic_id,membership_id,version,effective_from,effective_to,hourly_rate_minor,shift_rate_minor,night_start,night_end,night_multiplier_bps,holiday_multiplier_bps,created_by_membership_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",[id,current.clinicId,member.id,version,from,to,hourly,shift,nightStart,nightEnd,integer(Math.round(Number(req.body.nightMultiplier||1)*10000),"Ночной коэффициент",{max:100000}),integer(Math.round(Number(req.body.holidayMultiplier||1)*10000),"Праздничный коэффициент",{max:100000}),current.membershipId]);await audit(db,req,"payroll_rate_create","payroll_rate_version",id,{membershipId:member.id,version});res.status(201).json({id,version});}));
   app.post("/api/payroll/rules",...requirePermission("payroll.manage"),route(async(req,res)=>{const current=actor(req),member=await staff(db,current,req.body.membershipId),basis=String(req.body.basis||""),selectorType=String(req.body.selectorType||"all"),selectorValue=String(req.body.selectorValue||"").trim(),from=iso(req.body.effectiveFrom,"Начало действия"),to=req.body.effectiveTo?iso(req.body.effectiveTo,"Окончание действия"):null;if(!RULE_BASES.has(basis)||!SELECTOR_TYPES.has(selectorType))throw problem(400,"invalid_rule","Некорректный тип правила");if(selectorType!=="all"&&!selectorValue)throw problem(400,"selector_required","Укажите объект правила");if((basis==="service"&&!["all","service","service_group"].includes(selectorType))||(basis==="product"&&!["all","product","inventory_category"].includes(selectorType))||(basis==="category"&&!['service_group','inventory_category'].includes(selectorType)))throw problem(400,"invalid_selector","Тип выбора не соответствует базе комиссии");if(selectorType==="service"&&!await db.get("SELECT id FROM clinic_services WHERE id=? AND clinic_id=?",[Number(selectorValue),current.clinicId]))throw problem(404,"service_not_found","Услуга не найдена");if(selectorType==="service_group"&&!await db.get("SELECT id FROM clinic_services WHERE service_group=? AND clinic_id=? LIMIT 1",[selectorValue,current.clinicId]))throw problem(404,"service_group_not_found","Группа услуг не найдена");if(selectorType==="product"&&!await db.get("SELECT id FROM inventory_items WHERE CAST(id AS TEXT)=? AND clinic_id=? UNION ALL SELECT id FROM clinic_stock_items WHERE CAST(id AS TEXT)=? AND subdomain=? LIMIT 1",[selectorValue,current.clinicId,selectorValue,current.subdomain]))throw problem(404,"product_not_found","Товар не найден");if(selectorType==="inventory_category"&&!await db.get("SELECT id FROM inventory_categories WHERE id=? AND clinic_id=?",[selectorValue,current.clinicId]))throw problem(404,"category_not_found","Категория не найдена");const rateBps=integer(Math.round(Number(req.body.ratePercent)*100),"Процент",{min:1,max:10000}),version=(await db.get("SELECT COALESCE(MAX(version),0)+1 value FROM payroll_commission_rule_versions WHERE clinic_id=? AND membership_id=?",[current.clinicId,member.id])).value,id=crypto.randomUUID();await db.run("INSERT INTO payroll_commission_rule_versions (id,clinic_id,membership_id,version,basis,selector_type,selector_value,rate_bps,effective_from,effective_to,created_by_membership_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)",[id,current.clinicId,member.id,version,basis,selectorType,selectorValue,rateBps,from,to,current.membershipId]);await audit(db,req,"payroll_rule_create","payroll_commission_rule_version",id,{membershipId:member.id,version,basis,selectorType});res.status(201).json({id,version});}));
   app.post("/api/payroll/holidays",...requirePermission("payroll.manage"),route(async(req,res)=>{const current=actor(req),id=crypto.randomUUID(),holidayDate=dateOnly(req.body.date,"Дата"),name=requiredText(req.body.name,"Название",200);if(await db.get("SELECT id FROM payroll_holidays WHERE clinic_id=? AND holiday_date=?",[current.clinicId,holidayDate]))throw problem(409,"holiday_exists","Эта дата уже отмечена как праздничная");await db.run("INSERT INTO payroll_holidays (id,clinic_id,holiday_date,name,created_by_membership_id) VALUES (?,?,?,?,?)",[id,current.clinicId,holidayDate,name,current.membershipId]);await audit(db,req,"payroll_holiday_create","payroll_holiday",id,{holidayDate});res.status(201).json({id});}));
+  app.delete("/api/payroll/holidays/:id",...requirePermission("payroll.manage"),route(async(req,res)=>{const current=actor(req);const holiday=await db.get("SELECT id, holiday_date, name FROM payroll_holidays WHERE id=? AND clinic_id=?",[req.params.id,current.clinicId]);if(!holiday)throw problem(404,"holiday_not_found","Праздничный день не найден");await db.run("DELETE FROM payroll_holidays WHERE id=? AND clinic_id=?",[holiday.id,current.clinicId]);await audit(db,req,"payroll_holiday_delete","payroll_holiday",holiday.id,{holidayDate:holiday.holiday_date,name:holiday.name});res.json({ok:true});}));
+  app.post("/api/payroll/holidays/populate-ru",...requirePermission("payroll.manage"),route(async(req,res)=>{const current=actor(req);const targetYears=req.body?.year?[Number(req.body.year)]:[2025,2026,2027];const result=await populateRussianHolidays(db,current.clinicId,current.membershipId,targetYears);await audit(db,req,"payroll_holidays_populate_ru","payroll_holidays",String(current.clinicId),result);res.json(result);}));
   app.post("/api/payroll/attributions",...requirePermission("payroll.manage"),route(async(req,res)=>{const current=actor(req),member=await staff(db,current,req.body.membershipId),item=await db.get("SELECT ii.id,ii.invoice_id,i.status FROM clinic_invoice_items ii JOIN clinic_invoices i ON i.id=ii.invoice_id WHERE ii.id=? AND i.subdomain=?",[integer(req.body.invoiceItemId,"Строка счёта",{min:1}),current.subdomain]);if(!item||item.status==="draft"||item.status==="cancelled")throw problem(409,"invoice_item_unavailable","Нужна стабильная строка выставленного счёта");const shareBps=integer(Math.round(Number(req.body.sharePercent)*100),"Доля",{min:1,max:10000}),sum=await db.get("SELECT COALESCE(SUM(share_bps),0) value FROM payroll_invoice_item_attributions WHERE clinic_id=? AND invoice_item_id=?",[current.clinicId,item.id]);if(Number(sum.value)+shareBps>10000)throw problem(409,"share_overflow","Сумма долей исполнителей превышает 100%");const id=crypto.randomUUID();await db.run("INSERT INTO payroll_invoice_item_attributions (id,clinic_id,invoice_id,invoice_item_id,membership_id,share_bps,created_by_membership_id) VALUES (?,?,?,?,?,?,?)",[id,current.clinicId,item.invoice_id,item.id,member.id,shareBps,current.membershipId]);await audit(db,req,"payroll_attribution_create","payroll_invoice_item_attribution",id,{invoiceId:item.invoice_id,invoiceItemId:item.id,membershipId:member.id,shareBps});res.status(201).json({id});}));
   app.post("/api/payroll/runs",...requirePermission("payroll.manage"),route(async(req,res)=>{const current=actor(req),start=new Date(iso(req.body.periodStart,"Начало периода")),end=new Date(iso(req.body.periodEnd,"Окончание периода"));if(end<=start||end-start>370*86400000)throw problem(400,"invalid_period","Период должен быть положительным и не длиннее 370 дней");if(end.getTime()>Date.now())throw problem(400,"period_not_closed","Расчёт доступен только после окончания периода");const membershipIds=[...new Set((Array.isArray(req.body.membershipIds)?req.body.membershipIds:[]).map(Number).filter(Number.isInteger))];for(const id of membershipIds)await staff(db,current,id);const locked=await db.get("SELECT id FROM payroll_runs WHERE clinic_id=? AND status='locked' AND datetime(period_start)<datetime(?) AND datetime(period_end)>datetime(?)",[current.clinicId,end.toISOString(),start.toISOString()]);if(locked)throw problem(409,"period_locked","Период пересекается с закрытым расчётом");const snapshot=await calculateRun(db,current,start,end,membershipIds),snapshotJson=JSON.stringify(snapshot),hash=crypto.createHash("sha256").update(snapshotJson).digest("hex"),id=crypto.randomUUID(),total=snapshot.employees.reduce((sum,row)=>sum+row.subtotalMinor,0);await withTransaction(db,async tx=>{await tx.run("INSERT INTO payroll_runs (id,clinic_id,period_start,period_end,snapshot_json,snapshot_hash,total_minor,created_by_membership_id) VALUES (?,?,?,?,?,?,?,?)",[id,current.clinicId,start.toISOString(),end.toISOString(),snapshotJson,hash,total,current.membershipId]);for(const row of snapshot.employees)await tx.run("INSERT INTO payroll_run_employees (id,clinic_id,run_id,membership_id,employee_name_snapshot,shift_minor,commission_minor,subtotal_minor,detail_json) VALUES (?,?,?,?,?,?,?,?,?)",[crypto.randomUUID(),current.clinicId,id,row.membershipId,row.employeeName,row.shiftMinor,row.commissionMinor,row.subtotalMinor,JSON.stringify(row.detail)]);});await audit(db,req,"payroll_run_create","payroll_run",id,{periodStart:start.toISOString(),periodEnd:end.toISOString(),employeeCount:snapshot.employees.length,totalMinor:total,snapshotHash:hash});res.status(201).json({id,total:total/100});}));
   app.get("/api/payroll/runs/:id",...requirePermission("payroll.view"),route(async(req,res)=>res.json(await detail(db,actor(req),req.params.id))));

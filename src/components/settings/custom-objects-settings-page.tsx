@@ -445,16 +445,31 @@ export function CustomObjectsSettingsPage({
       );
     }
   };
+  const [isDestroying, setIsDestroying] = useState(false);
   const previewImpact = async (item: ObjectItem) => {
     try {
-      setImpact(
-        await api(`/api/custom-objects/${item.code}/lifecycle/impact`, {
+      if (item.status === "active") {
+        await api(`/api/custom-objects/${item.code}/lifecycle/deactivate`, {
           method: "POST",
           body: JSON.stringify({
-            reason: "Просмотр последствий удаления объекта",
+            confirm: true,
+            reason: "Подготовка к удалению пользовательского объекта",
           }),
+        });
+      }
+      const impactData = await api<{
+        object: ObjectItem;
+        counts: Record<string, number>;
+        total: number;
+        confirmationToken: string;
+      }>(`/api/custom-objects/${item.code}/lifecycle/impact`, {
+        method: "POST",
+        body: JSON.stringify({
+          reason: "Просмотр последствий удаления объекта",
         }),
-      );
+      });
+      setImpact(impactData);
+      await load();
     } catch (error) {
       toast.error(
         error instanceof Error
@@ -465,6 +480,7 @@ export function CustomObjectsSettingsPage({
   };
   const destroy = async () => {
     if (!impact) return;
+    setIsDestroying(true);
     try {
       await api(`/api/custom-objects/${impact.object.code}/lifecycle/destroy`, {
         method: "POST",
@@ -482,6 +498,8 @@ export function CustomObjectsSettingsPage({
       toast.error(
         error instanceof Error ? error.message : "Не удалось удалить объект",
       );
+    } finally {
+      setIsDestroying(false);
     }
   };
   const download = async (item: ObjectItem, includeData: boolean) => {
@@ -879,12 +897,12 @@ export function CustomObjectsSettingsPage({
                           {item.code}
                         </span>
                         {item.status === "active" ? (
-                          <span className="font-mono text-[10px] font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-1.5 py-0.2 rounded">
-                            [АКТИВЕН]
+                          <span className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-500/15 border border-emerald-500/25 px-1.5 py-0.5 rounded">
+                            Активен
                           </span>
                         ) : (
-                          <span className="font-mono text-[10px] font-bold text-zinc-500 bg-zinc-500/10 border border-zinc-500/20 px-1.5 py-0.2 rounded">
-                            [ДЕАКТИВИРОВАН]
+                          <span className="text-[10px] font-semibold text-zinc-600 dark:text-zinc-400 bg-zinc-500/15 border border-zinc-500/25 px-1.5 py-0.5 rounded">
+                            В архиве
                           </span>
                         )}
                       </div>
@@ -940,39 +958,55 @@ export function CustomObjectsSettingsPage({
                   )}
                 </div>
 
-                <div className="flex flex-wrap items-center gap-1.5 text-xs pt-1">
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => download(item, false)}
-                    className="h-6 px-2 text-[11px] text-muted-foreground hover:text-foreground cursor-pointer"
-                    title="Скачать JSON схему"
-                  >
-                    <Download className="size-3 mr-1" />
-                    Схема
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => download(item, true)}
-                    className="h-6 px-2 text-[11px] text-muted-foreground hover:text-foreground cursor-pointer"
-                    title="Экспортировать схему с записями"
-                  >
-                    <Download className="size-3 mr-1" />
-                    С данными
-                  </Button>
-                  {item.status === "active" ? (
+                <div className="flex items-center justify-between gap-2 text-xs pt-1 border-t border-border/20">
+                  <div className="flex items-center gap-1">
                     <Button
                       size="sm"
                       variant="ghost"
-                      className="h-6 px-2 text-[11px] text-destructive/80 hover:text-destructive hover:bg-destructive/10 ml-auto cursor-pointer"
-                      onClick={() => lifecycle(item, "deactivate")}
+                      onClick={() => download(item, false)}
+                      className="h-6 px-1.5 text-[11px] text-muted-foreground hover:text-foreground cursor-pointer"
+                      title="Скачать JSON схему"
                     >
-                      <Archive className="size-3 mr-1" />
-                      Деактивировать
+                      <Download className="size-3 mr-1" />
+                      Схема
                     </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => download(item, true)}
+                      className="h-6 px-1.5 text-[11px] text-muted-foreground hover:text-foreground cursor-pointer"
+                      title="Экспортировать схему с записями"
+                    >
+                      <Download className="size-3 mr-1" />
+                      С данными
+                    </Button>
+                  </div>
+
+                  {item.status === "active" ? (
+                    <div className="flex items-center gap-1 shrink-0">
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="h-6 px-2 text-[11px] text-muted-foreground hover:text-foreground cursor-pointer"
+                        title="Переместить в архив"
+                        onClick={() => lifecycle(item, "deactivate")}
+                      >
+                        <Archive className="size-3 mr-1" />
+                        В архив
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="h-6 px-2 text-[11px] text-destructive hover:bg-destructive/10 cursor-pointer font-medium"
+                        title="Удалить объект"
+                        onClick={() => previewImpact(item)}
+                      >
+                        <Trash2 className="size-3 mr-1" />
+                        Удалить
+                      </Button>
+                    </div>
                   ) : item.status === "deactivated" ? (
-                    <div className="flex items-center gap-1 ml-auto">
+                    <div className="flex items-center gap-1 shrink-0">
                       <Button
                         size="sm"
                         variant="outline"
@@ -989,7 +1023,7 @@ export function CustomObjectsSettingsPage({
                         className="h-6 px-2 text-[11px] cursor-pointer"
                       >
                         <Trash2 className="size-3 mr-1" />
-                        Удалить
+                        Удалить навсегда
                       </Button>
                     </div>
                   ) : null}
@@ -1583,10 +1617,11 @@ export function CustomObjectsSettingsPage({
             </div>
           )}
           <DialogFooter>
-            <Button variant="outline" onClick={() => setImpact(null)}>
+            <Button variant="outline" disabled={isDestroying} onClick={() => setImpact(null)}>
               Отмена
             </Button>
-            <Button variant="destructive" onClick={destroy}>
+            <Button variant="destructive" disabled={isDestroying} onClick={destroy}>
+              {isDestroying && <Loader2 className="mr-1.5 size-3.5 animate-spin" />}
               Удалить определение
             </Button>
           </DialogFooter>

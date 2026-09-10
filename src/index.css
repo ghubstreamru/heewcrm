@@ -5,13 +5,59 @@
   display: none;
 }
 
-.tiptap h1 { font-size: 1.5rem; font-weight: 700; margin: 1rem 0 .5rem; }
-.tiptap h2 { font-size: 1.25rem; font-weight: 650; margin: 1rem 0 .5rem; }
-.tiptap h3 { font-size: 1.05rem; font-weight: 650; margin: .75rem 0 .4rem; }
-.tiptap p { margin: .45rem 0; }
-.tiptap ul { list-style: disc; margin: .5rem 0; padding-left: 1.5rem; }
-.tiptap ol { list-style: decimal; margin: .5rem 0; padding-left: 1.5rem; }
-.tiptap blockquote { border-left: 3px solid var(--border); color: var(--muted-foreground); margin: .75rem 0; padding-left: 1rem; }
+.tiptap {
+  outline: none;
+}
+.tiptap h1 { font-size: 1.5rem; font-weight: 700; margin: 1.25rem 0 .5rem; line-height: 1.3; color: var(--foreground); }
+.tiptap h2 { font-size: 1.25rem; font-weight: 650; margin: 1.1rem 0 .4rem; line-height: 1.35; color: var(--foreground); }
+.tiptap h3 { font-size: 1.05rem; font-weight: 650; margin: .85rem 0 .35rem; line-height: 1.4; color: var(--foreground); }
+.tiptap p { margin: .55rem 0; line-height: 1.6; }
+.tiptap ul { list-style: disc; margin: .6rem 0; padding-left: 1.5rem; }
+.tiptap ol { list-style: decimal; margin: .6rem 0; padding-left: 1.5rem; }
+.tiptap li { margin: .25rem 0; }
+.tiptap blockquote { border-left: 3px solid var(--primary); color: var(--muted-foreground); margin: .85rem 0; padding: .25rem 0 .25rem 1rem; font-style: italic; background: var(--muted)/30; border-radius: 0 0.5rem 0.5rem 0; }
+.tiptap hr { border: none; border-top: 1px solid var(--border); margin: 1.5rem 0; }
+.tiptap code { background: var(--muted); border: 1px solid var(--border); border-radius: 0.25rem; padding: 0.15rem 0.35rem; font-size: 0.85em; font-family: monospace; }
+.tiptap table {
+  border-collapse: collapse;
+  margin: 1rem 0;
+  overflow: hidden;
+  table-layout: fixed;
+  width: 100%;
+}
+.tiptap table td,
+.tiptap table th {
+  border: 1px solid var(--border);
+  box-sizing: border-box;
+  min-width: 1em;
+  padding: 8px 10px;
+  position: relative;
+  vertical-align: top;
+  font-size: 0.9em;
+}
+.tiptap table th {
+  background-color: var(--muted)/60;
+  font-weight: 600;
+  text-align: left;
+}
+.tiptap table .selectedCell:after {
+  background: var(--primary)/15;
+  content: "";
+  left: 0; right: 0; top: 0; bottom: 0;
+  pointer-events: none;
+  position: absolute;
+  z-index: 2;
+}
+.tiptap mark {
+  background-color: #fef08a;
+  border-radius: 0.2rem;
+  padding: 0.1rem 0.25rem;
+  color: #854d0e;
+}
+.tiptap [style*="text-align: right"] { text-align: right; }
+.tiptap [style*="text-align: center"] { text-align: center; }
+.tiptap [style*="text-align: justify"] { text-align: justify; }
+.tiptap [style*="text-align: left"] { text-align: left; }
 @import "shadcn/tailwind.css";
 @import "@fontsource/inter";
 @import "@fontsource-variable/geist";

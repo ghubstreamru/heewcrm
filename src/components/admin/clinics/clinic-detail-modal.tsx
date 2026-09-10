@@ -40,6 +40,10 @@ import {
   Coins,
   Plus,
   Save,
+  CreditCard,
+  ShieldAlert,
+  Clock3,
+  History,
 } from 'lucide-react';
 
 interface ClinicDetailData {
@@ -77,6 +81,45 @@ interface ClinicDetailData {
     petsCount: number;
     staffCount: number;
   };
+  subscription?: {
+    id: string;
+    clinicId: number;
+    planCode: string;
+    planName: string;
+    planDescription: string;
+    status: string;
+    billingPeriod: string;
+    daysRemaining: number;
+    trustUntil: string | null;
+    trustComment: string;
+    isTrustActive: boolean;
+    trustDaysRemaining: number;
+    isArchived: boolean;
+    isPublic: boolean;
+    priceMonthlyRub: number;
+    priceYearlyRub: number;
+    features?: Record<string, boolean>;
+    limits?: Record<string, number>;
+  } | null;
+  trustHistory?: Array<{
+    id: string;
+    days_granted: number;
+    valid_until: string;
+    comment: string;
+    granted_by_name: string;
+    created_at: string;
+  }>;
+  planHistory?: Array<{
+    id: string;
+    from_plan_code: string | null;
+    to_plan_code: string;
+    from_plan_name?: string;
+    to_plan_name?: string;
+    reason: string;
+    changed_by_name: string;
+    migration_policy: string;
+    created_at: string;
+  }>;
 }
 
 interface AiDetailsData {
@@ -135,6 +178,18 @@ export const ClinicDetailModal: React.FC<ClinicDetailModalProps> = ({
   const [topupComment, setTopupComment] = useState('');
   const [isToppingUp, setIsToppingUp] = useState(false);
 
+  // Форма выдачи обещанного платежа (траста)
+  const [trustDays, setTrustDays] = useState('7');
+  const [trustComment, setTrustComment] = useState('');
+  const [isGrantingTrust, setIsGrantingTrust] = useState(false);
+
+  // Форма смены тарифа клиники
+  const [changePlanCode, setChangePlanCode] = useState('');
+  const [changePlanReason, setChangePlanReason] = useState('');
+  const [changePlanPolicy, setChangePlanPolicy] = useState('keep_indefinitely');
+  const [isChangingPlan, setIsChangingPlan] = useState(false);
+  const [availablePlansList, setAvailablePlansList] = useState<Array<{ code: string; name: string; isPublic: boolean; isArchived: boolean }>>([]);
+
   const fetchDetails = async () => {
     if (!clinicId) return;
     setIsLoading(true);
@@ -180,16 +235,109 @@ export const ClinicDetailModal: React.FC<ClinicDetailModalProps> = ({
     }
   };
 
+  const fetchPlans = async () => {
+    try {
+      const res = await fetch('/api/admin/billing/plans', { credentials: 'same-origin' });
+      if (res.ok) {
+        const json = await res.json();
+        setAvailablePlansList(json.plans || []);
+      }
+    } catch {
+      // ignore
+    }
+  };
+
   useEffect(() => {
     if (open && clinicId) {
       fetchDetails();
       fetchAiDetails();
+      fetchPlans();
     } else {
       setData(null);
       setAiData(null);
+      setTrustDays('7');
+      setTrustComment('');
+      setChangePlanCode('');
+      setChangePlanReason('');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, clinicId]);
+
+  const handleGrantTrust = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!clinicId) return;
+    const days = Number(trustDays);
+    if (!days || days <= 0 || days > 90) {
+      toast.error('Укажите количество дней от 1 до 90');
+      return;
+    }
+    if (!trustComment.trim() || trustComment.trim().length < 5) {
+      toast.error('Укажите причину выдачи обещанного платежа (от 5 символов)');
+      return;
+    }
+
+    setIsGrantingTrust(true);
+    try {
+      const res = await fetch(`/api/admin/billing/clinics/${clinicId}/trust`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ days, comment: trustComment.trim() }),
+      });
+      const json = await res.json();
+      if (res.ok) {
+        toast.success(`Обещанный платеж на ${days} дн. успешно выдан!`);
+        setTrustComment('');
+        fetchDetails();
+      } else {
+        toast.error(json.error || 'Не удалось выдать обещанный платеж');
+      }
+    } catch {
+      toast.error('Ошибка сети при выдаче обещанного платежа');
+    } finally {
+      setIsGrantingTrust(false);
+    }
+  };
+
+  const handleChangePlan = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!clinicId) return;
+    if (!changePlanCode) {
+      toast.error('Выберите целевой тариф');
+      return;
+    }
+    if (!changePlanReason.trim() || changePlanReason.trim().length < 5) {
+      toast.error('Укажите обязательную причину смены тарифа (от 5 символов)');
+      return;
+    }
+
+    setIsChangingPlan(true);
+    try {
+      const res = await fetch(`/api/admin/billing/clinics/${clinicId}/change-plan`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          planCode: changePlanCode,
+          reason: changePlanReason.trim(),
+          migrationPolicy: changePlanPolicy,
+        }),
+      });
+      const json = await res.json();
+      if (res.ok) {
+        toast.success(`Тариф клиники изменен на «${json.planName || changePlanCode}»`);
+        setChangePlanReason('');
+        setChangePlanCode('');
+        fetchDetails();
+      } else {
+        toast.error(json.error || 'Не удалось изменить тариф клиники');
+      }
+    } catch {
+      toast.error('Ошибка сети при смене тарифа');
+    } finally {
+      setIsChangingPlan(false);
+    }
+  };
 
   const handleSaveAiSettings = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -310,6 +458,10 @@ export const ClinicDetailModal: React.FC<ClinicDetailModalProps> = ({
                 <TabsTrigger value="ai" className="rounded-lg text-xs font-semibold h-8 gap-1.5">
                   <Bot className="h-3.5 w-3.5" />
                   AI и Квоты
+                </TabsTrigger>
+                <TabsTrigger value="billing" className="rounded-lg text-xs font-semibold h-8 gap-1.5">
+                  <CreditCard className="h-3.5 w-3.5" />
+                  Биллинг & Траст
                 </TabsTrigger>
               </TabsList>
 
@@ -535,6 +687,277 @@ export const ClinicDetailModal: React.FC<ClinicDetailModalProps> = ({
                     </div>
                   </>
                 )}
+              </TabsContent>
+
+              {/* Вкладка: Биллинг, Тарифы и Траст */}
+              <TabsContent value="billing" className="space-y-4 m-0">
+                {/* Текущая подписка клиники */}
+                <div className="p-4 rounded-xl border border-primary/30 bg-primary/5 space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">Текущий тариф</p>
+                      <div className="flex items-center gap-2 pt-0.5">
+                        <span className="text-xl font-black text-foreground">
+                          {data.subscription?.planName || data.subscription?.planCode || 'Не назначен'}
+                        </span>
+                        {data.subscription?.isArchived && (
+                          <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-zinc-200 text-zinc-800 dark:bg-zinc-800 dark:text-zinc-300">
+                            Архивный
+                          </span>
+                        )}
+                        {!data.subscription?.isPublic && !data.subscription?.isArchived && (
+                          <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300">
+                            Скрытый VIP
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="text-left sm:text-right">
+                      <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold ${
+                        data.subscription?.status === 'active' ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300' :
+                        data.subscription?.status === 'trialing' ? 'bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300' :
+                        'bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300'
+                      }`}>
+                        {data.subscription?.status === 'active' ? 'Подписка активна' :
+                         data.subscription?.status === 'trialing' ? 'Пробный доступ' : 'Требует оплаты'}
+                      </span>
+                      <p className="text-[11px] text-muted-foreground pt-1">
+                        Осталось: <strong className="text-foreground">{data.subscription?.daysRemaining ?? 0} дн.</strong>
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Если есть активный траст */}
+                  {data.subscription?.isTrustActive && (
+                    <div className="p-2.5 rounded-lg border border-indigo-200 dark:border-indigo-800 bg-indigo-50/70 dark:bg-indigo-950/40 text-xs flex items-center gap-2">
+                      <Clock3 className="size-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                      <div>
+                        <span className="font-bold text-indigo-950 dark:text-indigo-200">
+                          Активен обещанный платеж (осталось {data.subscription.trustDaysRemaining} дн.):
+                        </span>{' '}
+                        <span className="text-muted-foreground">
+                          {data.subscription.trustComment || 'Без комментария'}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Смена тарифа клиники (включая перевод на скрытые VIP/архивные) */}
+                <form onSubmit={handleChangePlan} className="p-4 rounded-xl border bg-card space-y-3">
+                  <div className="space-y-0.5">
+                    <p className="text-xs font-bold text-foreground flex items-center gap-1.5">
+                      <CreditCard className="size-3.5 text-primary" />
+                      Перевод на другой тариф (VIP / Публичный / Архив)
+                    </p>
+                    <p className="text-[11px] text-muted-foreground">
+                      Сотрудник техподдержки или супер-админ может перевести клинику на любой доступный тариф.
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                    <div className="space-y-1">
+                      <Label className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
+                        Целевой тариф *
+                      </Label>
+                      <Select value={changePlanCode} onValueChange={(val) => setChangePlanCode(val || '')}>
+                        <SelectTrigger className="h-9 text-xs rounded-lg">
+                          <SelectValue placeholder="Выберите тариф" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {availablePlansList.map((p) => (
+                            <SelectItem key={p.code} value={p.code}>
+                              {p.name} {p.isArchived ? '(Архив)' : !p.isPublic ? '(Скрытый VIP)' : ''}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+
+                    <div className="space-y-1">
+                      <Label className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
+                        Политика миграции
+                      </Label>
+                      <Select value={changePlanPolicy} onValueChange={(val) => setChangePlanPolicy(val || 'keep_indefinitely')}>
+                        <SelectTrigger className="h-9 text-xs rounded-lg">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="keep_indefinitely">Бессрочно на этом тарифе</SelectItem>
+                          <SelectItem value="scheduled_transition">Запланировать переход</SelectItem>
+                          <SelectItem value="temporary_trial">Временный промо-период</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <Label className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
+                      Обязательная причина смены тарифа * (от 5 символов)
+                    </Label>
+                    <Input
+                      value={changePlanReason}
+                      onChange={(e) => setChangePlanReason(e.target.value)}
+                      placeholder="Например: Перевод на закрытый тариф для сети клиник по согласованию с РОП"
+                      className="h-9 text-xs rounded-lg"
+                      required
+                      minLength={5}
+                    />
+                  </div>
+
+                  <div className="flex justify-end pt-1">
+                    <Button
+                      type="submit"
+                      disabled={isChangingPlan || !changePlanCode || changePlanReason.trim().length < 5}
+                      size="sm"
+                      className="h-8 text-xs font-bold gap-1.5 rounded-lg"
+                    >
+                      <CreditCard className="size-3.5" />
+                      {isChangingPlan ? 'Смена тарифа...' : 'Применить новый тариф'}
+                    </Button>
+                  </div>
+                </form>
+
+                {/* История смены тарифов */}
+                {data.planHistory && data.planHistory.length > 0 && (
+                  <div className="space-y-2">
+                    <p className="text-xs font-bold text-foreground flex items-center gap-1.5">
+                      <History className="size-3.5 text-muted-foreground" />
+                      История изменений тарифа ({data.planHistory.length})
+                    </p>
+                    <div className="border rounded-xl overflow-hidden max-h-40 overflow-y-auto">
+                      <Table>
+                        <TableHeader className="bg-muted/40">
+                          <TableRow>
+                            <TableHead className="py-2 text-[10px] font-bold">Дата</TableHead>
+                            <TableHead className="py-2 text-[10px] font-bold">С тарифа</TableHead>
+                            <TableHead className="py-2 text-[10px] font-bold">На тариф</TableHead>
+                            <TableHead className="py-2 text-[10px] font-bold">Причина / Сотрудник</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {data.planHistory.map((h) => (
+                            <TableRow key={h.id} className="text-xs">
+                              <TableCell className="py-2 font-mono text-[10px] text-muted-foreground whitespace-nowrap">
+                                {new Date(h.created_at).toLocaleString('ru-RU')}
+                              </TableCell>
+                              <TableCell className="py-2 text-muted-foreground">
+                                {h.from_plan_name || h.from_plan_code || '—'}
+                              </TableCell>
+                              <TableCell className="py-2 font-bold text-foreground">
+                                {h.to_plan_name || h.to_plan_code}
+                              </TableCell>
+                              <TableCell className="py-2">
+                                <p className="text-[11px] text-foreground">{h.reason}</p>
+                                <p className="text-[10px] text-muted-foreground">Сотрудник: {h.changed_by_name}</p>
+                              </TableCell>
+                            </TableRow>
+                          ))}
+                        </TableBody>
+                      </Table>
+                    </div>
+                  </div>
+                )}
+
+                {/* БЛОК В САМОМ НИЗУ: Выдача обещанного платежа (траста) */}
+                <div className="p-4 rounded-xl border-2 border-indigo-200 dark:border-indigo-800 bg-indigo-50/40 dark:bg-indigo-950/20 space-y-3">
+                  <div className="space-y-0.5">
+                    <p className="text-xs font-bold text-indigo-950 dark:text-indigo-200 flex items-center gap-1.5">
+                      <ShieldAlert className="size-4 text-indigo-600 dark:text-indigo-400" />
+                      Выдача обещанного платежа (траста)
+                    </p>
+                    <p className="text-[11px] text-muted-foreground">
+                      Продлевает полный доступ к CRM на выбранное число дней без триала. Можно выдавать повторно несколько раз подряд. Выдавать может только техподдержка (L2/L3) и супер-админ с обязательным комментарием.
+                    </p>
+                  </div>
+
+                  <form onSubmit={handleGrantTrust} className="space-y-3 pt-1">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div className="space-y-1">
+                        <Label className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
+                          Количество дней * (1–90)
+                        </Label>
+                        <Input
+                          type="number"
+                          value={trustDays}
+                          onChange={(e) => setTrustDays(e.target.value)}
+                          placeholder="7"
+                          min={1}
+                          max={90}
+                          className="h-9 text-xs font-bold rounded-lg bg-background"
+                          required
+                        />
+                      </div>
+
+                      <div className="sm:col-span-2 space-y-1">
+                        <Label className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
+                          Причина выдачи траста * (от 5 символов)
+                        </Label>
+                        <Input
+                          value={trustComment}
+                          onChange={(e) => setTrustComment(e.target.value)}
+                          placeholder="Например: Задержка безналичного платежа по счету №4812 от юр.лица"
+                          className="h-9 text-xs rounded-lg bg-background"
+                          required
+                          minLength={5}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex justify-end pt-1">
+                      <Button
+                        type="submit"
+                        disabled={isGrantingTrust || !trustDays || trustComment.trim().length < 5}
+                        size="sm"
+                        className="h-8 text-xs font-bold gap-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs"
+                      >
+                        <Clock3 className="size-3.5" />
+                        {isGrantingTrust ? 'Выдача...' : 'Выдать обещанный платеж'}
+                      </Button>
+                    </div>
+                  </form>
+
+                  {/* История выдачи трастов клинике */}
+                  {data.trustHistory && data.trustHistory.length > 0 && (
+                    <div className="space-y-1.5 pt-2 border-t border-indigo-200/60 dark:border-indigo-800/60">
+                      <p className="text-[11px] font-bold text-muted-foreground uppercase tracking-wider">
+                        История ранее выданных трастов ({data.trustHistory.length})
+                      </p>
+                      <div className="border rounded-lg overflow-hidden max-h-36 overflow-y-auto bg-card">
+                        <Table>
+                          <TableHeader className="bg-muted/40">
+                            <TableRow>
+                              <TableHead className="py-1.5 text-[10px] font-bold">Дата</TableHead>
+                              <TableHead className="py-1.5 text-[10px] font-bold">Дней</TableHead>
+                              <TableHead className="py-1.5 text-[10px] font-bold">Действовал до</TableHead>
+                              <TableHead className="py-1.5 text-[10px] font-bold">Причина / Выдал</TableHead>
+                            </TableRow>
+                          </TableHeader>
+                          <TableBody>
+                            {data.trustHistory.map((t) => (
+                              <TableRow key={t.id} className="text-xs">
+                                <TableCell className="py-1.5 font-mono text-[10px] text-muted-foreground whitespace-nowrap">
+                                  {new Date(t.created_at).toLocaleDateString('ru-RU')}
+                                </TableCell>
+                                <TableCell className="py-1.5 font-bold text-indigo-600">
+                                  +{t.days_granted} дн.
+                                </TableCell>
+                                <TableCell className="py-1.5 font-mono text-[10px] text-muted-foreground">
+                                  {new Date(t.valid_until).toLocaleDateString('ru-RU')}
+                                </TableCell>
+                                <TableCell className="py-1.5">
+                                  <p className="text-[11px] text-foreground font-medium">{t.comment}</p>
+                                  <p className="text-[10px] text-muted-foreground">{t.granted_by_name}</p>
+                                </TableCell>
+                              </TableRow>
+                            ))}
+                          </TableBody>
+                        </Table>
+                      </div>
+                    </div>
+                  )}
+                </div>
               </TabsContent>
             </Tabs>
           )}

@@ -1,34 +1,55 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { EditorContent, useEditor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
+import { Table } from '@tiptap/extension-table';
+import { TableRow } from '@tiptap/extension-table-row';
+import { TableHeader } from '@tiptap/extension-table-header';
+import { TableCell } from '@tiptap/extension-table-cell';
+import { TextAlign } from '@tiptap/extension-text-align';
+import { Underline } from '@tiptap/extension-underline';
+import { Highlight } from '@tiptap/extension-highlight';
+import { TextStyle } from '@tiptap/extension-text-style';
+import { Color } from '@tiptap/extension-color';
 import {
+  AlignCenter,
+  AlignJustify,
+  AlignLeft,
+  AlignRight,
   ArchiveRestore,
+  ArrowLeft,
+  ArrowRight,
   Bold,
   Check,
   CheckCircle2,
+  Columns2,
   Copy,
   Download,
   Eye,
   FileEdit,
   FileText,
-  Heading2,
+  Highlighter,
   History,
   Info,
   Italic,
   List,
   ListOrdered,
+  Minus,
   Palette,
   Plus,
   Printer,
+  Quote,
   Receipt,
   Redo2,
+  Rows2,
   Save,
   Search,
   ShieldCheck,
   Sparkles,
   Stethoscope,
   Syringe,
+  Table as TableIcon,
   Trash2,
+  Underline as UnderlineIcon,
   Undo2,
   Upload,
   User,
@@ -179,7 +200,7 @@ function formatLabel(value: DocumentFormat) {
 function substituteTestData(html: string, data: Record<string, string>): string {
   return html.replace(/\{\{([a-zA-Z0-9_.-]+)\}\}/g, (match, key) => {
     return data[key]
-      ? `<span class="heew-sub-val" style="border-bottom: 1.5px dotted #3b82f6; color: #1e40af; font-weight: 500;" title="Тестовые данные подстановки: {{${key}}}">${data[key]}</span>`
+      ? `<span class="heew-sub-val" style="font-weight: 600; color: #09090b; border-bottom: 1px dashed #71717a;" title="Тестовые данные: {{${key}}}">${data[key]}</span>`
       : match;
   });
 }
@@ -205,6 +226,7 @@ export function PrintTemplatesPage() {
 
   // Preview options
   const [useTestData, setUseTestData] = useState(true);
+  const previewIframeRef = useRef<HTMLIFrameElement>(null);
 
   // Search & Filter
   const [templateSearch, setTemplateSearch] = useState('');
@@ -222,14 +244,29 @@ export function PrintTemplatesPage() {
   const selected = templates.find((item) => item.id === selectedId) || null;
 
   const editor = useEditor({
-    extensions: [StarterKit.configure({ heading: { levels: [1, 2, 3] } })],
+    extensions: [
+      StarterKit.configure({ heading: { levels: [1, 2, 3] } }),
+      Underline,
+      Highlight.configure({ multicolor: true }),
+      TextStyle,
+      Color,
+      TextAlign.configure({
+        types: ['heading', 'paragraph'],
+      }),
+      Table.configure({
+        resizable: true,
+      }),
+      TableRow,
+      TableHeader,
+      TableCell,
+    ],
     content: '',
     onUpdate: ({ editor }) => {
       setContentHtml(editor.getHTML());
     },
     editorProps: {
       attributes: {
-        class: 'tiptap min-h-[550px] p-6 sm:p-10 outline-none focus:outline-none text-foreground font-normal leading-relaxed text-sm',
+        class: 'tiptap min-h-[620px] p-8 sm:p-12 md:p-16 outline-none focus:outline-none text-foreground font-normal leading-relaxed text-sm max-w-none',
       },
     },
   });
@@ -244,10 +281,9 @@ export function PrintTemplatesPage() {
     setTemplates(templatesData.items);
     if (variablesData?.items?.length) setVariableItems(variablesData.items);
     setSelectedId((current) => {
-      const target = preferredId ?? current;
-      return templatesData.items.some((item) => item.id === target)
-        ? target
-        : templatesData.items.find((item) => item.isActive)?.id || templatesData.items[0]?.id || null;
+      if (preferredId) return preferredId;
+      if (current && templatesData.items.some((item) => item.id === current)) return current;
+      return null;
     });
   };
 
@@ -345,12 +381,43 @@ export function PrintTemplatesPage() {
   }, [settings]);
 
   const handlePrint = () => {
-    const iframe = document.querySelector('iframe[title="Предпросмотр печатного листа А4"]') as HTMLIFrameElement;
-    if (iframe && iframe.contentWindow) {
-      iframe.contentWindow.focus();
-      iframe.contentWindow.print();
-    } else {
-      toast.info('Печать доступна в режиме предпросмотра листа А4');
+    try {
+      const iframe = previewIframeRef.current;
+      if (iframe && iframe.contentWindow) {
+        iframe.contentWindow.focus();
+        iframe.contentWindow.print();
+        return;
+      }
+    } catch {
+      // Fallback below if direct iframe printing was restricted
+    }
+
+    // Надежный универсальный механизм печати: временный невидимый фрейм
+    try {
+      const printFrame = document.createElement('iframe');
+      printFrame.style.position = 'fixed';
+      printFrame.style.right = '0';
+      printFrame.style.bottom = '0';
+      printFrame.style.width = '0';
+      printFrame.style.height = '0';
+      printFrame.style.border = '0';
+      document.body.appendChild(printFrame);
+
+      const frameDoc = printFrame.contentWindow?.document;
+      if (frameDoc) {
+        frameDoc.open();
+        frameDoc.write(previewHtml);
+        frameDoc.close();
+        setTimeout(() => {
+          printFrame.contentWindow?.focus();
+          printFrame.contentWindow?.print();
+          setTimeout(() => {
+            printFrame.remove();
+          }, 1000);
+        }, 250);
+      }
+    } catch (err) {
+      toast.error('Не удалось открыть диалог печати');
     }
   };
 
@@ -555,168 +622,218 @@ export function PrintTemplatesPage() {
 
       {/* 2. ВКЛАДКА: ШАБЛОНЫ ДОКУМЕНТОВ */}
       {activeTab === 'templates' && (
-        <div className="grid grid-cols-1 lg:grid-cols-[300px_minmax(0,1fr)] gap-5 items-start">
-          {/* ЛЕВАЯ КОЛОНКА: КАТАЛОГ ШАБЛОНОВ С КЛИНИЧЕСКОЙ ГРУППИРОВКОЙ */}
-          <div className="rounded-2xl border border-border/70 bg-card shadow-xs overflow-hidden flex flex-col">
-            {/* Шапка каталога с кнопкой создания */}
-            <div className="p-3.5 border-b border-border/40 space-y-2.5 bg-muted/20">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
-                  Шаблоны ({filteredTemplates.length})
-                </span>
-                <Button onClick={createTemplate} size="sm" className="h-7 text-xs px-2.5 gap-1 shadow-xs">
-                  <Plus className="size-3.5" /> Создать
-                </Button>
-              </div>
+        !selected ? (
+          /* ПОЛНОРАЗМЕРНЫЙ КАТАЛОГ ШАБЛОНОВ ПО КАТЕГОРИЯМ */
+          <div className="space-y-6">
+            {/* Панель поиска, фильтров и создания */}
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 p-4 rounded-2xl border border-border/70 bg-card shadow-xs">
+              <div className="flex flex-1 items-center gap-3">
+                {/* Поиск */}
+                <div className="relative flex-1 max-w-md">
+                  <Search className="absolute left-3 top-2.5 size-4 text-muted-foreground" />
+                  <Input
+                    placeholder="Поиск по названию шаблона..."
+                    value={templateSearch}
+                    onChange={(e) => setTemplateSearch(e.target.value)}
+                    className="h-9 pl-9 text-xs sm:text-sm bg-background"
+                  />
+                  {templateSearch && (
+                    <button
+                      onClick={() => setTemplateSearch('')}
+                      className="absolute right-3 top-2.5 text-muted-foreground hover:text-foreground"
+                    >
+                      <X className="size-4" />
+                    </button>
+                  )}
+                </div>
 
-              {/* Поиск */}
-              <div className="relative">
-                <Search className="absolute left-2.5 top-2 size-3.5 text-muted-foreground" />
-                <Input
-                  placeholder="Поиск по названию..."
-                  value={templateSearch}
-                  onChange={(e) => setTemplateSearch(e.target.value)}
-                  className="h-8 pl-8 text-xs bg-background"
-                />
-                {templateSearch && (
-                  <button
-                    onClick={() => setTemplateSearch('')}
-                    className="absolute right-2.5 top-2 text-muted-foreground hover:text-foreground"
-                  >
-                    <X className="size-3.5" />
-                  </button>
-                )}
-              </div>
-
-              {/* Фильтры: Категория и Статус */}
-              <div className="grid grid-cols-2 gap-2">
+                {/* Фильтр по категории */}
                 <Select value={typeFilter} onValueChange={(v) => v && setTypeFilter(v)}>
-                  <SelectTrigger className="h-7 text-xs bg-background">
+                  <SelectTrigger className="h-9 w-[180px] text-xs sm:text-sm bg-background shrink-0">
                     <SelectValue>
                       {typeFilter === 'all'
-                        ? 'Все типы'
+                        ? 'Все категории'
                         : formTypesMeta.find((m) => m.type === typeFilter)?.label || typeFilter}
                     </SelectValue>
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="all" className="text-xs">
-                      Все типы
+                    <SelectItem value="all" className="text-xs sm:text-sm">
+                      Все категории
                     </SelectItem>
                     {formTypesMeta.map((item) => (
-                      <SelectItem key={item.type} value={item.type} className="text-xs">
+                      <SelectItem key={item.type} value={item.type} className="text-xs sm:text-sm">
                         {item.label}
                       </SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
+              </div>
 
-                <div className="flex rounded-lg bg-muted p-0.5 text-[11px] border border-border/40">
+              <div className="flex items-center gap-3 shrink-0">
+                {/* Актив / Архив */}
+                <div className="flex rounded-lg bg-muted p-1 text-xs border border-border/40 h-9">
                   <button
                     type="button"
                     onClick={() => setShowArchived(false)}
                     className={cn(
-                      'flex-1 py-0.5 rounded-md font-medium transition-colors text-center',
+                      'px-3 py-1 rounded-md font-medium transition-colors text-center',
                       !showArchived ? 'bg-background shadow-xs text-foreground font-semibold' : 'text-muted-foreground',
                     )}
                   >
-                    Актив
+                    Активные ({templates.filter((t) => t.isActive).length})
                   </button>
                   <button
                     type="button"
                     onClick={() => setShowArchived(true)}
                     className={cn(
-                      'flex-1 py-0.5 rounded-md font-medium transition-colors text-center',
+                      'px-3 py-1 rounded-md font-medium transition-colors text-center',
                       showArchived ? 'bg-background shadow-xs text-foreground font-semibold' : 'text-muted-foreground',
                     )}
                   >
-                    Архив
+                    Архив ({templates.filter((t) => !t.isActive).length})
                   </button>
                 </div>
+
+                <Button onClick={createTemplate} size="sm" className="h-9 text-xs sm:text-sm px-4 gap-1.5 shadow-xs">
+                  <Plus className="size-4" /> Создать шаблон
+                </Button>
               </div>
             </div>
 
-            {/* Список карточек шаблонов с группировкой */}
-            <div className="p-2 space-y-3 max-h-[calc(100vh-270px)] overflow-y-auto">
-              {groupedTemplates.length === 0 ? (
-                <div className="py-12 text-center text-xs text-muted-foreground px-4">
-                  Шаблоны не найдены. Попробуйте сбросить фильтр.
-                </div>
-              ) : (
-                groupedTemplates.map((group) => (
-                  <div key={group.meta.type} className="space-y-1">
-                    <div className="px-2 pt-1 pb-0.5 flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-muted-foreground/80">
-                      <group.meta.icon className="size-3 text-muted-foreground" />
-                      <span>{group.meta.groupLabel}</span>
+            {/* Витрина категорий и карточек */}
+            {groupedTemplates.length === 0 ? (
+              <div className="py-16 text-center rounded-2xl border border-dashed border-border/70 bg-card/50">
+                <FileText className="size-10 text-muted-foreground/40 mx-auto mb-3" />
+                <p className="text-sm font-semibold text-foreground">Шаблоны не найдены</p>
+                <p className="text-xs text-muted-foreground mt-1 max-w-sm mx-auto">
+                  {templateSearch || typeFilter !== 'all'
+                    ? 'Попробуйте изменить поисковый запрос или сбросить фильтр по типу.'
+                    : 'В данном разделе пока нет созданных шаблонов документов.'}
+                </p>
+                {(templateSearch || typeFilter !== 'all') && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      setTemplateSearch('');
+                      setTypeFilter('all');
+                    }}
+                    className="mt-4 h-8 text-xs"
+                  >
+                    Сбросить фильтры
+                  </Button>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-8">
+                {groupedTemplates.map((group) => (
+                  <div key={group.meta.type} className="space-y-3">
+                    {/* Заголовок группы */}
+                    <div className="flex items-center justify-between pb-1 border-b border-border/40">
+                      <div className="flex items-center gap-2">
+                        <div className="size-7 rounded-lg bg-primary/10 text-primary grid place-items-center">
+                          <group.meta.icon className="size-4" />
+                        </div>
+                        <div>
+                          <h2 className="text-sm font-bold text-foreground">{group.meta.groupLabel}</h2>
+                        </div>
+                      </div>
+                      <span className="text-xs font-semibold text-muted-foreground">
+                        {group.items.length} {group.items.length === 1 ? 'шаблон' : group.items.length < 5 ? 'шаблона' : 'шаблонов'}
+                      </span>
                     </div>
 
-                    {group.items.map((template) => {
-                      const isSelected = template.id === selectedId;
-                      const isApproved = template.approvalStatus === 'approved';
-                      const isDraft = template.approvalStatus === 'draft';
+                    {/* Сетка карточек шаблонов */}
+                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
+                      {group.items.map((template) => {
+                        const isApproved = template.approvalStatus === 'approved';
+                        const isDraft = template.approvalStatus === 'draft';
 
-                      return (
-                        <button
-                          key={template.id}
-                          type="button"
-                          onClick={() => setSelectedId(template.id)}
-                          className={cn(
-                            'w-full text-left rounded-xl p-2.5 transition-all border flex items-start gap-2.5 group cursor-pointer',
-                            isSelected
-                              ? 'bg-primary/10 border-primary/40 shadow-xs'
-                              : 'border-transparent hover:bg-muted/50 hover:border-border/60',
-                          )}
-                        >
-                          <div className="flex-1 min-w-0">
-                            <span className="font-semibold text-xs text-foreground block leading-snug break-words">
-                              {template.name}
-                            </span>
+                        return (
+                          <div
+                            key={template.id}
+                            onClick={() => setSelectedId(template.id)}
+                            className="group text-left rounded-2xl p-4 border border-border/70 bg-card hover:border-primary/50 hover:shadow-sm transition-all cursor-pointer flex flex-col justify-between space-y-3"
+                          >
+                            <div className="space-y-2">
+                              <div className="flex items-start justify-between gap-2">
+                                <span className="font-semibold text-sm text-foreground group-hover:text-primary transition-colors leading-snug line-clamp-2">
+                                  {template.name}
+                                </span>
+                                <span className="text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded-md bg-muted text-muted-foreground shrink-0 border border-border/40">
+                                  {template.format === 'docx' ? 'DOCX' : 'HTML'}
+                                </span>
+                              </div>
 
-                            <div className="flex flex-wrap items-center gap-1.5 mt-1 text-[10px]">
-                              <span className="font-mono text-muted-foreground uppercase">
-                                [{template.format === 'docx' ? 'DOCX' : 'HTML'}]
-                              </span>
-                              <span className="text-muted-foreground">·</span>
-                              {template.isSystem ? (
-                                <span className="rounded bg-zinc-500/10 border border-zinc-500/20 px-1 py-0.2 font-mono font-bold text-zinc-600 dark:text-zinc-400">
-                                  [БАЗОВЫЙ]
-                                </span>
-                              ) : isApproved ? (
-                                <span className="rounded bg-emerald-500/10 border border-emerald-500/20 px-1 py-0.2 font-mono font-bold text-emerald-700 dark:text-emerald-400">
-                                  [УТВЕРЖДЕН: v{template.version}]
-                                </span>
-                              ) : isDraft ? (
-                                <span className="rounded bg-amber-500/10 border border-amber-500/20 px-1 py-0.2 font-mono font-bold text-amber-700 dark:text-amber-400">
-                                  [ЧЕРНОВИК: v{template.version}]
-                                </span>
-                              ) : (
-                                <span className="rounded bg-zinc-500/10 border border-zinc-500/20 px-1 py-0.2 font-mono text-zinc-600 dark:text-zinc-400">
-                                  [АРХИВ]
-                                </span>
-                              )}
+                              {/* Статус и бейджи */}
+                              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                                {template.isSystem ? (
+                                  <span className="inline-flex items-center rounded-md bg-zinc-500/10 border border-zinc-500/20 px-2 py-0.5 text-[11px] font-medium text-zinc-600 dark:text-zinc-400">
+                                    Базовый
+                                  </span>
+                                ) : isApproved ? (
+                                  <span className="inline-flex items-center gap-1 rounded-md bg-emerald-500/10 border border-emerald-500/25 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                                    <span className="size-1.5 rounded-full bg-emerald-500" />
+                                    Утвержден · v{template.version}
+                                  </span>
+                                ) : isDraft ? (
+                                  <span className="inline-flex items-center gap-1 rounded-md bg-amber-500/10 border border-amber-500/25 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-400">
+                                    <span className="size-1.5 rounded-full bg-amber-500" />
+                                    Черновик · v{template.version}
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center rounded-md bg-zinc-500/10 border border-zinc-500/20 px-2 py-0.5 text-[11px] font-medium text-zinc-600 dark:text-zinc-400">
+                                    Архив
+                                  </span>
+                                )}
+
+                                {template.issuedCount > 0 && (
+                                  <span className="text-muted-foreground text-[11px]">
+                                    · {template.issuedCount} выдач
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+
+                            {/* Нижняя плашка карточки */}
+                            <div className="pt-2 border-t border-border/40 flex items-center justify-between text-xs text-muted-foreground">
+                              <span>Нажмите для настройки</span>
+                              <ArrowRight className="size-3.5 text-muted-foreground/60 group-hover:text-primary group-hover:translate-x-0.5 transition-all" />
                             </div>
                           </div>
-                        </button>
-                      );
-                    })}
+                        );
+                      })}
+                    </div>
                   </div>
-                ))
-              )}
-            </div>
+                ))}
+              </div>
+            )}
           </div>
-
-          {/* ПРАВАЯ КОЛОНКА: ЕДИНОЕ РАБОЧЕЕ ПРОСТРАНСТВО ДОКУМЕНТА */}
-          {selected ? (
+        ) : (
+          /* ПОЛНОРАЗМЕРНОЕ РАБОЧЕЕ ПРОСТРАНСТВО РЕДАКТИРОВАНИЯ И ПЕЧАТИ */
+          <div className="space-y-4">
             <div className="space-y-4">
               {/* Верхний блок свойств документа (Notion-style properties) */}
               <div className="rounded-2xl border border-border/70 bg-card p-4 shadow-xs space-y-3">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  {/* Заголовок документа (редактируемый) */}
-                  <div className="flex-1 min-w-0">
+                  {/* Кнопка возврата к каталогу и заголовок документа */}
+                  <div className="flex items-center gap-2 flex-1 min-w-0">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setSelectedId(null)}
+                      className="h-9 px-2.5 gap-1.5 text-xs font-semibold text-muted-foreground hover:text-foreground shrink-0"
+                      title="Вернуться ко всем шаблонам"
+                    >
+                      <ArrowLeft className="size-4" />
+                      <span className="hidden sm:inline">Все шаблоны</span>
+                    </Button>
+                    <div className="h-4 w-px bg-border/60 shrink-0 hidden sm:block" />
                     <Input
                       value={name}
                       onChange={(e) => setName(e.target.value)}
                       disabled={!canEdit}
-                      className="font-bold text-lg h-9 border-0 bg-transparent hover:bg-muted/40 focus-visible:ring-1 focus-visible:ring-primary/40 px-2 rounded-lg transition-colors shadow-none"
+                      className="font-bold text-lg h-9 border-0 bg-transparent hover:bg-muted/40 focus-visible:ring-1 focus-visible:ring-primary/40 px-2 rounded-lg transition-colors shadow-none flex-1 min-w-0"
                       placeholder="Название печатной формы..."
                     />
                   </div>
@@ -882,8 +999,8 @@ export function PrintTemplatesPage() {
                 <div className="rounded-2xl border border-primary/20 bg-primary/5 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
                   <div className="space-y-0.5">
                     <div className="flex items-center gap-2">
-                      <span className="rounded bg-primary/20 px-2 py-0.5 font-mono text-[10px] font-bold text-primary uppercase">
-                        [БАЗОВАЯ ЗАГОТОВКА HEEW]
+                      <span className="rounded-md bg-primary/15 border border-primary/25 px-2 py-0.5 text-[11px] font-semibold text-primary">
+                        Базовый шаблон Heew
                       </span>
                       <span className="font-semibold text-xs text-foreground">Защищенный типовой шаблон</span>
                     </div>
@@ -902,85 +1019,299 @@ export function PrintTemplatesPage() {
                 </div>
               ) : null}
 
-              {/* Тулбар редактора и переключатель режимов */}
+              {/* Тулбар редактора и переключатель режимов в стиле Word/Notion */}
               {format === 'html' ? (
-                <div className="rounded-xl border border-border/60 bg-card p-2 shadow-xs flex flex-wrap items-center justify-between gap-2">
-                  {/* Кнопки форматирования TipTap */}
+                <div className="rounded-xl border border-border/70 bg-card p-2 shadow-xs flex flex-wrap items-center justify-between gap-2 sticky top-2 z-10 backdrop-blur-md bg-card/95">
+                  {/* Группы инструментов Word */}
                   <div className="flex flex-wrap items-center gap-1">
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={!canEdit}
-                      onClick={() => editor?.chain().focus().toggleBold().run()}
-                      className="size-7 p-0"
-                      title="Жирный (Ctrl+B)"
-                    >
-                      <Bold className="size-3.5" />
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={!canEdit}
-                      onClick={() => editor?.chain().focus().toggleItalic().run()}
-                      className="size-7 p-0"
-                      title="Курсив (Ctrl+I)"
-                    >
-                      <Italic className="size-3.5" />
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={!canEdit}
-                      onClick={() => editor?.chain().focus().toggleHeading({ level: 2 }).run()}
-                      className="size-7 p-0"
-                      title="Заголовок H2"
-                    >
-                      <Heading2 className="size-3.5" />
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={!canEdit}
-                      onClick={() => editor?.chain().focus().toggleBulletList().run()}
-                      className="size-7 p-0"
-                      title="Маркированный список"
-                    >
-                      <List className="size-3.5" />
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={!canEdit}
-                      onClick={() => editor?.chain().focus().toggleOrderedList().run()}
-                      className="size-7 p-0"
-                      title="Нумерованный список"
-                    >
-                      <ListOrdered className="size-3.5" />
-                    </Button>
-                    <div className="h-4 w-px bg-border/80 mx-1" />
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={!canEdit}
-                      onClick={() => editor?.chain().focus().undo().run()}
-                      className="size-7 p-0"
-                      title="Отменить (Ctrl+Z)"
-                    >
-                      <Undo2 className="size-3.5" />
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={!canEdit}
-                      onClick={() => editor?.chain().focus().redo().run()}
-                      className="size-7 p-0"
-                      title="Повторить (Ctrl+Y)"
-                    >
-                      <Redo2 className="size-3.5" />
-                    </Button>
+                    {/* Выбор стиля абзаца / заголовка */}
+                    <div className="flex items-center gap-1 bg-muted/60 p-0.5 rounded-lg border border-border/50">
+                      <Button
+                        size="sm"
+                        variant={editor?.isActive('paragraph') ? 'secondary' : 'ghost'}
+                        disabled={!canEdit}
+                        onClick={() => editor?.chain().focus().setParagraph().run()}
+                        className="h-7 text-xs px-2 font-medium"
+                        title="Обычный текст"
+                      >
+                        Обычный
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant={editor?.isActive('heading', { level: 1 }) ? 'secondary' : 'ghost'}
+                        disabled={!canEdit}
+                        onClick={() => editor?.chain().focus().toggleHeading({ level: 1 }).run()}
+                        className="h-7 text-xs px-2 font-bold"
+                        title="Заголовок документа (H1)"
+                      >
+                        H1
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant={editor?.isActive('heading', { level: 2 }) ? 'secondary' : 'ghost'}
+                        disabled={!canEdit}
+                        onClick={() => editor?.chain().focus().toggleHeading({ level: 2 }).run()}
+                        className="h-7 text-xs px-2 font-bold"
+                        title="Раздел (H2)"
+                      >
+                        H2
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant={editor?.isActive('heading', { level: 3 }) ? 'secondary' : 'ghost'}
+                        disabled={!canEdit}
+                        onClick={() => editor?.chain().focus().toggleHeading({ level: 3 }).run()}
+                        className="h-7 text-xs px-2 font-semibold"
+                        title="Подраздел (H3)"
+                      >
+                        H3
+                      </Button>
+                    </div>
+
                     <div className="h-4 w-px bg-border/80 mx-1" />
 
-                    {/* Смарт-пикер переменных */}
+                    {/* Начертание: Жирный, Курсив, Подчеркнутый, Выделитель */}
+                    <div className="flex items-center gap-0.5">
+                      <Button
+                        size="sm"
+                        variant={editor?.isActive('bold') ? 'secondary' : 'ghost'}
+                        disabled={!canEdit}
+                        onClick={() => editor?.chain().focus().toggleBold().run()}
+                        className="size-7 p-0"
+                        title="Жирный (Ctrl+B)"
+                      >
+                        <Bold className="size-3.5" />
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant={editor?.isActive('italic') ? 'secondary' : 'ghost'}
+                        disabled={!canEdit}
+                        onClick={() => editor?.chain().focus().toggleItalic().run()}
+                        className="size-7 p-0"
+                        title="Курсив (Ctrl+I)"
+                      >
+                        <Italic className="size-3.5" />
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant={editor?.isActive('underline') ? 'secondary' : 'ghost'}
+                        disabled={!canEdit}
+                        onClick={() => editor?.chain().focus().toggleUnderline().run()}
+                        className="size-7 p-0"
+                        title="Подчёркнутый (Ctrl+U)"
+                      >
+                        <UnderlineIcon className="size-3.5" />
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant={editor?.isActive('highlight') ? 'secondary' : 'ghost'}
+                        disabled={!canEdit}
+                        onClick={() => editor?.chain().focus().toggleHighlight().run()}
+                        className="size-7 p-0"
+                        title="Выделение маркером"
+                      >
+                        <Highlighter className="size-3.5" />
+                      </Button>
+                    </div>
+
+                    <div className="h-4 w-px bg-border/80 mx-1" />
+
+                    {/* Выравнивание текста Word */}
+                    <div className="flex items-center gap-0.5">
+                      <Button
+                        size="sm"
+                        variant={editor?.isActive({ textAlign: 'left' }) ? 'secondary' : 'ghost'}
+                        disabled={!canEdit}
+                        onClick={() => editor?.chain().focus().setTextAlign('left').run()}
+                        className="size-7 p-0"
+                        title="По левому краю"
+                      >
+                        <AlignLeft className="size-3.5" />
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant={editor?.isActive({ textAlign: 'center' }) ? 'secondary' : 'ghost'}
+                        disabled={!canEdit}
+                        onClick={() => editor?.chain().focus().setTextAlign('center').run()}
+                        className="size-7 p-0"
+                        title="По центру"
+                      >
+                        <AlignCenter className="size-3.5" />
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant={editor?.isActive({ textAlign: 'right' }) ? 'secondary' : 'ghost'}
+                        disabled={!canEdit}
+                        onClick={() => editor?.chain().focus().setTextAlign('right').run()}
+                        className="size-7 p-0"
+                        title="По правому краю"
+                      >
+                        <AlignRight className="size-3.5" />
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant={editor?.isActive({ textAlign: 'justify' }) ? 'secondary' : 'ghost'}
+                        disabled={!canEdit}
+                        onClick={() => editor?.chain().focus().setTextAlign('justify').run()}
+                        className="size-7 p-0"
+                        title="По ширине страницы"
+                      >
+                        <AlignJustify className="size-3.5" />
+                      </Button>
+                    </div>
+
+                    <div className="h-4 w-px bg-border/80 mx-1" />
+
+                    {/* Таблицы Word */}
+                    <Popover>
+                      <PopoverTrigger
+                        render={
+                          <Button
+                            size="sm"
+                            variant={editor?.isActive('table') ? 'secondary' : 'ghost'}
+                            disabled={!canEdit}
+                            className="h-7 text-xs gap-1 px-2 font-medium"
+                            title="Работа с таблицами"
+                          >
+                            <TableIcon className="size-3.5" />
+                            <span>Таблица ▾</span>
+                          </Button>
+                        }
+                      />
+                      <PopoverContent align="start" className="w-56 p-2 space-y-1 text-xs">
+                        <span className="font-bold text-[11px] uppercase tracking-wider text-muted-foreground px-2 py-1 block">
+                          Таблица Word
+                        </span>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => editor?.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()}
+                          className="w-full justify-start h-7 text-xs gap-2"
+                        >
+                          <Plus className="size-3" /> Вставить таблицу 3x3
+                        </Button>
+                        {editor?.isActive('table') && (
+                          <div className="pt-1 border-t border-border/50 space-y-0.5">
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => editor?.chain().focus().addRowAfter().run()}
+                              className="w-full justify-start h-7 text-xs gap-2"
+                            >
+                              <Rows2 className="size-3" /> Добавить строку ниже
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => editor?.chain().focus().addColumnAfter().run()}
+                              className="w-full justify-start h-7 text-xs gap-2"
+                            >
+                              <Columns2 className="size-3" /> Добавить столбец справа
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => editor?.chain().focus().deleteRow().run()}
+                              className="w-full justify-start h-7 text-xs gap-2 text-muted-foreground hover:text-destructive"
+                            >
+                              <Trash2 className="size-3" /> Удалить строку
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => editor?.chain().focus().deleteColumn().run()}
+                              className="w-full justify-start h-7 text-xs gap-2 text-muted-foreground hover:text-destructive"
+                            >
+                              <Trash2 className="size-3" /> Удалить столбец
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => editor?.chain().focus().deleteTable().run()}
+                              className="w-full justify-start h-7 text-xs gap-2 text-destructive hover:text-destructive"
+                            >
+                              <Trash2 className="size-3" /> Удалить всю таблицу
+                            </Button>
+                          </div>
+                        )}
+                      </PopoverContent>
+                    </Popover>
+
+                    <div className="h-4 w-px bg-border/80 mx-1" />
+
+                    {/* Списки и цитаты */}
+                    <div className="flex items-center gap-0.5">
+                      <Button
+                        size="sm"
+                        variant={editor?.isActive('bulletList') ? 'secondary' : 'ghost'}
+                        disabled={!canEdit}
+                        onClick={() => editor?.chain().focus().toggleBulletList().run()}
+                        className="size-7 p-0"
+                        title="Маркированный список"
+                      >
+                        <List className="size-3.5" />
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant={editor?.isActive('orderedList') ? 'secondary' : 'ghost'}
+                        disabled={!canEdit}
+                        onClick={() => editor?.chain().focus().toggleOrderedList().run()}
+                        className="size-7 p-0"
+                        title="Нумерованный список"
+                      >
+                        <ListOrdered className="size-3.5" />
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant={editor?.isActive('blockquote') ? 'secondary' : 'ghost'}
+                        disabled={!canEdit}
+                        onClick={() => editor?.chain().focus().toggleBlockquote().run()}
+                        className="size-7 p-0"
+                        title="Блок примечания / цитата"
+                      >
+                        <Quote className="size-3.5" />
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={!canEdit}
+                        onClick={() => editor?.chain().focus().setHorizontalRule().run()}
+                        className="size-7 p-0"
+                        title="Горизонтальный разделитель страницы"
+                      >
+                        <Minus className="size-3.5" />
+                      </Button>
+                    </div>
+
+                    <div className="h-4 w-px bg-border/80 mx-1" />
+
+                    {/* История правок */}
+                    <div className="flex items-center gap-0.5">
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={!canEdit}
+                        onClick={() => editor?.chain().focus().undo().run()}
+                        className="size-7 p-0"
+                        title="Отменить (Ctrl+Z)"
+                      >
+                        <Undo2 className="size-3.5" />
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={!canEdit}
+                        onClick={() => editor?.chain().focus().redo().run()}
+                        className="size-7 p-0"
+                        title="Повторить (Ctrl+Y)"
+                      >
+                        <Redo2 className="size-3.5" />
+                      </Button>
+                    </div>
+
+                    <div className="h-4 w-px bg-border/80 mx-1" />
+
+                    {/* Смарт-пикер переменных подстановки */}
                     <Popover open={variablePopoverOpen} onOpenChange={setVariablePopoverOpen}>
                       <PopoverTrigger
                         render={
@@ -988,21 +1319,22 @@ export function PrintTemplatesPage() {
                             variant="outline"
                             size="sm"
                             disabled={!canEdit}
-                            className="h-7 text-xs gap-1.5 px-2.5 font-medium border-primary/30 text-primary hover:bg-primary/10"
+                            className="h-7 text-xs gap-1.5 px-2.5 font-medium border-primary/40 text-primary bg-primary/5 hover:bg-primary/10 shadow-xs"
                           >
-                            <span>&#123;x&#125; Вставить поле ▾</span>
+                            <Sparkles className="size-3" />
+                            <span>Вставить переменную ▾</span>
                           </Button>
                         }
                       />
-                      <PopoverContent align="start" className="w-80 p-3 space-y-2.5">
+                      <PopoverContent align="start" className="w-80 p-3 space-y-2.5 shadow-lg border-border/80">
                         <div>
                           <span className="font-bold text-xs uppercase tracking-wider text-muted-foreground block mb-1">
-                            Переменные для подстановки
+                            Поля автоподстановки
                           </span>
                           <div className="relative">
                             <Search className="absolute left-2.5 top-2 size-3 text-muted-foreground" />
                             <Input
-                              placeholder="Поиск по полям..."
+                              placeholder="Поиск по переменным..."
                               value={variableSearch}
                               onChange={(e) => setVariableSearch(e.target.value)}
                               className="h-7 pl-7 text-xs"
@@ -1018,8 +1350,8 @@ export function PrintTemplatesPage() {
                               className={cn(
                                 'px-2 py-0.5 rounded-full border whitespace-nowrap font-medium transition-colors',
                                 selectedVariableCategory === cat
-                                    ? 'bg-primary/10 border-primary/30 text-primary'
-                                    : 'border-border/60 text-muted-foreground hover:text-foreground',
+                                  ? 'bg-primary/10 border-primary/30 text-primary'
+                                  : 'border-border/60 text-muted-foreground hover:text-foreground',
                               )}
                             >
                               {cat === 'all' ? 'Все' : cat}
@@ -1038,7 +1370,7 @@ export function PrintTemplatesPage() {
                                 onClick={() => {
                                   editor?.chain().focus().insertContent(`{{${item.key}}}`).run();
                                   setVariablePopoverOpen(false);
-                                  toast.success(`Вставлено: {{${item.key}}}`);
+                                  toast.success(`Вставлено поле: {{${item.key}}}`);
                                 }}
                                 className="w-full text-left p-1.5 rounded-md hover:bg-muted text-xs transition-colors flex items-center justify-between group cursor-pointer"
                               >
@@ -1068,7 +1400,7 @@ export function PrintTemplatesPage() {
                       )}
                     >
                       <FileEdit className="size-3.5" />
-                      <span>Редактор текста</span>
+                      <span>Редактор страницы</span>
                     </button>
                     <button
                       type="button"
@@ -1079,7 +1411,7 @@ export function PrintTemplatesPage() {
                       )}
                     >
                       <Eye className="size-3.5" />
-                      <span>Печатный лист А4</span>
+                      <span>Печатный бланк А4</span>
                     </button>
                   </div>
                 </div>
@@ -1089,9 +1421,11 @@ export function PrintTemplatesPage() {
               {format === 'html' ? (
                 <div>
                   {viewMode === 'editor' ? (
-                    /* Режим 1: Полноразмерный чистый редактор */
-                    <div className="rounded-2xl border border-border/70 bg-card shadow-xs max-w-4xl mx-auto overflow-hidden">
-                      <EditorContent editor={editor} />
+                    /* Режим 1: Полноразмерный Word-лист документа с отступами и мягкой тенью */
+                    <div className="py-6 px-2 sm:px-4 bg-muted/30 rounded-2xl border border-border/60 flex justify-center shadow-inner">
+                      <div className="w-full max-w-[850px] min-h-[750px] bg-background rounded-xl border border-border/70 shadow-md">
+                        <EditorContent editor={editor} />
+                      </div>
                     </div>
                   ) : (
                     /* Режим 2: Полноразмерный реалистичный лист А4 со смарт-панелью данных */
@@ -1141,8 +1475,8 @@ export function PrintTemplatesPage() {
 
                       {/* Лист А4 */}
                       <iframe
+                        ref={previewIframeRef}
                         title="Предпросмотр печатного листа А4"
-                        sandbox=""
                         srcDoc={previewHtml}
                         className="w-full max-w-[820px] h-[950px] rounded-sm bg-white shadow-2xl border border-zinc-300"
                       />
@@ -1224,8 +1558,8 @@ export function PrintTemplatesPage() {
                 </Card>
               )}
             </div>
-          ) : null}
-        </div>
+          </div>
+        )
       )}
 
       {/* 3. ВКЛАДКА: ФИРМЕННЫЙ БЛАНК КЛИНИКИ */}
@@ -1404,13 +1738,13 @@ export function PrintTemplatesPage() {
                   </div>
                   <span
                     className={cn(
-                      'px-2 py-0.5 rounded text-[10px] font-mono font-bold uppercase',
+                      'px-2 py-0.5 rounded-md text-[11px] font-medium',
                       v.approvalStatus === 'approved'
-                        ? 'bg-emerald-500/10 text-emerald-600 border border-emerald-500/20'
-                        : 'bg-zinc-500/10 text-zinc-600 border border-zinc-500/20',
+                        ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/25'
+                        : 'bg-zinc-500/10 text-zinc-600 dark:text-zinc-400 border border-zinc-500/20',
                     )}
                   >
-                    {v.approvalStatus === 'approved' ? '[УТВЕРЖДЕНА]' : '[ЧЕРНОВИК]'}
+                    {v.approvalStatus === 'approved' ? 'Утверждена' : 'Черновик'}
                   </span>
                 </div>
               ))

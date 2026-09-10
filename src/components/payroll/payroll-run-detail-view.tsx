@@ -2,6 +2,7 @@ import { useState, useMemo } from "react";
 import {
   ArrowLeft,
   CheckCircle2,
+  FileText,
   LockKeyhole,
   Scale,
   Search,
@@ -69,22 +70,23 @@ export function PayrollRunDetailView({
     switch (status) {
       case "locked":
         return (
-          <span className="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/20 bg-emerald-500/10 px-2.5 py-1 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+          <span className="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/20 bg-emerald-500/10 px-2.5 py-1 text-xs font-medium text-emerald-700 dark:text-emerald-400">
             <LockKeyhole className="size-3.5" />
-            [LOCKED] Закрыт
+            Закрыт
           </span>
         );
       case "approved":
         return (
-          <span className="inline-flex items-center gap-1.5 rounded-md border border-blue-500/20 bg-blue-500/10 px-2.5 py-1 text-xs font-semibold text-blue-700 dark:text-blue-400">
+          <span className="inline-flex items-center gap-1.5 rounded-md border border-blue-500/20 bg-blue-500/10 px-2.5 py-1 text-xs font-medium text-blue-700 dark:text-blue-400">
             <CheckCircle2 className="size-3.5" />
-            [APPROVED] Подтверждён
+            Подтверждён
           </span>
         );
       default:
         return (
-          <span className="inline-flex items-center gap-1.5 rounded-md border border-amber-500/20 bg-amber-500/10 px-2.5 py-1 text-xs font-semibold text-amber-700 dark:text-amber-400">
-            [DRAFT] Черновик
+          <span className="inline-flex items-center gap-1.5 rounded-md border border-amber-500/20 bg-amber-500/10 px-2.5 py-1 text-xs font-medium text-amber-700 dark:text-amber-400">
+            <FileText className="size-3.5" />
+            Черновик
           </span>
         );
     }

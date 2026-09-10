@@ -69,6 +69,7 @@ import {
 import {
   createViewDefinitionRegistry,
   initializeViewDefinitions,
+  installDefaultSystemViews,
   migrateLegacyViewPreferences,
 } from "./src-server/metadata/view-definitions.js";
 import {
@@ -248,6 +249,12 @@ import {
   initializeReportBuilder,
   registerReportBuilderRoutes,
 } from "./src-server/reports/report-builder.js";
+import { createClinicAnalyticsService } from "./src-server/analytics/clinic-analytics-service.js";
+import {
+  initClinicExpenseSchema,
+  createClinicExpenseService,
+  registerClinicExpenseRoutes,
+} from "./src-server/billing/clinic-expense-service.js";
 import {
   initializeClientOperations,
   reconcileFollowUpsForAppointment,
@@ -368,6 +375,7 @@ import {
 import { registerPlatformBillingRoutes } from "./src-server/platform-billing/platform-billing-routes.js";
 import { initializeExtensionPlatform, dispatchExtensionRecordEvent } from "./src-server/extensions/extension-service.js";
 import { registerExtensionRoutes } from "./src-server/extensions/extension-routes.js";
+import { createYooKassaClient } from "./src-server/payments/yookassa.js";
 
 const app = express();
 const PORT = Number(process.env.PORT || 5000);
@@ -2939,6 +2947,17 @@ async function initDb() {
     console.log("Глобальные настройки платформы Heew инициализированы.");
   }
 
+  // Платёжный контур и налоги (D6.8): идемпотентные дефолты, не перезаписывают сохранённые значения
+  const paymentTaxDefaults = [
+    { key: "taxpayer_status", value: "self_employed" },
+    { key: "npd_rate_physical", value: "4" },
+    { key: "npd_rate_legal", value: "6" },
+    { key: "npd_year_limit_rub", value: "2400000" },
+  ];
+  for (const s of paymentTaxDefaults) {
+    await db.run("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", [s.key, s.value]);
+  }
+
   if (DEMO_MODE) {
     await seedOwnerDashboardData();
   }
@@ -2971,6 +2990,7 @@ async function initDb() {
   await initializeInpatient(db);
   await initializePayroll(db);
   await initializeFiscalization(db);
+  await initClinicExpenseSchema(db);
   await initializeClinicalProtocols(db);
   await initializeClinicalSafety(db);
   await initializeDocumentSignatures(db);
@@ -2987,6 +3007,7 @@ async function initDb() {
     await backfillClientCustomFields(db, clinic.id);
     await installClientManagerRelation(db, clinic.id);
     await migrateLegacyViewPreferences(db, clinic.id);
+    await installDefaultSystemViews(db, clinic.id);
     await installSystemLayouts(db, clinic.id);
     await installFilePermissions(db, clinic.id);
   }
@@ -3042,6 +3063,22 @@ async function initDb() {
     requirePermission,
   });
   registerReportBuilderRoutes({ app, service: reportBuilderService, requirePermission });
+  const clinicAnalyticsService = createClinicAnalyticsService({ db });
+  app.get("/api/analytics/overview", ...requirePermission("reports.view"), async (req, res, next) => {
+    try {
+      const clinicId = req.currentUser.clinic_id || req.currentUser.clinicId;
+      const data = await clinicAnalyticsService.getOverview(clinicId, {
+        startDate: req.query.startDate,
+        endDate: req.query.endDate,
+        compareStartDate: req.query.compareStartDate,
+        compareEndDate: req.query.compareEndDate,
+        branchId: req.query.branchId,
+      });
+      res.json(data);
+    } catch (err) {
+      next(err);
+    }
+  });
   registerClientOperationsRoutes({ app, db, requirePermission });
   registerOwnerPortalRoutes({ app, db, requireSession });
   registerPortalAccessRoutes({ app, db, requireClinicUser, createSession, setSessionCookie });
@@ -3058,6 +3095,8 @@ async function initDb() {
   registerInpatientRoutes({ app, db, requirePermission, postServiceConsumptionInTransaction });
   registerPayrollRoutes({ app, db, requirePermission });
   registerFiscalizationRoutes({ app, db, requirePermission });
+  const clinicExpenseService = createClinicExpenseService({ db });
+  registerClinicExpenseRoutes(app, { expenseService: clinicExpenseService, requirePermission });
   registerClinicalProtocolRoutes({ app, db, requirePermission });
   registerClinicalSafetyRoutes({ app, db, requirePermission });
   registerDocumentSignatureRoutes({ app, db, service: documentSignatureService, requirePermission, verifyPassword });
@@ -3086,6 +3125,8 @@ async function initDb() {
     requireClinicUser,
     requirePermission,
     requireSuperAdmin,
+    requireSupportL2,
+    requirePlatformStaff,
   });
   registerExtensionRoutes({
     app,
@@ -15075,6 +15116,31 @@ app.get("/api/settings", async (req, res) => {
     settingsList.forEach((s) => {
       settingsObj[s.key] = s.value;
     });
+
+    // Реквизиты ЮKassa: база данных имеет приоритет над переменными окружения
+    const shopId = (settingsObj.yookassa_shop_id || process.env.HEEW_YOOKASSA_SHOP_ID || "").trim();
+    const secretKey = (settingsObj.yookassa_secret_key || process.env.HEEW_YOOKASSA_SECRET_KEY || "").trim();
+
+    settingsObj.payment_gateway_configured = shopId && secretKey ? "true" : "false";
+    settingsObj.payment_gateway_provider = "yookassa";
+    settingsObj.yookassa_shop_id = shopId;
+    settingsObj.payment_gateway_shop_id_masked = shopId
+      ? `${shopId.slice(0, 4)}${"*".repeat(Math.max(0, shopId.length - 4))}`
+      : "";
+    // Секретный ключ никогда не возвращается в открытом виде: отдаем признак наличия и безопасную маску
+    settingsObj.payment_gateway_has_secret = Boolean(secretKey);
+    settingsObj.payment_gateway_secret_masked = secretKey
+      ? (secretKey.startsWith("test_") ? `test_••••••••${secretKey.slice(-4)}` : `••••••••${secretKey.slice(-4)}`)
+      : "";
+    // Скрываем сырой секретный ключ из settingsObj перед отправкой DTO
+    delete settingsObj.yookassa_secret_key;
+
+    // Настройки фискализации и чеков (ЮKassa Чеки / 54-ФЗ)
+    settingsObj.yookassa_receipts_enabled = settingsObj.yookassa_receipts_enabled === "true" ? "true" : "false";
+    settingsObj.yookassa_tax_system_code = settingsObj.yookassa_tax_system_code || "1";
+    settingsObj.yookassa_vat_code = settingsObj.yookassa_vat_code || "1";
+    settingsObj.yookassa_payment_subject = settingsObj.yookassa_payment_subject || "service";
+
     res.json(settingsObj);
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -15082,10 +15148,41 @@ app.get("/api/settings", async (req, res) => {
 });
 
 // 4. Обновление настроек сайта (Только Супер Админ)
-app.put("/api/settings", requireSuperAdmin, async (req, res) => {
+app.all(["/api/settings", "/api/admin/settings"], requireSuperAdmin, async (req, res, next) => {
+  if (req.method !== "PUT" && req.method !== "POST") return next();
   const settingsData = req.body;
   try {
+    // Валидация ключей платёжного контура и налогов (D6.8) — Zero 500, понятные 400
+    if ("taxpayer_status" in settingsData) {
+      const status = String(settingsData.taxpayer_status);
+      if (!["self_employed", "ip", "legal"].includes(status)) {
+        return res.status(400).json({ error: "Недопустимый признак налогоплательщика", code: "invalid_taxpayer_status" });
+      }
+    }
+    if ("npd_rate_physical" in settingsData) {
+      const rate = Number(settingsData.npd_rate_physical);
+      if (!Number.isFinite(rate) || rate < 0 || rate > 100) {
+        return res.status(400).json({ error: "Ставка НПД для физлиц должна быть от 0 до 100", code: "invalid_npd_rate" });
+      }
+    }
+    if ("npd_rate_legal" in settingsData) {
+      const rate = Number(settingsData.npd_rate_legal);
+      if (!Number.isFinite(rate) || rate < 0 || rate > 100) {
+        return res.status(400).json({ error: "Ставка НПД для юрлиц должна быть от 0 до 100", code: "invalid_npd_rate" });
+      }
+    }
+    if ("npd_year_limit_rub" in settingsData) {
+      const limit = Number(settingsData.npd_year_limit_rub);
+      if (!Number.isInteger(limit) || limit <= 0) {
+        return res.status(400).json({ error: "Годовой лимит НПД должен быть положительным целым числом", code: "invalid_npd_limit" });
+      }
+    }
+
     for (const [key, value] of Object.entries(settingsData)) {
+      // Игнорируем плейсхолдеры маскированного пароля, чтобы не перезаписать реальный ключ
+      if (key === "yookassa_secret_key" && (typeof value !== "string" || !value.trim() || value.includes("••••"))) {
+        continue;
+      }
       await db.run(
         "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
         [key, String(value)],
@@ -15094,6 +15191,52 @@ app.put("/api/settings", requireSuperAdmin, async (req, res) => {
     res.json({ success: true, message: "Настройки успешно обновлены" });
   } catch (err) {
     res.status(500).json({ error: err.message });
+  }
+});
+
+// Проверка подключения ЮKassa: тестовый платёж на 1.00 ₽ (Только Супер Админ)
+app.post("/api/admin/payments/yookassa/test", requireSuperAdmin, async (req, res) => {
+  try {
+    const savedShopIdRow = await db.get("SELECT value FROM settings WHERE key = 'yookassa_shop_id'");
+    const savedSecretKeyRow = await db.get("SELECT value FROM settings WHERE key = 'yookassa_secret_key'");
+
+    const shopId = (req.body.shopId || savedShopIdRow?.value || process.env.HEEW_YOOKASSA_SHOP_ID || "").trim();
+    const rawSecret = req.body.secretKey;
+    const secretKey = (rawSecret && !rawSecret.includes("••••") ? rawSecret : (savedSecretKeyRow?.value || process.env.HEEW_YOOKASSA_SECRET_KEY || "")).trim();
+
+    if (!shopId || !secretKey) {
+      return res.status(400).json({
+        error: "Укажите Shop ID и Secret Key (API-ключ) для проверки подключения",
+        code: "yookassa_credentials_missing",
+      });
+    }
+
+    const client = createYooKassaClient({ shopId, secretKey });
+    const idempotencyKey = `test_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
+    const returnUrl = `${req.protocol}://${req.get("host") || "crm.localhost"}/backoffice2?tab=settings`;
+
+    // Создаем тестовый платеж на 1 рубль в ЮKassa
+    const payment = await client.createPayment({
+      amountRub: "1.00",
+      description: "Тестовая проверка подключения Heew CRM (1.00 ₽)",
+      returnUrl,
+      idempotencyKey,
+      metadata: { purpose: "gateway_connection_test", triggered_by: req.currentUser?.email || "super_admin" },
+    });
+
+    res.json({
+      success: true,
+      message: "Тестовый платёж на 1.00 ₽ успешно создан в ЮKassa. Подключение активно!",
+      paymentId: payment.providerPaymentId,
+      status: payment.status,
+      paymentUrl: payment.paymentUrl,
+    });
+  } catch (err) {
+    const status = err.status || 500;
+    res.status(status).json({
+      error: err.message || "Не удалось создать тестовый платёж в ЮKassa",
+      code: err.code || "yookassa_test_failed",
+    });
   }
 });
 
@@ -16710,5 +16853,5 @@ initDb()
     });
   })
   .catch((err) => {
-    console.error("Ошибка инициализации БД:", err);
+    console.error("Ошибка инициализации БД:", err.stack || err);
   });

@@ -2,8 +2,11 @@ import React, { useEffect, useState, useRef } from "react";
 import {
   ArchiveRestore,
   Building2,
+  CalendarDays,
   Clock3,
+  Copy,
   Globe,
+  ImageIcon,
   Loader2,
   Mail,
   MapPin,
@@ -12,6 +15,7 @@ import {
   Plus,
   RotateCcw,
   Save,
+  Search,
   ShieldCheck,
   Trash2,
   UploadCloud,
@@ -141,6 +145,13 @@ export function ClinicPreferencesPage() {
   const [branchBusy, setBranchBusy] = useState(false);
   const [deactivatingBranch, setDeactivatingBranch] = useState<Branch | null>(null);
   const [deactivationReason, setDeactivationReason] = useState("");
+
+  // Active Tab: 'organization' | 'branches' | 'schedule'
+  const [activeTab, setActiveTab] = useState<"organization" | "branches" | "schedule">("organization");
+
+  // Branches Search & Filter
+  const [branchSearch, setBranchSearch] = useState("");
+  const [branchFilter, setBranchFilter] = useState<"all" | "active" | "deactivated">("active");
 
   const logoInputRef = useRef<HTMLInputElement>(null);
 
@@ -390,518 +401,707 @@ export function ClinicPreferencesPage() {
 
   const currentZoneMeta = zones.find(([id]) => id === profile.timezone);
 
+  const activeBranchesCount = branches.filter((b) => b.status === "active").length;
+  const archivedBranchesCount = branches.filter((b) => b.status === "deactivated").length;
+
+  const filteredBranches = branches.filter((b) => {
+    const matchesFilter =
+      branchFilter === "all" ||
+      (branchFilter === "active" && b.status === "active") ||
+      (branchFilter === "deactivated" && b.status === "deactivated");
+    const matchesSearch =
+      !branchSearch ||
+      b.name.toLowerCase().includes(branchSearch.toLowerCase()) ||
+      b.city.toLowerCase().includes(branchSearch.toLowerCase()) ||
+      b.address.toLowerCase().includes(branchSearch.toLowerCase());
+    return matchesFilter && matchesSearch;
+  });
+
+  const copyRequisites = () => {
+    const text = [
+      profile.legalName || profile.clinicName,
+      profile.inn ? `ИНН: ${profile.inn}` : "",
+      profile.kpp ? `КПП: ${profile.kpp}` : "",
+      profile.ogrn ? `ОГРН: ${profile.ogrn}` : "",
+      profile.city && profile.address ? `Адрес: ${profile.city}, ${profile.address}` : "",
+      profile.phone ? `Тел: ${profile.phone}` : "",
+      profile.email ? `Email: ${profile.email}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+    if (!text) return;
+    navigator.clipboard.writeText(text);
+    toast.success("Реквизиты клиники скопированы в буфер обмена");
+  };
+
   return (
-    <div className="space-y-6 pb-20">
-      {/* 1. БЛОК: ПРОФИЛЬ И БРЕНДИНГ КЛИНИКИ */}
-      <Card className="border-border/60 shadow-xs">
-        <CardHeader className="pb-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
-              <CardTitle className="text-base font-semibold">Профиль клиники</CardTitle>
-              <CardDescription className="text-xs sm:text-sm">
-                Брендинг, реквизиты и публичные контактные данные, отображаемые в шапке CRM, документах и карточках клиентов.
-              </CardDescription>
-            </div>
-            {profile.subdomain && (
-              <div className="inline-flex items-center gap-1.5 self-start sm:self-auto rounded-full bg-primary/10 border border-primary/20 px-3 py-1 text-xs font-medium text-primary">
-                <span className="size-1.5 rounded-full bg-primary animate-pulse" />
-                <span className="font-mono">{profile.subdomain}.heew.ru</span>
-              </div>
+    <div className="space-y-6 pb-6">
+      {/* Верхняя навигация по табам */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-border/70 pb-3">
+        <div className="flex items-center gap-1.5 p-1 rounded-xl bg-muted/50 border border-border/60 text-xs font-medium">
+          <button
+            type="button"
+            onClick={() => setActiveTab("organization")}
+            className={cn(
+              "flex items-center gap-2 px-3.5 py-1.5 rounded-lg transition-all",
+              activeTab === "organization"
+                ? "bg-background shadow-xs text-foreground font-semibold"
+                : "text-muted-foreground hover:text-foreground",
             )}
+          >
+            <Building2 className="size-4" />
+            <span>Организация и реквизиты</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab("branches")}
+            className={cn(
+              "flex items-center gap-2 px-3.5 py-1.5 rounded-lg transition-all",
+              activeTab === "branches"
+                ? "bg-background shadow-xs text-foreground font-semibold"
+                : "text-muted-foreground hover:text-foreground",
+            )}
+          >
+            <MapPin className="size-4" />
+            <span>Филиалы клиники</span>
+            <span className="rounded-full bg-primary/10 text-primary font-bold px-1.5 py-0.2 text-[10px]">
+              {activeBranchesCount}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab("schedule")}
+            className={cn(
+              "flex items-center gap-2 px-3.5 py-1.5 rounded-lg transition-all",
+              activeTab === "schedule"
+                ? "bg-background shadow-xs text-foreground font-semibold"
+                : "text-muted-foreground hover:text-foreground",
+            )}
+          >
+            <CalendarDays className="size-4" />
+            <span>Расписание и время</span>
+          </button>
+        </div>
+
+        {profile.subdomain && (
+          <div className="inline-flex items-center gap-2 rounded-full bg-primary/10 border border-primary/20 px-3 py-1 text-xs font-medium text-primary self-start sm:self-auto">
+            <span className="size-1.5 rounded-full bg-primary animate-pulse" />
+            <span className="font-mono">{profile.subdomain}.heew.ru</span>
           </div>
-        </CardHeader>
-        <CardContent className="space-y-6">
-          <div className="flex flex-col md:flex-row gap-6 items-start">
-            {/* Логотип клиники */}
-            <div className="flex flex-col items-center gap-2.5 shrink-0 self-center md:self-start">
-              <div className="relative group size-24 rounded-2xl border-2 border-dashed border-border/80 bg-muted/40 hover:bg-muted/70 flex flex-col items-center justify-center overflow-hidden transition-all">
-                {profile.logoDataUrl ? (
-                  <img
-                    src={profile.logoDataUrl}
-                    alt="Логотип клиники"
-                    className="size-full object-contain p-1.5"
-                  />
-                ) : (
-                  <div className="flex flex-col items-center justify-center text-muted-foreground">
-                    <Building2 className="size-8 stroke-[1.5] mb-1" />
-                    <span className="text-[10px] font-medium uppercase tracking-wider">Логотип</span>
+        )}
+      </div>
+
+      {/* 1. ВКЛАДКА: ОРГАНИЗАЦИЯ И РЕКВИЗИТЫ */}
+      {activeTab === "organization" && (
+        <div className="space-y-6">
+          {/* Карточка логотипа */}
+          <Card className="border-border/60 shadow-xs">
+            <CardHeader className="pb-4">
+              <CardTitle className="text-base font-semibold">Фирменный логотип</CardTitle>
+              <CardDescription className="text-xs sm:text-sm">
+                Логотип отображается в левом меню CRM, шапках печатных бланков, договорах, чеках и уведомлениях для клиентов.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <div className="flex flex-col sm:flex-row items-start gap-6 p-4 rounded-xl bg-muted/20 border border-border/60">
+                <div className="relative group size-28 rounded-2xl border-2 border-dashed border-border/80 bg-background hover:bg-muted/40 flex flex-col items-center justify-center overflow-hidden transition-all shadow-xs shrink-0 self-center sm:self-start">
+                  {profile.logoDataUrl ? (
+                    <img
+                      src={profile.logoDataUrl}
+                      alt="Логотип клиники"
+                      className="size-full object-contain p-2"
+                    />
+                  ) : (
+                    <div className="flex flex-col items-center justify-center text-muted-foreground text-center p-2">
+                      <ImageIcon className="size-8 stroke-[1.5] mb-1 text-muted-foreground/60" />
+                      <span className="text-[10px] font-semibold tracking-wider uppercase text-muted-foreground">
+                        Нет логотипа
+                      </span>
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => logoInputRef.current?.click()}
+                    aria-label="Загрузить логотип"
+                    className="absolute inset-0 bg-background/85 opacity-0 group-hover:opacity-100 flex flex-col items-center justify-center transition-opacity text-xs font-semibold text-foreground cursor-pointer backdrop-blur-xs"
+                  >
+                    <UploadCloud className="size-5 mb-1 text-primary" />
+                    <span>{profile.logoDataUrl ? "Заменить" : "Загрузить"}</span>
+                  </button>
+                </div>
+                <input
+                  ref={logoInputRef}
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={handleLogoUpload}
+                />
+
+                <div className="flex-1 space-y-2.5">
+                  <div className="space-y-1">
+                    <h4 className="text-sm font-semibold text-foreground">Требования к изображению</h4>
+                    <p className="text-xs text-muted-foreground leading-relaxed">
+                      Рекомендуем векторный формат <strong>SVG</strong> или растровый <strong>PNG с прозрачным фоном</strong>.
+                      Разрешение не менее 512×512 px, максимальный размер файла до 2 МБ.
+                    </p>
                   </div>
-                )}
+
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={() => logoInputRef.current?.click()}
+                      className="h-8 text-xs gap-1.5 shadow-xs"
+                    >
+                      <UploadCloud className="size-3.5" />
+                      {profile.logoDataUrl ? "Выбрать другое изображение" : "Загрузить файл"}
+                    </Button>
+
+                    {profile.logoDataUrl && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={removeLogo}
+                        className="h-8 text-xs text-destructive hover:text-destructive hover:bg-destructive/10 border-destructive/20"
+                      >
+                        <Trash2 className="size-3.5 mr-1" /> Удалить логотип
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+
+          <Card className="border-border/60 shadow-xs">
+            <CardHeader className="pb-4">
+              <CardTitle className="text-base font-semibold">Профиль и контакты</CardTitle>
+              <CardDescription className="text-xs sm:text-sm">
+                Публичные контактные данные и название клиники, отображаемые в шапке CRM, документах и карточках клиентов.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="space-y-1.5 sm:col-span-2">
+                  <Label htmlFor="clinic-name" className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                    Название клиники
+                  </Label>
+                  <Input
+                    id="clinic-name"
+                    placeholder="Ветеринарная клиника «Биоконтроль»"
+                    value={profile.clinicName}
+                    onChange={(e) => setProfile({ ...profile, clinicName: e.target.value })}
+                    className="font-medium"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <Label htmlFor="clinic-phone" className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                    Публичный телефон
+                  </Label>
+                  <div className="relative">
+                    <Phone className="absolute left-3 top-2.5 size-4 text-muted-foreground" />
+                    <Input
+                      id="clinic-phone"
+                      placeholder="+7 (999) 000-00-00"
+                      value={profile.phone}
+                      onChange={(e) => setProfile({ ...profile, phone: e.target.value })}
+                      className="pl-9"
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <Label htmlFor="clinic-email" className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                    Email для связи
+                  </Label>
+                  <div className="relative">
+                    <Mail className="absolute left-3 top-2.5 size-4 text-muted-foreground" />
+                    <Input
+                      id="clinic-email"
+                      type="email"
+                      placeholder="info@clinic.ru"
+                      value={profile.email}
+                      onChange={(e) => setProfile({ ...profile, email: e.target.value })}
+                      className="pl-9"
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <Label htmlFor="clinic-city" className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                    Город
+                  </Label>
+                  <Input
+                    id="clinic-city"
+                    placeholder="Москва"
+                    value={profile.city}
+                    onChange={(e) => setProfile({ ...profile, city: e.target.value })}
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <Label htmlFor="clinic-website" className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                    Веб-сайт
+                  </Label>
+                  <div className="relative">
+                    <Globe className="absolute left-3 top-2.5 size-4 text-muted-foreground" />
+                    <Input
+                      id="clinic-website"
+                      placeholder="https://clinic.ru"
+                      value={profile.website}
+                      onChange={(e) => setProfile({ ...profile, website: e.target.value })}
+                      className="pl-9"
+                    />
+                  </div>
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+
+          {/* Карточка юридических реквизитов */}
+          <Card className="border-border/60 shadow-xs">
+            <CardHeader className="pb-4">
+              <div className="flex items-center justify-between">
+                <div>
+                  <CardTitle className="text-base font-semibold flex items-center gap-2">
+                    <ShieldCheck className="size-4.5 text-primary" />
+                    <span>Юридические реквизиты</span>
+                  </CardTitle>
+                  <CardDescription className="text-xs sm:text-sm">
+                    Официальные реквизиты юридического лица или ИП для формирования счетов, актов и договоров.
+                  </CardDescription>
+                </div>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={copyRequisites}
+                  className="h-8 text-xs gap-1.5 shadow-xs"
+                  title="Скопировать реквизиты организации"
+                >
+                  <Copy className="size-3.5" /> Скопировать
+                </Button>
+              </div>
+            </CardHeader>
+            <CardContent>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div className="sm:col-span-3 space-y-1.5">
+                  <Label htmlFor="legal-name" className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                    Юридическое наименование (ООО / ИП)
+                  </Label>
+                  <Input
+                    id="legal-name"
+                    placeholder="ООО «Ветеринарный Центр Биоконтроль»"
+                    value={profile.legalName}
+                    onChange={(e) => setProfile({ ...profile, legalName: e.target.value })}
+                    className="font-medium"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="inn" className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                    ИНН
+                  </Label>
+                  <Input
+                    id="inn"
+                    placeholder="7700000000"
+                    value={profile.inn}
+                    onChange={(e) => setProfile({ ...profile, inn: e.target.value })}
+                    className="font-mono text-xs"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="kpp" className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                    КПП
+                  </Label>
+                  <Input
+                    id="kpp"
+                    placeholder="770101001"
+                    value={profile.kpp}
+                    onChange={(e) => setProfile({ ...profile, kpp: e.target.value })}
+                    className="font-mono text-xs"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="ogrn" className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                    ОГРН / ОГРНИП
+                  </Label>
+                  <Input
+                    id="ogrn"
+                    placeholder="1027700000000"
+                    value={profile.ogrn}
+                    onChange={(e) => setProfile({ ...profile, ogrn: e.target.value })}
+                    className="font-mono text-xs"
+                  />
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {/* 2. ВКЛАДКА: СЕТЬ ФИЛИАЛОВ */}
+      {activeTab === "branches" && (
+        <Card className="border-border/60 shadow-xs">
+          <CardHeader className="pb-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <CardTitle className="text-base font-semibold">Сеть филиалов клиники</CardTitle>
+                <CardDescription className="text-xs sm:text-sm">
+                  Физические адреса, кабинеты, часы работы и контактные телефоны отделений.
+                </CardDescription>
+              </div>
+              <Button onClick={() => openBranchDialog()} size="sm" className="gap-1.5 self-start sm:self-auto shadow-xs">
+                <Plus className="size-4" /> Добавить филиал
+              </Button>
+            </div>
+
+            {/* Фильтры и поиск по филиалам */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-3 border-t border-border/60">
+              <div className="relative w-full sm:w-72">
+                <Search className="absolute left-2.5 top-2.5 size-3.5 text-muted-foreground" />
+                <Input
+                  placeholder="Поиск по названию или адресу..."
+                  value={branchSearch}
+                  onChange={(e) => setBranchSearch(e.target.value)}
+                  className="h-8 pl-8 text-xs"
+                />
+              </div>
+
+              <div className="flex items-center gap-1 bg-muted/40 p-0.5 rounded-lg border border-border/60 text-xs self-start sm:self-auto">
                 <button
                   type="button"
-                  onClick={() => logoInputRef.current?.click()}
-                  aria-label="Загрузить логотип"
-                  className="absolute inset-0 bg-background/80 opacity-0 group-hover:opacity-100 flex flex-col items-center justify-center transition-opacity text-xs font-semibold text-foreground cursor-pointer"
+                  onClick={() => setBranchFilter("active")}
+                  className={cn(
+                    "px-2.5 py-1 rounded-md transition-colors font-medium",
+                    branchFilter === "active"
+                      ? "bg-background text-foreground shadow-xs font-semibold"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
                 >
-                  <UploadCloud className="size-5 mb-1 text-primary" />
-                  <span>{profile.logoDataUrl ? "Заменить" : "Загрузить"}</span>
+                  Активные ({activeBranchesCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBranchFilter("deactivated")}
+                  className={cn(
+                    "px-2.5 py-1 rounded-md transition-colors font-medium",
+                    branchFilter === "deactivated"
+                      ? "bg-background text-foreground shadow-xs font-semibold"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  В архиве ({archivedBranchesCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBranchFilter("all")}
+                  className={cn(
+                    "px-2.5 py-1 rounded-md transition-colors font-medium",
+                    branchFilter === "all"
+                      ? "bg-background text-foreground shadow-xs font-semibold"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  Все ({branches.length})
                 </button>
               </div>
-              <input
-                ref={logoInputRef}
-                type="file"
-                accept="image/*"
-                className="hidden"
-                onChange={handleLogoUpload}
-              />
-              {profile.logoDataUrl && (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={removeLogo}
-                  className="h-6 px-2 text-[11px] text-muted-foreground hover:text-destructive"
-                >
-                  <Trash2 className="size-3 mr-1" /> Удалить
-                </Button>
-              )}
             </div>
-
-            {/* Основные поля */}
-            <div className="flex-1 w-full grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div className="space-y-1.5 sm:col-span-2">
-                <Label htmlFor="clinic-name" className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                  Название клиники
-                </Label>
-                <Input
-                  id="clinic-name"
-                  placeholder="Ветеринарная клиника «Биоконтроль»"
-                  value={profile.clinicName}
-                  onChange={(e) => setProfile({ ...profile, clinicName: e.target.value })}
-                  className="font-medium"
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <Label htmlFor="clinic-phone" className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                  Публичный телефон
-                </Label>
-                <div className="relative">
-                  <Phone className="absolute left-3 top-2.5 size-4 text-muted-foreground" />
-                  <Input
-                    id="clinic-phone"
-                    placeholder="+7 (999) 000-00-00"
-                    value={profile.phone}
-                    onChange={(e) => setProfile({ ...profile, phone: e.target.value })}
-                    className="pl-9"
-                  />
+          </CardHeader>
+          <CardContent>
+            {branchesLoading ? (
+              <div className="grid min-h-32 place-items-center rounded-xl border border-dashed text-sm text-muted-foreground">
+                <div className="flex items-center gap-2">
+                  <Loader2 className="size-4 animate-spin" />
+                  Загружаем филиалы…
                 </div>
               </div>
-
-              <div className="space-y-1.5">
-                <Label htmlFor="clinic-email" className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                  Email для связи
-                </Label>
-                <div className="relative">
-                  <Mail className="absolute left-3 top-2.5 size-4 text-muted-foreground" />
-                  <Input
-                    id="clinic-email"
-                    type="email"
-                    placeholder="info@clinic.ru"
-                    value={profile.email}
-                    onChange={(e) => setProfile({ ...profile, email: e.target.value })}
-                    className="pl-9"
-                  />
-                </div>
+            ) : filteredBranches.length === 0 ? (
+              <div className="grid min-h-32 place-items-center rounded-xl border border-dashed p-6 text-center text-sm text-muted-foreground">
+                {branches.length === 0
+                  ? "Филиалы пока не настроены. Добавьте первый филиал клиники для открытия расписания."
+                  : "По заданным условиям поиска филиалы не найдены."}
               </div>
-
-              <div className="space-y-1.5">
-                <Label htmlFor="clinic-city" className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                  Город
-                </Label>
-                <Input
-                  id="clinic-city"
-                  placeholder="Москва"
-                  value={profile.city}
-                  onChange={(e) => setProfile({ ...profile, city: e.target.value })}
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <Label htmlFor="clinic-website" className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                  Веб-сайт
-                </Label>
-                <div className="relative">
-                  <Globe className="absolute left-3 top-2.5 size-4 text-muted-foreground" />
-                  <Input
-                    id="clinic-website"
-                    placeholder="https://clinic.ru"
-                    value={profile.website}
-                    onChange={(e) => setProfile({ ...profile, website: e.target.value })}
-                    className="pl-9"
-                  />
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Блок юридических реквизитов */}
-          <div className="rounded-xl border border-border/60 bg-muted/20 p-4 space-y-3">
-            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-foreground">
-              <ShieldCheck className="size-4 text-primary" />
-              <span>Юридические реквизиты организации</span>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div className="sm:col-span-3 space-y-1">
-                <Label htmlFor="legal-name" className="text-[11px] text-muted-foreground">
-                  Юридическое наименование (ООО / ИП)
-                </Label>
-                <Input
-                  id="legal-name"
-                  placeholder="ООО «Ветеринарный Центр»"
-                  value={profile.legalName}
-                  onChange={(e) => setProfile({ ...profile, legalName: e.target.value })}
-                  className="h-8 text-xs"
-                />
-              </div>
-              <div className="space-y-1">
-                <Label htmlFor="inn" className="text-[11px] text-muted-foreground">ИНН</Label>
-                <Input
-                  id="inn"
-                  placeholder="7700000000"
-                  value={profile.inn}
-                  onChange={(e) => setProfile({ ...profile, inn: e.target.value })}
-                  className="h-8 text-xs font-mono"
-                />
-              </div>
-              <div className="space-y-1">
-                <Label htmlFor="kpp" className="text-[11px] text-muted-foreground">КПП</Label>
-                <Input
-                  id="kpp"
-                  placeholder="770101001"
-                  value={profile.kpp}
-                  onChange={(e) => setProfile({ ...profile, kpp: e.target.value })}
-                  className="h-8 text-xs font-mono"
-                />
-              </div>
-              <div className="space-y-1">
-                <Label htmlFor="ogrn" className="text-[11px] text-muted-foreground">ОГРН / ОГРНИП</Label>
-                <Input
-                  id="ogrn"
-                  placeholder="1027700000000"
-                  value={profile.ogrn}
-                  onChange={(e) => setProfile({ ...profile, ogrn: e.target.value })}
-                  className="h-8 text-xs font-mono"
-                />
-              </div>
-            </div>
-          </div>
-        </CardContent>
-      </Card>
-
-      {/* 2. БЛОК: СЕТЬ ФИЛИАЛОВ КЛИНИКИ */}
-      <Card className="border-border/60 shadow-xs">
-        <CardHeader className="pb-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
-              <div className="flex items-center gap-2">
-                <CardTitle className="text-base font-semibold">Сеть филиалов</CardTitle>
-                <span className="rounded-full bg-muted px-2.5 py-0.5 text-xs font-medium text-muted-foreground">
-                  {branches.filter((b) => b.status === "active").length} активных
-                </span>
-              </div>
-              <CardDescription className="text-xs sm:text-sm">
-                Физические адреса клиник, в которых ведутся приёмы, стационар, график смен и списание со склада.
-              </CardDescription>
-            </div>
-            <Button onClick={() => openBranchDialog()} size="sm" className="gap-1.5 self-start sm:self-auto">
-              <Plus className="size-4" /> Добавить филиал
-            </Button>
-          </div>
-        </CardHeader>
-        <CardContent>
-          {branchesLoading ? (
-            <div className="grid min-h-32 place-items-center rounded-xl border border-dashed text-sm text-muted-foreground">
-              <div className="flex items-center gap-2">
-                <Loader2 className="size-4 animate-spin" />
-                Загружаем филиалы…
-              </div>
-            </div>
-          ) : branches.length === 0 ? (
-            <div className="grid min-h-32 place-items-center rounded-xl border border-dashed p-6 text-center text-sm text-muted-foreground">
-              Филиалы пока не настроены. Добавьте первый филиал клиники для открытия расписания.
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {branches.map((branch) => {
-                const isActive = branch.status === "active";
-                return (
-                  <div
-                    key={branch.id}
-                    className={cn(
-                      "flex flex-col justify-between rounded-xl border p-4.5 transition-all",
-                      isActive
-                        ? "border-border/70 bg-card hover:border-primary/40 hover:shadow-xs"
-                        : "border-border/40 bg-muted/20 opacity-70",
-                    )}
-                  >
-                    <div>
-                      {/* Шапка карточки филиала */}
-                      <div className="flex items-start justify-between gap-2 mb-2">
-                        <div className="flex items-center gap-2.5">
-                          <div
-                            className={cn(
-                              "grid size-9 shrink-0 place-items-center rounded-lg font-medium",
-                              isActive
-                                ? "bg-primary/10 text-primary"
-                                : "bg-muted text-muted-foreground",
-                            )}
-                          >
-                            <Building2 className="size-5" />
-                          </div>
-                          <div>
-                            <h4 className="font-semibold text-foreground text-sm leading-tight">
-                              {branch.name}
-                            </h4>
-                            <div className="flex flex-wrap items-center gap-1.5 mt-1">
-                              {branch.isPrimary && (
-                                <span className="rounded-md bg-primary/10 border border-primary/20 px-1.5 py-0.5 text-[10px] font-bold text-primary tracking-wider uppercase">
-                                  [ОСНОВНОЙ]
-                                </span>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {filteredBranches.map((branch) => {
+                  const isActive = branch.status === "active";
+                  return (
+                    <div
+                      key={branch.id}
+                      className={cn(
+                        "flex flex-col justify-between rounded-xl border p-4.5 transition-all shadow-xs",
+                        isActive
+                          ? "border-border/70 bg-card hover:border-primary/40 hover:shadow-sm"
+                          : "border-border/40 bg-muted/20 opacity-75",
+                      )}
+                    >
+                      <div>
+                        {/* Шапка карточки филиала */}
+                        <div className="flex items-start justify-between gap-2 mb-2">
+                          <div className="flex items-center gap-2.5">
+                            <div
+                              className={cn(
+                                "grid size-9 shrink-0 place-items-center rounded-lg font-medium",
+                                isActive
+                                  ? "bg-primary/10 text-primary"
+                                  : "bg-muted text-muted-foreground",
                               )}
-                              <span
-                                className={cn(
-                                  "rounded-md px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider",
-                                  isActive
-                                    ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20"
-                                    : "bg-zinc-500/10 text-zinc-600 dark:text-zinc-400 border border-zinc-500/20",
+                            >
+                              <Building2 className="size-5" />
+                            </div>
+                            <div>
+                              <h4 className="font-semibold text-foreground text-sm leading-tight">
+                                {branch.name}
+                              </h4>
+                              <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                                {branch.isPrimary && (
+                                  <span className="rounded-md bg-primary/10 border border-primary/20 px-2 py-0.5 text-[10px] font-semibold text-primary tracking-wide">
+                                    Основной филиал
+                                  </span>
                                 )}
-                              >
-                                {isActive ? "[РАБОТАЕТ]" : "[В АРХИВЕ]"}
-                              </span>
+                                <span
+                                  className={cn(
+                                    "inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-medium tracking-wide",
+                                    isActive
+                                      ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20"
+                                      : "bg-zinc-500/10 text-zinc-600 dark:text-zinc-400 border border-zinc-500/20",
+                                  )}
+                                >
+                                  <span
+                                    className={cn(
+                                      "size-1.5 rounded-full",
+                                      isActive ? "bg-emerald-500" : "bg-zinc-400",
+                                    )}
+                                  />
+                                  {isActive ? "Работает" : "В архиве"}
+                                </span>
+                              </div>
                             </div>
                           </div>
-                        </div>
 
-                        {/* Кнопки действий */}
-                        <div className="flex items-center gap-1">
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            onClick={() => openBranchDialog(branch)}
-                            className="size-8 p-0 text-muted-foreground hover:text-foreground"
-                            title="Изменить реквизиты филиала"
-                          >
-                            <Pencil className="size-3.5" />
-                          </Button>
-                          {isActive ? (
+                          {/* Кнопки действий */}
+                          <div className="flex items-center gap-1">
                             <Button
                               size="sm"
                               variant="ghost"
-                              onClick={() => {
-                                setDeactivationReason("");
-                                setDeactivatingBranch(branch);
-                              }}
-                              className="h-8 px-2 text-xs text-muted-foreground hover:text-destructive"
+                              onClick={() => openBranchDialog(branch)}
+                              className="size-8 p-0 text-muted-foreground hover:text-foreground"
+                              title="Изменить реквизиты филиала"
                             >
-                              В архив
+                              <Pencil className="size-3.5" />
                             </Button>
-                          ) : (
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              disabled={branchBusy}
-                              onClick={() => void updateBranchStatus(branch, "active")}
-                              className="h-8 px-2 text-xs text-emerald-700 dark:text-emerald-400"
-                            >
-                              <ArchiveRestore className="size-3.5 mr-1" /> Восстановить
-                            </Button>
+                            {isActive ? (
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                onClick={() => {
+                                  setDeactivationReason("");
+                                  setDeactivatingBranch(branch);
+                                }}
+                                className="h-8 px-2 text-xs text-muted-foreground hover:text-destructive"
+                              >
+                                В архив
+                              </Button>
+                            ) : (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                disabled={branchBusy}
+                                onClick={() => void updateBranchStatus(branch, "active")}
+                                className="h-8 px-2 text-xs text-emerald-700 dark:text-emerald-400"
+                              >
+                                <ArchiveRestore className="size-3.5 mr-1" /> Восстановить
+                              </Button>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Адрес и контакты */}
+                        <div className="space-y-1.5 text-xs text-muted-foreground my-3">
+                          <div className="flex items-start gap-1.5 text-foreground/85">
+                            <MapPin className="size-3.5 shrink-0 mt-0.5 text-muted-foreground" />
+                            <span>
+                              {[branch.city, branch.address].filter(Boolean).join(", ") ||
+                                "Адрес не указан"}
+                            </span>
+                          </div>
+
+                          {branch.workingHours && (
+                            <div className="flex items-center gap-1.5">
+                              <Clock3 className="size-3.5 shrink-0 text-muted-foreground" />
+                              <span>{branch.workingHours}</span>
+                            </div>
+                          )}
+
+                          {(branch.phone || branch.email) && (
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-0.5 text-muted-foreground">
+                              {branch.phone && (
+                                <span className="inline-flex items-center gap-1">
+                                  <Phone className="size-3" /> {branch.phone}
+                                </span>
+                              )}
+                              {branch.email && (
+                                <span className="inline-flex items-center gap-1">
+                                  <Mail className="size-3" /> {branch.email}
+                                </span>
+                              )}
+                            </div>
                           )}
                         </div>
                       </div>
 
-                      {/* Адрес и контакты */}
-                      <div className="space-y-1.5 text-xs text-muted-foreground my-3">
-                        <div className="flex items-start gap-1.5 text-foreground/80">
-                          <MapPin className="size-3.5 shrink-0 mt-0.5 text-muted-foreground" />
-                          <span>
-                            {[branch.city, branch.address].filter(Boolean).join(", ") ||
-                              "Адрес не указан"}
-                          </span>
-                        </div>
-
-                        {branch.workingHours && (
-                          <div className="flex items-center gap-1.5">
-                            <Clock3 className="size-3.5 shrink-0 text-muted-foreground" />
-                            <span>{branch.workingHours}</span>
-                          </div>
-                        )}
-
-                        {(branch.phone || branch.email) && (
-                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-0.5 text-muted-foreground">
-                            {branch.phone && (
-                              <span className="inline-flex items-center gap-1">
-                                <Phone className="size-3" /> {branch.phone}
-                              </span>
-                            )}
-                            {branch.email && (
-                              <span className="inline-flex items-center gap-1">
-                                <Mail className="size-3" /> {branch.email}
-                              </span>
-                            )}
-                          </div>
-                        )}
+                      {/* Подвал карточки: счетчик кабинетов */}
+                      <div className="border-t border-border/50 pt-2.5 mt-2 flex items-center justify-between text-[11px] text-muted-foreground">
+                        <span>Прикреплённые кабинеты:</span>
+                        <span className="font-semibold text-foreground">
+                          {branch.resourceCount ?? 0} ресурсов
+                        </span>
                       </div>
                     </div>
+                  );
+                })}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      )}
 
-                    {/* Подвал карточки: счетчик кабинетов */}
-                    <div className="border-t border-border/50 pt-2 mt-2 flex items-center justify-between text-[11px] text-muted-foreground">
-                      <span>Прикреплённые ресурсы:</span>
-                      <span className="font-semibold text-foreground">
-                        {branch.resourceCount ?? 0} кабинетов
+      {/* 4. ВКЛАДКА: РАСПИСАНИЕ И ВРЕМЯ */}
+      {activeTab === "schedule" && (
+        <div className="space-y-6">
+          <Card className="border-border/60 shadow-xs">
+            <CardHeader className="pb-4">
+              <CardTitle className="text-base font-semibold">Региональный часовой пояс</CardTitle>
+              <CardDescription className="text-xs sm:text-sm">
+                Часовой пояс определяет точное время визитов в расписании, электронных медкартах и кассовых сменах.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-xl bg-muted/20 border border-border/60">
+                <div className="space-y-1.5 flex-1 max-w-md">
+                  <Label htmlFor="clinic-timezone" className="text-xs font-semibold uppercase tracking-wider text-muted-foreground block">
+                    Часовой пояс РФ
+                  </Label>
+                  <Select
+                    value={profile.timezone}
+                    onValueChange={(v) => v && setProfile({ ...profile, timezone: v })}
+                  >
+                    <SelectTrigger id="clinic-timezone" className="w-full font-medium bg-background">
+                      <SelectValue>
+                        {currentZoneMeta ? `${currentZoneMeta[1]} (${currentZoneMeta[2]})` : profile.timezone}
+                      </SelectValue>
+                    </SelectTrigger>
+                    <SelectContent>
+                      {zones.map(([id, label, offset]) => (
+                        <SelectItem key={id} value={id}>
+                          <div className="flex items-center justify-between gap-4 w-full">
+                            <span>{label}</span>
+                            <span className="text-xs font-mono text-muted-foreground">{offset}</span>
+                          </div>
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                <div className="flex items-center gap-3 px-4 py-2.5 rounded-lg bg-background border border-border/70 shadow-xs self-start sm:self-end">
+                  <div className="relative flex size-2 shrink-0">
+                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-500 opacity-75" />
+                    <span className="relative inline-flex rounded-full size-2 bg-emerald-500" />
+                  </div>
+                  <div>
+                    <div className="flex items-baseline gap-2">
+                      <span className="font-mono text-base font-bold text-foreground tracking-tight">
+                        {currentTime || "--:--:--"}
+                      </span>
+                      <span className="text-[10px] font-mono font-medium text-muted-foreground">
+                        {currentZoneMeta ? currentZoneMeta[2] : "UTC"}
                       </span>
                     </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </CardContent>
-      </Card>
-
-      {/* 3. БЛОК: РЕГИОНАЛЬНЫЕ ПАРАМЕТРЫ И ЖИВОЕ ВРЕМЯ КЛИНИКИ */}
-      <Card className="border-border/60 shadow-xs">
-        <CardHeader className="pb-4">
-          <CardTitle className="text-base font-semibold">Региональные параметры и время</CardTitle>
-          <CardDescription className="text-xs sm:text-sm">
-            Часовой пояс клиники определяет время визитов в расписании, электронных медкартах, складских операциях и кассовых сменах.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="grid grid-cols-1 md:grid-cols-2 gap-6 items-center">
-          {/* Селектор пояса */}
-          <div className="space-y-3">
-            <Label htmlFor="clinic-timezone" className="text-xs font-semibold uppercase tracking-wider text-muted-foreground block">
-              Часовой пояс РФ
-            </Label>
-            <Select
-              value={profile.timezone}
-              onValueChange={(v) => v && setProfile({ ...profile, timezone: v })}
-            >
-              <SelectTrigger id="clinic-timezone" className="w-full font-medium">
-                <SelectValue>
-                  {currentZoneMeta ? `${currentZoneMeta[1]} (${currentZoneMeta[2]})` : profile.timezone}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                {zones.map(([id, label, offset]) => (
-                  <SelectItem key={id} value={id}>
-                    <div className="flex items-center justify-between gap-4 w-full">
-                      <span>{label}</span>
-                      <span className="text-xs font-mono text-muted-foreground">{offset}</span>
+                    <div className="text-[11px] text-muted-foreground">
+                      {currentDate || "Синхронизация..."}
                     </div>
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <p className="text-xs text-muted-foreground">
-              При смене часового пояса время приемов в интерфейсе автоматически пересчитывается.
-            </p>
-          </div>
-
-          {/* Интерактивный виджет «Живое время клиники» */}
-          <div className="rounded-xl border border-primary/20 bg-primary/5 p-4.5 flex flex-col justify-between space-y-3">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <span className="relative flex size-2">
-                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-primary opacity-75" />
-                  <span className="relative inline-flex rounded-full size-2 bg-primary" />
-                </span>
-                <span className="text-xs font-bold uppercase tracking-wider text-primary">
-                  [ЖИВОЕ ВРЕМЯ КЛИНИКИ]
-                </span>
+                  </div>
+                </div>
               </div>
-              <span className="text-[11px] font-mono font-medium text-primary/80 bg-primary/10 px-2 py-0.5 rounded">
-                {currentZoneMeta ? currentZoneMeta[2] : "UTC"}
-              </span>
-            </div>
+            </CardContent>
+          </Card>
 
-            <div>
-              <div className="text-3xl sm:text-4xl font-mono font-bold text-foreground tracking-tight">
-                {currentTime || "--:--:--"}
+          {/* Параметры календаря */}
+          <Card className="border-border/60 shadow-xs">
+            <CardHeader className="pb-4">
+              <CardTitle className="text-base font-semibold">Поведение сетки календаря</CardTitle>
+              <CardDescription className="text-xs sm:text-sm">
+                Автоматическое освобождение слотов и визуальная индикация карточек записей.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <div className="divide-y divide-border/60 rounded-xl border border-border/60 bg-card overflow-hidden">
+                {/* Переключатель 1 */}
+                <div className="flex items-center justify-between p-4 gap-4 hover:bg-muted/20 transition-colors">
+                  <div className="space-y-0.5">
+                    <Label
+                      htmlFor="auto-cancel-switch"
+                      className="cursor-pointer text-sm font-medium text-foreground block"
+                    >
+                      Автоматическая отмена при отказе
+                    </Label>
+                    <p className="text-xs text-muted-foreground">
+                      Предлагать отменить приём и освободить слот врача, если статус звонка/подтверждения изменён на «Отказ».
+                    </p>
+                  </div>
+                  <Switch
+                    id="auto-cancel-switch"
+                    checked={profile.autoCancel}
+                    onCheckedChange={(v) => setProfile({ ...profile, autoCancel: v })}
+                  />
+                </div>
+
+                {/* Переключатель 2 */}
+                <div className="flex items-center justify-between p-4 gap-4 hover:bg-muted/20 transition-colors">
+                  <div className="space-y-0.5">
+                    <Label
+                      htmlFor="indicators-switch"
+                      className="cursor-pointer text-sm font-medium text-foreground block"
+                    >
+                      Индикаторы подтверждения связи
+                    </Label>
+                    <p className="text-xs text-muted-foreground">
+                      Отображать аккуратные маркеры статуса подтверждения визита на карточках в сетке расписания.
+                    </p>
+                  </div>
+                  <Switch
+                    id="indicators-switch"
+                    checked={profile.showIndicators}
+                    onCheckedChange={(v) => setProfile({ ...profile, showIndicators: v })}
+                  />
+                </div>
+
+                {/* Переключатель 3 */}
+                <div className="flex items-center justify-between p-4 gap-4 hover:bg-muted/20 transition-colors">
+                  <div className="space-y-0.5">
+                    <Label
+                      htmlFor="color-by-reason-switch"
+                      className="cursor-pointer text-sm font-medium text-foreground block"
+                    >
+                      Раскрашивать записи по цвету причины
+                    </Label>
+                    <p className="text-xs text-muted-foreground">
+                      Применять пастельный акцентный цвет причины приёма к карточке записи в сетке расписания.
+                    </p>
+                  </div>
+                  <Switch
+                    id="color-by-reason-switch"
+                    checked={profile.colorByReason}
+                    onCheckedChange={(v) => setProfile({ ...profile, colorByReason: v })}
+                  />
+                </div>
               </div>
-              <p className="text-xs font-medium text-muted-foreground mt-1">
-                {currentDate || "Синхронизация..."}
-              </p>
-            </div>
-
-            <div className="border-t border-primary/15 pt-2 text-[11px] text-muted-foreground">
-              Регистратура, врачи и чеки работают синхронно по этому времени.
-            </div>
-          </div>
-        </CardContent>
-      </Card>
-
-      {/* 4. БЛОК: ПОВЕДЕНИЕ РАСПИСАНИЯ И КАЛЕНДАРЯ */}
-      <Card className="border-border/60 shadow-xs">
-        <CardHeader className="pb-4">
-          <CardTitle className="text-base font-semibold">Поведение расписания и календаря</CardTitle>
-          <CardDescription className="text-xs sm:text-sm">
-            Параметры цветовой индикации и автоматического управления бронированиями в календаре.
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <div className="divide-y divide-border/60 rounded-xl border border-border/60 bg-card overflow-hidden">
-            {/* Переключатель 1 */}
-            <div className="flex items-center justify-between p-4 gap-4 hover:bg-muted/20 transition-colors">
-              <div className="space-y-0.5">
-                <Label
-                  htmlFor="auto-cancel-switch"
-                  className="cursor-pointer text-sm font-medium text-foreground block"
-                >
-                  Автоматическая отмена при отказе
-                </Label>
-                <p className="text-xs text-muted-foreground">
-                  Предлагать отменить приём и освободить слот врача, если статус звонка/подтверждения изменён на «Отказ».
-                </p>
-              </div>
-              <Switch
-                id="auto-cancel-switch"
-                checked={profile.autoCancel}
-                onCheckedChange={(v) => setProfile({ ...profile, autoCancel: v })}
-              />
-            </div>
-
-            {/* Переключатель 2 */}
-            <div className="flex items-center justify-between p-4 gap-4 hover:bg-muted/20 transition-colors">
-              <div className="space-y-0.5">
-                <Label
-                  htmlFor="indicators-switch"
-                  className="cursor-pointer text-sm font-medium text-foreground block"
-                >
-                  Индикаторы подтверждения связи
-                </Label>
-                <p className="text-xs text-muted-foreground">
-                  Отображать аккуратные маркеры статуса подтверждения визита на карточках в сетке расписания.
-                </p>
-              </div>
-              <Switch
-                id="indicators-switch"
-                checked={profile.showIndicators}
-                onCheckedChange={(v) => setProfile({ ...profile, showIndicators: v })}
-              />
-            </div>
-
-            {/* Переключатель 3 */}
-            <div className="flex items-center justify-between p-4 gap-4 hover:bg-muted/20 transition-colors">
-              <div className="space-y-0.5">
-                <Label
-                  htmlFor="color-by-reason-switch"
-                  className="cursor-pointer text-sm font-medium text-foreground block"
-                >
-                  Раскрашивать записи по цвету причины
-                </Label>
-                <p className="text-xs text-muted-foreground">
-                  Применять пастельный акцентный цвет причины приёма к карточке записи в сетке приёмов.
-                </p>
-              </div>
-              <Switch
-                id="color-by-reason-switch"
-                checked={profile.colorByReason}
-                onCheckedChange={(v) => setProfile({ ...profile, colorByReason: v })}
-              />
-            </div>
-          </div>
-        </CardContent>
-      </Card>
+            </CardContent>
+          </Card>
+        </div>
+      )}
 
       {/* ПЛАВАЮЩАЯ ПАНЕЛЬ СОХРАНЕНИЯ (Floating Save Bar) */}
       {isDirty && (

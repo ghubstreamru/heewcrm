@@ -155,10 +155,10 @@ export function PayrollEmployeePayslip({
             </p>
             <p className="text-[11px] text-muted-foreground">
               {runStatus === "locked"
-                ? "Зафиксировано [LOCKED]"
+                ? "Зафиксировано"
                 : runStatus === "approved"
-                ? "Утверждено [APPROVED]"
-                : "Черновик [DRAFT]"}
+                ? "Утверждено"
+                : "Черновик"}
             </p>
           </div>
         </div>
