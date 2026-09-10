@@ -83,7 +83,7 @@ export async function legacySeedDemoData({
   // 3. Accounts and Memberships
   const accountsDef = [
     { username: "admin", email: "admin@heew.com", role: "super_admin", name: "Александр Руководитель", pw: DEMO_PASSWORD_HASHES.admin, clinicId: null },
-    { username: "owner", email: "owner@ibolit.ru", role: "clinic_owner", name: "Дмитрий Алексеев", pw: DEMO_PASSWORD_HASHES.owner, clinicId },
+    { username: "owner", email: "demo@heew.ru", phone: "+7 999 999 99 99", role: "clinic_owner", name: "Дмитрий Алексеев", pw: DEMO_PASSWORD_HASHES.owner, clinicId },
     { username: "anna", email: "anna@ibolit.ru", role: "doctor", name: "Д-р Анна Смирнова", pw: DEMO_PASSWORD_HASHES.doctor, clinicId },
     { username: "kuznetsov", email: "kuznetsov@ibolit.ru", role: "doctor", name: "Д-р Алексей Кузнецов", pw: DEMO_PASSWORD_HASHES.doctor, clinicId },
     { username: "vasilieva", email: "vasilieva@ibolit.ru", role: "doctor", name: "Д-р Елена Васильева", pw: DEMO_PASSWORD_HASHES.doctor, clinicId },

@@ -238,9 +238,9 @@ export async function seedRichDemoData({
     },
     {
       username: "owner",
-      email: "owner@ibolit.ru",
+      email: "demo@heew.ru",
       name: "Дмитрий Алексеев",
-      phone: "+7 (999) 100-11-22",
+      phone: "+7 999 999 99 99",
       role: "clinic_owner",
       clinicId,
       pw: DEMO_PASSWORD_HASHES.owner,
@@ -333,8 +333,8 @@ export async function seedRichDemoData({
   const members = {};
   for (const s of staffDef) {
     let acc = await db.get(
-      "SELECT id, name, email, username FROM accounts WHERE lower(email) = lower(?) OR username = ?",
-      [s.email, s.username]
+      "SELECT id, name, email, username FROM accounts WHERE lower(email) = lower(?) OR (username = ? AND (lower(email) = 'owner@ibolit.ru' OR lower(email) = 'demo@heew.ru')) OR username = ?",
+      [s.email, s.username, s.username]
     );
     if (!acc) {
       const res = await db.run(
@@ -2544,10 +2544,29 @@ export async function ensureFreshDemoData({
   const lastDateStr = lastSeededAt ? new Date(lastSeededAt).toISOString().slice(0, 10) : null;
   const elapsedMs = lastSeededAt ? now.getTime() - new Date(lastSeededAt).getTime() : Infinity;
 
-  // Re-seed if forced, clinic missing, never seeded, different calendar day, or older than 14 hours
+  let ownerNeedsUpdate = false;
+  if (subdomain === "myclinic") {
+    try {
+      const ownerAccount = await db.get(
+        "SELECT email, phone FROM accounts WHERE username = 'owner' LIMIT 1"
+      );
+      if (
+        ownerAccount &&
+        (ownerAccount.email !== "demo@heew.ru" ||
+          ownerAccount.phone !== "+7 999 999 99 99")
+      ) {
+        ownerNeedsUpdate = true;
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  // Re-seed if forced, clinic missing, owner needs update, never seeded, different calendar day, or older than 14 hours
   const needsRefresh = Boolean(
     force ||
     !clinic ||
+    ownerNeedsUpdate ||
     !lastSeededAt ||
     lastDateStr !== todayStr ||
     elapsedMs > 14 * 3600 * 1000

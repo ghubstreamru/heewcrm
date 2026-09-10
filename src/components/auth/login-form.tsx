@@ -97,7 +97,7 @@ export const LoginForm: React.FC<LoginFormProps> = ({ portalType }) => {
     setIsLoading(true);
     const toastId = toast.loading('Вход в демонстрационную клинику...');
     try {
-      const result = await login('owner@ibolit.ru', 'owner123');
+      const result = await login('demo@heew.ru', 'owner123');
       if (result.status === 'authenticated') {
         toast.success('Добро пожаловать в демо-клинику!', { id: toastId });
         setShowLanding(false);

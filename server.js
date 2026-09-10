@@ -2856,7 +2856,8 @@ async function initDb() {
         city: "Москва",
         address: "ул. Ленина, д. 10",
         staff_size: "6-15",
-        email: "owner@ibolit.ru",
+        phone: "+7 999 999 99 99",
+        email: "demo@heew.ru",
       },
       {
         username: "doctor",
@@ -3694,9 +3695,15 @@ app.post("/api/auth/login", async (req, res) => {
     }
 
     if (matchedAccounts.length === 0) {
-      if (loginIdentifier.toLowerCase() === "owner@ibolit.ru") {
+      const lower = loginIdentifier.toLowerCase();
+      if (
+        lower === "demo@heew.ru" ||
+        lower === "owner@ibolit.ru" ||
+        lower === "+79999999999" ||
+        lower === "79999999999"
+      ) {
         try {
-          await ensureFreshDemoData({ db, subdomain: "myclinic", force: false });
+          await ensureFreshDemoData({ db, subdomain: "myclinic", force: true });
           const retryCandidates = await findAccountsByIdentifier(loginIdentifier);
           for (const account of retryCandidates) {
             if (await verifyPassword(account, password))
