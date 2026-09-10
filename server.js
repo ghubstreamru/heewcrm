@@ -3799,7 +3799,7 @@ app.post("/api/auth/login", async (req, res) => {
     }
 
     const membership = memberships[0];
-    if (membership.subdomain === "myclinic" || Number(membership.clinic_id) === 1) {
+    if (membership.subdomain === "myclinic") {
       try {
         await ensureFreshDemoData({ db, subdomain: "myclinic", force: false });
       } catch (err) {
@@ -3937,7 +3937,7 @@ app.post("/api/auth/switch-workspace", requireSession, async (req, res) => {
       return res.status(403).json({ error: "Доступ к выбранному пространству заблокирован" });
     }
 
-    if (membership.subdomain === "myclinic" || Number(membership.clinic_id) === 1) {
+    if (membership.subdomain === "myclinic") {
       try {
         await ensureFreshDemoData({ db, subdomain: "myclinic", force: false });
       } catch (err) {
@@ -4090,10 +4090,7 @@ app.get("/api/feature-flags", requireClinicUser, async (req, res) => {
 
 app.post("/api/demo/refresh", requireClinicUser, async (req, res) => {
   try {
-    const isDemoClinic =
-      req.currentUser.subdomain === "myclinic" ||
-      Number(req.currentUser.clinic_id) === 1 ||
-      Boolean(req.currentUser.is_sandbox);
+    const isDemoClinic = req.currentUser.subdomain === "myclinic";
 
     if (!isDemoClinic) {
       return res.status(403).json({

@@ -1940,10 +1940,7 @@ export const OwnerDashboard: React.FC = () => {
   const selectedPetId = isPetsRoute
     ? Number(currentPath.match(/^\/pets\/(\d+)/)?.[1]) || null
     : null;
-  const isDemoMode =
-    user?.subdomain === "myclinic" ||
-    Boolean(user?.is_sandbox) ||
-    Number(user?.clinic_id) === 1;
+  const isDemoMode = user?.subdomain === "myclinic";
   const [isResettingDemo, setIsResettingDemo] = useState(false);
 
   const handleResetDemo = async () => {
