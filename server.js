@@ -3694,6 +3694,21 @@ app.post("/api/auth/login", async (req, res) => {
     }
 
     if (matchedAccounts.length === 0) {
+      if (loginIdentifier.toLowerCase() === "owner@ibolit.ru") {
+        try {
+          await ensureFreshDemoData({ db, subdomain: "myclinic", force: false });
+          const retryCandidates = await findAccountsByIdentifier(loginIdentifier);
+          for (const account of retryCandidates) {
+            if (await verifyPassword(account, password))
+              matchedAccounts.push(account);
+          }
+        } catch (seedErr) {
+          console.warn("[WARN] Auto-seed on demo login failed:", seedErr.message);
+        }
+      }
+    }
+
+    if (matchedAccounts.length === 0) {
       recordFailedLogin(req);
       recordSecurityEvent(db, {
         category: "auth",

@@ -344,10 +344,17 @@ export async function seedRichDemoData({
       );
       acc = { id: res.lastID, name: s.name, email: s.email, username: s.username };
     } else {
-      await db.run(
-        "UPDATE accounts SET name = ?, email = ?, username = ?, phone = ?, password_hash = ? WHERE id = ?",
-        [s.name, s.email, s.username, s.phone, s.pw, acc.id]
-      );
+      if (s.role === "super_admin") {
+        await db.run(
+          "UPDATE accounts SET name = ?, email = ?, username = ?, phone = ? WHERE id = ?",
+          [s.name, s.email, s.username, s.phone, acc.id]
+        );
+      } else {
+        await db.run(
+          "UPDATE accounts SET name = ?, email = ?, username = ?, phone = ?, password_hash = ? WHERE id = ?",
+          [s.name, s.email, s.username, s.phone, s.pw, acc.id]
+        );
+      }
     }
 
     let mem = await db.get(
@@ -2506,10 +2513,11 @@ export async function ensureFreshDemoData({
     return await activeSeedPromise;
   }
 
-  // Safety check: ensure target clinic exists before attempting seed
+  // Safety check: ensure target clinic exists before attempting seed (unless it's the primary demo clinic)
+  let clinic = null;
   try {
-    const clinic = await db.get("SELECT id FROM clinics WHERE subdomain = ?", [subdomain]);
-    if (!clinic) {
+    clinic = await db.get("SELECT id FROM clinics WHERE subdomain = ?", [subdomain]);
+    if (!clinic && subdomain !== "myclinic") {
       return { refreshed: false, reason: "clinic_not_found" };
     }
   } catch (err) {
@@ -2536,9 +2544,10 @@ export async function ensureFreshDemoData({
   const lastDateStr = lastSeededAt ? new Date(lastSeededAt).toISOString().slice(0, 10) : null;
   const elapsedMs = lastSeededAt ? now.getTime() - new Date(lastSeededAt).getTime() : Infinity;
 
-  // Re-seed if forced, never seeded, different calendar day, or older than 14 hours
+  // Re-seed if forced, clinic missing, never seeded, different calendar day, or older than 14 hours
   const needsRefresh = Boolean(
     force ||
+    !clinic ||
     !lastSeededAt ||
     lastDateStr !== todayStr ||
     elapsedMs > 14 * 3600 * 1000
