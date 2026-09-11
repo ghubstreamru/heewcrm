@@ -98,7 +98,11 @@ interface InvoiceItem {
   payment_method: string;
   paid_at: string | null;
   created_at: string;
+  npd_receipt_number?: string | null;
+  npd_receipt_url?: string | null;
+  npd_status?: string | null;
 }
+
 
 interface SubscriptionSettingsPageProps {
   navigate?: (path: string) => void;
@@ -163,6 +167,38 @@ export function SubscriptionSettingsPage({ navigate: _navigate }: SubscriptionSe
     setPendingPaymentUrl(null);
     setPaymentSucceeded(false);
     setCheckoutModalOpen(true);
+  };
+
+  const handleOpenPayPendingInvoice = async (inv: InvoiceItem) => {
+    setPendingInvoice(inv);
+    setPaymentSucceeded(inv.status === "paid");
+    setPendingPaymentUrl(null);
+    setCheckoutModalOpen(true);
+
+    // Если счёт ожидает оплаты через ЮKassa/онлайн, запрашиваем ссылку
+    if (inv.status === "pending") {
+      try {
+        setSubmittingInvoice(true);
+        const res = await fetch(`/api/platform/subscription/invoices/${inv.id}/checkout`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data.payment?.paymentUrl) {
+            setPendingPaymentUrl(data.payment.paymentUrl);
+          }
+          if (data.payment?.status === "succeeded" || data.invoice?.status === "paid") {
+            setPaymentSucceeded(true);
+            loadSubscriptionData();
+          }
+        }
+      } catch (err) {
+        console.error("Failed to fetch checkout link:", err);
+      } finally {
+        setSubmittingInvoice(false);
+      }
+    }
   };
 
   const handleCreateInvoice = async () => {
@@ -326,26 +362,26 @@ export function SubscriptionSettingsPage({ navigate: _navigate }: SubscriptionSe
           <CardContent className="p-6">
             <div className="flex flex-col gap-6 lg:flex-row lg:items-center lg:justify-between">
               <div className="space-y-2">
-                <div className="flex flex-wrap items-center gap-3">
-                  <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                    Текущий тариф клиники
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mr-1">
+                    Текущий тариф:
                   </span>
                   {isTrial && (
                     <span className="inline-flex items-center gap-1 rounded-full bg-primary/15 px-2.5 py-0.5 text-xs font-semibold text-primary">
                       <Clock className="size-3.5" />
-                      Пробный период (60 дней)
+                      Пробный доступ ({daysLeft} дн.)
                     </span>
                   )}
-                  {subscription.status === "active" && (
+                  {subscription.status === "active" && !isPastDue && !isGrace && (
                     <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-semibold text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-400">
                       <CheckCircle2 className="size-3.5" />
-                      Активна
+                      Активна ({daysLeft} дн.)
                     </span>
                   )}
                   {isGrace && (
                     <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-semibold text-amber-800 dark:bg-amber-950/50 dark:text-amber-400">
                       <AlertCircle className="size-3.5" />
-                      Льготный период оплаты (7 дней)
+                      Льготный период оплаты ({daysLeft} дн.)
                     </span>
                   )}
                   {isPastDue && !isGrace && (
@@ -357,12 +393,12 @@ export function SubscriptionSettingsPage({ navigate: _navigate }: SubscriptionSe
                   {subscription.isTrustActive && (
                     <span className="inline-flex items-center gap-1 rounded-full bg-indigo-100 px-2.5 py-0.5 text-xs font-semibold text-indigo-800 dark:bg-indigo-950/50 dark:text-indigo-400">
                       <Clock className="size-3.5" />
-                      Обещанный платеж (осталось {subscription.trustDaysRemaining} дн.)
+                      Обещанный платёж ({subscription.trustDaysRemaining} дн.)
                     </span>
                   )}
                   {subscription.isArchived && (
                     <span className="inline-flex items-center gap-1 rounded-full bg-zinc-200 px-2.5 py-0.5 text-xs font-semibold text-zinc-800 dark:bg-zinc-800 dark:text-zinc-300">
-                      (Архив)
+                      Архив
                     </span>
                   )}
                 </div>
@@ -607,16 +643,16 @@ export function SubscriptionSettingsPage({ navigate: _navigate }: SubscriptionSe
               <Card
                 key={p.code}
                 className={cn(
-                  "relative flex flex-col justify-between transition-all",
+                  "relative flex flex-col justify-between transition-all pt-1",
                   isCurrent ? "border-primary shadow-sm ring-1 ring-primary/30" : "hover:border-border/80"
                 )}
               >
                 {isCurrent && (
-                  <div className="absolute -top-3 left-1/2 -translate-x-1/2 rounded-full bg-primary px-3 py-0.5 text-[11px] font-semibold text-primary-foreground">
+                  <div className="absolute top-3 right-3 rounded-md bg-primary/10 border border-primary/20 px-2 py-0.5 text-[10px] font-bold text-primary">
                     Текущий тариф
                   </div>
                 )}
-                <CardHeader>
+                <CardHeader className="pr-24">
                   <CardTitle className="text-base font-bold">{p.name}</CardTitle>
                   <CardDescription className="min-h-[38px] text-xs">
                     {p.description}
@@ -731,6 +767,7 @@ export function SubscriptionSettingsPage({ navigate: _navigate }: SubscriptionSe
             <Receipt className="size-5 text-muted-foreground" />
           </div>
         </CardHeader>
+
         <CardContent>
           {invoices.length === 0 ? (
             <div className="py-8 text-center text-sm text-muted-foreground">
@@ -799,23 +836,45 @@ export function SubscriptionSettingsPage({ navigate: _navigate }: SubscriptionSe
                               size="sm"
                               variant="default"
                               className="h-7 text-[11px]"
-                              onClick={() => handleSimulatePayment(inv.id)}
+                              onClick={() => handleOpenPayPendingInvoice(inv)}
                               disabled={submittingInvoice}
                             >
                               Оплатить счет
                             </Button>
                           )}
                           {inv.status === "paid" && (
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              className="h-7 gap-1 text-[11px]"
-                              onClick={() => toast.success(`Чек по счету ${inv.invoice_number} сформирован`)}
-                            >
-                              <FileText className="size-3.5" />
-                              Квитанция
-                            </Button>
+                            <>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="h-7 gap-1 text-[11px]"
+                                onClick={() => window.open(`/api/platform/subscription/invoices/${inv.id}/act`, "_blank")}
+                                title="Скачать официальный акт об оказании услуг (PDF)"
+                              >
+                                <FileText className="size-3" />
+                                Акт PDF
+                              </Button>
+                              {inv.npd_receipt_url ? (
+                                <a
+                                  href={inv.npd_receipt_url}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] font-medium text-emerald-700 hover:bg-emerald-50 dark:text-emerald-400"
+                                  title={`Чек НПД № ${inv.npd_receipt_number || ""}`}
+                                >
+                                  Чек НПД
+                                </a>
+                              ) : inv.npd_receipt_number ? (
+                                <span
+                                  className="inline-flex h-7 items-center rounded-md bg-muted/60 px-2 text-[10px] font-mono text-muted-foreground"
+                                  title="Номер чека в приложении «Мой налог»"
+                                >
+                                  Чек №{inv.npd_receipt_number}
+                                </span>
+                              ) : null}
+                            </>
                           )}
+
                         </div>
                       </td>
                     </tr>

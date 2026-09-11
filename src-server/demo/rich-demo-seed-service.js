@@ -137,6 +137,7 @@ export async function seedRichDemoData({
     "clients",
   ];
 
+  await db.run("PRAGMA foreign_keys = OFF");
   for (const tbl of cleanupTables) {
     try {
       if (tbl === "clinic_invoice_items") {
@@ -159,6 +160,7 @@ export async function seedRichDemoData({
       console.warn(`[WARN] Could not clean table ${tbl}: ${err.message}`);
     }
   }
+  await db.run("PRAGMA foreign_keys = ON");
 
   // =========================================================================
   // 2. CLINIC BRANCHES
@@ -2552,8 +2554,7 @@ export async function ensureFreshDemoData({
       );
       if (
         ownerAccount &&
-        (ownerAccount.email !== "demo@heew.ru" ||
-          ownerAccount.phone !== "+7 999 999 99 99")
+        ownerAccount.email !== "demo@heew.ru"
       ) {
         ownerNeedsUpdate = true;
       }

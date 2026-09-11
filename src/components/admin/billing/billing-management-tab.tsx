@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -40,8 +41,17 @@ import {
   Sparkles,
   Save,
   Search,
+  TrendingUp,
+  HardDrive,
+  FileText,
+  Download,
 } from 'lucide-react';
 import { useAuth } from '@/context/auth-context';
+import { BillingOverviewSubtab, type BillingOverviewData } from './billing-overview-subtab';
+import { BillingSubscriptionsSubtab } from './billing-subscriptions-subtab';
+import { BillingPaymentsSubtab } from './billing-payments-subtab';
+
+export type BillingSubTab = 'overview' | 'plans' | 'subscriptions' | 'invoices' | 'payments' | 'npd' | 'gateway';
 
 interface BillingPlan {
   id: string;
@@ -113,9 +123,99 @@ interface SubscriptionInvoiceItem {
   payment_url?: string;
 }
 
+interface NpdReceiptItem {
+  id: string;
+  payment_id: string;
+  invoice_id: string | null;
+  clinic_id: number;
+  clinic_title?: string;
+  clinic_subdomain?: string;
+  invoice_number?: string;
+  amount_rub: number;
+  payer_type: "legal_entity" | "individual";
+  payer_name: string;
+  payer_inn: string | null;
+  payment_method: string;
+  paid_at: string;
+  receipt_deadline: string;
+  status: "pending" | "registered" | "cancelled";
+  npd_receipt_number: string | null;
+  npd_receipt_url: string | null;
+  registered_at: string | null;
+  cancelled_at: string | null;
+  cancellation_reason: string | null;
+  notes: string | null;
+  is_overdue: number;
+}
+
+interface NpdTaxSummary {
+  year: number;
+  annual_limit_rub: number;
+  total_income_rub: number;
+  limit_remaining_rub: number;
+  limit_percent: number;
+  limit_level: "normal" | "warning" | "danger" | "critical" | "exceeded";
+  is_exceeded: boolean;
+  legal_income_rub: number;
+  individual_income_rub: number;
+  tax_from_legal_rub: number;
+  tax_from_individual_rub: number;
+  total_tax_estimated_rub: number;
+  receipts_total: number;
+  receipts_pending: number;
+  receipts_registered: number;
+  receipts_cancelled: number;
+  receipts_overdue: number;
+}
+
 export const BillingManagementTab: React.FC = () => {
   const { settings, refreshSettings } = useAuth();
-  const [activeSubTab, setActiveSubTab] = useState<'plans' | 'invoices' | 'gateway'>('plans');
+  const [activeSubTab, setActiveSubTab] = useState<BillingSubTab>('overview');
+
+  // Финансовый обзор
+  const [overviewMetrics, setOverviewMetrics] = useState<BillingOverviewData | null>(null);
+  const [isLoadingOverview, setIsLoadingOverview] = useState(false);
+
+  // Синхронизация deep-link (?tab=billing&sub=...)
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      const sub = params.get('sub') as BillingSubTab;
+      if (sub && ['overview', 'plans', 'subscriptions', 'invoices', 'payments', 'npd', 'gateway'].includes(sub)) {
+        setActiveSubTab(sub);
+      }
+    }
+  }, []);
+
+  const handleSwitchSubTab = (sub: BillingSubTab) => {
+    setActiveSubTab(sub);
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      url.searchParams.set('sub', sub);
+      window.history.replaceState(null, '', url.toString());
+    }
+  };
+
+  const fetchOverviewMetrics = async () => {
+    setIsLoadingOverview(true);
+    try {
+      const res = await fetch('/api/admin/billing/overview-metrics', { credentials: 'same-origin' });
+      if (res.ok) {
+        const data = await res.json();
+        setOverviewMetrics(data);
+      }
+    } catch {
+      toast.error('Не удалось загрузить финансовые метрики');
+    } finally {
+      setIsLoadingOverview(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeSubTab === 'overview') {
+      fetchOverviewMetrics();
+    }
+  }, [activeSubTab]);
 
   const [plans, setPlans] = useState<BillingPlan[]>([]);
   const [isLoading, setIsLoading] = useState(false);
@@ -126,8 +226,23 @@ export const BillingManagementTab: React.FC = () => {
   const [invoiceSearch, setInvoiceSearch] = useState('');
   const [invoiceStatusFilter, setInvoiceStatusFilter] = useState('all');
 
+  // Чеки НПД и налоги 2026
+  const [npdReceipts, setNpdReceipts] = useState<NpdReceiptItem[]>([]);
+  const [isLoadingNpd, setIsLoadingNpd] = useState(false);
+  const [npdTaxSummary, setNpdTaxSummary] = useState<NpdTaxSummary | null>(null);
+  const [npdStatusFilter, setNpdStatusFilter] = useState('all');
+  const [registerModalReceipt, setRegisterModalReceipt] = useState<NpdReceiptItem | null>(null);
+  const [registerNumber, setRegisterNumber] = useState('');
+  const [registerUrl, setRegisterUrl] = useState('');
+  const [registerNotes, setRegisterNotes] = useState('');
+  const [isRegistering, setIsRegistering] = useState(false);
+  const [cancelModalReceipt, setCancelModalReceipt] = useState<NpdReceiptItem | null>(null);
+  const [cancelReason, setCancelReason] = useState('');
+  const [isCancelling, setIsCancelling] = useState(false);
+
   // Платёжный шлюз и налоги
   const [gatewayForm, setGatewayForm] = useState({
+
     taxpayer_status: 'self_employed',
     npd_rate_physical: '4',
     npd_rate_legal: '6',
@@ -202,6 +317,115 @@ export const BillingManagementTab: React.FC = () => {
       fetchInvoices();
     }
   }, [activeSubTab, invoiceStatusFilter]);
+
+  const fetchNpdData = async () => {
+    setIsLoadingNpd(true);
+    try {
+      const params = new URLSearchParams();
+      if (npdStatusFilter !== 'all') params.append('status', npdStatusFilter);
+      const [receiptsRes, summaryRes] = await Promise.all([
+        fetch(`/api/admin/npd-receipts?${params.toString()}`, { credentials: 'same-origin' }),
+        fetch('/api/admin/npd-tax-summary', { credentials: 'same-origin' }),
+      ]);
+      if (receiptsRes.ok) {
+        const data = await receiptsRes.json();
+        setNpdReceipts(data.items || []);
+      }
+      if (summaryRes.ok) {
+        const summary = await summaryRes.json();
+        setNpdTaxSummary(summary);
+      }
+    } catch {
+      toast.error('Не удалось загрузить данные реестра чеков НПД');
+    } finally {
+      setIsLoadingNpd(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeSubTab === 'npd') {
+      fetchNpdData();
+    }
+  }, [activeSubTab, npdStatusFilter]);
+
+  const handleOpenRegisterModal = (receipt: NpdReceiptItem) => {
+    setRegisterModalReceipt(receipt);
+    setRegisterNumber(receipt.npd_receipt_number || '');
+    setRegisterUrl(receipt.npd_receipt_url || '');
+    setRegisterNotes(receipt.notes || '');
+  };
+
+  const handleRegisterReceiptSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!registerModalReceipt) return;
+    if (!registerNumber.trim()) {
+      toast.error('Укажите номер чека из приложения «Мой налог»');
+      return;
+    }
+    setIsRegistering(true);
+    try {
+      const res = await fetch(`/api/admin/npd-receipts/${registerModalReceipt.id}/register`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          npdReceiptNumber: registerNumber.trim(),
+          npdReceiptUrl: registerUrl.trim() || undefined,
+          notes: registerNotes.trim() || undefined,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        toast.success(`Чек № ${registerNumber.trim()} успешно привязан`);
+        setRegisterModalReceipt(null);
+        fetchNpdData();
+      } else {
+        toast.error(data.error || 'Ошибка при регистрации чека');
+      }
+    } catch {
+      toast.error('Сетевая ошибка при регистрации чека');
+    } finally {
+      setIsRegistering(false);
+    }
+  };
+
+  const handleOpenCancelModal = (receipt: NpdReceiptItem) => {
+    setCancelModalReceipt(receipt);
+    setCancelReason('');
+  };
+
+  const handleCancelReceiptSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!cancelModalReceipt) return;
+    if (!cancelReason.trim()) {
+      toast.error('Укажите причину аннулирования чека');
+      return;
+    }
+    setIsCancelling(true);
+    try {
+      const res = await fetch(`/api/admin/npd-receipts/${cancelModalReceipt.id}/cancel`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          cancellationReason: cancelReason.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        toast.success('Чек НПД успешно аннулирован');
+        setCancelModalReceipt(null);
+        fetchNpdData();
+      } else {
+        toast.error(data.error || 'Ошибка при аннулировании чека');
+      }
+    } catch {
+      toast.error('Сетевая ошибка при аннулировании чека');
+    } finally {
+      setIsCancelling(false);
+    }
+  };
+
 
   const applyTaxPreset = (status: string) => {
     if (status === 'self_employed') {
@@ -480,22 +704,41 @@ export const BillingManagementTab: React.FC = () => {
   };
 
   const handleArchivePlan = async (code: string) => {
-    if (!confirm(`Вы действительно хотите перевести тариф «${code}» в архив? Текущие подписчики останутся на тарифе с бейджем (Архив), а новые не смогут его выбрать.`)) {
+    if (!confirm(`Вы действительно хотите деактивировать тариф «${code}»? Новые клиники не смогут его выбрать.`)) {
       return;
     }
     try {
-      const res = await fetch(`/api/admin/billing/plans/${code}/archive`, {
+      const res = await fetch(`/api/admin/billing/plans/${code}/deactivate`, {
         method: 'POST',
         credentials: 'same-origin',
       });
+      const data = await res.json();
       if (res.ok) {
-        toast.success(`Тариф «${code}» успешно переведен в архив`);
+        toast.success(data.message || `Тариф «${code}» успешно деактивирован`);
         fetchPlans();
       } else {
-        toast.error('Не удалось архивировать тариф');
+        toast.error(data.error || 'Не удалось деактивировать тариф');
       }
     } catch {
-      toast.error('Ошибка сети при архивации');
+      toast.error('Ошибка сети при деактивации');
+    }
+  };
+
+  const handleRestorePlan = async (code: string) => {
+    try {
+      const res = await fetch(`/api/admin/billing/plans/${code}/restore`, {
+        method: 'POST',
+        credentials: 'same-origin',
+      });
+      const data = await res.json();
+      if (res.ok) {
+        toast.success(data.message || `Тариф «${code}» успешно восстановлен`);
+        fetchPlans();
+      } else {
+        toast.error(data.error || 'Не удалось восстановить тариф');
+      }
+    } catch {
+      toast.error('Ошибка сети при восстановлении');
     }
   };
 
@@ -533,12 +776,25 @@ export const BillingManagementTab: React.FC = () => {
     <div className="space-y-4 animate-fade-in">
       {/* Компактный Command Bar раздела биллинга с переключателем вкладок */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-card p-2.5 rounded border border-border/80">
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 overflow-x-auto">
           <div className="flex items-center gap-0.5 p-0.5 bg-muted rounded text-xs font-medium">
             <button
               type="button"
-              onClick={() => setActiveSubTab('plans')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded transition-colors ${
+              onClick={() => handleSwitchSubTab('overview')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded transition-colors whitespace-nowrap ${
+                activeSubTab === 'overview'
+                  ? 'bg-card text-foreground font-bold shadow-xs'
+                  : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              <TrendingUp className="size-3.5 text-primary" />
+              <span>Обзор</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleSwitchSubTab('plans')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded transition-colors whitespace-nowrap ${
                 activeSubTab === 'plans'
                   ? 'bg-card text-foreground font-bold shadow-xs'
                   : 'text-muted-foreground hover:text-foreground'
@@ -553,15 +809,28 @@ export const BillingManagementTab: React.FC = () => {
 
             <button
               type="button"
-              onClick={() => setActiveSubTab('invoices')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded transition-colors ${
+              onClick={() => handleSwitchSubTab('subscriptions')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded transition-colors whitespace-nowrap ${
+                activeSubTab === 'subscriptions'
+                  ? 'bg-card text-foreground font-bold shadow-xs'
+                  : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              <Building2 className="size-3.5 text-blue-600" />
+              <span>Подписки клиник</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleSwitchSubTab('invoices')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded transition-colors whitespace-nowrap ${
                 activeSubTab === 'invoices'
                   ? 'bg-card text-foreground font-bold shadow-xs'
                   : 'text-muted-foreground hover:text-foreground'
               }`}
             >
               <Receipt className="size-3.5 text-emerald-600" />
-              <span>Реестр счетов и оплат</span>
+              <span>Реестр счетов</span>
               <span className="px-1.5 py-0.2 rounded bg-muted-foreground/10 text-[10px] font-mono">
                 {invoices.length}
               </span>
@@ -569,8 +838,43 @@ export const BillingManagementTab: React.FC = () => {
 
             <button
               type="button"
-              onClick={() => setActiveSubTab('gateway')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded transition-colors ${
+              onClick={() => handleSwitchSubTab('payments')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded transition-colors whitespace-nowrap ${
+                activeSubTab === 'payments'
+                  ? 'bg-card text-foreground font-bold shadow-xs'
+                  : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              <CreditCard className="size-3.5 text-emerald-600" />
+              <span>Журнал платежей</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleSwitchSubTab('npd')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded transition-colors whitespace-nowrap ${
+                activeSubTab === 'npd'
+                  ? 'bg-card text-foreground font-bold shadow-xs'
+                  : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              <Receipt className="size-3.5 text-blue-600" />
+              <span>Чеки НПД & Лимит 2.4 млн ₽</span>
+              {npdTaxSummary && npdTaxSummary.receipts_overdue > 0 ? (
+                <span className="px-1.5 py-0.2 rounded bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-400 text-[10px] font-bold">
+                  !{npdTaxSummary.receipts_overdue}
+                </span>
+              ) : npdTaxSummary && npdTaxSummary.receipts_pending > 0 ? (
+                <span className="px-1.5 py-0.2 rounded bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-400 text-[10px] font-bold">
+                  {npdTaxSummary.receipts_pending}
+                </span>
+              ) : null}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleSwitchSubTab('gateway')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded transition-colors whitespace-nowrap ${
                 activeSubTab === 'gateway'
                   ? 'bg-card text-foreground font-bold shadow-xs'
                   : 'text-muted-foreground hover:text-foreground'
@@ -634,8 +938,53 @@ export const BillingManagementTab: React.FC = () => {
               {isTestingPayment ? 'Проверка...' : 'Проверить (1 ₽)'}
             </Button>
           )}
+
+          {activeSubTab === 'npd' && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={fetchNpdData}
+              disabled={isLoadingNpd}
+              className="h-8 gap-1.5 text-xs rounded border-border/70"
+            >
+              <RefreshCw className={`size-3 ${isLoadingNpd ? 'animate-spin' : ''}`} />
+              <span className="hidden sm:inline">Обновить</span>
+            </Button>
+          )}
+
         </div>
       </div>
+
+      {/* ========================================================================= */}
+      {/* 0. ПОДРАЗДЕЛ: ФИНАНСОВЫЙ ОБЗОР SAAS (D6.1.4) */}
+      {/* ========================================================================= */}
+      {activeSubTab === 'overview' && (
+        <BillingOverviewSubtab
+          metrics={overviewMetrics}
+          isLoading={isLoadingOverview}
+          onRefresh={fetchOverviewMetrics}
+          onSwitchTab={handleSwitchSubTab}
+        />
+      )}
+
+      {/* ========================================================================= */}
+      {/* 0.1 ПОДРАЗДЕЛ: ПОДПИСКИ КЛИНИК (D6.1.1, D6.1.5) */}
+      {/* ========================================================================= */}
+      {activeSubTab === 'subscriptions' && (
+        <BillingSubscriptionsSubtab
+          plans={plans}
+          onRefreshOverview={fetchOverviewMetrics}
+        />
+      )}
+
+      {/* ========================================================================= */}
+      {/* 0.2 ПОДРАЗДЕЛ: ЖУРНАЛ ПЛАТЕЖЕЙ (D6.1.1, D6.1.5) */}
+      {/* ========================================================================= */}
+      {activeSubTab === 'payments' && (
+        <BillingPaymentsSubtab
+          onRefreshOverview={fetchOverviewMetrics}
+        />
+      )}
 
       {/* ========================================================================= */}
       {/* 1. ПОДРАЗДЕЛ: ТАРИФНЫЕ ПЛАНЫ И КВОТЫ */}
@@ -680,57 +1029,62 @@ export const BillingManagementTab: React.FC = () => {
                       </TableCell>
 
                       <TableCell className="py-3.5">
-                        <div className="space-y-0.5 text-xs">
-                          <p className="font-bold text-foreground font-mono">
-                            {p.priceMonthlyRub.toLocaleString('ru-RU')} ₽ / мес.
-                          </p>
-                          <p className="text-[11px] text-muted-foreground font-mono">
-                            {p.priceYearlyRub.toLocaleString('ru-RU')} ₽ / год
-                          </p>
-                          <div className="pt-0.5">
-                            {(p.trialDays ?? p.trial_days ?? 60) > 0 ? (
-                              <span className="inline-flex items-center px-1.5 py-0.2 rounded text-[10px] font-semibold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800/50">
-                                Триал: {p.trialDays ?? p.trial_days ?? 60} дн.
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center px-1.5 py-0.2 rounded text-[10px] font-semibold bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400">
-                                Без триала
-                              </span>
-                            )}
+                        <div className="space-y-1">
+                          <div className="flex items-baseline gap-1">
+                            <span className="text-base font-black text-foreground font-mono tracking-tight">
+                              {p.priceMonthlyRub.toLocaleString()} ₽
+                            </span>
+                            <span className="text-[10px] text-muted-foreground">/мес</span>
                           </div>
+                          {p.priceYearlyRub > 0 && (
+                            <div className="text-[11px] text-muted-foreground">
+                              {p.priceYearlyRub.toLocaleString()} ₽ /год{' '}
+                              {p.yearlySavingsRub > 0 && (
+                                <span className="text-emerald-600 font-bold font-mono text-[10px]">
+                                  (-{p.yearlySavingsRub.toLocaleString()} ₽)
+                                </span>
+                              )}
+                            </div>
+                          )}
                         </div>
                       </TableCell>
 
-                      <TableCell className="py-3.5 text-xs">
-                        <div className="space-y-0.5">
-                          <p className="text-foreground font-medium">
-                            Врачи: <strong>{p.limits?.max_active_doctors === -1 ? 'Безлимит' : p.limits?.max_active_doctors}</strong> · Филиалы: <strong>{p.limits?.max_branches === -1 ? 'Безлимит' : p.limits?.max_branches}</strong>
-                          </p>
-                          <p className="text-muted-foreground text-[11px]">
-                            Хранилище: {Math.round((p.limits?.max_storage_mb || 0) / 1024)} ГБ · AI: {p.limits?.max_ai_requests_per_month} зап./мес.
-                          </p>
+                      <TableCell className="py-3.5">
+                        <div className="grid grid-cols-2 gap-x-2 gap-y-1 text-xs text-muted-foreground font-mono">
+                          <span className="flex items-center gap-1">
+                            <Users className="size-3 text-primary" /> {p.limits?.max_active_doctors ?? 0} врачей
+                          </span>
+                          <span className="flex items-center gap-1">
+                            <Building2 className="size-3 text-muted-foreground" /> {p.limits?.max_branches ?? 1} фил.
+                          </span>
+                          <span className="flex items-center gap-1">
+                            <Sparkles className="size-3 text-purple-600" /> {p.limits?.max_ai_requests_per_month ?? 0} AI
+                          </span>
+                          <span className="flex items-center gap-1">
+                            <HardDrive className="size-3 text-muted-foreground" /> {Math.round((p.limits?.max_storage_mb ?? 0) / 1024)} GB
+                          </span>
                         </div>
                       </TableCell>
 
                       <TableCell className="py-3.5">
                         <div className="flex flex-wrap gap-1 max-w-xs">
-                          {p.features?.inpatient || p.limits?.has_inpatient ? (
-                            <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300">
+                          {p.limits?.has_inpatient ? (
+                            <span className="px-1.5 py-0.5 rounded text-[10px] bg-primary/10 text-primary font-bold">
                               Стационар
                             </span>
                           ) : null}
-                          {p.features?.payroll || p.limits?.has_payroll ? (
-                            <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
+                          {p.limits?.has_payroll ? (
+                            <span className="px-1.5 py-0.5 rounded text-[10px] bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-bold">
                               Зарплата
                             </span>
                           ) : null}
-                          {p.features?.service_recipes || p.limits?.has_service_recipes ? (
-                            <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300">
+                          {p.limits?.has_service_recipes ? (
+                            <span className="px-1.5 py-0.5 rounded text-[10px] bg-purple-500/10 text-purple-600 dark:text-purple-400 font-bold">
                               Техкарты
                             </span>
                           ) : null}
-                          {p.features?.owner_portal || p.limits?.has_branded_portal ? (
-                            <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300">
+                          {p.limits?.has_branded_portal ? (
+                            <span className="px-1.5 py-0.5 rounded text-[10px] bg-blue-500/10 text-blue-600 dark:text-blue-400 font-bold">
                               Портал
                             </span>
                           ) : null}
@@ -774,13 +1128,23 @@ export const BillingManagementTab: React.FC = () => {
                         >
                           Изменить
                         </Button>
-                        {!p.isArchived && (
+                        {p.isArchived ? (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => handleRestorePlan(p.code)}
+                            className="h-8 text-xs text-primary hover:bg-primary/10"
+                            title="Восстановить тариф"
+                          >
+                            Восстановить
+                          </Button>
+                        ) : (
                           <Button
                             variant="ghost"
                             size="sm"
                             onClick={() => handleArchivePlan(p.code)}
                             className="h-8 text-xs text-muted-foreground hover:text-destructive"
-                            title="Отправить в архив"
+                            title="Деактивировать тариф"
                           >
                             <Archive className="size-3.5" />
                           </Button>
@@ -893,16 +1257,42 @@ export const BillingManagementTab: React.FC = () => {
                           {inv.created_at ? new Date(inv.created_at).toLocaleString('ru-RU') : '—'}
                         </TableCell>
                         <TableCell className="py-3 text-right">
-                          {inv.payment_url && inv.status === 'pending' && (
-                            <a
-                              href={inv.payment_url}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="inline-flex items-center gap-1 text-[11px] font-semibold text-primary hover:underline"
+                          <div className="flex items-center justify-end gap-1.5">
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              className="h-6 px-2 text-[10px] gap-1"
+                              onClick={() => window.open(`/api/platform/subscription/invoices/${inv.id}/pdf`, '_blank')}
+                              title="Скачать официальный счёт на оплату (PDF)"
                             >
-                              Оплатить <ExternalLink className="size-3" />
-                            </a>
-                          )}
+                              <Download className="size-3" />
+                              Счёт PDF
+                            </Button>
+
+                            {inv.status === 'paid' && (
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                className="h-6 px-2 text-[10px] gap-1"
+                                onClick={() => window.open(`/api/platform/subscription/invoices/${inv.id}/act`, '_blank')}
+                                title="Скачать официальный акт об оказании услуг (PDF)"
+                              >
+                                <FileText className="size-3" />
+                                Акт PDF
+                              </Button>
+                            )}
+
+                            {inv.payment_url && inv.status === 'pending' && (
+                              <a
+                                href={inv.payment_url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-flex items-center gap-1 text-[10px] font-semibold text-primary hover:underline px-2 py-1 rounded bg-primary/10"
+                              >
+                                Оплатить <ExternalLink className="size-2.5" />
+                              </a>
+                            )}
+                          </div>
                         </TableCell>
                       </TableRow>
                     ))}
@@ -1178,7 +1568,7 @@ export const BillingManagementTab: React.FC = () => {
                   <Input
                     value={gatewayForm.platform_tax_fio}
                     onChange={(e) => setGatewayForm({ ...gatewayForm, platform_tax_fio: e.target.value })}
-                    placeholder="Платформа Heew CRM (Самозанятый)"
+                    placeholder="Heew"
                     className="h-8 text-xs"
                   />
                 </div>
@@ -1247,6 +1637,463 @@ export const BillingManagementTab: React.FC = () => {
           </div>
         </form>
       )}
+
+      {/* ========================================================================= */}
+      {/* 4. ПОДРАЗДЕЛ: ЧЕКИ НПД И КОНТРОЛЬ ЛИМИТА 2.4 МЛН ₽ (422-ФЗ)              */}
+      {/* ========================================================================= */}
+      {activeSubTab === 'npd' && (
+        <div className="space-y-4">
+          {/* Сводка по лимиту 2.4 млн руб. и налогам */}
+          <div className="rounded border border-border/80 bg-card p-4 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b pb-3">
+              <div>
+                <h3 className="text-sm font-bold text-foreground flex items-center gap-2">
+                  <Receipt className="size-4 text-primary" />
+                  Контроль лимита самозанятого (422-ФЗ на 2026 год)
+                </h3>
+                <p className="text-xs text-muted-foreground">
+                  Годовой лимит выручки плательщика налога на профессиональный доход: 2 400 000 ₽
+                </p>
+              </div>
+              <div>
+                {npdTaxSummary?.limit_level === 'normal' && (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-400">
+                    <CheckCircle2 className="size-3.5" />
+                    В пределах лимита ({npdTaxSummary?.limit_percent}%)
+                  </span>
+                )}
+                {npdTaxSummary?.limit_level === 'warning' && (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-400">
+                    <AlertCircle className="size-3.5" />
+                    Внимание: исчерпано {npdTaxSummary?.limit_percent}% лимита
+                  </span>
+                )}
+                {npdTaxSummary?.limit_level === 'danger' && (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-orange-100 text-orange-800 dark:bg-orange-950 dark:text-orange-400">
+                    <AlertCircle className="size-3.5" />
+                    Опасно: исчерпано {npdTaxSummary?.limit_percent}% лимита
+                  </span>
+                )}
+                {npdTaxSummary?.limit_level === 'critical' && (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-400">
+                    <AlertCircle className="size-3.5" />
+                    Критично: исчерпано {npdTaxSummary?.limit_percent}% лимита!
+                  </span>
+                )}
+                {npdTaxSummary?.limit_level === 'exceeded' && (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-red-600 text-white">
+                    <AlertCircle className="size-3.5" />
+                    Лимит исчерпан! Выставление счетов заблокировано
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {/* Прогресс-бар лимита */}
+            <div className="space-y-1.5">
+              <div className="flex justify-between text-xs font-medium">
+                <span>
+                  Использовано: <strong>{(npdTaxSummary?.total_income_rub || 0).toLocaleString('ru-RU')} ₽</strong>
+                </span>
+                <span>
+                  Лимит: <strong>{(npdTaxSummary?.annual_limit_rub || 2400000).toLocaleString('ru-RU')} ₽</strong>
+                </span>
+              </div>
+              <div className="h-3 w-full rounded-full bg-muted overflow-hidden">
+                <div
+                  className={cn(
+                    "h-full transition-all duration-500",
+                    npdTaxSummary?.limit_level === 'normal' && "bg-emerald-500",
+                    npdTaxSummary?.limit_level === 'warning' && "bg-amber-500",
+                    npdTaxSummary?.limit_level === 'danger' && "bg-orange-500",
+                    npdTaxSummary?.limit_level === 'critical' && "bg-rose-500",
+                    npdTaxSummary?.limit_level === 'exceeded' && "bg-red-600 animate-pulse"
+                  )}
+                  style={{ width: `${Math.min(100, npdTaxSummary?.limit_percent || 0)}%` }}
+                />
+              </div>
+              <p className="text-[11px] text-muted-foreground text-right">
+                Остаток лимита: <strong>{(npdTaxSummary?.limit_remaining_rub || 0).toLocaleString('ru-RU')} ₽</strong>
+              </p>
+            </div>
+
+            {/* 4 информационных блока */}
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 pt-1">
+              <div className="rounded-lg border bg-muted/30 p-3 space-y-1">
+                <span className="text-[11px] text-muted-foreground font-medium">Общий доход за {npdTaxSummary?.year || 2026} г.</span>
+                <p className="text-lg font-bold font-mono text-foreground">
+                  {(npdTaxSummary?.total_income_rub || 0).toLocaleString('ru-RU')} ₽
+                </p>
+                <p className="text-[10px] text-muted-foreground">
+                  Юрлица/ИП: {(npdTaxSummary?.legal_income_rub || 0).toLocaleString('ru-RU')} ₽
+                </p>
+              </div>
+
+              <div className="rounded-lg border bg-muted/30 p-3 space-y-1">
+                <span className="text-[11px] text-muted-foreground font-medium">Остаток годового лимита</span>
+                <p className="text-lg font-bold font-mono text-foreground">
+                  {(npdTaxSummary?.limit_remaining_rub || 0).toLocaleString('ru-RU')} ₽
+                </p>
+                <p className="text-[10px] text-muted-foreground">
+                  {npdTaxSummary?.limit_percent || 0}% исчерпано
+                </p>
+              </div>
+
+              <div className="rounded-lg border bg-muted/30 p-3 space-y-1">
+                <span className="text-[11px] text-muted-foreground font-medium">Оценочный налог НПД</span>
+                <p className="text-lg font-bold font-mono text-emerald-600 dark:text-emerald-400">
+                  {(npdTaxSummary?.total_tax_estimated_rub || 0).toLocaleString('ru-RU')} ₽
+                </p>
+                <p className="text-[10px] text-muted-foreground">
+                  6% с юрлиц ({(npdTaxSummary?.tax_from_legal_rub || 0).toLocaleString('ru-RU')} ₽)
+                </p>
+              </div>
+
+              <div className="rounded-lg border bg-muted/30 p-3 space-y-1">
+                <span className="text-[11px] text-muted-foreground font-medium">Чеки к формированию</span>
+                <div className="flex items-baseline gap-2">
+                  <p className="text-lg font-bold font-mono text-foreground">
+                    {npdTaxSummary?.receipts_pending || 0}
+                  </p>
+                  {(npdTaxSummary?.receipts_overdue || 0) > 0 && (
+                    <span className="text-xs font-semibold text-rose-600 dark:text-rose-400">
+                      ({npdTaxSummary?.receipts_overdue} просрочено!)
+                    </span>
+                  )}
+                </div>
+                <p className="text-[10px] text-muted-foreground">
+                  Зарегистрировано: {npdTaxSummary?.receipts_registered || 0}
+                </p>
+              </div>
+            </div>
+          </div>
+
+          {/* Таблица реестра чеков НПД */}
+          <div className="rounded border border-border/80 bg-card overflow-hidden">
+            <div className="p-3 border-b flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-muted/20">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Фильтр:</span>
+                <div className="flex items-center gap-1">
+                  {(['all', 'pending', 'registered', 'cancelled'] as const).map((st) => (
+                    <button
+                      key={st}
+                      type="button"
+                      onClick={() => setNpdStatusFilter(st)}
+                      className={cn(
+                        "px-2.5 py-1 rounded text-xs transition-colors",
+                        npdStatusFilter === st
+                          ? "bg-primary text-primary-foreground font-bold shadow-xs"
+                          : "bg-muted text-muted-foreground hover:text-foreground"
+                      )}
+                    >
+                      {st === 'all' && `Все (${npdReceipts.length})`}
+                      {st === 'pending' && 'Ожидают чек'}
+                      {st === 'registered' && 'Сформированы'}
+                      {st === 'cancelled' && 'Аннулированы'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <span className="text-[11px] text-muted-foreground">
+                По ФЗ-422 дедлайн безнала: 9-е число след. месяца
+              </span>
+            </div>
+
+            {isLoadingNpd ? (
+              <div className="flex justify-center items-center py-16">
+                <RefreshCw className="h-6 w-6 animate-spin text-primary opacity-60" />
+              </div>
+            ) : npdReceipts.length === 0 ? (
+              <div className="py-12 text-center text-xs text-muted-foreground">
+                Чеков НПД в выбранном статусе не найдено
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <Table>
+                  <TableHeader className="bg-muted/30 border-b border-border/70">
+                    <TableRow className="hover:bg-transparent">
+                      <TableHead className="font-semibold text-xs py-2.5 text-muted-foreground uppercase">Дата оплаты</TableHead>
+                      <TableHead className="font-semibold text-xs py-2.5 text-muted-foreground uppercase">Счёт / Клиника</TableHead>
+                      <TableHead className="font-semibold text-xs py-2.5 text-muted-foreground uppercase">Плательщик</TableHead>
+                      <TableHead className="font-semibold text-xs py-2.5 text-muted-foreground uppercase">Сумма</TableHead>
+                      <TableHead className="font-semibold text-xs py-2.5 text-muted-foreground uppercase">Дедлайн по 422-ФЗ</TableHead>
+                      <TableHead className="font-semibold text-xs py-2.5 text-muted-foreground uppercase">Статус</TableHead>
+                      <TableHead className="font-semibold text-xs py-2.5 text-muted-foreground uppercase">Номер чека</TableHead>
+                      <TableHead className="font-semibold text-xs py-2.5 text-right text-muted-foreground uppercase">Действия</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {npdReceipts.map((r) => (
+                      <TableRow key={r.id} className="hover:bg-muted/40 transition-colors text-xs">
+                        <TableCell className="py-3 font-mono text-[11px]">
+                          {new Date(r.paid_at).toLocaleDateString('ru-RU')}
+                        </TableCell>
+
+                        <TableCell className="py-3">
+                          <div className="space-y-0.5">
+                            <span className="font-mono font-bold text-foreground">
+                              {r.invoice_number || '—'}
+                            </span>
+                            <p className="text-[11px] text-muted-foreground">
+                              {r.clinic_title} ({r.clinic_subdomain})
+                            </p>
+                          </div>
+                        </TableCell>
+
+                        <TableCell className="py-3">
+                          <div className="space-y-0.5">
+                            <p className="font-medium text-foreground">{r.payer_name}</p>
+                            <p className="text-[11px] font-mono text-muted-foreground">
+                              {r.payer_inn ? `ИНН ${r.payer_inn}` : 'Без ИНН (физлицо)'} · {r.payer_type === 'legal_entity' ? '6%' : '4%'}
+                            </p>
+                          </div>
+                        </TableCell>
+
+                        <TableCell className="py-3 font-bold font-mono">
+                          {r.amount_rub.toLocaleString('ru-RU')} ₽
+                        </TableCell>
+
+                        <TableCell className="py-3">
+                          <div className="space-y-0.5">
+                            <span className={cn(
+                              "font-mono text-[11px] font-medium",
+                              r.is_overdue ? "text-rose-600 font-bold" : "text-muted-foreground"
+                            )}>
+                              {new Date(r.receipt_deadline).toLocaleDateString('ru-RU')}
+                            </span>
+                            {r.is_overdue ? (
+                              <p className="text-[10px] font-bold text-rose-600">Просрочен!</p>
+                            ) : null}
+                          </div>
+                        </TableCell>
+
+                        <TableCell className="py-3">
+                          {r.status === 'registered' && (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
+                              Сформирован
+                            </span>
+                          )}
+                          {r.status === 'pending' && (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300">
+                              Ожидает чек
+                            </span>
+                          )}
+                          {r.status === 'cancelled' && (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold bg-zinc-200 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-400">
+                              Аннулирован
+                            </span>
+                          )}
+                        </TableCell>
+
+                        <TableCell className="py-3">
+                          {r.npd_receipt_number ? (
+                            r.npd_receipt_url ? (
+                              <a
+                                href={r.npd_receipt_url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="font-mono text-[11px] font-semibold text-primary hover:underline flex items-center gap-1"
+                              >
+                                {r.npd_receipt_number}
+                                <ExternalLink className="size-3" />
+                              </a>
+                            ) : (
+                              <span className="font-mono text-[11px] font-semibold text-foreground">
+                                {r.npd_receipt_number}
+                              </span>
+                            )
+                          ) : (
+                            <span className="text-muted-foreground text-[11px]">—</span>
+                          )}
+                        </TableCell>
+
+                        <TableCell className="py-3 text-right">
+                          <div className="flex items-center justify-end gap-1.5">
+                            {r.status === 'pending' && (
+                              <Button
+                                size="sm"
+                                variant="default"
+                                className="h-7 text-[11px] gap-1 bg-primary text-primary-foreground font-semibold"
+                                onClick={() => handleOpenRegisterModal(r)}
+                              >
+                                <CheckCircle2 className="size-3" />
+                                Внести чек
+                              </Button>
+                            )}
+                            {r.status === 'registered' && (
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                className="h-7 text-[11px] text-muted-foreground hover:text-rose-600"
+                                onClick={() => handleOpenCancelModal(r)}
+                              >
+                                Аннулировать
+                              </Button>
+                            )}
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Диалог внесения чека из Мой налог */}
+      <Dialog open={!!registerModalReceipt} onOpenChange={(open) => !open && setRegisterModalReceipt(null)}>
+        <DialogContent className="sm:max-w-[480px]">
+          <DialogHeader>
+            <DialogTitle className="text-base font-bold flex items-center gap-2">
+              <Receipt className="size-4 text-primary" />
+              Привязка чека из приложения «Мой налог»
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Укажите реквизиты чека, сформированного в приложении или веб-кабинете плательщика НПД.
+            </DialogDescription>
+          </DialogHeader>
+
+          {registerModalReceipt && (
+            <form onSubmit={handleRegisterReceiptSubmit} className="space-y-4 py-2">
+              <div className="rounded-lg border bg-muted/40 p-3 space-y-1.5 text-xs">
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Клиника:</span>
+                  <span className="font-semibold text-foreground">{registerModalReceipt.clinic_title}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Сумма платежа:</span>
+                  <span className="font-bold text-primary">{registerModalReceipt.amount_rub.toLocaleString('ru-RU')} ₽</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Ставка налога:</span>
+                  <span>{registerModalReceipt.payer_type === 'legal_entity' ? '6% (юридическое лицо / ИП)' : '4% (физлицо)'}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Дедлайн по 422-ФЗ:</span>
+                  <span className="font-mono font-medium">{new Date(registerModalReceipt.receipt_deadline).toLocaleDateString('ru-RU')}</span>
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <Label className="text-xs font-semibold">
+                  Номер чека * (из Мой налог)
+                </Label>
+                <Input
+                  value={registerNumber}
+                  onChange={(e) => setRegisterNumber(e.target.value)}
+                  placeholder="Например: 24ab56cd78"
+                  className="font-mono text-xs h-9"
+                  required
+                />
+              </div>
+
+              <div className="space-y-1">
+                <Label className="text-xs font-semibold">
+                  Ссылка на чек (lknpd.nalog.ru)
+                </Label>
+                <Input
+                  value={registerUrl}
+                  onChange={(e) => setRegisterUrl(e.target.value)}
+                  placeholder="https://lknpd.nalog.ru/receipt/..."
+                  className="text-xs h-9"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <Label className="text-xs font-semibold">
+                  Примечание (внутреннее)
+                </Label>
+                <Input
+                  value={registerNotes}
+                  onChange={(e) => setRegisterNotes(e.target.value)}
+                  placeholder="Дополнительные пометки бухгалтерии..."
+                  className="text-xs h-9"
+                />
+              </div>
+
+              <DialogFooter className="gap-2 sm:gap-0 pt-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setRegisterModalReceipt(null)}
+                  disabled={isRegistering}
+                  className="h-8 text-xs"
+                >
+                  Отмена
+                </Button>
+                <Button
+                  type="submit"
+                  size="sm"
+                  disabled={isRegistering}
+                  className="bg-primary text-primary-foreground font-semibold h-8 text-xs gap-1.5"
+                >
+                  {isRegistering ? <RefreshCw className="size-3 animate-spin" /> : <CheckCircle2 className="size-3.5" />}
+                  {isRegistering ? 'Сохранение...' : 'Сохранить чек'}
+                </Button>
+              </DialogFooter>
+            </form>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Диалог аннулирования чека НПД */}
+      <Dialog open={!!cancelModalReceipt} onOpenChange={(open) => !open && setCancelModalReceipt(null)}>
+        <DialogContent className="sm:max-w-[440px]">
+          <DialogHeader>
+            <DialogTitle className="text-base font-bold text-rose-600 flex items-center gap-2">
+              <AlertCircle className="size-4 text-rose-600" />
+              Аннулирование чека НПД
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Чек будет помечен как аннулированный в системе Heew CRM. Не забудьте также аннулировать чек в приложении «Мой налог».
+            </DialogDescription>
+          </DialogHeader>
+
+          {cancelModalReceipt && (
+            <form onSubmit={handleCancelReceiptSubmit} className="space-y-4 py-2">
+              <div className="space-y-1">
+                <Label className="text-xs font-semibold">
+                  Причина аннулирования *
+                </Label>
+                <Textarea
+                  value={cancelReason}
+                  onChange={(e) => setCancelReason(e.target.value)}
+                  placeholder="Чек сформирован ошибочно / Возврат средств клиенту..."
+                  className="text-xs min-h-[70px]"
+                  required
+                />
+              </div>
+
+              <DialogFooter className="gap-2 sm:gap-0 pt-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setCancelModalReceipt(null)}
+                  disabled={isCancelling}
+                  className="h-8 text-xs"
+                >
+                  Отмена
+                </Button>
+                <Button
+                  type="submit"
+                  size="sm"
+                  variant="destructive"
+                  disabled={isCancelling}
+                  className="h-8 text-xs font-semibold"
+                >
+                  {isCancelling ? 'Аннулирование...' : 'Аннулировать чек'}
+                </Button>
+              </DialogFooter>
+            </form>
+          )}
+        </DialogContent>
+      </Dialog>
+
 
       {/* Диалог Создания / Редактирования тарифа */}
       <Dialog open={isPlanModalOpen} onOpenChange={setIsPlanModalOpen}>

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import {
   ArrowRight,
   Calendar,
@@ -13,6 +13,7 @@ import {
   Sparkles,
   UploadCloud,
   Webhook,
+  Code2,
 } from "lucide-react";
 import { useAuth } from "@/context/auth-context";
 import { Button } from "@/components/ui/button";
@@ -25,7 +26,13 @@ import { ClinicSmtpSettingsCard } from "@/components/settings/clinic-smtp-settin
 import { ClinicBookingSettingsCard } from "@/components/settings/clinic-booking-settings-card";
 import { ExtensionsSettingsTab } from "@/components/extensions/extensions-settings-tab";
 
-type IntegrationTab = "overview" | "unisender" | "mango" | "ai" | "smtp" | "booking" | "extensions";
+const PartnerDeveloperPortalPage = lazy(() =>
+  import("@/components/partners/partner-developer-portal-page").then((m) => ({
+    default: m.PartnerDeveloperPortalPage,
+  }))
+);
+
+type IntegrationTab = "overview" | "unisender" | "mango" | "ai" | "smtp" | "booking" | "extensions" | "dev_portal";
 
 interface UnisenderStatus {
   provider: string;
@@ -373,13 +380,23 @@ export function IntegrationsSettingsPage({
           </TabsTrigger>
 
           {canExtensions && (
-            <TabsTrigger
-              value="extensions"
-              className="flex items-center gap-2 rounded-md px-3.5 py-1.5 text-xs font-medium"
-            >
-              <Package className="size-4 text-emerald-600" />
-              Расширения
-            </TabsTrigger>
+            <>
+              <TabsTrigger
+                value="extensions"
+                className="flex items-center gap-2 rounded-md px-3.5 py-1.5 text-xs font-medium"
+              >
+                <Package className="size-4 text-emerald-600" />
+                Расширения
+              </TabsTrigger>
+
+              <TabsTrigger
+                value="dev_portal"
+                className="flex items-center gap-2 rounded-md px-3.5 py-1.5 text-xs font-medium"
+              >
+                <Code2 className="size-4 text-primary" />
+                Dev-портал & Партнёры
+              </TabsTrigger>
+            </>
           )}
         </TabsList>
 
@@ -797,9 +814,39 @@ export function IntegrationsSettingsPage({
 
         {/* Tab 7: Extensions Platform */}
         {canExtensions && (
-          <TabsContent value="extensions" className="mt-0">
-            <ExtensionsSettingsTab />
-          </TabsContent>
+          <>
+            <TabsContent value="extensions" className="mt-0">
+              <ExtensionsSettingsTab />
+            </TabsContent>
+
+            <TabsContent value="dev_portal" className="mt-0 space-y-4">
+              <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 p-3.5 rounded-lg border border-primary/20 bg-primary/5">
+                <div>
+                  <p className="text-xs font-semibold text-foreground">
+                    Выделенный домен: partner.heew.ru
+                  </p>
+                  <p className="text-[11px] text-muted-foreground">
+                    Для сторонних интеграторов и внешних команд разработки доступен прямой портал без входа в кабинет клиники.
+                  </p>
+                </div>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  asChild
+                  className="text-xs h-7 gap-1"
+                >
+                  <a href="/partner" target="_blank" rel="noreferrer">
+                    Открыть в новой вкладке
+                    <ExternalLink className="size-3" />
+                  </a>
+                </Button>
+              </div>
+
+              <Suspense fallback={<div className="py-12 text-center text-xs text-muted-foreground">Загрузка кабинета разработчика...</div>}>
+                <PartnerDeveloperPortalPage />
+              </Suspense>
+            </TabsContent>
+          </>
         )}
       </Tabs>
     </div>

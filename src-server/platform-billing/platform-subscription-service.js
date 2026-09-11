@@ -1,7 +1,14 @@
 import crypto from "node:crypto";
 import { withTransaction } from "../db/transactions.js";
 import { createPaymentProvider, normalizePaymentMethod } from "../payments/payment-providers.js";
-import { generateSubscriptionInvoicePdf } from "../documents/tax-docs.js";
+import { generateSubscriptionInvoicePdf, generateSubscriptionActPdf } from "../documents/tax-docs.js";
+import {
+  initializeNpdReceiptsSchema,
+  createNpdReceiptForPayment,
+  cancelNpdReceipt,
+  checkNpdLimitExceeded,
+} from "./npd-receipt-service.js";
+import { processPartnerRewardForPayment } from "../partners/partner-service.js";
 
 function problem(status, code, message) {
   return Object.assign(new Error(message), { status, code });
@@ -323,6 +330,9 @@ export async function initializePlatformBilling(db) {
       await initializeClinicTrial(db, clinic.id, "clinic", 60);
     }
   }
+
+  // D6.8.5: Схема реестра чеков НПД (самозанятые)
+  await initializeNpdReceiptsSchema(db);
 }
 
 export async function getPlans(db, { includeAll = false } = {}) {
@@ -632,6 +642,12 @@ export async function createSubscriptionInvoice(db, {
 
   const amountRub = billingPeriod === "yearly" ? plan.price_yearly_rub : plan.price_monthly_rub;
   const now = new Date();
+
+  // D6.8.6: Контроль годового лимита дохода самозанятого (2 400 000 руб.)
+  const npdCheck = await checkNpdLimitExceeded(db, amountRub, now.getFullYear());
+  if (npdCheck.exceeded) {
+    throw problem(409, "npd_limit_exceeded", npdCheck.message);
+  }
   const dateStr = now.toISOString().slice(0, 10).replace(/-/g, "");
   const randomSuffix = Math.floor(1000 + Math.random() * 9000);
   const invoiceNumber = `HEEW-SUB-${dateStr}-${randomSuffix}`;
@@ -935,6 +951,25 @@ async function activateSubscriptionForInvoice(db, clinicId, invoiceId, paymentId
       ]
     );
   }
+
+  // D6.8.5: Автоматическая фиксация чека НПД при успешной оплате подписки
+  try {
+    const payment = await db.get("SELECT * FROM clinic_subscription_payments WHERE id = ?", [paymentId]);
+    const clinic = await db.get(
+      `SELECT c.*, p.legal_name, p.inn
+       FROM clinics c
+       LEFT JOIN clinic_print_settings p ON p.clinic_id = c.id
+       WHERE c.id = ?`,
+      [clinicId]
+    );
+    if (payment) {
+      await createNpdReceiptForPayment(db, { payment, invoice, clinic });
+      // Начисление вознаграждения партнёру, если клиника зарегистрирована по реферальной программе
+      await processPartnerRewardForPayment(db, { payment, invoice });
+    }
+  } catch (err) {
+    console.error("[NPD] Ошибка формирования записи чека НПД или партнёрского вознаграждения:", err?.message || err);
+  }
 }
 
 export async function refundSubscriptionPayment(db, {
@@ -992,6 +1027,16 @@ export async function refundSubscriptionPayment(db, {
       [payment.invoice_id]
     );
 
+    // D6.8.5: Аннулирование чека НПД при возврате платежа
+    try {
+      const npdReceipt = await db.get("SELECT id FROM npd_receipts WHERE payment_id = ?", [paymentId]);
+      if (npdReceipt) {
+        await cancelNpdReceipt(db, npdReceipt.id, { cancellationReason: reason });
+      }
+    } catch (err) {
+      console.error("[NPD] Ошибка аннулирования чека при возврате:", err?.message || err);
+    }
+
     await db.run(
       `INSERT INTO audit_log (clinic_id, account_id, membership_id, action, entity_type, entity_id, payload)
        VALUES (?, ?, ?, 'subscription_refund', 'clinic_subscription_payment', ?, ?)`,
@@ -1022,10 +1067,12 @@ export async function refundSubscriptionPayment(db, {
 export async function getClinicInvoices(db, clinicId, limit = 20) {
   return await db.all(
     `SELECT i.*, p.name AS plan_name,
-            pay.id AS payment_id, pay.provider_payment_id, pay.status AS payment_status, pay.payment_provider
+            pay.id AS payment_id, pay.provider_payment_id, pay.status AS payment_status, pay.payment_provider,
+            npd.npd_receipt_number, npd.npd_receipt_url, npd.status AS npd_status
      FROM clinic_subscription_invoices i
      LEFT JOIN platform_subscription_plans p ON p.code = i.plan_code
      LEFT JOIN clinic_subscription_payments pay ON pay.invoice_id = i.id
+     LEFT JOIN npd_receipts npd ON npd.invoice_id = i.id
      WHERE i.clinic_id = ?
      ORDER BY i.created_at DESC
      LIMIT ?`,
@@ -1079,6 +1126,64 @@ export async function getSubscriptionInvoicePdf(db, { invoiceId, clinicId = null
     platformSettings,
   });
 }
+
+/**
+ * Получение PDF-акта об оказании услуг по оплаченному счёту подписки (D6.8.4).
+ * Доступно только для счетов в статусе 'paid'.
+ */
+export async function getSubscriptionActPdf(db, { invoiceId, clinicId = null }) {
+  const query = clinicId
+    ? "SELECT * FROM clinic_subscription_invoices WHERE id = ? AND clinic_id = ?"
+    : "SELECT * FROM clinic_subscription_invoices WHERE id = ?";
+  const params = clinicId ? [invoiceId, clinicId] : [invoiceId];
+
+  const invoice = await db.get(query, params);
+  if (!invoice) {
+    throw problem(404, "invoice_not_found", "Счёт на оплату не найден");
+  }
+
+  if (invoice.status !== "paid") {
+    throw problem(400, "invoice_not_paid", "Акт об оказании услуг формируется только для оплаченных счетов");
+  }
+
+  const clinic = await db.get(
+    `SELECT c.*, p.legal_name, p.inn, p.kpp, p.ogrn, p.legal_address
+     FROM clinics c
+     LEFT JOIN clinic_print_settings p ON p.clinic_id = c.id
+     WHERE c.id = ?`,
+    [invoice.clinic_id]
+  );
+  if (!clinic) {
+    throw problem(404, "clinic_not_found", "Клиника не найдена");
+  }
+
+  const plan = await db.get(
+    "SELECT * FROM platform_subscription_plans WHERE code = ?",
+    [invoice.plan_code]
+  );
+
+  const payment = await db.get(
+    "SELECT * FROM clinic_subscription_payments WHERE invoice_id = ? AND status = 'succeeded' ORDER BY created_at DESC LIMIT 1",
+    [invoice.id]
+  );
+
+  const settingsRows = await db.all(
+    "SELECT key, value FROM settings WHERE key LIKE 'platform_tax_%' OR key LIKE 'taxpayer_%'"
+  );
+  const platformSettings = {};
+  for (const row of settingsRows) {
+    platformSettings[row.key] = row.value;
+  }
+
+  return await generateSubscriptionActPdf({
+    invoice,
+    clinic,
+    plan: plan || { name: invoice.plan_code },
+    payment: payment || {},
+    platformSettings,
+  });
+}
+
 
 /**
  * Ручное подтверждение безналичной оплаты по счёту (bank_transfer) (D6.8.3).
@@ -1144,6 +1249,129 @@ export async function confirmBankTransferPayment(db, {
     success: true,
     invoice: await db.get("SELECT * FROM clinic_subscription_invoices WHERE id = ?", [invoice.id]),
     payment: result.payment,
+  };
+}
+
+/**
+ * Инициация онлайн-оплаты или получение деталей оплаты для существующего счёта.
+ */
+export async function initiateCheckoutForInvoice(db, { invoiceId, clinicId, returnUrl, accountId, actor }) {
+  const invoice = await db.get(
+    "SELECT * FROM clinic_subscription_invoices WHERE id = ? AND clinic_id = ?",
+    [invoiceId, clinicId]
+  );
+  if (!invoice) {
+    throw problem(404, "invoice_not_found", "Счет на оплату не найден");
+  }
+  if (invoice.status === "paid") {
+    throw problem(409, "invoice_already_paid", "Данный счет уже оплачен");
+  }
+
+  const plan = await db.get("SELECT * FROM platform_subscription_plans WHERE code = ?", [invoice.plan_code]);
+  const planName = plan?.name || invoice.plan_code;
+
+  // Проверяем существующий платёж со ссылкой
+  const existingPayment = await db.get(
+    "SELECT * FROM clinic_subscription_payments WHERE invoice_id = ? AND clinic_id = ? ORDER BY created_at DESC LIMIT 1",
+    [invoiceId, clinicId]
+  );
+
+  if (existingPayment && existingPayment.payment_url && existingPayment.status === "pending") {
+    return {
+      invoice,
+      payment: {
+        id: existingPayment.id,
+        paymentUrl: existingPayment.payment_url,
+        provider: existingPayment.payment_provider,
+        status: existingPayment.status,
+      },
+    };
+  }
+
+  // Создаём платёж через провайдер (ЮKassa / Mock)
+  const settingsRows = await db.all("SELECT key, value FROM settings WHERE key LIKE 'yookassa_%'");
+  const settingsMap = {};
+  for (const r of settingsRows) settingsMap[r.key] = r.value;
+
+  const provider = createPaymentProvider(db, { settings: settingsMap });
+  const idempotencyKey = `sub_pay_${invoiceId}_${Date.now()}`;
+
+  let receipt = undefined;
+  if (settingsMap.yookassa_receipts_enabled === "true") {
+    let customer = undefined;
+    if (accountId) {
+      const account = await db.get("SELECT email, phone FROM accounts WHERE id = ?", [accountId]);
+      if (account && (account.email || account.phone)) {
+        customer = {};
+        if (account.email) customer.email = account.email;
+        if (account.phone) customer.phone = account.phone;
+      }
+    }
+    receipt = {
+      customer,
+      tax_system_code: Number(settingsMap.yookassa_tax_system_code || 1),
+      items: [
+        {
+          description: `Подписка Heew CRM: «${planName}» (${invoice.billing_period === "yearly" ? "1 год" : "1 месяц"})`.slice(0, 128),
+          quantity: 1,
+          amount: { value: invoice.amount_rub, currency: "RUB" },
+          vat_code: Number(settingsMap.yookassa_vat_code || 1),
+          payment_mode: "full_payment",
+          payment_subject: settingsMap.yookassa_payment_subject || "service",
+        },
+      ],
+    };
+  }
+
+  const created = await provider.createPayment({
+    amountRub: invoice.amount_rub,
+    description: `Оплата счёта № ${invoice.invoice_number}: тариф «${planName}»`,
+    returnUrl: returnUrl || undefined,
+    metadata: { clinic_id: String(clinicId), invoice_id: invoiceId },
+    idempotencyKey,
+    receipt,
+  });
+
+  const paymentId = `pay_${crypto.randomUUID()}`;
+  const isSucceeded = created.status === "succeeded";
+
+  await db.run(
+    `INSERT INTO clinic_subscription_payments (
+      id, clinic_id, invoice_id, amount_rub, currency,
+      payment_provider, provider_payment_id, idempotency_key, status,
+      payment_method, payment_url, paid_by
+    ) VALUES (?, ?, ?, ?, 'RUB', ?, ?, ?, ?, ?, ?, 'physical')`,
+    [
+      paymentId,
+      clinicId,
+      invoiceId,
+      invoice.amount_rub,
+      provider.provider,
+      created.providerPaymentId,
+      idempotencyKey,
+      isSucceeded ? "succeeded" : "pending",
+      "yookassa",
+      created.paymentUrl || null,
+    ]
+  );
+
+  if (isSucceeded) {
+    await activateSubscriptionForInvoice(db, clinicId, invoiceId, paymentId, {
+      actor,
+      paymentProvider: provider.provider,
+    });
+    invoice.status = "paid";
+    invoice.paid_at = new Date().toISOString();
+  }
+
+  return {
+    invoice,
+    payment: {
+      id: paymentId,
+      paymentUrl: created.paymentUrl,
+      provider: provider.provider,
+      status: isSucceeded ? "succeeded" : "pending",
+    },
   };
 }
 

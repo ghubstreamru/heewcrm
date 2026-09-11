@@ -17,12 +17,13 @@ await copyFile(process.env.PAYMENTS_SMOKE_DATABASE || path.join(root, "database.
 
 const db = await open({ filename: databasePath, driver: sqlite3.Database });
 const owner = await db.get(
-  "SELECT a.id AS account_id, m.id AS membership_id, m.clinic_id FROM accounts a JOIN memberships m ON m.account_id = a.id WHERE lower(a.email) = 'owner@ibolit.ru'"
+  "SELECT a.id AS account_id, a.email, m.id AS membership_id, m.clinic_id FROM accounts a JOIN memberships m ON m.account_id = a.id WHERE lower(a.email) IN ('demo@heew.ru', 'owner@ibolit.ru')"
 );
 if (!owner) {
   await db.close();
-  throw new Error("[CRITICAL] Fixture owner@ibolit.ru not found");
+  throw new Error("[CRITICAL] Fixture demo@heew.ru or owner@ibolit.ru not found");
 }
+
 await db.close();
 
 const port = 5612;
@@ -83,7 +84,7 @@ try {
 
   const login = await req(
     "/api/auth/login",
-    json("POST", { identifier: "owner@ibolit.ru", password: "owner123" })
+    json("POST", { identifier: owner.email || "demo@heew.ru", password: "owner123" })
   );
   const cookie = (login.response.headers.get("set-cookie") || "").split(";")[0];
   assert(login.response.status === 200, "Owner login");
@@ -311,9 +312,137 @@ try {
   assert(refundBad.response.status === 404, "Refund unknown payment -> 404");
 
   // -------------------------------------------------------------
+  // SUITE 8: D6.8.4 - Act of Rendered Services & Public SaaS License Offer
+  // -------------------------------------------------------------
+  console.log("\n--- SUITE 8: D6.8.4 Act PDF & SaaS Offer ---");
+  // 1. Act PDF for paid invoice
+  const actRes = await fetch(`${origin}/api/platform/subscription/invoices/${invBt.body.invoice.id}/act`, {
+    headers: { Cookie: cookie },
+  });
+  assert(actRes.status === 200, "Paid invoice Act PDF HTTP 200");
+  assert(actRes.headers.get("content-type")?.includes("application/pdf"), "Act Content-Type is application/pdf");
+  const actBuf = await actRes.arrayBuffer();
+  assert(actBuf.byteLength > 1000, "Act PDF byte length > 1000", `len: ${actBuf.byteLength}`);
+
+  // 1.1 Act PDF for refunded/unpaid invoice rejected -> 400
+  const actRefunded = await req(`/api/platform/subscription/invoices/${invYk.body.invoice.id}/act`, {}, cookie);
+  assert(actRefunded.response.status === 400, "Act for refunded invoice rejected with 400");
+  assert(actRefunded.body.code === "invoice_not_paid", "Code is invoice_not_paid");
+
+  // 2. Act PDF for non-existent invoice -> 404
+  const actBad = await req(`/api/platform/subscription/invoices/inv_non_existent/act`, {}, cookie);
+  assert(actBad.response.status === 404, "Act for unknown invoice -> 404");
+
+
+  // 3. Public SaaS License Offer (JSON)
+  const offerJson = await req("/api/platform/documents/offer");
+  assert(offerJson.response.status === 200, "Public Offer JSON HTTP 200");
+  assert(offerJson.body.offer?.version === "1.0 (2026)", "Offer version 1.0 (2026)");
+  assert(offerJson.body.offer?.sections?.length >= 5, "Offer has sections");
+
+  // 4. Public SaaS License Offer (PDF)
+  const offerPdfRes = await fetch(`${origin}/api/platform/documents/offer/pdf`);
+  assert(offerPdfRes.status === 200, "Public Offer PDF HTTP 200");
+  assert(offerPdfRes.headers.get("content-type")?.includes("application/pdf"), "Offer PDF Content-Type is application/pdf");
+  const offerPdfBuf = await offerPdfRes.arrayBuffer();
+  assert(offerPdfBuf.byteLength > 1000, "Offer PDF byte length > 1000", `len: ${offerPdfBuf.byteLength}`);
+
+  // -------------------------------------------------------------
+  // SUITE 9: D6.8.5 - NPD Receipts Registry & 422-FZ Deadlines
+  // -------------------------------------------------------------
+  console.log("\n--- SUITE 9: D6.8.5 NPD Receipts Registry & 422-FZ Deadlines ---");
+  // SuperAdmin login
+  const adminLogin = await req(
+    "/api/auth/login",
+    json("POST", { identifier: "admin@heew.com", password: "admin123" })
+  );
+  const adminCookie = (adminLogin.response.headers.get("set-cookie") || "").split(";")[0];
+  assert(adminLogin.response.status === 200, "SuperAdmin login HTTP 200");
+
+  // List NPD receipts
+  const npdList = await req("/api/admin/npd-receipts", {}, adminCookie);
+  assert(npdList.response.status === 200, "List NPD receipts HTTP 200");
+  assert(Array.isArray(npdList.body.items), "NPD items is array");
+  assert(npdList.body.items.length >= 1, "At least 1 NPD receipt generated from paid invoices");
+
+  const pendingReceipt = npdList.body.items.find((r) => r.status === "pending") || npdList.body.items[0];
+  assert(Boolean(pendingReceipt?.receipt_deadline), "Receipt has 422-FZ deadline calculated");
+
+  // Register receipt number from "Мой налог"
+  const regRes = await req(
+    `/api/admin/npd-receipts/${pendingReceipt.id}/register`,
+    json("POST", {
+      npdReceiptNumber: "26ab98cd76",
+      npdReceiptUrl: "https://lknpd.nalog.ru/receipt/26ab98cd76",
+      notes: "Сформирован в приложении",
+    }),
+    adminCookie
+  );
+  assert(regRes.response.status === 200, "Register NPD receipt HTTP 200");
+  assert(regRes.body.receipt?.status === "registered", "Receipt status updated to registered");
+  assert(regRes.body.receipt?.npd_receipt_number === "26ab98cd76", "Receipt number saved");
+
+  // Validation: empty receipt number -> 400
+  const regBad = await req(
+    `/api/admin/npd-receipts/${pendingReceipt.id}/register`,
+    json("POST", { npdReceiptNumber: "" }),
+    adminCookie
+  );
+  assert(regBad.response.status === 400, "Empty receipt number -> 400 Bad Request");
+
+  // Cancel receipt with reason
+  const cancelRes = await req(
+    `/api/admin/npd-receipts/${pendingReceipt.id}/cancel`,
+    json("POST", { cancellationReason: "Тестовое аннулирование чека" }),
+    adminCookie
+  );
+  assert(cancelRes.response.status === 200, "Cancel NPD receipt HTTP 200");
+  assert(cancelRes.body.receipt?.status === "cancelled", "Receipt status updated to cancelled");
+
+  // Non-admin forbidden
+  const npdForbidden = await req("/api/admin/npd-receipts", {}, cookie);
+  assert(npdForbidden.response.status === 403, "Clinic owner cannot access admin NPD registry -> 403");
+
+  // -------------------------------------------------------------
+  // SUITE 10: D6.8.6 - NPD 2.4M Limit & 2026 Tax Control
+  // -------------------------------------------------------------
+  console.log("\n--- SUITE 10: D6.8.6 NPD 2.4M Limit & Tax Control ---");
+  const summaryRes = await req("/api/admin/npd-tax-summary", {}, adminCookie);
+  assert(summaryRes.response.status === 200, "NPD tax summary HTTP 200");
+  assert(summaryRes.body.annual_limit_rub === 2400000, "Annual limit is 2,400,000 RUB");
+  assert(typeof summaryRes.body.total_income_rub === "number", "Total income is number");
+  assert(typeof summaryRes.body.limit_remaining_rub === "number", "Limit remaining is number");
+  assert(["normal", "warning", "danger", "critical", "exceeded"].includes(summaryRes.body.limit_level), "Limit level is valid");
+  assert(typeof summaryRes.body.total_tax_estimated_rub === "number", "Estimated tax is number");
+
+  // Test hard limit: directly insert income of 2,400,000 in temp DB and verify new invoice returns 409
+  const testDb = await open({ filename: databasePath, driver: sqlite3.Database });
+  try {
+    const nowIso = new Date().toISOString();
+    await testDb.run(`
+      INSERT INTO npd_receipts (
+        id, payment_id, clinic_id, amount_rub, payer_type, payment_method, paid_at, receipt_deadline, status, created_at, updated_at
+      ) VALUES (
+        'npd_limit_test', 'pay_limit_test', ${owner.clinic_id}, 2400000, 'legal_entity', 'bank_transfer', ?, ?, 'registered', ?, ?
+      )
+    `, [nowIso, nowIso, nowIso, nowIso]);
+  } finally {
+    await testDb.close();
+  }
+
+  const invBlocked = await req(
+    "/api/platform/subscription/invoice",
+    json("POST", { planCode: "solo", billingPeriod: "monthly", paymentMethod: "bank_transfer" }),
+    cookie
+  );
+  assert(invBlocked.response.status === 409, "Invoice blocked with 409 when NPD limit reached");
+  assert(invBlocked.body.code === "npd_limit_exceeded", "Error code is npd_limit_exceeded");
+
+  // -------------------------------------------------------------
   // SUITE 7: Zero 500 — no SQLITE_CONSTRAINT in logs
   // -------------------------------------------------------------
   console.log("\n--- SUITE 7: Zero 500 mandate ---");
+
   const hasConstraint = serverErr.includes("SQLITE_CONSTRAINT") || serverErr.includes("Необработанная ошибка API");
   assert(!hasConstraint, "No SQLITE_CONSTRAINT / unhandled API error in server logs");
 } catch (err) {

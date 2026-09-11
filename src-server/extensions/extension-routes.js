@@ -65,7 +65,8 @@ function route(handler) {
   };
 }
 
-export function registerExtensionRoutes({ app, db, requireClinicUser, requirePermission }) {
+export function registerExtensionRoutes({ app, db, requireClinicUser, requirePermission, requireSession }) {
+  const authGuard = requireSession || requireClinicUser;
   // 1. Каталог доступных для установки расширений
   app.get(
     "/api/extensions/available",
@@ -774,7 +775,7 @@ export function registerExtensionRoutes({ app, db, requireClinicUser, requirePer
   // 28. Аудит полномочий, деклараций и цифровой подписи расширения
   app.get(
     "/api/extensions/:id/review-permissions",
-    requireClinicUser,
+    authGuard,
     requireExtensionViewer,
     route(async (req, res) => {
       const extensionId = req.params.id;
@@ -805,7 +806,7 @@ export function registerExtensionRoutes({ app, db, requireClinicUser, requirePer
   // 29. Глобальный каталог расширений со всеми статусами модерации
   app.get(
     "/api/admin/extensions/catalog",
-    requireClinicUser,
+    authGuard,
     requireReviewer,
     route(async (req, res) => {
       const { status, search } = req.query;
@@ -817,7 +818,7 @@ export function registerExtensionRoutes({ app, db, requireClinicUser, requirePer
   // 30. Отправка версии расширения на модерацию
   app.post(
     "/api/admin/extensions/:id/submit-review",
-    requireClinicUser,
+    authGuard,
     route(async (req, res) => {
       const user = req.currentUser;
       const canSubmit =
@@ -849,7 +850,7 @@ export function registerExtensionRoutes({ app, db, requireClinicUser, requirePer
   // 31. Одобрение публикации расширения модератором
   app.post(
     "/api/admin/extensions/:id/approve",
-    requireClinicUser,
+    authGuard,
     requireReviewer,
     route(async (req, res) => {
       const result = await approveExtensionReview(db, {
@@ -866,7 +867,7 @@ export function registerExtensionRoutes({ app, db, requireClinicUser, requirePer
   // 32. Отклонение публикации расширения с указанием причины
   app.post(
     "/api/admin/extensions/:id/reject",
-    requireClinicUser,
+    authGuard,
     requireReviewer,
     route(async (req, res) => {
       const result = await rejectExtensionReview(db, {
@@ -883,7 +884,7 @@ export function registerExtensionRoutes({ app, db, requireClinicUser, requirePer
   // 33. Перевод расширения в статус устаревшего (deprecated)
   app.post(
     "/api/admin/extensions/:id/deprecate",
-    requireClinicUser,
+    authGuard,
     requireReviewer,
     route(async (req, res) => {
       const result = await deprecateExtension(db, {
@@ -899,7 +900,7 @@ export function registerExtensionRoutes({ app, db, requireClinicUser, requirePer
   // 34. Подписание пакета расширения ключом платформы
   app.post(
     "/api/admin/extensions/:id/sign",
-    requireClinicUser,
+    authGuard,
     requireReviewer,
     route(async (req, res) => {
       const result = await signCatalogExtension(db, {
@@ -916,7 +917,7 @@ export function registerExtensionRoutes({ app, db, requireClinicUser, requirePer
   // 35. Список доверенных публичных ключей подписи
   app.get(
     "/api/admin/extensions/signing-keys",
-    requireClinicUser,
+    authGuard,
     requireReviewer,
     route(async (req, res) => {
       const keys = await listSigningKeys(db);
@@ -927,7 +928,7 @@ export function registerExtensionRoutes({ app, db, requireClinicUser, requirePer
   // 36. Регистрация нового доверенного ключа подписи
   app.post(
     "/api/admin/extensions/signing-keys",
-    requireClinicUser,
+    authGuard,
     requireReviewer,
     route(async (req, res) => {
       const key = await registerSigningKey(db, req.body || {});
@@ -938,7 +939,7 @@ export function registerExtensionRoutes({ app, db, requireClinicUser, requirePer
   // 37. Отзыв доверенного ключа подписи
   app.delete(
     "/api/admin/extensions/signing-keys/:keyId",
-    requireClinicUser,
+    authGuard,
     requireReviewer,
     route(async (req, res) => {
       const result = await revokeSigningKey(db, req.params.keyId);
@@ -969,11 +970,11 @@ export function registerExtensionRoutes({ app, db, requireClinicUser, requirePer
   // 38. Запуск симуляции расширения в тестовом стенде
   app.post(
     "/api/admin/extensions/test-stand/simulate",
-    requireClinicUser,
+    authGuard,
     requireTestStandUser,
     route(async (req, res) => {
       const { manifest, bundle } = req.body || {};
-      const clinicId = req.currentUser.clinic_id;
+      const clinicId = req.currentUser.clinic_id || 1;
       const actor = {
         accountId: req.currentUser.account_id,
         membershipId: req.currentUser.id,
@@ -993,7 +994,7 @@ export function registerExtensionRoutes({ app, db, requireClinicUser, requirePer
   // 39. Интерактивный вызов серверной функции в изолированной песочнице
   app.post(
     "/api/admin/extensions/test-stand/invoke",
-    requireClinicUser,
+    authGuard,
     requireTestStandUser,
     route(async (req, res) => {
       const {
@@ -1007,7 +1008,7 @@ export function registerExtensionRoutes({ app, db, requireClinicUser, requirePer
         secrets,
         connections,
       } = req.body || {};
-      const clinicId = req.currentUser.clinic_id;
+      const clinicId = req.currentUser.clinic_id || 1;
 
       const result = await invokeTestStandFunction(db, {
         manifest,
@@ -1029,7 +1030,7 @@ export function registerExtensionRoutes({ app, db, requireClinicUser, requirePer
   // 40. Публикация автономного bundle-пакета в каталог платформы
   app.post(
     "/api/admin/extensions/test-stand/publish-package",
-    requireClinicUser,
+    authGuard,
     requireReviewer,
     route(async (req, res) => {
       const { bundle, manifest } = req.body || {};

@@ -15,7 +15,8 @@ const sourceDatabase = process.env.AUTH_SMOKE_DATABASE || path.join(projectRoot,
 await copyFile(sourceDatabase, databasePath);
 
 const legacyDb = await open({ filename: databasePath, driver: sqlite3.Database });
-const owner = await legacyDb.get("SELECT * FROM users WHERE email = 'owner@ibolit.ru' LIMIT 1");
+const owner = await legacyDb.get("SELECT * FROM users WHERE email IN ('demo@heew.ru', 'owner@ibolit.ru') OR role = 'clinic_owner' LIMIT 1");
+const ownerEmail = owner?.email || 'demo@heew.ru';
 if (owner) {
   await legacyDb.run(
     `INSERT OR IGNORE INTO users
@@ -66,7 +67,7 @@ try {
   const ownerLogin = await request('/api/auth/login', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ identifier: 'owner@ibolit.ru', password: 'owner123' })
+    body: JSON.stringify({ identifier: ownerEmail, password: 'owner123' })
   });
   if (!ownerLogin.response.ok || !ownerLogin.body.requiresWorkspaceSelection || ownerLogin.body.workspaces.length !== 2) {
     throw new Error(`Workspace login failed: ${JSON.stringify(ownerLogin.body)}`);
@@ -146,7 +147,7 @@ try {
   if (expiredSession.response.status !== 401) throw new Error('Logged out session is still active');
 
   const migratedDb = await open({ filename: databasePath, driver: sqlite3.Database });
-  const migratedOwner = await migratedDb.get("SELECT password_hash FROM accounts WHERE email = 'owner@ibolit.ru' LIMIT 1");
+  const migratedOwner = await migratedDb.get("SELECT password_hash FROM accounts WHERE email = ? LIMIT 1", [ownerEmail]);
   const counts = await migratedDb.get(`SELECT
     (SELECT COUNT(*) FROM accounts) AS accounts,
     (SELECT COUNT(*) FROM clinics) AS clinics,

@@ -46,6 +46,11 @@ export interface ClinicItem {
   clientsCount: number;
   appointmentsCount: number;
   aiBalance: number;
+  planCode?: string;
+  planName?: string;
+  subscriptionStatus?: string;
+  daysRemaining?: number;
+  isPastDue?: boolean;
   owner: {
     id: number;
     username: string;
@@ -268,6 +273,7 @@ export const ClinicsManagementTab: React.FC<ClinicsManagementTabProps> = ({
                 <TableRow className="hover:bg-transparent">
                   <TableHead className="font-semibold text-xs py-2.5 text-muted-foreground uppercase tracking-wider">Клиника / Поддомен</TableHead>
                   <TableHead className="font-semibold text-xs py-2.5 text-muted-foreground uppercase tracking-wider">Владелец</TableHead>
+                  <TableHead className="font-semibold text-xs py-2.5 text-muted-foreground uppercase tracking-wider">Тариф & Подписка</TableHead>
                   <TableHead className="font-semibold text-xs py-2.5 text-muted-foreground uppercase tracking-wider">Филиалы</TableHead>
                   <TableHead className="font-semibold text-xs py-2.5 text-muted-foreground uppercase tracking-wider">Сотрудники</TableHead>
                   <TableHead className="font-semibold text-xs py-2.5 text-muted-foreground uppercase tracking-wider">Приемы</TableHead>
@@ -303,6 +309,33 @@ export const ClinicsManagementTab: React.FC<ClinicsManagementTabProps> = ({
                         ) : (
                           <span className="text-xs text-muted-foreground italic">Не назначен</span>
                         )}
+                      </TableCell>
+
+                      <TableCell className="py-3.5">
+                        <div className="space-y-1">
+                          <span className="inline-flex items-center text-xs font-bold px-2 py-0.5 rounded bg-primary/10 text-primary border border-primary/20">
+                            {c.planName || 'Старт'}
+                          </span>
+                          <div>
+                            {c.isPastDue ? (
+                              <span className="text-[11px] font-bold text-destructive">
+                                Просрочка ({c.daysRemaining ?? 0} дн.)
+                              </span>
+                            ) : c.subscriptionStatus === 'active' ? (
+                              <span className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                                Активна ({c.daysRemaining ?? 0} дн.)
+                              </span>
+                            ) : c.subscriptionStatus === 'trialing' ? (
+                              <span className="text-[11px] font-medium text-blue-600 dark:text-blue-400">
+                                Триал ({c.daysRemaining ?? 0} дн.)
+                              </span>
+                            ) : (
+                              <span className="text-[11px] font-medium text-muted-foreground">
+                                Отменена
+                              </span>
+                            )}
+                          </div>
+                        </div>
                       </TableCell>
 
                       <TableCell className="py-3.5">

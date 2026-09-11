@@ -23,8 +23,8 @@ const STATUS_OK = "operational";
 const STATUS_DEGRADED = "degraded";
 const STATUS_OUTAGE = "outage";
 
-const CHECK_INTERVAL_MS = 60 * 1000;
-const OUTAGE_THRESHOLD = 3;
+let checkIntervalMs = 60 * 1000;
+let outageThreshold = 3;
 const PRUNE_OLDER_THAN_DAYS = 90;
 const UPTIME_WINDOWS = Object.freeze([
   { code: "24h", hours: 24, minSamples: 10 },
@@ -344,7 +344,7 @@ export async function runAllStatusChecks(client) {
       if (status === STATUS_OUTAGE) {
         const streak = (outageStreak.get(component.code) || 0) + 1;
         outageStreak.set(component.code, streak);
-        if (streak >= OUTAGE_THRESHOLD) {
+        if (streak >= outageThreshold) {
           await openOrKeepIncident(client, component.code, detail);
         }
       } else {
@@ -371,6 +371,13 @@ async function pruneOldChecks(client) {
   }
 }
 
+export function stopStatusChecker() {
+  if (checkerTimer) {
+    clearInterval(checkerTimer);
+    checkerTimer = null;
+  }
+}
+
 export function startStatusChecker(client) {
   if (checkerTimer) return;
 
@@ -383,7 +390,7 @@ export function startStatusChecker(client) {
     }
   };
 
-  checkerTimer = setInterval(tick, CHECK_INTERVAL_MS);
+  checkerTimer = setInterval(tick, checkIntervalMs);
   setTimeout(() => {
     tick().catch(() => {});
   }, 3000);
@@ -582,4 +589,186 @@ export async function getStatusHistory(client, { days = 90 } = {}) {
   }
 
   return { days: safeDays, startDate: buckets[0]?.date || null, endDate: buckets[buckets.length - 1]?.date || null, buckets };
+}
+
+// --- Функции административного управления статусом (D6.6) ---
+
+export async function getStatusConfig(client) {
+  let intervalSec = Math.round(checkIntervalMs / 1000);
+  let threshold = outageThreshold;
+
+  if (client) {
+    try {
+      const rowInterval = await client.get("SELECT value FROM settings WHERE key = 'status_check_interval_seconds'");
+      if (rowInterval && rowInterval.value) {
+        const parsed = parseInt(rowInterval.value, 10);
+        if (Number.isFinite(parsed) && parsed >= 10 && parsed <= 3600) {
+          intervalSec = parsed;
+          checkIntervalMs = parsed * 1000;
+        }
+      }
+      const rowThreshold = await client.get("SELECT value FROM settings WHERE key = 'status_outage_threshold'");
+      if (rowThreshold && rowThreshold.value) {
+        const parsed = parseInt(rowThreshold.value, 10);
+        if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 20) {
+          threshold = parsed;
+          outageThreshold = parsed;
+        }
+      }
+    } catch {
+      // Игнорируем отсутствие таблицы settings в тестах
+    }
+  }
+
+  return {
+    checkIntervalSeconds: intervalSec,
+    outageThreshold: threshold,
+    selfCheckUrl: SELF_CHECK_URL,
+    components: STATUS_COMPONENTS.map((c) => ({ ...c })),
+  };
+}
+
+export async function updateStatusConfig(client, { checkIntervalSeconds, outageThreshold: newThreshold }) {
+  if (checkIntervalSeconds !== undefined) {
+    const sec = parseInt(checkIntervalSeconds, 10);
+    if (!Number.isFinite(sec) || sec < 10 || sec > 3600) {
+      throw new Error("Интервал проверки должен быть от 10 до 3600 секунд");
+    }
+    checkIntervalMs = sec * 1000;
+    if (client) {
+      await client.run(
+        "INSERT INTO settings (key, value) VALUES ('status_check_interval_seconds', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [String(sec)]
+      ).catch(() => client.run("INSERT OR REPLACE INTO settings (key, value) VALUES ('status_check_interval_seconds', ?)", [String(sec)]));
+    }
+  }
+
+  if (newThreshold !== undefined) {
+    const th = parseInt(newThreshold, 10);
+    if (!Number.isFinite(th) || th < 1 || th > 20) {
+      throw new Error("Порог сбоев до открытия инцидента должен быть от 1 до 20");
+    }
+    outageThreshold = th;
+    if (client) {
+      await client.run(
+        "INSERT INTO settings (key, value) VALUES ('status_outage_threshold', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [String(th)]
+      ).catch(() => client.run("INSERT OR REPLACE INTO settings (key, value) VALUES ('status_outage_threshold', ?)", [String(th)]));
+    }
+  }
+
+  // Если таймер запущен, перезапускаем его с новым интервалом
+  if (checkerTimer && client) {
+    stopStatusChecker();
+    startStatusChecker(client);
+  }
+
+  invalidateStatusSummaryCache();
+  return getStatusConfig(client);
+}
+
+export async function createManualStatusIncident(client, { component, severity = "outage", title, message = "" }) {
+  if (!client) throw new Error("[CRITICAL] Database client is required");
+
+  const validComponents = STATUS_COMPONENTS.map((c) => c.code);
+  if (!validComponents.includes(component)) {
+    throw new Error(`Недопустимый компонент "${component}". Допустимые: ${validComponents.join(", ")}`);
+  }
+
+  if (!["outage", "degraded"].includes(severity)) {
+    throw new Error("Недопустимый уровень серьёзности. Допустимые: outage, degraded");
+  }
+
+  const cleanTitle = String(title || "").trim();
+  if (!cleanTitle) {
+    throw new Error("Заголовок инцидента обязателен");
+  }
+
+  const cleanMessage = String(message || "").trim();
+  const now = isoNow();
+
+  const result = await client.run(
+    `INSERT INTO status_incidents (component, severity, title, message, started_at, status, updated_at)
+     VALUES (?, ?, ?, ?, ?, 'active', ?)`,
+    [component, severity, cleanTitle, cleanMessage, now, now]
+  );
+
+  const incidentId = result?.lastID ?? result?.id;
+  invalidateStatusSummaryCache();
+
+  const row = await client.get("SELECT * FROM status_incidents WHERE id = ?", [incidentId]);
+  return normalizeIncident(row);
+}
+
+export async function updateStatusIncident(client, id, { title, message, severity }) {
+  if (!client) throw new Error("[CRITICAL] Database client is required");
+  const incidentId = Number(id);
+  if (!Number.isFinite(incidentId)) throw new Error("Некорректный ID инцидента");
+
+  const existing = await client.get("SELECT * FROM status_incidents WHERE id = ?", [incidentId]);
+  if (!existing) return null;
+
+  const updates = [];
+  const params = [];
+
+  if (title !== undefined) {
+    const cleanTitle = String(title || "").trim();
+    if (!cleanTitle) throw new Error("Заголовок инцидента не может быть пустым");
+    updates.push("title = ?");
+    params.push(cleanTitle);
+  }
+
+  if (message !== undefined) {
+    updates.push("message = ?");
+    params.push(String(message || "").trim());
+  }
+
+  if (severity !== undefined) {
+    if (!["outage", "degraded"].includes(severity)) {
+      throw new Error("Недопустимый уровень серьёзности. Допустимые: outage, degraded");
+    }
+    updates.push("severity = ?");
+    params.push(severity);
+  }
+
+  if (updates.length === 0) return normalizeIncident(existing);
+
+  updates.push("updated_at = ?");
+  params.push(isoNow());
+  params.push(incidentId);
+
+  await client.run(
+    `UPDATE status_incidents SET ${updates.join(", ")} WHERE id = ?`,
+    params
+  );
+
+  invalidateStatusSummaryCache();
+  const updated = await client.get("SELECT * FROM status_incidents WHERE id = ?", [incidentId]);
+  return normalizeIncident(updated);
+}
+
+export async function resolveStatusIncident(client, id, { message } = {}) {
+  if (!client) throw new Error("[CRITICAL] Database client is required");
+  const incidentId = Number(id);
+  if (!Number.isFinite(incidentId)) throw new Error("Некорректный ID инцидента");
+
+  const existing = await client.get("SELECT * FROM status_incidents WHERE id = ?", [incidentId]);
+  if (!existing) return null;
+
+  const now = isoNow();
+  const cleanMessage = message !== undefined ? String(message || "").trim() : existing.message;
+
+  await client.run(
+    `UPDATE status_incidents
+     SET status = 'resolved', resolved_at = ?, message = ?, updated_at = ?
+     WHERE id = ?`,
+    [now, cleanMessage, now, incidentId]
+  );
+
+  // Сбрасываем стрик сбоев для данного компонента
+  outageStreak.set(existing.component, 0);
+
+  invalidateStatusSummaryCache();
+  const updated = await client.get("SELECT * FROM status_incidents WHERE id = ?", [incidentId]);
+  return normalizeIncident(updated);
 }

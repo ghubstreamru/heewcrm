@@ -62,7 +62,7 @@ const login = async (identifier, password) => {
 
 try {
   await waitForServer();
-  const ownerCookie = await login('owner@ibolit.ru', 'owner123');
+  const ownerCookie = await login('demo@heew.ru', 'owner123');
   if (process.env.CLIENTS_METADATA_WRITE === '1') {
     const adminCookie = await login('admin@heew.com', 'admin123');
     for (const code of ['metadata_registry_read', 'metadata_shadow_read', 'metadata_ui', 'metadata_write']) {

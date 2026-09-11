@@ -10,13 +10,36 @@ import {
   getClinicTrustHistory,
   changeClinicPlan,
   getClinicPlanHistory,
-  createPlanAdmin,
-  updatePlanAdmin,
-  archivePlanAdmin,
   getClinicsOnPlan,
   getSubscriptionInvoicePdf,
+  getSubscriptionActPdf,
   confirmBankTransferPayment,
+  initiateCheckoutForInvoice,
 } from "./platform-subscription-service.js";
+import {
+  listNpdReceipts,
+  registerNpdReceipt,
+  cancelNpdReceipt,
+  getNpdTaxSummary,
+} from "./npd-receipt-service.js";
+import {
+  listSubscriptions,
+  getSubscriptionDetail,
+  listInvoicesAdmin,
+  listPaymentsAdmin,
+  getUsageAdmin,
+  getBillingOverviewMetrics,
+  createPlanAdminStrict,
+  updatePlanAdminStrict,
+  deactivatePlanAdminStrict,
+  restorePlanAdminStrict,
+  restartClinicTrialAdmin,
+  extendClinicSubscriptionAdmin,
+  changeClinicPlanAdmin,
+  refundClinicPaymentAdmin,
+} from "./platform-admin-service.js";
+import { generateSubscriptionOfferPdf } from "../documents/tax-docs.js";
+import { getOfferContractText } from "../documents/offer-text.js";
 import { isYooKassaIp } from "../payments/yookassa.js";
 
 function route(handler) {
@@ -54,6 +77,15 @@ export function registerPlatformBillingRoutes({
     })
   );
 
+function getActor(req) {
+  return {
+    accountId: req.currentUser?.account_id || req.currentUser?.accountId || null,
+    membershipId: req.currentUser?.id || req.currentUser?.membershipId || null,
+    name: req.currentUser?.name || req.currentUser?.email || "Администратор",
+    email: req.currentUser?.email || "",
+  };
+}
+
   // 1.1 Административный список ВСЕХ тарифов платформы (включая скрытые и архивные)
   app.get(
     "/api/admin/billing/plans",
@@ -64,32 +96,50 @@ export function registerPlatformBillingRoutes({
     })
   );
 
-  // 1.2 Создание нового тарифа (Super Admin)
+  // 1.2 Создание нового тарифа с жесткой валидацией лимитов и цен (Super Admin)
   app.post(
     "/api/admin/billing/plans",
     ...adminGuard,
     route(async (req, res) => {
-      const plan = await createPlanAdmin(db, req.body || {});
+      const plan = await createPlanAdminStrict(db, req.body || {}, getActor(req));
       res.status(201).json({ success: true, plan });
     })
   );
 
   // 1.3 Редактирование существующего тарифа (Super Admin)
-  app.patch(
-    "/api/admin/billing/plans/:code",
+  const updatePlanHandler = route(async (req, res) => {
+    const plan = await updatePlanAdminStrict(db, req.params.code, req.body || {}, getActor(req));
+    res.json({ success: true, plan });
+  });
+  app.patch("/api/admin/billing/plans/:code", ...adminGuard, updatePlanHandler);
+  app.put("/api/admin/billing/plans/:code", ...adminGuard, updatePlanHandler);
+
+  // 1.4 Деактивация тарифа с проверкой занятости клиниками (409 Conflict при активных тенантах)
+  app.post(
+    "/api/admin/billing/plans/:code/deactivate",
     ...adminGuard,
     route(async (req, res) => {
-      const plan = await updatePlanAdmin(db, req.params.code, req.body || {});
-      res.json({ success: true, plan });
+      const result = await deactivatePlanAdminStrict(db, req.params.code, getActor(req));
+      res.json(result);
     })
   );
 
-  // 1.4 Архивация тарифа (Super Admin)
+  // 1.4.1 Восстановление деактивированного тарифа (Super Admin)
+  app.post(
+    "/api/admin/billing/plans/:code/restore",
+    ...adminGuard,
+    route(async (req, res) => {
+      const result = await restorePlanAdminStrict(db, req.params.code, getActor(req));
+      res.json(result);
+    })
+  );
+
+  // 1.4.2 Обратная совместимость: legacy archive
   app.post(
     "/api/admin/billing/plans/:code/archive",
     ...adminGuard,
     route(async (req, res) => {
-      const result = await archivePlanAdmin(db, req.params.code);
+      const result = await deactivatePlanAdminStrict(db, req.params.code, getActor(req));
       res.json(result);
     })
   );
@@ -104,47 +154,125 @@ export function registerPlatformBillingRoutes({
     })
   );
 
-  // 1.5.1 Общий реестр выставленных счетов и оплат подписок для бэк-офиса
+  // D6.1.1: Платформенный реестр подписок всех клиник
+  app.get(
+    "/api/admin/billing/subscriptions",
+    ...supportGuard,
+    route(async (req, res) => {
+      const result = await listSubscriptions(db, req.query);
+      res.json(result);
+    })
+  );
+
+  // D6.1.1: Детальная информация по подписке клиники для бэкофиса
+  app.get(
+    "/api/admin/billing/subscriptions/:clinicId",
+    ...supportGuard,
+    route(async (req, res) => {
+      const result = await getSubscriptionDetail(db, req.params.clinicId);
+      res.json(result);
+    })
+  );
+
+  // D6.1.1: Общий реестр выставленных счетов
   app.get(
     "/api/admin/billing/invoices",
     ...supportGuard,
     route(async (req, res) => {
-      const limit = Math.min(100, Math.max(1, Number(req.query.limit || 50)));
-      const offset = Math.max(0, Number(req.query.offset || 0));
-      const statusFilter = req.query.status ? String(req.query.status).trim() : '';
+      const result = await listInvoicesAdmin(db, req.query);
+      res.json(result);
+    })
+  );
 
-      const params = [];
-      let whereClause = '';
-      if (statusFilter && ['pending', 'paid', 'canceled', 'refunded'].includes(statusFilter)) {
-        whereClause = 'WHERE i.status = ?';
-        params.push(statusFilter);
+  // D6.1.1: Реестр фактических платежей (idempotency_key скрыт, provider_payment_id только для super_admin)
+  app.get(
+    "/api/admin/billing/payments",
+    ...supportGuard,
+    route(async (req, res) => {
+      const isSuperAdmin = req.currentUser?.role === "super_admin";
+      const result = await listPaymentsAdmin(db, { ...req.query, isSuperAdmin });
+      res.json(result);
+    })
+  );
+
+  // D6.1.1: Использование ресурсов клиники (usage vs limits)
+  app.get(
+    "/api/admin/billing/usage",
+    ...supportGuard,
+    route(async (req, res) => {
+      if (!req.query.clinicId) {
+        return res.status(400).json({ error: "Параметр clinicId обязателен", code: "missing_clinic_id" });
       }
+      const result = await getUsageAdmin(db, req.query.clinicId);
+      res.json(result);
+    })
+  );
 
-      const totalRow = await db.get(
-        `SELECT COUNT(*) AS count FROM clinic_subscription_invoices i ${whereClause}`,
-        params
-      );
+  // D6.1.4: Финансовые KPI сводки платформы (MRR/ARR/триалы/просрочки)
+  app.get(
+    "/api/admin/billing/overview-metrics",
+    ...supportGuard,
+    route(async (req, res) => {
+      const result = await getBillingOverviewMetrics(db);
+      res.json(result);
+    })
+  );
 
-      const invoices = await db.all(
-        `SELECT i.*, p.name AS plan_name, c.name AS clinic_name, c.subdomain AS clinic_subdomain,
-                pay.id AS payment_id, pay.provider_payment_id, pay.status AS payment_status,
-                pay.payment_provider, pay.payment_url, pay.paid_by
-         FROM clinic_subscription_invoices i
-         LEFT JOIN platform_subscription_plans p ON p.code = i.plan_code
-         LEFT JOIN clinics c ON c.id = i.clinic_id
-         LEFT JOIN clinic_subscription_payments pay ON pay.invoice_id = i.id
-         ${whereClause}
-         ORDER BY i.created_at DESC
-         LIMIT ? OFFSET ?`,
-        [...params, limit, offset]
-      );
-
-      res.json({
-        invoices,
-        total: totalRow?.count || 0,
-        limit,
-        offset,
+  // D6.1.5: Перезапуск пробного периода клиники (Super Admin)
+  app.post(
+    "/api/admin/billing/subscriptions/:clinicId/trial",
+    ...adminGuard,
+    route(async (req, res) => {
+      const result = await restartClinicTrialAdmin(db, {
+        clinicId: req.params.clinicId,
+        days: req.body?.days,
+        actor: getActor(req),
       });
+      res.json(result);
+    })
+  );
+
+  // D6.1.5: Продление текущей подписки клиники (Super Admin)
+  app.post(
+    "/api/admin/billing/subscriptions/:clinicId/extend",
+    ...adminGuard,
+    route(async (req, res) => {
+      const result = await extendClinicSubscriptionAdmin(db, {
+        clinicId: req.params.clinicId,
+        days: req.body?.days,
+        reason: req.body?.reason,
+        actor: getActor(req),
+      });
+      res.json(result);
+    })
+  );
+
+  // D6.1.5: Принудительная смена тарифа клиники с обоснованием (Super Admin)
+  app.post(
+    "/api/admin/billing/subscriptions/:clinicId/plan",
+    ...adminGuard,
+    route(async (req, res) => {
+      const result = await changeClinicPlanAdmin(db, {
+        clinicId: req.params.clinicId,
+        planCode: req.body?.planCode,
+        reason: req.body?.reason,
+        actor: getActor(req),
+      });
+      res.json(result);
+    })
+  );
+
+  // D6.1.5: Возврат платежа клиники (Super Admin)
+  app.post(
+    "/api/admin/billing/subscriptions/:clinicId/refund",
+    ...adminGuard,
+    route(async (req, res) => {
+      const result = await refundClinicPaymentAdmin(db, {
+        paymentId: req.body?.paymentId,
+        reason: req.body?.reason,
+        actor: getActor(req),
+      });
+      res.json(result);
     })
   );
 
@@ -262,6 +390,59 @@ export function registerPlatformBillingRoutes({
     })
   );
 
+  // 2.2.1 Скачивание акта об оказании услуг в PDF (D6.8.4)
+  app.get(
+    "/api/platform/subscription/invoices/:id/act",
+    requireClinicUser,
+    route(async (req, res) => {
+      const clinicId = req.currentUser.clinic_id;
+      const invoiceId = req.params.id;
+
+      const pdfBuffer = await getSubscriptionActPdf(db, {
+        invoiceId,
+        clinicId,
+      });
+
+      res.setHeader("Content-Type", "application/pdf");
+      res.setHeader("Content-Disposition", `inline; filename="act-${invoiceId}.pdf"`);
+      res.send(pdfBuffer);
+    })
+  );
+
+  // 2.2.2 Публичный текст лицензионной оферты Heew CRM (JSON) (D6.8.4)
+  app.get(
+    "/api/platform/documents/offer",
+    route(async (req, res) => {
+      const settingsRows = await db.all(
+        "SELECT key, value FROM settings WHERE key LIKE 'platform_tax_%' OR key LIKE 'taxpayer_%'"
+      );
+      const platformSettings = {};
+      for (const row of settingsRows) {
+        platformSettings[row.key] = row.value;
+      }
+      const offer = getOfferContractText(platformSettings);
+      res.json({ offer });
+    })
+  );
+
+  // 2.2.3 Скачивание официальной лицензионной оферты Heew CRM в PDF (D6.8.4)
+  app.get(
+    "/api/platform/documents/offer/pdf",
+    route(async (req, res) => {
+      const settingsRows = await db.all(
+        "SELECT key, value FROM settings WHERE key LIKE 'platform_tax_%' OR key LIKE 'taxpayer_%'"
+      );
+      const platformSettings = {};
+      for (const row of settingsRows) {
+        platformSettings[row.key] = row.value;
+      }
+      const pdfBuffer = await generateSubscriptionOfferPdf({ platformSettings });
+      res.setHeader("Content-Type", "application/pdf");
+      res.setHeader("Content-Disposition", 'inline; filename="heew-saas-offer.pdf"');
+      res.send(pdfBuffer);
+    })
+  );
+
   // 2.3 Ручное подтверждение оплаты по счёту (bank_transfer) (D6.8.3)
   // В продакшне — только super_admin; в песочнице/dev — доступно клинике для тестирования
   app.post(
@@ -289,6 +470,33 @@ export function registerPlatformBillingRoutes({
         clinicId: isSuperAdmin ? null : clinicId,
         actor,
         note: req.body?.note || "Ручное подтверждение поступления средств на расчётный счёт",
+      });
+
+      res.json(result);
+    })
+  );
+
+  // 2.4 Инициация оплаты по существующему счёту (получение ссылки ЮKassa)
+  app.post(
+    "/api/platform/subscription/invoices/:id/checkout",
+    requireClinicUser,
+    route(async (req, res) => {
+      const clinicId = req.currentUser.clinic_id;
+      const invoiceId = req.params.id;
+
+      const proto = req.headers["x-forwarded-proto"] || (req.secure ? "https" : "http");
+      const host = req.headers["x-forwarded-host"] || req.headers.host || "heew.ru";
+      const returnUrl = `${proto}://${host}/settings/subscription`;
+
+      const result = await initiateCheckoutForInvoice(db, {
+        invoiceId,
+        clinicId,
+        returnUrl,
+        accountId: req.currentUser.account_id,
+        actor: {
+          accountId: req.currentUser.account_id,
+          membershipId: req.currentUser.id,
+        },
       });
 
       res.json(result);
@@ -457,4 +665,60 @@ export function registerPlatformBillingRoutes({
       res.json(check);
     })
   );
+
+  // 8.1 Реестр чеков НПД самозанятого (D6.8.5) (SuperAdmin)
+  app.get(
+    "/api/admin/npd-receipts",
+    ...adminGuard,
+    route(async (req, res) => {
+      const { status, year, limit = 50, offset = 0 } = req.query;
+      const receipts = await listNpdReceipts(db, {
+        status: status || undefined,
+        year: year ? Number(year) : undefined,
+        limit: Number(limit) || 50,
+        offset: Number(offset) || 0,
+      });
+      res.json(receipts);
+    })
+  );
+
+  // 8.2 Регистрация номера чека из «Мой налог» (D6.8.5) (SuperAdmin)
+  app.post(
+    "/api/admin/npd-receipts/:id/register",
+    ...adminGuard,
+    route(async (req, res) => {
+      const { npdReceiptNumber, npdReceiptUrl, notes } = req.body || {};
+      const updated = await registerNpdReceipt(db, req.params.id, {
+        npdReceiptNumber,
+        npdReceiptUrl,
+        notes,
+      });
+      res.json({ receipt: updated });
+    })
+  );
+
+  // 8.3 Аннулирование чека НПД (D6.8.5) (SuperAdmin)
+  app.post(
+    "/api/admin/npd-receipts/:id/cancel",
+    ...adminGuard,
+    route(async (req, res) => {
+      const { cancellationReason } = req.body || {};
+      const updated = await cancelNpdReceipt(db, req.params.id, {
+        cancellationReason,
+      });
+      res.json({ receipt: updated });
+    })
+  );
+
+  // 8.4 Сводка по налогам НПД и лимит 2.4 млн руб. (D6.8.6) (SuperAdmin)
+  app.get(
+    "/api/admin/npd-tax-summary",
+    ...adminGuard,
+    route(async (req, res) => {
+      const year = req.query.year ? Number(req.query.year) : new Date().getFullYear();
+      const summary = await getNpdTaxSummary(db, { year });
+      res.json(summary);
+    })
+  );
 }
+

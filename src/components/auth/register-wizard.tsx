@@ -71,7 +71,8 @@ export const RegisterWizard: React.FC<RegisterWizardProps> = ({ onClose, onSucce
     staffSize: '1-5',
     subdomain: '',
     consent1: false,
-    consent2: false
+    consent2: false,
+    consentOffer: false
   });
   const [result, setResult] = useState<{ email: string; username: string; password: string; subdomain: string } | null>(null);
 
@@ -132,8 +133,8 @@ export const RegisterWizard: React.FC<RegisterWizardProps> = ({ onClose, onSucce
           toast.error('Адрес может содержать только латинские буквы, цифры и дефисы');
           return false;
         }
-        if (!formData.consent1 || !formData.consent2) {
-          toast.error('Подтвердите согласия для регистрации');
+        if (!formData.consent1 || !formData.consent2 || !formData.consentOffer) {
+          toast.error('Подтвердите согласия и условия публичной оферты');
           return false;
         }
         return true;
@@ -465,6 +466,30 @@ export const RegisterWizard: React.FC<RegisterWizardProps> = ({ onClose, onSucce
                     />
                     <span className="text-sm leading-5 text-muted-foreground">
                       Согласен с политикой обработки и защиты персональных данных.
+                    </span>
+                  </label>
+
+                  <label className="flex cursor-pointer items-start gap-3 rounded-md border border-border bg-background p-3 transition-colors hover:bg-muted">
+                    <input
+                      id="consentOffer"
+                      type="checkbox"
+                      checked={formData.consentOffer}
+                      onChange={(e) => setFormData({ ...formData, consentOffer: e.target.checked })}
+                      disabled={isLoading}
+                      className="mt-1 size-4 rounded border-border text-primary accent-primary focus:ring-primary focus:ring-offset-background"
+                    />
+                    <span className="text-sm leading-5 text-muted-foreground select-none">
+                      Принимаю{' '}
+                      <a
+                        href="/api/platform/documents/offer/pdf"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="font-medium text-foreground underline decoration-muted-foreground underline-offset-4 transition-colors hover:text-primary hover:decoration-primary"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        условия публичной оферты
+                      </a>{' '}
+                      Heew CRM.
                     </span>
                   </label>
                 </div>

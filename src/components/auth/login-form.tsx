@@ -115,6 +115,8 @@ export const LoginForm: React.FC<LoginFormProps> = ({ portalType }) => {
     }
   };
 
+  const [acceptOffer, setAcceptOffer] = useState(true);
+
   if (showLanding && portalType === 'clinic') {
     return (
       <LandingPage
@@ -134,6 +136,11 @@ export const LoginForm: React.FC<LoginFormProps> = ({ portalType }) => {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+
+    if (!acceptOffer) {
+      toast.error('Необходимо согласиться с условиями публичной оферты');
+      return;
+    }
 
     if (!identifier.trim() || !password.trim()) {
       toast.error('Заполните email или телефон и пароль');
@@ -285,6 +292,28 @@ export const LoginForm: React.FC<LoginFormProps> = ({ portalType }) => {
                         </div>
                       </div>
 
+                      <div className="flex items-start gap-2.5 pt-1">
+                        <input
+                          id="clinic-offer"
+                          type="checkbox"
+                          checked={acceptOffer}
+                          onChange={(e) => setAcceptOffer(e.target.checked)}
+                          disabled={isLoading}
+                          className="mt-0.5 size-4 rounded border-border text-primary accent-primary focus:ring-primary focus:ring-offset-background"
+                        />
+                        <label htmlFor="clinic-offer" className="cursor-pointer text-xs leading-relaxed text-muted-foreground select-none">
+                          Я соглашаюсь с{' '}
+                          <a
+                            href="/api/platform/documents/offer/pdf"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="font-medium text-foreground underline decoration-muted-foreground underline-offset-4 transition-colors hover:text-primary hover:decoration-primary"
+                          >
+                            условиями публичной оферты
+                          </a>
+                        </label>
+                      </div>
+
                       <Button type="submit" className="h-10 w-full rounded-md font-medium" disabled={isLoading}>
                         {isLoading ? 'Проверяем доступ' : 'Войти'}
                         {!isLoading && <ArrowRight className="size-4" />}
@@ -331,9 +360,14 @@ function ClientLoginForm() {
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
   const [isOpening, setIsOpening] = useState(false);
+  const [acceptOffer, setAcceptOffer] = useState(true);
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
+    if (!acceptOffer) {
+      setError('Необходимо согласиться с условиями публичной оферты.');
+      return;
+    }
     if (!identifier.trim() || !password) {
       setError('Введите телефон или email и пароль.');
       return;
@@ -376,6 +410,29 @@ function ClientLoginForm() {
                 <div className="space-y-1.5"><Label htmlFor="owner-identifier" className="text-sm font-medium text-[#303337]">Телефон или email</Label><div className="relative"><Mail className="pointer-events-none absolute left-4 top-1/2 size-5 -translate-y-1/2 text-[#8b8490]" /><Input id="owner-identifier" value={identifier} onChange={(event) => setIdentifier(event.target.value)} placeholder="name@example.com" autoComplete="username" disabled={isLoading} className="h-13 rounded-2xl border-black/10 bg-white pl-12 text-base shadow-none focus-visible:ring-[#8c78b5]" /></div></div>
                 <div className="space-y-1.5"><Label htmlFor="owner-password" className="text-sm font-medium text-[#303337]">Пароль</Label><div className="relative"><Lock className="pointer-events-none absolute left-4 top-1/2 size-5 -translate-y-1/2 text-[#8b8490]" /><Input id="owner-password" value={password} onChange={(event) => setPassword(event.target.value)} type={showPassword ? 'text' : 'password'} placeholder="Введите пароль" autoComplete="current-password" disabled={isLoading} className="h-13 rounded-2xl border-black/10 bg-white pl-12 pr-12 text-base shadow-none focus-visible:ring-[#8c78b5]" /><button type="button" aria-label={showPassword ? 'Скрыть пароль' : 'Показать пароль'} onClick={() => setShowPassword((value) => !value)} className="absolute right-3 top-1/2 flex size-10 -translate-y-1/2 items-center justify-center rounded-xl text-[#8b8490] hover:bg-black/5 hover:text-[#303337]">{showPassword ? <EyeOff className="size-5" /> : <Eye className="size-5" />}</button></div></div>
                 {error && <div role="alert" className="rounded-2xl border border-[#d99a9a]/50 bg-[#fff0ef] px-4 py-3 text-sm leading-5 text-[#8b3434]">{error}</div>}
+
+                <div className="flex items-start gap-2.5 px-1 pt-1">
+                  <input
+                    id="client-offer"
+                    type="checkbox"
+                    checked={acceptOffer}
+                    onChange={(e) => setAcceptOffer(e.target.checked)}
+                    disabled={isLoading || isOpening}
+                    className="mt-0.5 size-4 rounded border-black/20 text-[#202326] accent-[#202326] focus:ring-[#8c78b5]"
+                  />
+                  <label htmlFor="client-offer" className="cursor-pointer text-xs leading-relaxed text-[#766d82] select-none">
+                    Я соглашаюсь с{' '}
+                    <a
+                      href="/api/platform/documents/offer/pdf"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="font-medium text-[#202326] underline decoration-black/30 underline-offset-4 transition-colors hover:text-black hover:decoration-black"
+                    >
+                      условиями публичной оферты
+                    </a>
+                  </label>
+                </div>
+
                 <Button type="submit" disabled={isLoading || isOpening} className="h-13 w-full rounded-full bg-[#202326] text-base font-semibold text-white shadow-[0_10px_24px_rgba(32,35,38,.16)] transition hover:bg-[#303438] hover:shadow-[0_12px_28px_rgba(32,35,38,.22)] active:scale-[.99]">{isOpening ? 'Открываем кабинет…' : isLoading ? 'Проверяем данные…' : 'Войти в Heew'}{!isLoading && !isOpening && <ArrowRight className="size-5" />}</Button>
               </form>
               <div className="mt-5 flex items-start gap-3 border-t border-black/8 pt-4 text-xs leading-5 text-muted-foreground"><ShieldCheck className="mt-0.5 size-4 shrink-0 text-[#766d82]" /><span>Данные питомцев доступны только подтверждённым владельцам и членам семьи.</span></div>

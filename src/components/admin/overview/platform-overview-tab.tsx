@@ -41,6 +41,20 @@ interface PlatformOverviewData {
     totalRuns: number;
     totalCreditsSpent: number;
   };
+  billing?: {
+    mrrRub: number;
+    arrRub: number;
+    activeSubscriptions: number;
+    trialsCount: number;
+    expiringTrialsCount: number;
+    pastDueCount: number;
+    canceledCount: number;
+    totalInvoicesRub: number;
+    totalInvoicesCount: number;
+    collectedRub: number;
+    refundedRub: number;
+    storageTotalMb: number;
+  } | null;
   system: {
     quickCheck: string;
     timestamp: string;
@@ -238,6 +252,97 @@ export const PlatformOverviewTab: React.FC<PlatformOverviewTabProps> = ({
             <span className="text-primary font-bold flex items-center gap-1 group-hover:translate-x-0.5 transition-transform text-xs">
               AI Hub <ArrowRight className="size-3" />
             </span>
+          </div>
+        </div>
+      </div>
+
+      {/* 2.1. SaaS Биллинг и монетизация (D6.1.4) */}
+      <div className="rounded border border-border/80 bg-card p-4 shadow-xs">
+        <div className="flex items-center justify-between mb-3">
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+              SaaS Монетизация & Финансы платформы
+            </span>
+          </div>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => onNavigateTab('billing')}
+            className="h-6 text-xs text-primary font-bold gap-1 p-0 hover:bg-transparent"
+          >
+            Управление биллингом <ArrowRight className="size-3" />
+          </Button>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+          {/* MRR */}
+          <div
+            onClick={() => onNavigateTab('billing')}
+            className="p-3 rounded border border-border/60 bg-muted/20 hover:border-primary/40 cursor-pointer transition-all flex flex-col justify-between"
+          >
+            <div>
+              <span className="text-[10px] font-bold uppercase text-muted-foreground">MRR (Ежемесячный доход)</span>
+              <p className="text-xl font-black text-foreground mt-1">
+                {isLoading ? '...' : `${(data?.billing?.mrrRub ?? 0).toLocaleString('ru-RU')} ₽`}
+              </p>
+            </div>
+            <p className="text-[11px] text-muted-foreground mt-2 font-mono">
+              ARR: {(data?.billing?.arrRub ?? 0).toLocaleString('ru-RU')} ₽
+            </p>
+          </div>
+
+          {/* Активные подписки */}
+          <div
+            onClick={() => onNavigateTab('billing')}
+            className="p-3 rounded border border-border/60 bg-muted/20 hover:border-primary/40 cursor-pointer transition-all flex flex-col justify-between"
+          >
+            <div>
+              <span className="text-[10px] font-bold uppercase text-muted-foreground">Платные подписки</span>
+              <p className="text-xl font-black text-emerald-600 dark:text-emerald-400 mt-1">
+                {isLoading ? '...' : (data?.billing?.activeSubscriptions ?? 0)}
+              </p>
+            </div>
+            <p className="text-[11px] text-muted-foreground mt-2">
+              Активных платных клиентов
+            </p>
+          </div>
+
+          {/* Триалы и просрочки */}
+          <div
+            onClick={() => onNavigateTab('billing')}
+            className="p-3 rounded border border-border/60 bg-muted/20 hover:border-primary/40 cursor-pointer transition-all flex flex-col justify-between"
+          >
+            <div>
+              <span className="text-[10px] font-bold uppercase text-muted-foreground">Триалы & Внимание</span>
+              <div className="flex items-baseline gap-2 mt-1">
+                <p className="text-xl font-black text-foreground">
+                  {isLoading ? '...' : (data?.billing?.trialsCount ?? 0)}
+                </p>
+                <span className="text-xs text-muted-foreground">в триале</span>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 mt-2 text-[11px]">
+              <span className="text-amber-600 font-bold">Истекают: {data?.billing?.expiringTrialsCount ?? 0}</span>
+              {(data?.billing?.pastDueCount ?? 0) > 0 && (
+                <span className="text-destructive font-bold">Просрочки: {data?.billing?.pastDueCount}</span>
+              )}
+            </div>
+          </div>
+
+          {/* Собрано за год */}
+          <div
+            onClick={() => onNavigateTab('billing')}
+            className="p-3 rounded border border-border/60 bg-muted/20 hover:border-primary/40 cursor-pointer transition-all flex flex-col justify-between"
+          >
+            <div>
+              <span className="text-[10px] font-bold uppercase text-muted-foreground">Поступления YTD</span>
+              <p className="text-xl font-black text-foreground mt-1">
+                {isLoading ? '...' : `${(data?.billing?.collectedRub ?? 0).toLocaleString('ru-RU')} ₽`}
+              </p>
+            </div>
+            <p className="text-[11px] text-muted-foreground mt-2 font-mono">
+              Счетов: {data?.billing?.totalInvoicesCount ?? 0}
+            </p>
           </div>
         </div>
       </div>

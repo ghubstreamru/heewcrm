@@ -11,6 +11,8 @@ import { Toaster } from '@/components/ui/sonner';
 const OwnerPortalPage = lazy(() => import('@/components/portal/owner-portal-page').then((m) => ({ default: m.OwnerPortalPage })));
 const PortalActivationPage = lazy(() => import('@/components/portal/portal-activation-page').then((m) => ({ default: m.PortalActivationPage })));
 const StatusPage = lazy(() => import('@/components/status/status-page').then((m) => ({ default: m.StatusPage })));
+const PartnerDeveloperPortalPage = lazy(() => import('@/components/partners/partner-developer-portal-page').then((m) => ({ default: m.PartnerDeveloperPortalPage })));
+const PartnerLandingPage = lazy(() => import('@/components/partners/partner-landing-page').then((m) => ({ default: m.PartnerLandingPage })));
 
 // Нормализация пути: убирает trailing slash, никогда не возвращает пустую строку
 const normPath = (p: string): string => p.replace(/\/+$/, '') || '/';
@@ -27,6 +29,7 @@ const getPortalType = (): 'admin' | 'client' | 'clinic' => {
 const AppContent: React.FC = () => {
   const {
     user,
+    logout,
     isAuthLoading,
     isImpersonating,
     stopImpersonation,
@@ -41,6 +44,12 @@ const AppContent: React.FC = () => {
     window.location.hostname === 'status.heew.ru' ||
     normPath(window.location.pathname).startsWith('/status');
 
+  // Портал разработчиков и партнёров: partner.heew.ru или путь /partner
+  const isPartnerPage =
+    window.location.hostname === 'partner.heew.ru' ||
+    window.location.hostname.startsWith('partner.') ||
+    normPath(window.location.pathname).startsWith('/partner');
+
   // Платформенное рабочее пространство (если пользователь сотрудник платформы и сейчас находится в клинике)
   const platformWorkspace = availableWorkspaces.find(
     (w) => ['super_admin', 'tech_support_l1', 'tech_support_l2', 'tech_support_l3'].includes(w.role)
@@ -50,6 +59,7 @@ const AppContent: React.FC = () => {
   React.useEffect(() => {
     if (!user || isAuthLoading || isImpersonating) return;
     if (window.location.pathname.startsWith('/portal/activate')) return;
+    if (isPartnerPage) return;
 
     const currentPath = window.location.pathname;
     if (['super_admin', 'tech_support_l1', 'tech_support_l2', 'tech_support_l3'].includes(user.role)) {
@@ -66,7 +76,7 @@ const AppContent: React.FC = () => {
         window.history.replaceState(null, '', '/');
       }
     }
-  }, [user, isAuthLoading, isImpersonating]);
+  }, [user, isAuthLoading, isImpersonating, isPartnerPage]);
 
   // Публичная страница статуса доступна без авторизации
   if (isStatusPage) {
@@ -83,6 +93,67 @@ const AppContent: React.FC = () => {
       <Suspense fallback={<div className="flex min-h-screen items-center justify-center bg-background text-sm text-muted-foreground">Загрузка формы активации...</div>}>
         <PortalActivationPage />
       </Suspense>
+    );
+  }
+
+  // Выделенный портал разработчиков и партнёров (partner.heew.ru или /partner)
+  if (isPartnerPage) {
+    if (isAuthLoading) {
+      return (
+        <div className="flex min-h-screen items-center justify-center bg-background text-sm text-muted-foreground">
+          Проверяем авторизацию в партнёрском портале...
+        </div>
+      );
+    }
+
+    if (!user) {
+      return (
+        <Suspense fallback={<div className="flex min-h-screen items-center justify-center bg-background text-sm text-muted-foreground">Загрузка страницы...</div>}>
+          <PartnerLandingPage />
+        </Suspense>
+      );
+    }
+
+    return (
+      <div className="min-h-screen bg-background flex flex-col">
+        <header className="sticky top-0 z-40 border-b border-border/80 bg-background/95 backdrop-blur px-4 sm:px-8 py-3 flex items-center justify-between shadow-xs">
+          <div className="flex items-center gap-3">
+            <a href="/" className="flex items-center gap-2">
+              <img src="/favicon.svg" alt="Heew" className="size-6" />
+              <span className="font-bold text-sm tracking-tight text-foreground">Heew</span>
+            </a>
+            <span className="h-4 w-px bg-border" />
+            <div className="flex items-center gap-1.5">
+              <span className="text-xs font-semibold text-foreground">Partners & Developers</span>
+              <span className="px-1.5 py-0.2 rounded bg-primary/10 text-primary font-mono text-[10px] font-semibold">
+                Portal
+              </span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3">
+            <div className="hidden sm:flex flex-col text-right">
+              <span className="text-xs font-semibold text-foreground leading-tight">{user.name}</span>
+              <span className="text-[11px] text-muted-foreground font-mono">{user.username}</span>
+            </div>
+
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => void logout()}
+              className="h-8 text-xs px-3"
+            >
+              Выйти
+            </Button>
+          </div>
+        </header>
+
+        <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6">
+          <Suspense fallback={<div className="flex min-h-[40vh] items-center justify-center text-xs text-muted-foreground">Загрузка консоли разработчика...</div>}>
+            <PartnerDeveloperPortalPage />
+          </Suspense>
+        </main>
+      </div>
     );
   }
 

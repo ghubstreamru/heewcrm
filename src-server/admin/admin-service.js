@@ -8,17 +8,20 @@ import {
   getClinicTrustHistory,
   getClinicPlanHistory,
 } from '../platform-billing/platform-subscription-service.js';
+import { getBillingOverviewMetrics } from '../platform-billing/platform-admin-service.js';
 
 /**
  * Get aggregated platform overview metrics.
  */
 export async function getPlatformOverview(db) {
-  const totalClinics = (await db.get('SELECT COUNT(*) as count FROM clinics'))?.count || 0;
+  const totalClinics = (await db.get('SELECT COUNT(*) as count FROM clinics WHERE is_sandbox = 0 OR is_sandbox IS NULL'))?.count || 0;
   
   const usersByRoleRows = await db.all(`
-    SELECT role, COUNT(*) as count 
-    FROM memberships 
-    GROUP BY role
+    SELECT m.role, COUNT(*) as count 
+    FROM memberships m
+    LEFT JOIN clinics c ON c.id = m.clinic_id
+    WHERE (c.is_sandbox = 0 OR c.is_sandbox IS NULL OR m.clinic_id IS NULL)
+    GROUP BY m.role
   `);
   const usersByRole = {
     super_admin: 0,
@@ -37,21 +40,54 @@ export async function getPlatformOverview(db) {
     totalUsers += row.count;
   }
 
-  const bannedUsers = (await db.get('SELECT COUNT(*) as count FROM memberships WHERE is_banned = 1'))?.count || 0;
+  const bannedUsers = (await db.get(`
+    SELECT COUNT(*) as count 
+    FROM memberships m
+    LEFT JOIN clinics c ON c.id = m.clinic_id
+    WHERE m.is_banned = 1 AND (c.is_sandbox = 0 OR c.is_sandbox IS NULL OR m.clinic_id IS NULL)
+  `))?.count || 0;
+
   const activeSessions = (await db.get('SELECT COUNT(*) as count FROM sessions WHERE expires_at > datetime("now")'))?.count || 0;
 
-  // 24h activity
-  const appointments24h = (await db.get('SELECT COUNT(*) as count FROM clinic_appointments WHERE appointment_at >= datetime("now", "-24 hours")'))?.count || 0;
-  const invoices24h = (await db.get('SELECT COUNT(*) as count FROM clinic_invoices WHERE invoice_date >= datetime("now", "-24 hours")'))?.count || 0;
-  const medicalRecords24h = (await db.get('SELECT COUNT(*) as count FROM medical_records WHERE created_at >= datetime("now", "-24 hours")'))?.count || 0;
+  // 24h activity (исключаем песочницы)
+  const appointments24h = (await db.get(`
+    SELECT COUNT(*) as count 
+    FROM clinic_appointments a
+    JOIN clinics c ON c.id = a.clinic_id
+    WHERE a.appointment_at >= datetime("now", "-24 hours") AND (c.is_sandbox = 0 OR c.is_sandbox IS NULL)
+  `))?.count || 0;
 
-  // AI usage summary
+  const invoices24h = (await db.get(`
+    SELECT COUNT(*) as count 
+    FROM clinic_invoices i
+    JOIN clinics c ON c.id = i.clinic_id
+    WHERE i.invoice_date >= datetime("now", "-24 hours") AND (c.is_sandbox = 0 OR c.is_sandbox IS NULL)
+  `))?.count || 0;
+
+  const medicalRecords24h = (await db.get(`
+    SELECT COUNT(*) as count 
+    FROM medical_records m
+    JOIN clinics c ON c.id = m.clinic_id
+    WHERE m.created_at >= datetime("now", "-24 hours") AND (c.is_sandbox = 0 OR c.is_sandbox IS NULL)
+  `))?.count || 0;
+
+  // AI usage summary (исключаем песочницы)
   let aiTotalRuns = 0;
   let aiTotalCreditsSpent = 0;
   try {
-    const aiRunsRow = await db.get('SELECT COUNT(*) as count FROM ai_runs');
+    const aiRunsRow = await db.get(`
+      SELECT COUNT(*) as count 
+      FROM ai_runs r
+      JOIN clinics c ON c.id = r.clinic_id
+      WHERE (c.is_sandbox = 0 OR c.is_sandbox IS NULL)
+    `);
     aiTotalRuns = aiRunsRow?.count || 0;
-    const aiLedgerRow = await db.get('SELECT COALESCE(SUM(credits), 0) as total FROM ai_credit_ledger WHERE credits < 0');
+    const aiLedgerRow = await db.get(`
+      SELECT COALESCE(SUM(l.credits), 0) as total 
+      FROM ai_credit_ledger l
+      JOIN clinics c ON c.id = l.clinic_id
+      WHERE l.credits < 0 AND (c.is_sandbox = 0 OR c.is_sandbox IS NULL)
+    `);
     aiTotalCreditsSpent = Math.abs(aiLedgerRow?.total || 0);
   } catch {
     // Tables might not exist in some minimal setups
@@ -59,6 +95,14 @@ export async function getPlatformOverview(db) {
 
   // Quick DB status
   const quickCheck = (await db.get('PRAGMA quick_check;'))?.quick_check || 'unknown';
+
+  // Billing overview metrics (D6.1.4)
+  let billingMetrics = null;
+  try {
+    billingMetrics = await getBillingOverviewMetrics(db);
+  } catch {
+    // Billing tables might not exist in minimal test setup
+  }
 
   return {
     clinics: {
@@ -79,6 +123,7 @@ export async function getPlatformOverview(db) {
       totalRuns: aiTotalRuns,
       totalCreditsSpent: aiTotalCreditsSpent,
     },
+    billing: billingMetrics,
     system: {
       quickCheck,
       timestamp: new Date().toISOString(),
@@ -89,15 +134,21 @@ export async function getPlatformOverview(db) {
 /**
  * List clinics with search, stats and pagination.
  */
-export async function listClinics(db, { search = '', limit = 50, offset = 0 } = {}) {
+export async function listClinics(db, { search = '', limit = 50, offset = 0, includeSandboxes = false } = {}) {
   const cleanSearch = String(search || '').trim().toLowerCase();
   const params = [];
-  let whereSql = '';
+  const conditions = [];
+
+  if (!includeSandboxes) {
+    conditions.push('(c.is_sandbox = 0 OR c.is_sandbox IS NULL)');
+  }
 
   if (cleanSearch) {
-    whereSql = 'WHERE (LOWER(c.name) LIKE ? OR LOWER(c.subdomain) LIKE ?)';
+    conditions.push('(LOWER(c.name) LIKE ? OR LOWER(c.subdomain) LIKE ?)');
     params.push(`%${cleanSearch}%`, `%${cleanSearch}%`);
   }
+
+  const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
 
   const countRow = await db.get(
     `SELECT COUNT(*) as count FROM clinics c ${whereSql}`,
@@ -113,6 +164,11 @@ export async function listClinics(db, { search = '', limit = 50, offset = 0 } = 
        c.city, 
        c.address, 
        c.created_at,
+       cs.plan_code,
+       p.name AS plan_name,
+       cs.status AS subscription_status,
+       cs.current_period_ends_at,
+       cs.grace_period_ends_at,
        (SELECT COUNT(*) FROM clinic_branches WHERE subdomain = c.subdomain AND (status IS NULL OR status = 'active')) AS branches_count,
        (SELECT COUNT(*) FROM memberships WHERE clinic_id = c.id AND role IN ('clinic_owner', 'doctor')) AS staff_count,
        (SELECT COUNT(*) FROM memberships WHERE clinic_id = c.id AND role = 'client') AS clients_count,
@@ -134,11 +190,15 @@ export async function listClinics(db, { search = '', limit = 50, offset = 0 } = 
          LIMIT 1
        ) AS owner_json
      FROM clinics c
+     LEFT JOIN clinic_subscriptions cs ON cs.clinic_id = c.id
+     LEFT JOIN platform_subscription_plans p ON p.code = cs.plan_code
      ${whereSql}
      ORDER BY c.id DESC
      LIMIT ? OFFSET ?`,
     [...params, limit, offset],
   );
+
+  const now = new Date();
 
   const parsedClinics = clinics.map((clinic) => {
     let owner = null;
@@ -149,6 +209,11 @@ export async function listClinics(db, { search = '', limit = 50, offset = 0 } = 
         owner = null;
       }
     }
+
+    const periodEnd = clinic.current_period_ends_at ? new Date(clinic.current_period_ends_at) : null;
+    const daysRemaining = periodEnd ? Math.ceil((periodEnd.getTime() - now.getTime()) / (1000 * 60 * 60 * 24)) : 0;
+    const isPastDue = clinic.subscription_status === 'past_due' || (periodEnd && now > periodEnd);
+
     return {
       id: clinic.id,
       subdomain: clinic.subdomain,
@@ -161,6 +226,11 @@ export async function listClinics(db, { search = '', limit = 50, offset = 0 } = 
       clientsCount: clinic.clients_count || 0,
       appointmentsCount: clinic.appointments_count || 0,
       aiBalance: clinic.ai_balance || 0,
+      planCode: clinic.plan_code || 'start',
+      planName: clinic.plan_name || 'Старт',
+      subscriptionStatus: clinic.subscription_status || 'trialing',
+      daysRemaining,
+      isPastDue,
       owner,
     };
   });

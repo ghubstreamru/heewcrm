@@ -17,11 +17,14 @@ import {
   LineChart,
   CreditCard,
   Zap,
+  Blocks,
+  HardDrive,
 } from 'lucide-react';
 import { PlatformOverviewTab } from './overview/platform-overview-tab';
 import { ClinicsManagementTab } from './clinics/clinics-management-tab';
 import { UsersManagementTab } from './users/users-management-tab';
 import { BillingManagementTab } from './billing/billing-management-tab';
+import { ExtensionsModerationTab } from './extensions/extensions-moderation-tab';
 import { AiPlatformSettings } from './ai-platform-settings';
 import { SystemHealthTab } from './system/system-health-tab';
 import { PlatformSettingsTab } from './settings/platform-settings-tab';
@@ -29,6 +32,7 @@ import { PlatformAuditTab } from './audit/platform-audit-tab';
 import { AdminWikiTab } from './wiki/admin-wiki-tab';
 import { TelemetryTab } from './telemetry/telemetry-tab';
 import { IncidentsTab } from './incidents/incidents-tab';
+import { StatusManagementTab } from './status/status-management-tab';
 
 export const AdminShell: React.FC = () => {
   const {
@@ -96,15 +100,17 @@ export const AdminShell: React.FC = () => {
         { id: 'overview', label: 'Сводка платформы', icon: LayoutDashboard, minRole: 'tech_support_l1' },
         { id: 'clinics', label: 'Клиники (Tenants)', icon: Building2, minRole: 'tech_support_l1' },
         { id: 'billing', label: 'Биллинг и Финансы', icon: CreditCard, minRole: 'tech_support_l2' },
+        { id: 'extensions', label: 'Расширения & Ключи', icon: Blocks, minRole: 'tech_support_l2' },
         { id: 'directory', label: 'Пользователи клиник', icon: Users, minRole: 'tech_support_l1' },
       ],
     },
     {
       title: 'Инфраструктура & SRE',
       items: [
+        { id: 'status', label: 'Страница статуса', icon: Activity, minRole: 'tech_support_l2' },
         { id: 'incidents', label: 'Инциденты & Алерты', icon: Zap, minRole: 'tech_support_l1' },
         { id: 'telemetry', label: 'Логи и Метрики', icon: LineChart, minRole: 'tech_support_l2' },
-        { id: 'system', label: 'Система & Хранилище', icon: Activity, minRole: 'tech_support_l2' },
+        { id: 'system', label: 'Система & Хранилище', icon: HardDrive, minRole: 'tech_support_l2' },
       ],
     },
     {
@@ -363,6 +369,8 @@ export const AdminShell: React.FC = () => {
 
           {activeTab === 'billing' && <BillingManagementTab />}
 
+          {activeTab === 'extensions' && <ExtensionsModerationTab />}
+
           {(activeTab === 'directory' || activeTab === 'users' || activeTab === 'staff') && (
             <UsersManagementTab
               onImpersonate={impersonateUser}
@@ -373,6 +381,8 @@ export const AdminShell: React.FC = () => {
           )}
 
           {activeTab === 'incidents' && <IncidentsTab onNavigateTab={handleTabChange} />}
+
+          {activeTab === 'status' && <StatusManagementTab />}
 
           {activeTab === 'telemetry' && <TelemetryTab />}
 
