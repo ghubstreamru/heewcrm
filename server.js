@@ -407,19 +407,15 @@ const IMPORT_STAGING_DIR = path.resolve(
 const DIST_DIR = path.resolve("dist");
 
 app.set("trust proxy", 1);
-app.use(express.static(DIST_DIR));
-
-// Robots.txt to prevent indexing of administrative and SRE endpoints
-app.get("/robots.txt", (_req, res) => {
-  res.type("text/plain").send(
-    "User-agent: *\nDisallow: /backoffice\nDisallow: /backoffice2\nDisallow: /admin\nDisallow: /api/\nDisallow: /metrics\nDisallow: /telemetry\nDisallow: /login\n"
-  );
-});
 
 // Security & Crawling Prevention Headers Middleware
 app.use((req, res, next) => {
   const path = (req.path || "").toLowerCase();
+  const host = (req.hostname || req.headers["x-forwarded-host"] || req.headers.host || "").toLowerCase();
   if (
+    host.startsWith("partner.heew.ru") ||
+    host.startsWith("partner.") ||
+    path.startsWith("/partner") ||
     path.startsWith("/backoffice") ||
     path.startsWith("/admin") ||
     path.startsWith("/api/admin") ||
@@ -432,6 +428,19 @@ app.use((req, res, next) => {
   }
   next();
 });
+
+// Robots.txt to prevent indexing of administrative, SRE, and partner endpoints
+app.get("/robots.txt", (req, res) => {
+  const host = (req.hostname || req.headers["x-forwarded-host"] || req.headers.host || "").toLowerCase();
+  if (host.startsWith("partner.heew.ru") || host.startsWith("partner.")) {
+    return res.type("text/plain").send("User-agent: *\nDisallow: /\n");
+  }
+  res.type("text/plain").send(
+    "User-agent: *\nDisallow: /backoffice\nDisallow: /backoffice2\nDisallow: /admin\nDisallow: /api/\nDisallow: /metrics\nDisallow: /telemetry\nDisallow: /login\nDisallow: /partner\n"
+  );
+});
+
+app.use(express.static(DIST_DIR));
 
 // Global Telemetry & Request Tracing Middleware
 app.use((req, res, next) => {

@@ -55,6 +55,19 @@ const AppContent: React.FC = () => {
     (w) => ['super_admin', 'tech_support_l1', 'tech_support_l2', 'tech_support_l3'].includes(w.role)
   );
 
+  // Запрет индексации партнёрского контура поисковыми системами
+  React.useEffect(() => {
+    if (isPartnerPage) {
+      let meta = document.querySelector('meta[name="robots"]');
+      if (!meta) {
+        meta = document.createElement('meta');
+        meta.setAttribute('name', 'robots');
+        document.head.appendChild(meta);
+      }
+      meta.setAttribute('content', 'noindex, nofollow, noarchive');
+    }
+  }, [isPartnerPage]);
+
   // Автоматический редирект и синхронизация URL в зависимости от роли пользователя
   React.useEffect(() => {
     if (!user || isAuthLoading || isImpersonating) return;
