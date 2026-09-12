@@ -175,6 +175,28 @@ try {
     items: (await db.get("SELECT COUNT(*) as c FROM inventory_items WHERE clinic_id = ?", [clinic.id])).c,
   };
 
+  // Reproduce a stale custom-role assignment from an older demo seed. The
+  // refresh must reconcile it instead of violating the membership PK.
+  const assignedRole = await db.get(
+    `SELECT mra.membership_id, mra.role_id
+       FROM membership_role_assignments mra
+       JOIN memberships m ON m.id = mra.membership_id
+      WHERE m.clinic_id = ? LIMIT 1`,
+    [clinic.id]
+  );
+  if (assignedRole) {
+    const alternateRole = await db.get(
+      "SELECT id FROM clinic_roles WHERE clinic_id = ? AND id != ? LIMIT 1",
+      [clinic.id, assignedRole.role_id]
+    );
+    if (alternateRole) {
+      await db.run(
+        "UPDATE membership_role_assignments SET role_id = ? WHERE membership_id = ?",
+        [alternateRole.id, assignedRole.membership_id]
+      );
+    }
+  }
+
   // Re-run seed on the same database
   await seedDemoData({ db, subdomain: "myclinic" });
 

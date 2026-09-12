@@ -385,13 +385,18 @@ export async function seedRichDemoData({
       );
       if (cRole) {
         const existingAssign = await db.get(
-          "SELECT membership_id FROM membership_role_assignments WHERE membership_id = ? AND role_id = ?",
-          [mem.id, cRole.id]
+          "SELECT membership_id, role_id FROM membership_role_assignments WHERE membership_id = ?",
+          [mem.id]
         );
         if (!existingAssign) {
           await db.run(
             "INSERT INTO membership_role_assignments (membership_id, role_id, assigned_by_account_id) VALUES (?, ?, ?)",
             [mem.id, cRole.id, 1]
+          );
+        } else if (existingAssign.role_id !== cRole.id) {
+          await db.run(
+            "UPDATE membership_role_assignments SET role_id = ?, assigned_by_account_id = ?, assigned_at = CURRENT_TIMESTAMP WHERE membership_id = ?",
+            [cRole.id, 1, mem.id]
           );
         }
       }
