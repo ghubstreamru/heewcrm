@@ -10,7 +10,7 @@ const temp = await mkdtemp(path.join(os.tmpdir(), "heew-reception-"));
 const databasePath = path.join(temp, "database.sqlite");
 await copyFile(process.env.RECEPTION_SMOKE_DATABASE || path.join(root, "database.sqlite"), databasePath);
 const fixture = await open({ filename: databasePath, driver: sqlite3.Database });
-const owner = await fixture.get("SELECT m.clinic_id clinicId,c.subdomain FROM memberships m JOIN accounts a ON a.id=m.account_id JOIN clinics c ON c.id=m.clinic_id WHERE a.email='owner@ibolit.ru' LIMIT 1");
+const owner = await fixture.get("SELECT m.clinic_id clinicId,c.subdomain FROM memberships m JOIN accounts a ON a.id=m.account_id JOIN clinics c ON c.id=m.clinic_id WHERE a.email='demo@heew.ru' LIMIT 1");
 const branch = owner ? await fixture.get("SELECT id,name FROM clinic_branches WHERE subdomain=? AND status='active' LIMIT 1", [owner.subdomain]) : null;
 const linked = owner ? await fixture.get("SELECT c.id clientId,c.full_name clientName,c.phone,p.id petId,p.alias petName FROM clients c JOIN pets p ON p.client_id=c.id AND p.clinic_id=c.clinic_id WHERE c.clinic_id=? AND c.status='active' AND p.status='active' LIMIT 1", [owner.clinicId]) : null;
 await fixture.close();
@@ -46,7 +46,7 @@ async function waitForServer() {
 
 try {
   await waitForServer();
-  const login = await request("/api/auth/login", json("POST", { identifier: "owner@ibolit.ru", password: "owner123" }));
+  const login = await request("/api/auth/login", json("POST", { identifier: "demo@heew.ru", password: "owner123" }));
   const cookie = (login.response.headers.get("set-cookie") || "").split(";")[0];
   if (!login.response.ok || !cookie) throw new Error("Owner login failed");
   const options = ok(await request("/api/reception/options", {}, cookie), "options");

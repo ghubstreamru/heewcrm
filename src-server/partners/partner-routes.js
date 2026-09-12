@@ -2,6 +2,7 @@ import bcrypt from "bcryptjs";
 import {
   getPartnerProfile,
   registerPartner,
+  updatePartnerProfile,
   listDeveloperApps,
   createDeveloperApp,
   requestPartnerPayout,
@@ -168,6 +169,39 @@ export function registerPartnerRoutes({
       });
 
       res.status(201).json({ profile });
+    })
+  );
+
+  // 2.1. Обновление профиля партнёра (контакты, реквизиты, промокод; статус не меняется)
+  app.patch(
+    "/api/partner/profile",
+    requireSession,
+    route(async (req, res) => {
+      const accountId = req.currentUser.account_id;
+      const {
+        companyName,
+        contactPhone,
+        contactMessenger,
+        websiteUrl,
+        integrationGoals,
+        payoutInn,
+        payoutDetails,
+        customReferralCode,
+      } = req.body || {};
+
+      const profile = await updatePartnerProfile(db, {
+        accountId,
+        companyName,
+        contactPhone,
+        contactMessenger,
+        websiteUrl,
+        integrationGoals,
+        payoutInn,
+        payoutDetails,
+        customReferralCode,
+      });
+
+      res.json({ profile });
     })
   );
 

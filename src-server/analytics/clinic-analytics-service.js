@@ -276,7 +276,7 @@ export function createClinicAnalyticsService({ db }) {
         );
         cogsCost = round(cogsResult?.total_cogs || 0, 2);
         cogsMovementsCount = Number(cogsResult?.cnt) || 0;
-      } catch (err) {
+      } catch {
         cogsCost = 0;
       }
 
@@ -290,7 +290,7 @@ export function createClinicAnalyticsService({ db }) {
           [clinic.id, compStartIso, compEndIso]
         );
         prevCogsCost = round(prevCogsResult?.total_cogs || 0, 2);
-      } catch (err) {
+      } catch {
         prevCogsCost = 0;
       }
 

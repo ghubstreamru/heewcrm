@@ -31,7 +31,7 @@ interface DynamicPlan {
   trial_days?: number;
 }
 
-export function formatTrialDays(days: number): string {
+function formatTrialDays(days: number): string {
   if (days <= 0) return "";
   const mod10 = days % 10;
   const mod100 = days % 100;

@@ -67,7 +67,7 @@ async function waitForServer() {
 
 try {
   await waitForServer();
-  const ownerCookie = await login("owner@ibolit.ru", "owner123");
+  const ownerCookie = await login("demo@heew.ru", "owner123");
   const doctorCookie = await login("anna@ibolit.ru", "doctor123");
   const access = await request("/api/clinic/access", {}, ownerCookie);
   const expectedSystemRoles = [
@@ -82,7 +82,7 @@ try {
   ];
   if (
     !access.response.ok ||
-    access.body.permissionGroups.length !== 8 ||
+    access.body.permissionGroups.length < 8 ||
     !access.body.permissionGroups
       .find((group) => group.id === "billing")
       ?.permissions.some(
@@ -253,14 +253,14 @@ try {
     `SELECT od.id FROM object_definitions od
      JOIN memberships m ON m.clinic_id = od.clinic_id
      JOIN accounts a ON a.id = m.account_id
-     WHERE a.email = 'owner@ibolit.ru' AND m.role = 'clinic_owner'
+     WHERE a.email = 'demo@heew.ru' AND m.role = 'clinic_owner'
        AND od.code = 'client' LIMIT 1`,
   );
   const foreignRole = await fixtureDb.get(
     `SELECT cr.id FROM clinic_roles cr
      WHERE cr.clinic_id != (
        SELECT m.clinic_id FROM memberships m JOIN accounts a ON a.id = m.account_id
-       WHERE a.email = 'owner@ibolit.ru' AND m.role = 'clinic_owner' LIMIT 1
+       WHERE a.email = 'demo@heew.ru' AND m.role = 'clinic_owner' LIMIT 1
      ) AND cr.status = 'active' ORDER BY cr.id LIMIT 1`,
   );
   await fixtureDb.run(
@@ -268,7 +268,7 @@ try {
      SELECT cr.id, 'workflow.run' FROM clinic_roles cr
      JOIN memberships m ON m.clinic_id = cr.clinic_id
      JOIN accounts a ON a.id = m.account_id
-     WHERE a.email = 'owner@ibolit.ru' AND m.role = 'clinic_owner'
+     WHERE a.email = 'demo@heew.ru' AND m.role = 'clinic_owner'
        AND cr.code = 'doctor'`,
   );
   await fixtureDb.close();

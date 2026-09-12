@@ -1,9 +1,11 @@
 import { spawn } from "node:child_process";
-import { copyFile, mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import sqlite3 from "sqlite3";
 import { open } from "sqlite";
+import { seedRichDemoData } from "../src-server/demo/rich-demo-seed-service.js";
+import { initializeTestDatabase } from "./test-fixture.mjs";
 
 const root = path.resolve(import.meta.dirname, "..");
 const temp = await mkdtemp(path.join(os.tmpdir(), "heew-r1-billing-"));
@@ -14,19 +16,19 @@ console.log("R1.5 AUDIT: SAAS PRICING, LIMITS ENFORCEMENT & BILLING ENGINE SUITE
 console.log("======================================================================");
 console.log(`[INFO] Setting up isolated SQLite sandbox: ${temp}`);
 
-// 1. Copy fixture database
-await copyFile(process.env.R1_BILLING_DATABASE || path.join(root, "database.sqlite"), databasePath);
+await initializeTestDatabase({ projectRoot: root, databasePath, sourceDatabase: process.env.R1_BILLING_DATABASE });
 
 // 2. Pre-startup database verification
 const db = await open({ filename: databasePath, driver: sqlite3.Database });
+await seedRichDemoData({ db });
 
 const ownerAccount = await db.get(
-  "SELECT a.id AS account_id, a.email, m.id AS membership_id, m.clinic_id, m.role FROM accounts a JOIN memberships m ON m.account_id = a.id WHERE lower(a.email) = 'owner@ibolit.ru'"
+  "SELECT a.id AS account_id, a.email, m.id AS membership_id, m.clinic_id, m.role FROM accounts a JOIN memberships m ON m.account_id = a.id WHERE lower(a.email) = 'demo@heew.ru'"
 );
 
 if (!ownerAccount) {
   await db.close();
-  throw new Error("[CRITICAL] Baseline fixture missing owner account owner@ibolit.ru");
+  throw new Error("[CRITICAL] Baseline fixture missing owner account demo@heew.ru");
 }
 
 console.log(`[INFO] Fixture verified: Clinic ${ownerAccount.clinic_id}, Owner Account ID ${ownerAccount.account_id}`);
@@ -43,6 +45,7 @@ const serverProcess = spawn(process.execPath, [path.join(root, "server.js")], {
     HOST: "127.0.0.1",
     PORT: String(port),
     NODE_ENV: "test",
+    DATABASE_PATH: databasePath,
     COOKIE_SECRET: "r1_billing_test_secret_for_cookies_key",
   },
   stdio: ["ignore", "pipe", "pipe"],
@@ -127,10 +130,10 @@ try {
   const loginRes = await fetch(`${origin}/api/auth/login`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ identifier: "owner@ibolit.ru", password: "owner123" }),
+    body: JSON.stringify({ identifier: "demo@heew.ru", password: "owner123" }),
   });
   const cookieHeader = (loginRes.headers.get("set-cookie") || "").split(";")[0];
-  assert(loginRes.status === 200, "Owner successfully authenticated with identifier 'owner@ibolit.ru'");
+  assert(loginRes.status === 200, "Owner successfully authenticated with identifier 'demo@heew.ru'");
 
   const subRes = await fetch(`${origin}/api/platform/subscription`, {
     headers: { Cookie: cookieHeader },

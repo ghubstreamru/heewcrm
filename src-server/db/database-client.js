@@ -144,6 +144,7 @@ export class PostgresDatabaseClient extends DatabaseClient {
     // In-memory relational storage for autonomous contract execution
     this.tables = new Map();
     this.sequences = new Map();
+    this.tableDefaults = new Map();
     this.inTransaction = false;
     this.snapshot = null;
     this._txQueue = Promise.resolve();
@@ -158,13 +159,17 @@ export class PostgresDatabaseClient extends DatabaseClient {
       snap.set(tName, rows.map((r) => ({ ...r })));
     }
     const seqSnap = new Map(this.sequences);
-    return { snap, seqSnap };
+    const defaultsSnap = new Map(
+      Array.from(this.tableDefaults.entries(), ([table, defaults]) => [table, new Map(defaults)]),
+    );
+    return { snap, seqSnap, defaultsSnap };
   }
 
   _restoreSnapshot(snapshot) {
     if (!snapshot) return;
     this.tables = snapshot.snap;
     this.sequences = snapshot.seqSnap;
+    this.tableDefaults = snapshot.defaultsSnap;
   }
 
   async exec(sql) {
@@ -188,6 +193,15 @@ export class PostgresDatabaseClient extends DatabaseClient {
         this.tables.set(tableName, []);
         this.sequences.set(tableName, 0);
       }
+      const defaults = new Map();
+      for (const definition of this._splitCommaList(createTableMatch[2])) {
+        const column = definition.match(/^"?([a-z0-9_]+)"?\s+/i)?.[1];
+        if (!column || /^(PRIMARY|UNIQUE|FOREIGN|CHECK|CONSTRAINT)$/i.test(column)) continue;
+        if (/DEFAULT\s+(?:CURRENT_TIMESTAMP|NOW\(\))/i.test(definition)) {
+          defaults.set(column, "current_timestamp");
+        }
+      }
+      this.tableDefaults.set(tableName, defaults);
       return;
     }
 
@@ -196,6 +210,7 @@ export class PostgresDatabaseClient extends DatabaseClient {
       const tableName = dropTableMatch[1];
       this.tables.delete(tableName);
       this.sequences.delete(tableName);
+      this.tableDefaults.delete(tableName);
     }
   }
 
@@ -339,13 +354,11 @@ export class PostgresDatabaseClient extends DatabaseClient {
         this.sequences.set(tableName, nextSeq);
         row.id = nextSeq;
       }
-      if (!row.created_at) {
-        row.created_at = new Date().toISOString();
+      for (const [column, defaultType] of this.tableDefaults.get(tableName) || []) {
+        if ((row[column] === undefined || row[column] === null) && defaultType === "current_timestamp") {
+          row[column] = new Date().toISOString();
+        }
       }
-      if (!row.updated_at) {
-        row.updated_at = new Date().toISOString();
-      }
-
       rows.push(row);
       return { id: row.id, lastID: row.id, changes: 1, rowCount: 1 };
     }
@@ -650,6 +663,7 @@ export class PostgresDatabaseClient extends DatabaseClient {
   async close() {
     this.tables.clear();
     this.sequences.clear();
+    this.tableDefaults.clear();
   }
 }
 

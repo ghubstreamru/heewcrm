@@ -180,15 +180,19 @@ export async function initializeExtensionPlatform(db) {
   await initializeExtensionLifecycle(db);
   await initializeExtensionCatalog(db);
 
-  // Автоматическая регистрация эталонного манифеста лаборатории
-  try {
-    const baseDir = process.env.PROJECT_ROOT || path.resolve(import.meta.dirname, "../..");
-    const referenceManifestPath = path.resolve(baseDir, "extensions/reference-lab/heew-extension.json");
-    const rawContent = await fs.readFile(referenceManifestPath, "utf8");
-    const parsed = JSON.parse(rawContent);
-    await registerPlatformExtension(db, parsed);
-  } catch (err) {
-    console.error("[WARNING] Could not load reference manifest:", err.message);
+  // Автоматическая регистрация эталонного манифеста лаборатории только по явному флагу.
+  // По умолчанию выключено, чтобы удаленные тестовые пакеты не возвращались при рестарте.
+  // Тестовый стенд включает флаг HEEW_SEED_REFERENCE_EXTENSIONS=1 (см. scripts/r1-extension-audit.mjs).
+  if (process.env.HEEW_SEED_REFERENCE_EXTENSIONS === "1") {
+    try {
+      const baseDir = process.env.PROJECT_ROOT || path.resolve(import.meta.dirname, "../..");
+      const referenceManifestPath = path.resolve(baseDir, "extensions/reference-lab/heew-extension.json");
+      const rawContent = await fs.readFile(referenceManifestPath, "utf8");
+      const parsed = JSON.parse(rawContent);
+      await registerPlatformExtension(db, parsed);
+    } catch (err) {
+      console.error("[WARNING] Could not load reference manifest:", err.message);
+    }
   }
 }
 

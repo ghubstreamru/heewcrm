@@ -316,6 +316,7 @@ export const BillingManagementTab: React.FC = () => {
     if (activeSubTab === 'invoices') {
       fetchInvoices();
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeSubTab, invoiceStatusFilter]);
 
   const fetchNpdData = async () => {
@@ -346,6 +347,7 @@ export const BillingManagementTab: React.FC = () => {
     if (activeSubTab === 'npd') {
       fetchNpdData();
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeSubTab, npdStatusFilter]);
 
   const handleOpenRegisterModal = (receipt: NpdReceiptItem) => {

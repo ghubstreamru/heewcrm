@@ -1579,7 +1579,7 @@ export async function seedRichDemoData({
         [
           targetApptId,
           subdomain,
-          a.branch?.id || branches[0].id,
+          clinicId,
           a.client.id,
           a.client.id,
           a.pet.id,
@@ -1606,7 +1606,7 @@ export async function seedRichDemoData({
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           subdomain,
-          a.branch?.id || branches[0].id,
+          clinicId,
           a.client.id,
           a.client.id,
           a.pet.id,
@@ -1633,6 +1633,23 @@ export async function seedRichDemoData({
         [clinicId, apptId]
       );
       const episodeId = ep?.id || crypto.randomUUID();
+      if (!ep) {
+        await db.run(
+          `INSERT INTO clinical_episodes (
+            id, clinic_id, branch_id, appointment_id, client_id, pet_id, doctor_membership_id, status
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            episodeId,
+            clinicId,
+            a.branch?.id || branches[0].id,
+            apptId,
+            a.client.id,
+            a.pet.id,
+            a.doctor.membershipId,
+            a.status === "done" ? "completed" : "active",
+          ]
+        );
+      }
 
       const recStatus = a.status === "done" ? "completed" : "draft";
       const recRes = await db.run(
@@ -2602,4 +2619,3 @@ export async function ensureFreshDemoData({
 
   return await activeSeedPromise;
 }
-

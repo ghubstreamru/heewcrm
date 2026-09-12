@@ -8,7 +8,7 @@ import { open } from "sqlite";
 const root=path.resolve(import.meta.dirname,".."),temp=await mkdtemp(path.join(os.tmpdir(),"heew-encounter-orders-")),databasePath=path.join(temp,"database.sqlite");
 await copyFile(path.join(root,"database.sqlite"),databasePath);
 const fixture=await open({filename:databasePath,driver:sqlite3.Database});
-const context=await fixture.get("SELECT m.clinic_id clinicId,c.subdomain,m.id ownerId FROM memberships m JOIN accounts a ON a.id=m.account_id JOIN clinics c ON c.id=m.clinic_id WHERE lower(a.email)='owner@ibolit.ru'");
+const context=await fixture.get("SELECT m.clinic_id clinicId,c.subdomain,m.id ownerId FROM memberships m JOIN accounts a ON a.id=m.account_id JOIN clinics c ON c.id=m.clinic_id WHERE lower(a.email)='demo@heew.ru'");
 const branch=await fixture.get("SELECT id FROM clinic_branches WHERE subdomain=? AND status='active' LIMIT 1",[context.subdomain]);
 const patient=await fixture.get("SELECT p.id petId,p.client_id clientId FROM pets p WHERE p.clinic_id=? AND p.status='active' LIMIT 1",[context.clinicId]);
 const staff=await fixture.all("SELECT m.id,m.role FROM memberships m WHERE m.clinic_id=? AND m.role!='client' AND m.is_banned=0",[context.clinicId]);
@@ -25,7 +25,7 @@ async function login(identifier,password){const result=await request("/api/auth/
 let checks=0;function check(condition,message){checks+=1;if(!condition)throw new Error(message);}function ok(result,label){check(result.response.ok,`${label}: ${result.response.status} ${JSON.stringify(result.body)}`);return result.body;}
 
 try{
-  await wait();const owner=await login("owner@ibolit.ru","owner123"),doctorUser=await login("anna@ibolit.ru","doctor123"),client=await login("maria@mail.ru","client123");
+  await wait();const owner=await login("demo@heew.ru","owner123"),doctorUser=await login("anna@ibolit.ru","doctor123"),client=await login("maria@mail.ru","client123");
   for(const permission of ["encounter_orders.view","encounter_orders.manage","encounter_orders.perform","encounter_orders.reverse"])check(owner.user.permissions.includes(permission)&&doctorUser.user.permissions.includes(permission),`Missing ${permission}`);
   const initial=ok(await request(`/api/clinical-episodes/appointments/${created.lastID}`,{},owner.cookie),"episode"),episodeId=initial.episode.id;
   check((await request(`/api/clinical-episodes/${episodeId}/order-lines`,{},client.cookie)).response.status===403,"Client accessed encounter order");

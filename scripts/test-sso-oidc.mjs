@@ -1,11 +1,46 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import crypto from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { initializeTestDatabase } from "./test-fixture.mjs";
 
-const BASE_URL = process.env.CRM_TEST_URL || "http://127.0.0.1:5000";
-const GRAFANA_SSO_CLIENT_SECRET = process.env.GRAFANA_SSO_CLIENT_SECRET;
-if (!GRAFANA_SSO_CLIENT_SECRET) {
-  console.error("GRAFANA_SSO_CLIENT_SECRET env var is required to run SSO tests.");
-  process.exit(1);
+const projectRoot = path.resolve(import.meta.dirname, "..");
+const testDir = await mkdtemp(path.join(os.tmpdir(), "heew-sso-smoke-"));
+const databasePath = path.join(testDir, "database.sqlite");
+await initializeTestDatabase({
+  projectRoot,
+  databasePath,
+  sourceDatabase: process.env.SSO_TEST_DATABASE,
+});
+const port = 5541;
+const BASE_URL = process.env.CRM_TEST_URL || `http://127.0.0.1:${port}`;
+const GRAFANA_SSO_CLIENT_SECRET = process.env.GRAFANA_SSO_CLIENT_SECRET || crypto.randomBytes(32).toString("hex");
+const server = process.env.CRM_TEST_URL ? null : spawn(process.execPath, [path.join(projectRoot, "server.js")], {
+  cwd: testDir,
+  env: {
+    ...process.env,
+    HOST: "127.0.0.1",
+    PORT: String(port),
+    NODE_ENV: "test",
+    DATABASE_PATH: databasePath,
+    GRAFANA_SSO_CLIENT_SECRET,
+  },
+  stdio: ["ignore", "pipe", "pipe"],
+  windowsHide: true,
+});
+let serverError = "";
+server?.stderr.on("data", (chunk) => { serverError += chunk.toString(); });
+
+if (server) {
+  for (let attempt = 0; attempt < 300; attempt += 1) {
+    try {
+      if ((await fetch(`${BASE_URL}/api/settings`)).ok) break;
+    } catch { /* starting */ }
+    if (attempt === 299) throw new Error(`SSO test server did not start: ${serverError}`);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
 }
 
 function base64UrlEncode(buffer) {
@@ -71,7 +106,7 @@ async function runSsoTests() {
   const doctorLoginRes = await fetch(`${BASE_URL}/api/auth/login`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ identifier: "doctor", password: "doctor123", subdomain: "myclinic" }),
+    body: JSON.stringify({ identifier: "anna@ibolit.ru", password: "doctor123", subdomain: "myclinic" }),
   });
   assert.equal(doctorLoginRes.status, 200, "Doctor login must succeed");
   const doctorCookie = (doctorLoginRes.headers.get("set-cookie") || "").split(";")[0];
@@ -93,7 +128,7 @@ async function runSsoTests() {
   const loginRes = await fetch(`${BASE_URL}/api/auth/login`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ identifier: "admin@heew.com", password: "admin123" }),
+    body: JSON.stringify({ identifier: "admin@heew.ru", password: "admin123" }),
   });
   assert.equal(loginRes.status, 200, "Admin login must succeed");
   const adminCookie = (loginRes.headers.get("set-cookie") || "").split(";")[0];
@@ -245,7 +280,15 @@ async function runSsoTests() {
   console.log("\nВСЕ ТЕСТЫ SSO / OAUTH 2.0 / OPENID CONNECT УСПЕШНО ПРОЙДЕНЫ [OK]!");
 }
 
-runSsoTests().catch((err) => {
+try {
+  await runSsoTests();
+} catch (err) {
   console.error("Ошибка при выполнении тестов SSO:", err);
-  process.exit(1);
-});
+  process.exitCode = 1;
+} finally {
+  if (server) {
+    server.kill();
+    await new Promise((resolve) => server.once("exit", resolve));
+  }
+  await rm(testDir, { recursive: true, force: true });
+}

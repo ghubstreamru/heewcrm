@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { open } from "sqlite";
 import sqlite3 from "sqlite3";
 import { createCopilot, initializeCopilot } from "../src-server/ai/copilot.js";
-import { executeDomainCommand } from "../src-server/domain/domain-commands.js";
 
 const db = await open({ filename: ":memory:", driver: sqlite3.Database });
 let scenarioCount = 0;

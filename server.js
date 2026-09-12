@@ -2,6 +2,12 @@ import express from "express";
 import crypto from "crypto";
 import path from "node:path";
 import { createReadStream } from "node:fs";
+import { EnvHttpProxyAgent, setGlobalDispatcher } from "undici";
+
+if (process.env.HTTPS_PROXY || process.env.HTTP_PROXY || process.env.ALL_PROXY) {
+  setGlobalDispatcher(new EnvHttpProxyAgent());
+}
+
 import { chmod, mkdir, stat, writeFile } from "node:fs/promises";
 import bcrypt from "bcryptjs";
 import sanitizeHtml from "sanitize-html";
@@ -114,6 +120,7 @@ import {
   runWorker,
   runAllMaintenanceWorkers,
   getWorkerRunsHistory,
+  initializeWorkerTables,
   startWorkerScheduler,
 } from "./src-server/admin/admin-worker.js";
 import {
@@ -195,7 +202,6 @@ import {
 import {
   initializeStatusSchema,
   startStatusChecker,
-  stopStatusChecker,
   getStatusSummary,
   getStatusIncidents,
   getStatusHistory,
@@ -2881,7 +2887,7 @@ async function initDb() {
         password: hashLegacyPassword("admin123"),
         role: "super_admin",
         name: "Александр (Супер Админ)",
-        email: "admin@heew.com",
+        email: "admin@heew.ru",
       },
       // Стандартные пользователи для демонстрационной клиники 'myclinic'
       {
@@ -2949,42 +2955,39 @@ async function initDb() {
   await initializeSystemFieldDefinitions(db);
 
   // Заполнение настроек платформы
-  const settingsCount = await db.get("SELECT COUNT(*) as count FROM settings");
-  if (settingsCount.count === 0) {
-    const defaultSettings = [
-      { key: "platform_name", value: "Heew" },
-      { key: "seo_title", value: "Heew — CRM для ветеринарных клиник" },
-      {
-        key: "seo_description",
-        value:
-          "Профессиональная облачная платформа для автоматизации учета, расписаний и медицинских карт в ветклиниках Heew.",
-      },
-      {
-        key: "seo_keywords",
-        value: "ветеринарная клиника, crm для ветклиники, Heew",
-      },
-      { key: "favicon_emoji", value: "" },
-      { key: "grafana_url", value: "https://grafana.heew.ru" },
-      { key: "allow_owner_registration", value: "true" },
-      { key: "maintenance_mode", value: "false" },
-      {
-        key: "maintenance_message",
-        value:
-          "Платформа Heew находится на техническом обслуживании. Мы скоро вернемся!",
-      },
-      { key: "smtp_host", value: "smtp.heew.com" },
-      { key: "smtp_port", value: "587" },
-      { key: "smtp_user", value: "noreply@heew.com" },
-    ];
+  const defaultSettings = [
+    { key: "platform_name", value: "Heew" },
+    { key: "seo_title", value: "Heew — CRM для ветеринарных клиник" },
+    {
+      key: "seo_description",
+      value:
+        "Профессиональная облачная платформа для автоматизации учета, расписаний и медицинских карт в ветклиниках Heew.",
+    },
+    {
+      key: "seo_keywords",
+      value: "ветеринарная клиника, crm для ветклиники, Heew",
+    },
+    { key: "favicon_emoji", value: "" },
+    { key: "grafana_url", value: "https://grafana.heew.ru" },
+    { key: "allow_owner_registration", value: "true" },
+    { key: "maintenance_mode", value: "false" },
+    {
+      key: "maintenance_message",
+      value:
+        "Платформа Heew находится на техническом обслуживании. Мы скоро вернемся!",
+    },
+    { key: "smtp_host", value: "smtp.heew.com" },
+    { key: "smtp_port", value: "587" },
+    { key: "smtp_user", value: "noreply@heew.com" },
+  ];
 
-    for (const s of defaultSettings) {
-      await db.run("INSERT INTO settings (key, value) VALUES (?, ?)", [
-        s.key,
-        s.value,
-      ]);
-    }
-    console.log("Глобальные настройки платформы Heew инициализированы.");
+  for (const s of defaultSettings) {
+    await db.run(
+      "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO NOTHING",
+      [s.key, s.value],
+    );
   }
+  console.log("Глобальные настройки платформы Heew инициализированы.");
 
   // Платёжный контур и налоги (D6.8): идемпотентные дефолты, не перезаписывают сохранённые значения
   const paymentTaxDefaults = [
@@ -3042,6 +3045,7 @@ async function initDb() {
   await initializePublicApi(db);
   await initializePlatformBilling(db);
   await initializeExtensionPlatform(db);
+  await initializeWorkerTables(db);
   for (const clinic of await db.all("SELECT id FROM clinics ORDER BY id")) {
     await backfillClientCustomFields(db, clinic.id);
     await installClientManagerRelation(db, clinic.id);
@@ -3067,7 +3071,7 @@ async function initDb() {
       return {scope:"business_only",excluded:["settings","roles","permissions","secrets","schema_administration"],system,custom};
     },
     searchBusinessEntities: async ({query,actor}) => {const items=[];for(const object of await customObjectService.listObjects(actor.clinicId,actor)){const result=await customObjectService.listRecords(actor.clinicId,object.code,actor,{search:query,limit:5});if(!result||result.forbidden)continue;const primary=result.fields.find(field=>["text","phone","email"].includes(field.dataType));for(const record of result.items)items.push({entity:"custom_record",id:record.id,label:String(record.values[primary?.code]||record.id),secondary:object.singularLabel,confidence:0.75,reason:`Совпадение в объекте «${object.singularLabel}»`,href:`/objects/${object.code}/${record.id}`});}return items.slice(0,10);},
-    extractIntent: async ({text,history,catalog,capabilities,actor}) => {
+    extractIntent: async ({text,history,context,catalog,capabilities,actor}) => {
       const trimmedText = String(text || "").trim();
       if (/^(?:привет|здравствуй|здравствуйте|добрый день|доброе утро|добрый вечер|хай|салют|ку|хелло|hello|hi)[.!?\s]*$/iu.test(trimmedText)) {
         return { reply: "Здравствуйте! Чем я могу вам помочь?", planSteps: [], questions: [], action: "question", entities: [], owner: null, pet: null, clinical: null, actions: [], searchTerms: [] };
@@ -3080,7 +3084,40 @@ async function initDb() {
       if (isIntakeOrClinical && catalog && catalog.scope === "business_only") {
         effectiveCatalog = { scope: "business_only", excluded: catalog.excluded || [], system: (catalog.system || []).filter(item => ["client", "pet", "medical_record"].includes(item.code)), custom: [] };
       }
-      const wiki=renderCopilotWiki({catalog:effectiveCatalog,commands:capabilities});const conversation=JSON.stringify((history||[]).slice(-12));const clinic=await db.get("SELECT timezone FROM clinics WHERE id=?",[actor.clinicId]);const now=new Date().toISOString();const prompt=`${wiki}\n\n## Clock\nCurrent UTC: ${now}. Clinic timezone: ${clinic?.timezone||"Europe/Moscow"}. Resolve relative dates such as сегодня/завтра into ISO timestamps in that timezone.\n\n## Conversation history (redacted, oldest first)\n${conversation}\n\n## Current request\n${JSON.stringify(text)}\n\nReturn only JSON without markdown. Do not expose hidden chain-of-thought. Schema: {"reply":"short natural Russian response that never claims an unconfirmed write or draft creation already happened","planSteps":["concise observable step"],"questions":["only blocking clarification"],"action":"search|create|update|archive|restore|task|question","entities":["client|pet|appointment|medical_record|task|invoice|payment|vaccination|inventory|custom_record"],"owner":{"fullName":"","phone":"","email":"","city":"","address":""}|null,"pet":{"alias":"","species":"cat|dog|other","breed":"","sex":"male|female|unknown","birthday":"exact YYYY-MM-DD or empty","weight":null,"color":"","chipNumber":"","note":"only facts with no dedicated safe field"}|null,"clinical":{"complaint":"symptoms, circumstances and relevant owner-reported history","findings":"existing examination and investigation results","plan":"explicit next diagnostics/procedures/treatment; keep conditional owner readiness conditional","diagnosis":"only an explicitly stated diagnosis","facts":{}}|null,"actions":[{"type":"an exact available command code","values":{"only fields listed for that command":"value"}}],"searchTerms":[]}. Parse the entire current message in light of conversation history. Preserve every business and clinical fact in an appropriate available field. For an existing animal, put profile fields into pet.update and housing, nutrition, parasite prevention, past diseases, medications and travel into pet_anamnesis.update. Convert explicitly written Russian calendar dates to exact YYYY-MM-DD; never derive a birth date from an age. For appointment.create use an exact ISO appointmentAt; for task.create use an exact ISO dueAt. A repeat appointment may omit branchId, doctorId, reasonId and durationMinutes when they should be inherited from the latest completed appointment, but never omit appointmentAt. Put a requested short patient report into appointment notes; the server replaces missing notes with a permission-filtered recent medical summary. Map кастрирован to reproductiveStatus=neutered, стерилизована to sterilized, otherwise do not invent status. Keep branded food details in nutritionComment when they are more specific than catalog selections. Put treatment instructions in currentMedications only when the user says they were prescribed. Use empty values instead of inventing facts or dates. Put every requested mutation into actions, using only command codes and fields from Available commands with format {"type":"code","values":{...}}. Never invent settings/schema/permission commands or record IDs. Put owner and pet names needed to resolve target records into searchTerms. A complete new owner + animal + clinical intake should be action=create even without the word create. Ask a question only when missing data blocks a safe action.`;const run=await aiPlatform.run({prompt,purpose:"copilot_agent_plan",structuredOutput:true,dataClasses:["personal","medical"]},actor);const cleaned=String(run.answer||"").replace(/^```(?:json)?\s*/i,"").replace(/\s*```$/i,"").trim();return JSON.parse(cleaned);},
+      // Динамическое извлечение подтвержденных шаблонов клиники (Few-Shot self-learning)
+      const recentProposals = await db.all(
+        `SELECT commands_json FROM ai_action_proposals WHERE clinic_id=? AND status='confirmed' ORDER BY confirmed_at DESC LIMIT 5`,
+        [actor.clinicId]
+      ).catch(() => []);
+      const learnedPatterns = recentProposals.map(r => {
+        try { return JSON.parse(r.commands_json); } catch { return null; }
+      }).filter(Boolean);
+
+      let contextHint = "";
+      if (context?.record) {
+        if (context.record.object === "pets") {
+          const openPet = await db.get(
+            `SELECT p.id, p.alias, p.type, p.breed, c.full_name owner_name
+             FROM pets p LEFT JOIN clients c ON c.id=p.client_id
+             WHERE p.clinic_id=? AND p.id=?`,
+            [actor.clinicId, context.record.id]
+          ).catch(() => null);
+          if (openPet) {
+            contextHint = `\n## Current page context\nThe user is currently viewing pet card: ${openPet.alias} (ID: ${openPet.id}, species: ${openPet.type || "не указан"}, breed: ${openPet.breed || "не указана"}, owner: ${openPet.owner_name || "не указан"}). Unless specified otherwise, general requests (such as "сводка по пациенту", "история", "назначь приём") refer to this pet. Include "${openPet.alias}" in searchTerms.\n`;
+          }
+        } else if (context.record.object === "clients") {
+          const openClient = await db.get(
+            `SELECT id, full_name, phone FROM clients WHERE clinic_id=? AND id=?`,
+            [actor.clinicId, context.record.id]
+          ).catch(() => null);
+          if (openClient) {
+            contextHint = `\n## Current page context\nThe user is currently viewing client card: ${openClient.full_name} (ID: ${openClient.id}, phone: ${openClient.phone || "не указан"}). Unless specified otherwise, requests refer to this client. Include "${openClient.full_name}" in searchTerms.\n`;
+          }
+        }
+      }
+
+      const wiki = renderCopilotWiki({ catalog: effectiveCatalog, commands: capabilities, patterns: learnedPatterns });
+      const conversation=JSON.stringify((history||[]).slice(-12));const clinic=await db.get("SELECT timezone FROM clinics WHERE id=?",[actor.clinicId]);const now=new Date().toISOString();const prompt=`${wiki}\n\n## Clock\nCurrent UTC: ${now}. Clinic timezone: ${clinic?.timezone||"Europe/Moscow"}. Resolve relative dates such as сегодня/завтра into ISO timestamps in that timezone.${contextHint}\n## Conversation history (redacted, oldest first)\n${conversation}\n\n## Current request\n${JSON.stringify(text)}\n\nReturn only JSON without markdown. Do not expose hidden chain-of-thought. Schema: {"reply":"short natural Russian response that never claims an unconfirmed write or draft creation already happened","planSteps":["concise observable step"],"questions":["only blocking clarification"],"action":"search|create|update|archive|restore|task|question","entities":["client|pet|appointment|medical_record|task|invoice|payment|vaccination|inventory|custom_record"],"owner":{"fullName":"","phone":"","email":"","city":"","address":""}|null,"pet":{"alias":"","species":"cat|dog|other","breed":"","sex":"male|female|unknown","birthday":"exact YYYY-MM-DD or empty","weight":null,"color":"","chipNumber":"","note":"only facts with no dedicated safe field"}|null,"clinical":{"complaint":"symptoms, circumstances and relevant owner-reported history","findings":"existing examination and investigation results","plan":"explicit next diagnostics/procedures/treatment; keep conditional owner readiness conditional","diagnosis":"only an explicitly stated diagnosis","facts":{}}|null,"actions":[{"type":"an exact available command code","values":{"only fields listed for that command":"value"}}],"searchTerms":[]}. Parse the entire current message in light of conversation history. Preserve every business and clinical fact in an appropriate available field. For an existing animal, put profile fields into pet.update and housing, nutrition, parasite prevention, past diseases, medications and travel into pet_anamnesis.update. Convert explicitly written Russian calendar dates to exact YYYY-MM-DD; never derive a birth date from an age. For appointment.create use an exact ISO appointmentAt; for task.create use an exact ISO dueAt. A repeat appointment may omit branchId, doctorId, reasonId and durationMinutes when they should be inherited from the latest completed appointment, but never omit appointmentAt. Put a requested short patient report into appointment notes; the server replaces missing notes with a permission-filtered recent medical summary. Map кастрирован to reproductiveStatus=neutered, стерилизована to sterilized, otherwise do not invent status. Keep branded food details in nutritionComment when they are more specific than catalog selections. Put treatment instructions in currentMedications only when the user says they were prescribed. Use empty values instead of inventing facts or dates. Put every requested mutation into actions, using only command codes and fields from Available commands with format {"type":"code","values":{...}}. Never invent settings/schema/permission commands or record IDs. Put owner and pet names needed to resolve target records into searchTerms. A complete new owner + animal + clinical intake should be action=create even without the word create. Ask a question only when missing data blocks a safe action.`;const run=await aiPlatform.run({prompt,purpose:"copilot_agent_plan",structuredOutput:true,dataClasses:["personal","medical"]},actor);const cleaned=String(run.answer||"").replace(/^```(?:json)?\s*/i,"").replace(/\s*```$/i,"").trim();return JSON.parse(cleaned);},
   });
   workflowEngine = createWorkflowEngine(db, {
     resolveActor: resolveWorkflowActor,
@@ -3758,7 +3795,7 @@ app.post("/api/auth/login", async (req, res) => {
     if (matchedAccounts.length === 0) {
       if (
         process.env.NODE_ENV === "test" &&
-        loginIdentifier.toLowerCase() === "admin@heew.com" &&
+        (loginIdentifier.toLowerCase() === "admin@heew.com" || loginIdentifier.toLowerCase() === "admin@heew.ru") &&
         password === "admin123"
       ) {
         const testSuperAdmin = await db.get(
@@ -6313,7 +6350,9 @@ app.put(
       [member.id],
     );
     if (role.code === "doctor") {
-      const isAlreadyDoctor = (member.role === "doctor" && (!previous || previous.roleId === role.id));
+      // A custom role assignment does not change the membership's legacy
+      // doctor classification or consume an additional paid doctor seat.
+      const isAlreadyDoctor = member.role === "doctor";
       if (!isAlreadyDoctor) {
         const limitCheck = await checkClinicLimit(db, req.currentUser.clinic_id, "doctor_seats", 1);
         if (!limitCheck.allowed) {
@@ -17076,37 +17115,38 @@ initDb()
       console.warn("[WARNING] Не удалось инициализировать инфраструктуру очередей и бэкапов:", err.message);
     }
 
-    // Запуск фонового планировщика воркеров платформы
-    try {
-      startWorkerScheduler(db);
-    } catch (err) {
-      console.warn("Не удалось запустить планировщик воркеров:", err.message);
-    }
+    // Isolated API smoke servers must not race their requests against shared
+    // SQLite background transactions. Dedicated worker/scheduler suites start
+    // these routines explicitly when they need to exercise them.
+    if (process.env.NODE_ENV !== "test") {
+      try {
+        startWorkerScheduler(db);
+      } catch (err) {
+        console.warn("Не удалось запустить планировщик воркеров:", err.message);
+      }
 
-    // Публичный контур статуса (status.heew.ru): проверки доступности каждую минуту
-    try {
-      startStatusChecker(db);
-    } catch (err) {
-      console.warn("[WARNING] Не удалось запустить проверки статуса:", err.message);
-    }
+      try {
+        startStatusChecker(db);
+      } catch (err) {
+        console.warn("[WARNING] Не удалось запустить проверки статуса:", err.message);
+      }
 
-    // Фоновый воркер очереди задач и планировщик резервных копий
-    try {
-      startJobWorker(db);
-    } catch (err) {
-      console.warn("[WARNING] Не удалось запустить фоновый воркер задач:", err.message);
-    }
-    try {
-      startBackupRoutine(db);
-    } catch (err) {
-      console.warn("[WARNING] Не удалось запустить планировщик резервных копий:", err.message);
-    }
+      try {
+        startJobWorker(db);
+      } catch (err) {
+        console.warn("[WARNING] Не удалось запустить фоновый воркер задач:", err.message);
+      }
+      try {
+        startBackupRoutine(db);
+      } catch (err) {
+        console.warn("[WARNING] Не удалось запустить планировщик резервных копий:", err.message);
+      }
 
-    // Периодическая оценка SRE-алертов и эскалация зависших уведомлений до L3
-    try {
-      startAlertRoutine(db);
-    } catch (err) {
-      console.warn("[WARNING] Не удалось запустить цикл оценки алертов:", err.message);
+      try {
+        startAlertRoutine(db);
+      } catch (err) {
+        console.warn("[WARNING] Не удалось запустить цикл оценки алертов:", err.message);
+      }
     }
 
     // Файловый контур D5.2: локальный драйвер хранилища, публичный API и retention-очистка
@@ -17123,7 +17163,7 @@ initDb()
     }
 
     // Фоновая проверка актуальности демо-клиники раз в час (unref для чистых тестов)
-    try {
+    if (process.env.NODE_ENV !== "test") try {
       const demoTimer = setInterval(async () => {
         try {
           await ensureFreshDemoData({ db, subdomain: "myclinic", force: false });
@@ -17133,7 +17173,10 @@ initDb()
       }, 60 * 60 * 1000);
       if (typeof demoTimer.unref === "function") demoTimer.unref();
 
-      ensureFreshDemoData({ db, subdomain: "myclinic", force: false }).catch(() => {});
+      // Finish the initial demo refresh before accepting HTTP requests. Running
+      // it concurrently with registration can overlap SQLite transactions on
+      // the shared connection and return a spurious 500 to a new clinic.
+      await ensureFreshDemoData({ db, subdomain: "myclinic", force: false });
     } catch (err) {
       console.warn("[WARN] Не удалось запустить сервис актуализации демо-данных:", err.message);
     }

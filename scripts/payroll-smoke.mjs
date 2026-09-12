@@ -10,7 +10,7 @@ await copyFile(process.env.PAYROLL_SMOKE_DATABASE||path.join(root,"database.sqli
 const now=Date.now(),periodStart=new Date(now-2*86400000).toISOString(),nightDay=new Intl.DateTimeFormat("en-CA",{timeZone:"Europe/Moscow",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date(now-86400000)),shiftStart=new Date(`${nightDay}T00:00:00+03:00`).toISOString(),shiftEnd=new Date(`${nightDay}T02:00:00+03:00`).toISOString();
 
 const fixture=await open({filename:databasePath,driver:sqlite3.Database});
-const context=await fixture.get("SELECT m.clinic_id clinicId,c.subdomain FROM memberships m JOIN accounts a ON a.id=m.account_id JOIN clinics c ON c.id=m.clinic_id WHERE lower(a.email)='owner@ibolit.ru'");
+const context=await fixture.get("SELECT m.clinic_id clinicId,c.subdomain FROM memberships m JOIN accounts a ON a.id=m.account_id JOIN clinics c ON c.id=m.clinic_id WHERE lower(a.email)='demo@heew.ru'");
 const branch=await fixture.get("SELECT id FROM clinic_branches WHERE subdomain=? AND status='active' ORDER BY id LIMIT 1",[context.subdomain]);
 const patient=await fixture.get("SELECT p.id petId,p.client_id clientId FROM pets p WHERE p.clinic_id=? AND p.status='active' LIMIT 1",[context.clinicId]);
 const staff=await fixture.all("SELECT m.id,m.role,a.email FROM memberships m JOIN accounts a ON a.id=m.account_id WHERE m.clinic_id=? AND m.role!='client'",[context.clinicId]);
@@ -42,7 +42,7 @@ let checks=0;function check(condition,message){checks+=1;if(!condition)throw new
 
 try{
   await wait();
-  const ownerUser=await login("owner@ibolit.ru","owner123"),doctorUser=await login("anna@ibolit.ru","doctor123"),client=await login("maria@mail.ru","client123");
+  const ownerUser=await login("demo@heew.ru","owner123"),doctorUser=await login("anna@ibolit.ru","doctor123"),client=await login("maria@mail.ru","client123");
   for(const permission of ["payroll.view","payroll.manage","payroll.approve","payroll.self.view"])check(ownerUser.user.permissions.includes(permission),`Owner missing ${permission}`);
   check(doctorUser.user.permissions.includes("payroll.self.view"),"Doctor is missing payroll self-view");
   check((await request("/api/payroll/context",{},doctorUser.cookie)).response.status===403,"Doctor accessed colleague payroll context");

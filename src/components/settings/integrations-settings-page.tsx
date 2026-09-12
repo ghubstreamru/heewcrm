@@ -571,7 +571,7 @@ export function IntegrationsSettingsPage({
                       </div>
                     </div>
                     <span className="rounded-full border border-purple-200 bg-purple-50 px-2 py-0.5 text-[10px] font-semibold text-purple-700">
-                      [АКТИВЕН]
+                      Активна
                     </span>
                   </div>
                   <p className="mt-3 text-xs leading-relaxed text-muted-foreground">

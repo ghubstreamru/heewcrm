@@ -11,7 +11,7 @@ const temp = await mkdtemp(path.join(os.tmpdir(), "heew-signatures-"));
 const databasePath = path.join(temp, "database.sqlite");
 await copyFile(process.env.DOCUMENT_SIGNATURES_SMOKE_DATABASE || path.join(root, "database.sqlite"), databasePath);
 const fixture = await open({ filename: databasePath, driver: sqlite3.Database });
-const context = await fixture.get(`SELECT m.clinic_id clinicId,c.subdomain FROM memberships m JOIN accounts a ON a.id=m.account_id JOIN clinics c ON c.id=m.clinic_id WHERE a.email='owner@ibolit.ru' LIMIT 1`);
+const context = await fixture.get(`SELECT m.clinic_id clinicId,c.subdomain FROM memberships m JOIN accounts a ON a.id=m.account_id JOIN clinics c ON c.id=m.clinic_id WHERE a.email='demo@heew.ru' LIMIT 1`);
 const branch = context && await fixture.get("SELECT id FROM clinic_branches WHERE subdomain=? AND status='active' LIMIT 1", [context.subdomain]);
 const patient = context && await fixture.get("SELECT c.id clientId,p.id petId FROM clients c JOIN pets p ON p.client_id=c.id AND p.clinic_id=c.clinic_id WHERE c.clinic_id=? AND c.status='active' AND p.status='active' LIMIT 1", [context.clinicId]);
 const doctor = context && await fixture.get("SELECT m.id,a.name FROM memberships m JOIN accounts a ON a.id=m.account_id WHERE m.clinic_id=? AND m.role='doctor' LIMIT 1", [context.clinicId]);
@@ -22,7 +22,7 @@ const appointment = await fixture.run(`INSERT INTO clinic_appointments
   SELECT ?,?,?,?,?,a.name,c.full_name,p.alias,?,30,'Подпись D2.6','planned','other',0
   FROM accounts a JOIN memberships m ON m.account_id=a.id JOIN clients c ON c.id=? JOIN pets p ON p.id=? WHERE m.id=?`,
   [context.subdomain,branch.id,patient.clientId,patient.petId,doctor.id,appointmentAt,patient.clientId,patient.petId,doctor.id]);
-const ownerAccount = await fixture.get("SELECT id FROM accounts WHERE email='owner@ibolit.ru'");
+const ownerAccount = await fixture.get("SELECT id FROM accounts WHERE email='demo@heew.ru'");
 const issuedHtml = "<h1>Памятка D2.6</h1><p>Проверяемый неизменяемый экземпляр</p>";
 const issuedDocument = await fixture.run(`INSERT INTO issued_documents
   (clinic_id,template_id,template_version,client_id,pet_id,form_type,title,format,rendered_html,rendered_docx_base64,variables_json,content_hash,issued_by_account_id)
@@ -41,7 +41,7 @@ let checks = 0; function check(condition, message) { checks += 1; if (!condition
 
 try {
   await wait();
-  const owner = await login("owner@ibolit.ru", "owner123");
+  const owner = await login("demo@heew.ru", "owner123");
   const doctorUser = await login("anna@ibolit.ru", "doctor123");
   const client = await login("maria@mail.ru", "client123");
   check(doctorUser.user.permissions.includes("document_signatures.view") && doctorUser.user.permissions.includes("document_signatures.sign"), "Doctor signature permissions are missing");

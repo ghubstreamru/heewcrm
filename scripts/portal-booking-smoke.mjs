@@ -53,6 +53,14 @@ const waitForServer = async () => {
 
 try {
   await waitForServer();
+  const bookingDateValue = new Date();
+  const daysUntilThursday = (4 - bookingDateValue.getDay() + 7) % 7 || 7;
+  bookingDateValue.setDate(bookingDateValue.getDate() + daysUntilThursday);
+  const bookingDate = [
+    bookingDateValue.getFullYear(),
+    String(bookingDateValue.getMonth() + 1).padStart(2, "0"),
+    String(bookingDateValue.getDate()).padStart(2, "0"),
+  ].join("-");
   const ownerCookie = await login("owner@ibolit.ru", "owner123");
   const clientCookie = await login("maria@mail.ru", "client123");
 
@@ -97,7 +105,7 @@ try {
   }
 
   console.log("Check 2: Slot fetching while disabled returns 403");
-  const slotsDisabled = await request(`/api/portal/booking/slots?date=2026-09-10`, {}, clientCookie);
+  const slotsDisabled = await request(`/api/portal/booking/slots?date=${bookingDate}`, {}, clientCookie);
   if (slotsDisabled.response.status !== 403) {
     throw new Error(`Expected 403 when booking disabled, got ${slotsDisabled.response.status}`);
   }
@@ -132,8 +140,8 @@ try {
     throw new Error(`Enabled booking info failed: ${JSON.stringify(infoEnabled.body)}`);
   }
 
-  console.log("Check 5: Slot generation for Thursday 2026-09-10 (10:00 to 14:00, 30 min)");
-  const slotsRes = await request(`/api/portal/booking/slots?date=2026-09-10&branchId=${branchId}&serviceId=${serviceId}`, {}, clientCookie);
+  console.log(`Check 5: Slot generation for Thursday ${bookingDate} (10:00 to 14:00, 30 min)`);
+  const slotsRes = await request(`/api/portal/booking/slots?date=${bookingDate}&branchId=${branchId}&serviceId=${serviceId}`, {}, clientCookie);
   if (!slotsRes.response.ok || slotsRes.body.slots.length !== 8) {
     throw new Error(`Expected 8 slots (4 hours * 2 slots/hr), got ${slotsRes.body.slots?.length}: ${JSON.stringify(slotsRes.body)}`);
   }
@@ -144,7 +152,7 @@ try {
     petId,
     branchId,
     serviceId,
-    requestedAt: "2026-09-10T10:30:00",
+    requestedAt: `${bookingDate}T10:30:00`,
     clientComment: "Котик немного чихает",
   }), clientCookie);
 

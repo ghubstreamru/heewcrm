@@ -51,6 +51,10 @@ import {
   invokeTestStandFunction,
   publishTestStandPackage,
 } from "./extension-test-stand-service.js";
+import {
+  getExtensionPurgeImpact,
+  purgePlatformExtension,
+} from "./extension-purge-service.js";
 
 function route(handler) {
   return async (req, res, next) => {
@@ -751,6 +755,17 @@ export function registerExtensionRoutes({ app, db, requireClinicUser, requirePer
     next();
   }
 
+  function requireSuperAdmin(req, res, next) {
+    if (req.currentUser?.role !== "super_admin") {
+      return res.status(403).json({
+        error: "Полное удаление расширения доступно только суперадминистратору платформы",
+        code: "forbidden",
+        requiredRole: "super_admin",
+      });
+    }
+    next();
+  }
+
   function requireExtensionViewer(req, res, next) {
     const user = req.currentUser;
     const isAuthorized =
@@ -1045,6 +1060,37 @@ export function registerExtensionRoutes({ app, db, requireClinicUser, requirePer
       });
 
       res.status(201).json(result);
+    })
+  );
+
+  // 41. Отчет о последствиях полного удаления пакета (без изменений)
+  app.get(
+    "/api/admin/extensions/:id/purge-impact",
+    authGuard,
+    requireSuperAdmin,
+    route(async (req, res) => {
+      const result = await getExtensionPurgeImpact(db, req.params.id);
+      res.json(result);
+    })
+  );
+
+  // 42. Полное удаление пакета из каталога платформы (только super_admin, с confirm:true)
+  app.delete(
+    "/api/admin/extensions/:id/purge",
+    authGuard,
+    requireSuperAdmin,
+    route(async (req, res) => {
+      const result = await purgePlatformExtension(db, {
+        extensionId: req.params.id,
+        confirm: req.body?.confirm,
+        deleteData: req.body?.deleteData !== false,
+        actor: {
+          accountId: req.currentUser.account_id,
+          membershipId: req.currentUser.id,
+        },
+      });
+
+      res.json(result);
     })
   );
 }

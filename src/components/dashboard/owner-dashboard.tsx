@@ -15,6 +15,7 @@ import {
   ArrowLeft,
   BarChart3,
   Bed,
+  Bot,
   Building2,
   Boxes,
   CalendarDays,
@@ -105,7 +106,7 @@ import { DoctorWorkdayPage } from "@/components/dashboard/doctor-workday-page";
 import { TasksPage } from "@/components/tasks/tasks-page";
 import { TelephonyPage } from "@/components/telephony/telephony-page";
 import { IncomingCallPanel } from "@/components/telephony/incoming-call-panel";
-import { CopilotSidebar } from "@/components/ai/copilot-sidebar";
+import { HeewAiWorkspacePage } from "@/components/ai/heew-ai-workspace";
 import { ProfilePage } from "@/components/profile/profile-page";
 import { InventoryPage } from "@/components/inventory/inventory-page";
 import { InpatientPage } from "@/components/inpatient/inpatient-page";
@@ -1901,6 +1902,13 @@ export const OwnerDashboard: React.FC = () => {
   const latestTabsRef = useRef(tabs);
   latestTabsRef.current = tabs;
   const authenticatedUserId = user?.id;
+  const isAiRoute = currentPath === "/ai" || currentPath.startsWith("/ai");
+  const lastNonAiRouteRef = useRef<string>("/");
+  useEffect(() => {
+    if (currentPath !== "/ai" && !currentPath.startsWith("/ai")) {
+      lastNonAiRouteRef.current = currentPath;
+    }
+  }, [currentPath]);
   const isClientsRoute =
     currentPath === "/clients" || currentPath.startsWith("/clients/");
   const isPetsRoute =
@@ -2067,6 +2075,7 @@ export const OwnerDashboard: React.FC = () => {
       (currentPath === "/settings/access" && permissions.includes("staff.manage")) ||
       (currentPath === "/settings/subscription" && (user?.role === "clinic_owner" || permissions.includes("clinic_settings.manage")));
     const routeAllowed =
+      (isAiRoute && permissions.includes("ai.use")) ||
       (isDashboardRoute && canViewDashboard) ||
       isProfileRoute ||
       (isDoctorWorkdayRoute && permissions.includes("appointments.view")) ||
@@ -2150,6 +2159,7 @@ export const OwnerDashboard: React.FC = () => {
     isReportsRoute,
     isInpatientRoute,
     isPayrollRoute,
+    isAiRoute,
     isClientsRoute,
     isDashboardRoute,
     isDoctorWorkdayRoute,
@@ -2255,10 +2265,19 @@ export const OwnerDashboard: React.FC = () => {
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key === "k") { e.preventDefault(); setSearchOpen(o => !o); }
+      if ((e.metaKey || e.ctrlKey) && (e.key === "j" || e.key === "J" || e.key === "о" || e.key === "О")) {
+        e.preventDefault();
+        if (isAiRoute) {
+          navigate(lastNonAiRouteRef.current || "/");
+        } else {
+          navigate("/ai" + (currentPath !== "/" ? `?from=${encodeURIComponent(currentPath)}` : ""));
+        }
+      }
     };
     document.addEventListener("keydown", handler);
     return () => document.removeEventListener("keydown", handler);
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentPath, isAiRoute, navigate]);
 
   useEffect(() => {
     setDashboardStorageReady(false);
@@ -2708,7 +2727,7 @@ export const OwnerDashboard: React.FC = () => {
     .filter((section) => section.items.length > 0);
 
   return (
-    <div className="min-h-screen overflow-x-hidden bg-zinc-50 text-foreground">
+    <div className={cn("overflow-x-hidden bg-zinc-50 text-foreground", isAiRoute ? "h-screen overflow-hidden flex flex-col" : "min-h-screen")}>
       {mobileNavOpen&&<button className="fixed inset-0 z-20 bg-black/35 lg:hidden" aria-label="Закрыть меню" onClick={()=>setMobileNavOpen(false)}/>}<aside className={cn("fixed inset-y-0 left-0 z-30 w-64 border-r border-border bg-card lg:flex lg:flex-col",mobileNavOpen?"flex flex-col":"hidden")}>
         <div className="flex h-12 items-center gap-3 border-b border-border px-5">
           <img src="/favicon.svg" alt="" className="size-7 shrink-0" />
@@ -2939,11 +2958,16 @@ export const OwnerDashboard: React.FC = () => {
         </div>}
       </aside>
 
-      <div className="lg:pl-64">
-        <header className="sticky top-0 z-20 border-b border-border bg-card">
+      <div className={cn("lg:pl-64", isAiRoute && "flex flex-1 flex-col min-h-0 h-full overflow-hidden")}>
+        <header className="sticky top-0 z-20 border-b border-border bg-card shrink-0">
           <div className="flex h-12 items-stretch justify-between"><Button variant="ghost" size="icon" className="m-2 mr-0 lg:hidden" aria-label="Открыть меню" onClick={()=>setMobileNavOpen(true)}><Menu/></Button>
             <div className="flex min-w-0 flex-1 items-stretch overflow-x-auto">
-              {isProfileRoute ? (
+              {isAiRoute ? (
+                <div className="flex h-full items-center gap-2 px-4 text-sm font-medium">
+                  <Bot className="size-4 text-primary" />
+                  Heew AI Workspace
+                </div>
+              ) : isProfileRoute ? (
                 <div className="flex h-full items-center gap-2 px-4 text-sm font-medium"><UserRound className="size-4 text-muted-foreground" />Мой профиль</div>
               ) : isClientsRoute ? (
                 <div className="flex h-full items-center gap-2 px-4 text-sm font-medium">
@@ -3116,6 +3140,39 @@ export const OwnerDashboard: React.FC = () => {
               <span className="flex-1 text-left">Поиск по клинике…</span>
               <kbd className="pointer-events-none rounded-md border bg-muted px-1.5 py-0.5 text-[10px] font-medium">⌘K</kbd>
             </button>
+
+            {user?.permissions.includes("ai.use") && (
+              <button
+                onClick={() => {
+                  if (isAiRoute) {
+                    navigate(lastNonAiRouteRef.current || "/");
+                  } else {
+                    navigate("/ai" + (currentPath !== "/" ? `?from=${encodeURIComponent(currentPath)}` : ""));
+                  }
+                }}
+                className={cn(
+                  "flex h-full shrink-0 items-center gap-2 border-r border-border px-3 text-sm font-medium transition-colors",
+                  isAiRoute
+                    ? "bg-primary text-primary-foreground font-semibold"
+                    : "text-foreground hover:bg-muted/80",
+                )}
+                title="Heew AI Workspace (⌘J / Ctrl+J)"
+                aria-label="Открыть Heew AI"
+              >
+                <Bot className={cn("size-4 shrink-0", isAiRoute ? "text-primary-foreground" : "text-primary")} />
+                <span className="font-semibold">Heew AI</span>
+                <kbd
+                  className={cn(
+                    "hidden lg:inline-flex pointer-events-none rounded border px-1.5 py-0.5 text-[10px] font-medium",
+                    isAiRoute
+                      ? "border-primary-foreground/30 bg-primary-foreground/15 text-primary-foreground"
+                      : "bg-muted text-muted-foreground",
+                  )}
+                >
+                  ⌘J
+                </kbd>
+              </button>
+            )}
 
             <div className="flex h-full max-w-[calc(100vw-4rem)] shrink-0 items-center overflow-x-auto lg:max-w-none lg:overflow-visible">
               {isDashboardRoute && (
@@ -3304,7 +3361,7 @@ export const OwnerDashboard: React.FC = () => {
         {telephonyEnabled && <IncomingCallPanel navigate={navigate} />}
 
         {/* Плашка активного обещанного платежа (траста) с кнопкой быстрой оплаты */}
-        {clinicSubscriptionInfo?.isTrustActive && (
+        {!isAiRoute && clinicSubscriptionInfo?.isTrustActive && (
           <div className="mx-3 lg:mx-4 mt-2 px-4 py-2.5 rounded-xl border border-indigo-300 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
             <div className="flex items-center gap-2.5 text-indigo-950 dark:text-indigo-200 text-xs sm:text-sm">
               <Clock3 className="size-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
@@ -3328,7 +3385,8 @@ export const OwnerDashboard: React.FC = () => {
         )}
 
         {/* Информационная плашка за неделю (<= 7 дней) до конца тарифа — БЕЗ кнопки */}
-        {!clinicSubscriptionInfo?.isTrustActive &&
+        {!isAiRoute &&
+          !clinicSubscriptionInfo?.isTrustActive &&
           typeof clinicSubscriptionInfo?.daysRemaining === 'number' &&
           clinicSubscriptionInfo.daysRemaining <= 7 &&
           clinicSubscriptionInfo.daysRemaining >= 0 &&
@@ -3354,8 +3412,11 @@ export const OwnerDashboard: React.FC = () => {
           "min-w-0 space-y-3 p-3 lg:p-4",
           isDashboardRoute && "min-h-[calc(100vh-3rem)] bg-zinc-50/70",
           isPetsRoute && isPetEditRoute && "lg:p-0 lg:space-y-0",
+          isAiRoute && "p-0 lg:p-0 space-y-0 flex-1 min-h-0 h-full overflow-hidden",
         )}>
-          {isProfileRoute ? (
+          {isAiRoute ? (
+            <HeewAiWorkspacePage route={currentPath} navigate={navigate} />
+          ) : isProfileRoute ? (
             <ProfilePage />
           ) : isPetsRoute && isPetEditRoute ? (
             <PetEditPage petId={selectedPetId!} navigate={navigate} />
@@ -3638,8 +3699,6 @@ export const OwnerDashboard: React.FC = () => {
           )}
         </main>
       </div>
-
-      {user?.permissions.includes("ai.use") && <CopilotSidebar route={currentPath} navigate={navigate} />}
 
       <Dialog open={explanationWidgetId !== null} onOpenChange={(open) => !open && setExplanationWidgetId(null)}>
         <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg">

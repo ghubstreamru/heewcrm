@@ -12,7 +12,7 @@ const tempDir = await mkdtemp(path.join(os.tmpdir(), "heew-telephony-smoke-"));
 const databasePath = path.join(tempDir, "database.sqlite");
 await copyFile(process.env.TELEPHONY_SMOKE_DATABASE || path.join(projectRoot, "database.sqlite"), databasePath);
 const fixture = await open({ filename: databasePath, driver: sqlite3.Database });
-const owner = await fixture.get("SELECT m.id AS membershipId, m.clinic_id AS clinicId FROM memberships m JOIN accounts a ON a.id=m.account_id WHERE a.email='owner@ibolit.ru' LIMIT 1");
+const owner = await fixture.get("SELECT m.id AS membershipId, m.clinic_id AS clinicId FROM memberships m JOIN accounts a ON a.id=m.account_id WHERE a.email='demo@heew.ru' LIMIT 1");
 const client = await fixture.get("SELECT id, full_name AS name, phone FROM clients WHERE clinic_id=? AND length(replace(replace(phone,' ',''),'+',''))>=7 LIMIT 1", [owner.clinicId]);
 await fixture.close();
 if (!owner || !client) throw new Error("Telephony fixture is missing");
@@ -57,7 +57,7 @@ async function waitForServer() {
 
 try {
   await waitForServer();
-  const login = await request("/api/auth/login", json("POST", { identifier: "owner@ibolit.ru", password: "owner123" }));
+  const login = await request("/api/auth/login", json("POST", { identifier: "demo@heew.ru", password: "owner123" }));
   if (!login.response.ok) throw new Error(`Login failed: ${JSON.stringify(login.body)}`);
   const cookie = (login.response.headers.get("set-cookie") || "").split(";")[0];
 

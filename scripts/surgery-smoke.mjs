@@ -10,7 +10,7 @@ const temp = await mkdtemp(path.join(os.tmpdir(), "heew-surgery-"));
 const databasePath = path.join(temp, "database.sqlite");
 await copyFile(process.env.SURGERY_SMOKE_DATABASE || path.join(root, "database.sqlite"), databasePath);
 const fixture = await open({ filename: databasePath, driver: sqlite3.Database });
-const context = await fixture.get(`SELECT m.clinic_id clinicId,c.subdomain FROM memberships m JOIN accounts a ON a.id=m.account_id JOIN clinics c ON c.id=m.clinic_id WHERE a.email='owner@ibolit.ru' LIMIT 1`);
+const context = await fixture.get(`SELECT m.clinic_id clinicId,c.subdomain FROM memberships m JOIN accounts a ON a.id=m.account_id JOIN clinics c ON c.id=m.clinic_id WHERE a.email='demo@heew.ru' LIMIT 1`);
 const branch = context && await fixture.get("SELECT id FROM clinic_branches WHERE subdomain=? AND status='active' LIMIT 1", [context.subdomain]);
 const patient = context && await fixture.get("SELECT c.id clientId,p.id petId FROM clients c JOIN pets p ON p.client_id=c.id AND p.clinic_id=c.clinic_id WHERE c.clinic_id=? AND c.status='active' AND p.status='active' LIMIT 1", [context.clinicId]);
 const doctor = context && await fixture.get("SELECT m.id,a.name FROM memberships m JOIN accounts a ON a.id=m.account_id WHERE m.clinic_id=? AND m.role='doctor' LIMIT 1", [context.clinicId]);
@@ -34,7 +34,7 @@ let checks=0;function check(condition,message){checks+=1;if(!condition)throw new
 
 try{
   await wait();
-  const owner=await login("owner@ibolit.ru","owner123"),doctorUser=await login("anna@ibolit.ru","doctor123"),client=await login("maria@mail.ru","client123");
+  const owner=await login("demo@heew.ru","owner123"),doctorUser=await login("anna@ibolit.ru","doctor123"),client=await login("maria@mail.ru","client123");
   for(const permission of ["surgery.view","surgery.manage","surgery.materials","surgery.complete"])check(doctorUser.user.permissions.includes(permission),`Doctor missing ${permission}`);
   check(!doctorUser.user.permissions.includes("inventory.manage"),"Doctor unexpectedly manages inventory");
   const started=ok(await request(`/api/appointments/${appointment.lastID}/start`,json({}),owner.cookie),"start appointment");

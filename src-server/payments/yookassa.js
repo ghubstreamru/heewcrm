@@ -79,7 +79,7 @@ export function createYooKassaClient({ shopId, secretKey, baseUrl = YOOKASSA_API
         headers,
         body: body ? JSON.stringify(body) : undefined,
       });
-    } catch (e) {
+    } catch {
       throw problem(502, 'yookassa_unreachable', 'YooKassa временно недоступна, повторите позже');
     }
     const text = await response.text().catch(() => '');

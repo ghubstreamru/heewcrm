@@ -344,6 +344,15 @@ export async function initializeObjectDefinitions(db) {
 
 export async function installSystemObjectDefinitions(db, clinicId) {
   const tenantId = requireClinicId(clinicId);
+  // A new clinic must own an explicit schema-version row before any metadata
+  // bootstrap runs. Relying solely on change-log triggers leaves downstream
+  // audited installers vulnerable to observing version 0 on a fresh tenant.
+  await db.run(
+    `INSERT INTO metadata_schema_versions (clinic_id, current_version, updated_at)
+     VALUES (?, 0, CURRENT_TIMESTAMP)
+     ON CONFLICT(clinic_id) DO NOTHING`,
+    [tenantId],
+  );
   for (const definition of SYSTEM_OBJECT_MANIFEST) {
     const apiName = resolveDefinitionApiName(definition, "object", {
       allowReserved: true,
@@ -390,6 +399,12 @@ export async function installSystemObjectDefinitions(db, clinicId) {
       ],
     );
   }
+  await db.run(
+    `UPDATE metadata_schema_versions
+     SET current_version = 1, updated_at = CURRENT_TIMESTAMP
+     WHERE clinic_id = ? AND current_version < 1`,
+    [tenantId],
+  );
 }
 
 export async function initializeSystemObjectDefinitions(db) {

@@ -93,6 +93,7 @@ export const BillingPaymentsSubtab: React.FC<BillingPaymentsSubtabProps> = ({
 
   useEffect(() => {
     fetchPayments();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [statusFilter]);
 
   const handleRefundSubmit = async (e: React.FormEvent) => {

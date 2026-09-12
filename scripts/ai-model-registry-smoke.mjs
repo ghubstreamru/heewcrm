@@ -10,7 +10,7 @@ const root=path.resolve(import.meta.dirname,".."); const temp=await mkdtemp(path
 const server=spawn(process.execPath,[path.join(root,"server.js")],{cwd:temp,env:{...process.env,HOST:"127.0.0.1",PORT:String(port),NODE_ENV:"test",HEEW_DEMO_MODE:"1",HEEW_AI_ENCRYPTION_KEY:"test-ai-vault-master-key",IMPORT_STAGING_DIR:path.join(temp,"imports")},stdio:["ignore","pipe","pipe"],windowsHide:true});let stderr="";server.stderr.on("data",x=>stderr+=x);
 const req=async(url,options={},cookie="")=>{const headers=new Headers(options.headers||{});if(cookie)headers.set("cookie",cookie);const response=await fetch(base+url,{...options,headers});return{response,body:await response.json().catch(()=>({}))}};const json=(method,body)=>({method,headers:{"content-type":"application/json"},body:JSON.stringify(body)});
 async function login(identifier,password){const x=await req("/api/auth/login",json("POST",{identifier,password}));assert.equal(x.response.status,200,JSON.stringify(x.body));return(x.response.headers.get("set-cookie")||"").split(";")[0]}
-for(let i=0;i<120;i++){try{if((await fetch(base+"/api/settings")).ok)break}catch{}await new Promise(r=>setTimeout(r,100));if(i===119)throw new Error(stderr)}
+for(let i=0;i<300;i++){try{if((await fetch(base+"/api/settings")).ok)break}catch{}await new Promise(r=>setTimeout(r,100));if(i===299)throw new Error(stderr)}
 try{
  const admin=await login("admin@heew.com","admin123"),owner=await login("owner@ibolit.ru","owner123"),doctor=await login("anna@ibolit.ru","doctor123");
  assert.equal((await req("/api/admin/ai/catalog",{},owner)).response.status,403,"clinic owner must not access platform secrets");

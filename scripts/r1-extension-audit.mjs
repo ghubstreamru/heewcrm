@@ -133,6 +133,7 @@ const serverProcess = spawn(process.execPath, [path.join(root, "server.js")], {
     PORT: String(port),
     NODE_ENV: "test",
     COOKIE_SECRET: "r1_extension_test_secret_for_cookies_key",
+    HEEW_SEED_REFERENCE_EXTENSIONS: "1",
   },
   stdio: ["ignore", "pipe", "pipe"],
 });

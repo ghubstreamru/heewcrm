@@ -69,6 +69,28 @@ try {
   if (registration.response.status !== 201 || !registration.body.password)
     throw new Error(`Registration failed: ${JSON.stringify(registration.body)}`);
 
+  const duplicateRegistration = await request(
+    "/api/auth/register-owner",
+    json({
+      name: "Повторный владелец",
+      phone: "+7 900 000-00-01",
+      email: "duplicate-dashboard@example.test",
+      clinicName: "Повторная клиника",
+      city: "Москва",
+      address: "Тестовый адрес",
+      staffSize: "1-5",
+      subdomain: "empty-dashboard",
+    }),
+  );
+  if (
+    duplicateRegistration.response.status !== 409 ||
+    duplicateRegistration.body.code !== "subdomain_conflict"
+  ) {
+    throw new Error(
+      `Duplicate registration must return subdomain_conflict 409: ${JSON.stringify(duplicateRegistration.body)}`,
+    );
+  }
+
   const login = await request(
     "/api/auth/login",
     json({

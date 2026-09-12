@@ -318,7 +318,7 @@ export function ClientPortalAccessCard({
         {status === "active" && (
           <span className="inline-flex items-center gap-1 rounded-md bg-emerald-500/10 px-2 py-0.5 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
             <ShieldCheck className="size-3" />
-            [АКТИВЕН]
+            Активен
           </span>
         )}
         {status === "suspended" && (

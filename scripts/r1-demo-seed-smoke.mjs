@@ -1,9 +1,10 @@
-import { copyFile, mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import sqlite3 from "sqlite3";
 import { open } from "sqlite";
 import { seedDemoData, resetDemoDatabase } from "../src-server/demo/demo-seed-service.js";
+import { initializeTestDatabase } from "./test-fixture.mjs";
 
 const root = path.resolve(import.meta.dirname, "..");
 const temp = await mkdtemp(path.join(os.tmpdir(), "heew-r1-demo-"));
@@ -14,10 +15,10 @@ console.log("R1.3 AUDIT: DETERMINISTIC DEMO SEED & SAFE RESET SUITE");
 console.log("======================================================================");
 console.log(`[INFO] Isolated test sandbox in: ${temp}`);
 
-// Copy base fixture database
-await copyFile(path.join(root, "database.sqlite"), databasePath);
+await initializeTestDatabase({ projectRoot: root, databasePath });
 
 let checks = 0;
+let db;
 function check(condition, message) {
   checks += 1;
   if (!condition) throw new Error(`[FAIL] ${message}`);
@@ -28,13 +29,19 @@ try {
   // STEP 1: Execute Seed on Database
   // =========================================================================
   console.log("\n--- [STEP 1] Execute Seed on Database ---");
-  const db = await open({ filename: databasePath, driver: sqlite3.Database });
+  db = await open({ filename: databasePath, driver: sqlite3.Database });
 
   const seedResult = await seedDemoData({ db, subdomain: "myclinic" });
   check(Boolean(seedResult.clinicId), "Seed returned clinic ID");
   check(seedResult.branchesCount >= 2, "Seed reported at least 2 branches");
   check(seedResult.clientsCount >= 4, "Seed reported at least 4 clients");
   check(seedResult.petsCount >= 5, "Seed reported at least 5 pets");
+
+  // Verify the persisted state through a fresh connection. Besides matching a
+  // real application restart, this prevents pending sqlite statement cleanup
+  // from the large seed transaction from blocking the audit read phase.
+  await db.close();
+  db = await open({ filename: databasePath, driver: sqlite3.Database });
 
   // =========================================================================
   // STEP 2: Deep Entity & Relationship Verification
@@ -52,7 +59,7 @@ try {
     "SELECT a.email, m.role FROM accounts a JOIN memberships m ON m.account_id = a.id WHERE m.clinic_id = ?",
     [clinic.id]
   );
-  check(accounts.some(a => a.email === "owner@ibolit.ru" && a.role === "clinic_owner"), "Owner account seeded with clinic_owner role");
+  check(accounts.some(a => a.email === "demo@heew.ru" && a.role === "clinic_owner"), "Owner account seeded with clinic_owner role");
   check(accounts.some(a => a.email === "anna@ibolit.ru" && a.role === "doctor"), "Doctor Anna seeded with doctor role");
   check(accounts.some(a => a.email === "kuznetsov@ibolit.ru" && a.role === "doctor"), "Doctor Kuznetsov seeded with doctor role");
   check(accounts.some(a => a.email === "maria@mail.ru" && a.role === "client"), "Client Maria seeded with client role");
@@ -186,6 +193,7 @@ try {
   check(countSnapshot1.items === countSnapshot2.items, "Inventory items count unchanged after second seed");
 
   await db.close();
+  db = null;
   console.log(`[PASS] Step 3 passed: 100% idempotent; second seed produced zero duplicate records.`);
 
   // =========================================================================
@@ -229,6 +237,9 @@ try {
   console.log("======================================================================");
 
 } finally {
+  if (db) {
+    try { await db.close(); } catch {}
+  }
   try {
     await rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
   } catch {}

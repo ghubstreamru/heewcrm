@@ -8,6 +8,10 @@ import {
   Layers,
   Loader2,
   Lock,
+  Play,
+  Sparkles,
+  CheckCircle2,
+  XCircle,
 } from "lucide-react";
 import {
   Dialog,
@@ -58,16 +62,26 @@ interface ExtensionReviewDialogProps {
   extensionId: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  manifest?: Record<string, unknown>;
+  version?: string;
+  onActionCompleted?: () => void;
 }
 
 export function ExtensionReviewDialog({
   extensionId,
   open,
   onOpenChange,
+  manifest,
+  version,
+  onActionCompleted,
 }: ExtensionReviewDialogProps) {
   const [data, setData] = useState<ReviewPermissionsData | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [simRunning, setSimRunning] = useState(false);
+  const [simSummary, setSimSummary] = useState<string | null>(null);
+  const [simError, setSimError] = useState<string | null>(null);
+  const [signing, setSigning] = useState(false);
 
   const loadData = useCallback(async () => {
     if (!extensionId || !open) return;
@@ -93,8 +107,62 @@ export function ExtensionReviewDialog({
   useEffect(() => {
     if (open) {
       void loadData();
+      setSimSummary(null);
+      setSimError(null);
     }
   }, [open, loadData]);
+
+  const runSimulation = async () => {
+    if (!manifest) {
+      setSimError("Манифест пакета недоступен для проверки");
+      return;
+    }
+    setSimRunning(true);
+    setSimError(null);
+    setSimSummary(null);
+    try {
+      const res = await fetch("/api/admin/extensions/test-stand/simulate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({ manifest }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || "Ошибка проверки в песочнице");
+      const passed = json?.summary?.passed ?? 0;
+      const total = json?.summary?.totalStages ?? 0;
+      const failed = json?.summary?.failed ?? 0;
+      setSimSummary(
+        json.success
+          ? `Песочница: пройдено ${passed}/${total}`
+          : `Песочница: провалено этапов ${failed} из ${total}`
+      );
+    } catch (err: unknown) {
+      setSimError(err instanceof Error ? err.message : "Ошибка проверки");
+    } finally {
+      setSimRunning(false);
+    }
+  };
+
+  const handleSign = async () => {
+    setSigning(true);
+    try {
+      const res = await fetch(`/api/admin/extensions/${extensionId}/sign`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({ version: version || data?.version }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || "Ошибка подписания пакета");
+      await loadData();
+      onActionCompleted?.();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Ошибка подписания");
+    } finally {
+      setSigning(false);
+    }
+  };
 
   const renderRiskBadge = (risk: "high" | "medium" | "low") => {
     if (risk === "high") {
@@ -303,6 +371,62 @@ export function ExtensionReviewDialog({
                   </span>
                 </div>
               </div>
+            </div>
+            {/* Проверка и подпись — замена отдельных вкладок стенда и ключей */}
+            <div className="rounded-lg border bg-muted/30 p-3 space-y-2">
+              <h5 className="font-semibold text-foreground flex items-center gap-1.5">
+                <Play className="size-4 text-emerald-600" />
+                Проверка и подпись
+              </h5>
+              <p className="text-[11px] text-muted-foreground">
+                Прогон изолированной песочницы и подпись корневым ключом платформы. Реестр сторонних ключей больше не вынесен в отдельную вкладку.
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void runSimulation()}
+                  disabled={simRunning || !manifest}
+                  className="h-7 text-xs gap-1.5"
+                  title={manifest ? "Проверить пакет в изолированной песочнице" : "Манифест недоступен"}
+                >
+                  {simRunning ? (
+                    <Loader2 className="size-3.5 animate-spin" />
+                  ) : (
+                    <Play className="size-3.5" />
+                  )}
+                  {simRunning ? "Проверка..." : "Проверить в песочнице"}
+                </Button>
+                {!data.signature?.valid && (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => void handleSign()}
+                    disabled={signing}
+                    className="h-7 text-xs gap-1.5"
+                    title="Подписать манифест официальным корневым ключом Heew"
+                  >
+                    {signing ? (
+                      <Loader2 className="size-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="size-3.5 text-amber-500" />
+                    )}
+                    {signing ? "Подписание..." : "Подписать корневым ключом"}
+                  </Button>
+                )}
+              </div>
+              {simSummary && (
+                <p className="flex items-center gap-1.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                  <CheckCircle2 className="size-3.5" />
+                  {simSummary}
+                </p>
+              )}
+              {simError && (
+                <p className="flex items-center gap-1.5 text-[11px] font-medium text-destructive">
+                  <XCircle className="size-3.5" />
+                  {simError}
+                </p>
+              )}
             </div>
           </div>
         ) : null}

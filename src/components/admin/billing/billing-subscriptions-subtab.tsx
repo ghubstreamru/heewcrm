@@ -122,6 +122,7 @@ export const BillingSubscriptionsSubtab: React.FC<BillingSubscriptionsSubtabProp
 
   useEffect(() => {
     fetchSubscriptions();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [statusFilter, search]);
 
   // Обработчик продления подписки

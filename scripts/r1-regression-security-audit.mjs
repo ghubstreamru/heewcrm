@@ -1,11 +1,13 @@
 import { spawn } from "node:child_process";
-import { copyFile, mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import sqlite3 from "sqlite3";
 import { open } from "sqlite";
 import { createDatabaseClient } from "../src-server/db/database-client.js";
 import { DIALECTS } from "../src-server/db/dialect.js";
+import { seedRichDemoData } from "../src-server/demo/rich-demo-seed-service.js";
+import { initializeTestDatabase } from "./test-fixture.mjs";
 import {
   initializeBackupRegistrySchema,
   createEncryptedBackup,
@@ -25,21 +27,25 @@ console.log("R1.2 AUDIT: END-TO-END REGRESSION, SECURITY & TENANT ISOLATION SUIT
 console.log("======================================================================");
 console.log(`[INFO] Initializing isolated test sandbox in: ${temp}`);
 
-// 1. Copy fixture database
-await copyFile(process.env.R1_SECURITY_DATABASE || path.join(root, "database.sqlite"), databasePath);
+await initializeTestDatabase({ projectRoot: root, databasePath, sourceDatabase: process.env.R1_SECURITY_DATABASE });
 
 // 2. Pre-startup database inspection and cleanup of test rate triggers
 const fixture = await open({ filename: databasePath, driver: sqlite3.Database });
+await seedRichDemoData({ db: fixture });
 const clinicA = await fixture.get(
-  "SELECT m.clinic_id AS clinicId, c.subdomain, c.name FROM memberships m JOIN accounts a ON a.id=m.account_id JOIN clinics c ON c.id=m.clinic_id WHERE lower(a.email)='owner@ibolit.ru'"
+  "SELECT m.clinic_id AS clinicId, c.subdomain, c.name FROM memberships m JOIN accounts a ON a.id=m.account_id JOIN clinics c ON c.id=m.clinic_id WHERE lower(a.email)='demo@heew.ru'"
 );
+if (!clinicA) {
+  await fixture.close();
+  throw new Error("[CRITICAL] Baseline fixture database is missing demo owner demo@heew.ru");
+}
 const branchA = await fixture.get("SELECT id FROM clinic_branches WHERE subdomain=? AND status='active' ORDER BY id LIMIT 1", [clinicA.subdomain]);
 const patientA = await fixture.get("SELECT p.id AS petId, p.client_id AS clientId FROM pets p WHERE p.clinic_id=? AND p.status='active' LIMIT 1", [clinicA.clinicId]);
 const doctorA = await fixture.get("SELECT m.id, a.email FROM memberships m JOIN accounts a ON a.id=m.account_id WHERE m.clinic_id=? AND m.role='doctor' LIMIT 1", [clinicA.clinicId]);
 
-if (!clinicA || !branchA || !patientA || !doctorA) {
+if (!branchA || !patientA || !doctorA) {
   await fixture.close();
-  throw new Error("[CRITICAL] Baseline fixture database is missing clinic, branch, patient, or doctor");
+  throw new Error("[CRITICAL] Baseline fixture database is missing branch, patient, or doctor");
 }
 
 // Clean previous rate versions for clinic A in the temp copy so fresh payroll calculation can run cleanly
@@ -49,6 +55,12 @@ await fixture.run("DELETE FROM payroll_rate_versions WHERE clinic_id = ?", [clin
 await fixture.run("DELETE FROM payroll_commission_rule_versions WHERE clinic_id = ?", [clinicA.clinicId]);
 await fixture.run("CREATE TRIGGER trg_payroll_rates_no_delete BEFORE DELETE ON payroll_rate_versions BEGIN SELECT RAISE(ABORT,'payroll rate versions are immutable'); END;");
 await fixture.run("CREATE TRIGGER trg_payroll_rules_no_delete BEFORE DELETE ON payroll_commission_rule_versions BEGIN SELECT RAISE(ABORT,'payroll commission versions are immutable'); END;");
+
+const registrationSetting = await fixture.get("SELECT value FROM settings WHERE key = ?", ["allow_owner_registration"]);
+if (registrationSetting?.value !== "true") {
+  await fixture.close();
+  throw new Error("[CRITICAL] Fresh launch fixture must enable owner registration");
+}
 
 // Set master backup encryption key for Suite 6
 process.env.HEEW_BACKUP_ENCRYPTION_KEY = "r1_audit_master_backup_encryption_key_32bytes_len";
@@ -67,6 +79,7 @@ const server = spawn(process.execPath, [path.join(root, "server.js")], {
     HOST: "127.0.0.1",
     PORT: String(port),
     NODE_ENV: "test",
+    DATABASE_PATH: databasePath,
     HEEW_BACKUP_ENCRYPTION_KEY: process.env.HEEW_BACKUP_ENCRYPTION_KEY,
   },
   stdio: ["ignore", "pipe", "pipe"],
@@ -197,7 +210,7 @@ try {
   // =========================================================================
   console.log("\n--- [SUITE 2] Active Clinic Core E2E Lifecycle ---");
 
-  const ownerA = await login("owner@ibolit.ru", "owner123");
+  const ownerA = await login("demo@heew.ru", "owner123");
   const doctorAUser = await login("anna@ibolit.ru", "doctor123");
   const clientAUser = await login("maria@mail.ru", "client123");
 

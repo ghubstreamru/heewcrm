@@ -23,8 +23,6 @@ import {
 import { toast } from 'sonner';
 import {
   Blocks,
-  KeyRound,
-  Terminal,
   ShieldCheck,
   ShieldAlert,
   Search,
@@ -35,17 +33,15 @@ import {
   Archive,
   Loader2,
   FileCheck,
-  Plus,
-  Trash2,
   Send,
   Sparkles,
+  Trash2,
   Wallet,
   Clock,
 } from 'lucide-react';
 import { ExtensionReviewDialog } from '@/components/extensions/extension-review-dialog';
-import { ExtensionTestStandCard } from '@/components/extensions/extension-test-stand-card';
 
-export type ExtensionsSubTab = 'catalog' | 'keys' | 'test_stand' | 'payouts';
+export type ExtensionsSubTab = 'catalog' | 'payouts';
 
 export interface CatalogExtensionItem {
   id: string;
@@ -111,16 +107,6 @@ export interface PayoutRequestItem {
   processedAt?: string;
 }
 
-export interface SigningKeyItem {
-  keyId: string;
-  name: string;
-  algorithm: string;
-  status: 'active' | 'revoked';
-  createdAt: string;
-  revokedAt?: string | null;
-  isOfficialRoot: boolean;
-}
-
 export function ExtensionsModerationTab() {
   const [activeSubTab, setActiveSubTab] = useState<ExtensionsSubTab>('catalog');
 
@@ -143,15 +129,6 @@ export function ExtensionsModerationTab() {
   // Action Loading states
   const [actionLoadingId, setActionLoadingId] = useState<string | null>(null);
 
-  // Signing Keys State
-  const [keys, setKeys] = useState<SigningKeyItem[]>([]);
-  const [loadingKeys, setLoadingKeys] = useState(false);
-  const [createKeyDialogOpen, setCreateKeyDialogOpen] = useState(false);
-  const [newKeyId, setNewKeyId] = useState('');
-  const [newKeyName, setNewKeyName] = useState('');
-  const [newKeyPem, setNewKeyPem] = useState('');
-  const [isSubmittingKey, setIsSubmittingKey] = useState(false);
-
   // Partner Applications & Moderation State
   const [partnerSubTab, setPartnerSubTab] = useState<'applications' | 'payouts'>('applications');
   const [applications, setApplications] = useState<PartnerApplicationItem[]>([]);
@@ -166,9 +143,6 @@ export function ExtensionsModerationTab() {
   const [payouts, setPayouts] = useState<PayoutRequestItem[]>([]);
   const [loadingPayouts, setLoadingPayouts] = useState(false);
   const [actionPayoutId, setActionPayoutId] = useState<number | null>(null);
-
-  // Test Stand Selected Extension
-  const [testStandExtId, setTestStandExtId] = useState<string>('ru.vetunion.lab-integration');
 
   // Load Catalog
   const loadCatalog = useCallback(async () => {
@@ -197,26 +171,6 @@ export function ExtensionsModerationTab() {
       setLoadingCatalog(false);
     }
   }, [statusFilter, catalogSearch]);
-
-  // Load Signing Keys
-  const loadKeys = useCallback(async () => {
-    setLoadingKeys(true);
-    try {
-      const res = await fetch('/api/admin/extensions/signing-keys', {
-        credentials: 'same-origin',
-      });
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        throw new Error(data.error || 'Не удалось загрузить список ключей');
-      }
-      const data = await res.json();
-      setKeys(Array.isArray(data.keys) ? data.keys : []);
-    } catch (err: unknown) {
-      toast.error(err instanceof Error ? err.message : 'Ошибка при загрузке ключей');
-    } finally {
-      setLoadingKeys(false);
-    }
-  }, []);
 
   // Load Partner Applications & Partners
   const loadApplications = useCallback(async () => {
@@ -261,13 +215,11 @@ export function ExtensionsModerationTab() {
   useEffect(() => {
     if (activeSubTab === 'catalog') {
       void loadCatalog();
-    } else if (activeSubTab === 'keys') {
-      void loadKeys();
     } else if (activeSubTab === 'payouts') {
       void loadApplications();
       void loadPayouts();
     }
-  }, [activeSubTab, loadCatalog, loadKeys, loadApplications, loadPayouts]);
+  }, [activeSubTab, loadCatalog, loadApplications, loadPayouts]);
 
   const handleApproveApplication = async (partnerId: number) => {
     setActionPartnerId(partnerId);
@@ -474,64 +426,28 @@ export function ExtensionsModerationTab() {
     }
   };
 
-  // Actions on Signing Keys
-  const handleRegisterKey = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newKeyId.trim() || !newKeyName.trim() || !newKeyPem.trim()) {
-      toast.error('Заполните все обязательные поля ключа');
+  const handlePurge = async (ext: CatalogExtensionItem) => {
+    if (!confirm(`Полностью удалить пакет «${ext.name}» (${ext.id}) из каталога платформы? Будут удалены версии, установки в клиниках и все данные расширения (записи, секреты, OAuth, запуски). Действие необратимо.`)) {
       return;
     }
-    setIsSubmittingKey(true);
+    setActionLoadingId(ext.id);
     try {
-      const res = await fetch('/api/admin/extensions/signing-keys', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          keyId: newKeyId.trim(),
-          name: newKeyName.trim(),
-          publicKeyPem: newKeyPem.trim(),
-          algorithm: 'ed25519',
-        }),
-        credentials: 'same-origin',
-      });
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        throw new Error(data.error || 'Ошибка при регистрации ключа');
-      }
-      toast.success(`Открытый ключ подписи «${newKeyId.trim()}» зарегистрирован`);
-      setCreateKeyDialogOpen(false);
-      setNewKeyId('');
-      setNewKeyName('');
-      setNewKeyPem('');
-      void loadKeys();
-    } catch (err: unknown) {
-      toast.error(err instanceof Error ? err.message : 'Ошибка при регистрации ключа');
-    } finally {
-      setIsSubmittingKey(false);
-    }
-  };
-
-  const handleRevokeKey = async (key: SigningKeyItem) => {
-    if (key.isOfficialRoot) {
-      toast.error('Официальный корневой ключ Heew нельзя отозвать');
-      return;
-    }
-    if (!confirm(`Отозвать доверенный ключ подписи «${key.name}» (${key.keyId})? Пакеты, подписанные им, перестанут валидироваться как доверенные.`)) {
-      return;
-    }
-    try {
-      const res = await fetch(`/api/admin/extensions/signing-keys/${encodeURIComponent(key.keyId)}`, {
+      const res = await fetch(`/api/admin/extensions/${ext.id}/purge`, {
         method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ confirm: true, deleteData: true }),
         credentials: 'same-origin',
       });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
-        throw new Error(data.error || 'Ошибка при отзыве ключа');
+        throw new Error(data.error || 'Ошибка при удалении пакета');
       }
-      toast.success(`Ключ «${key.keyId}» отозван`);
-      void loadKeys();
+      toast.success(`Пакет «${ext.name}» полностью удален из каталога`);
+      void loadCatalog();
     } catch (err: unknown) {
-      toast.error(err instanceof Error ? err.message : 'Ошибка при отзыве ключа');
+      toast.error(err instanceof Error ? err.message : 'Ошибка при удалении');
+    } finally {
+      setActionLoadingId(null);
     }
   };
 
@@ -585,7 +501,7 @@ export function ExtensionsModerationTab() {
             </span>
           </div>
           <p className="text-xs text-muted-foreground mt-1">
-            Модерация каталога приложений, цифровая подпись пакетов, реестр доверенных издателей и стенд симуляции
+            Модерация каталога приложений: аудит, проверка в песочнице, подпись и решение по публикации
           </p>
         </div>
 
@@ -599,26 +515,6 @@ export function ExtensionsModerationTab() {
           >
             <Blocks className="size-3.5" />
             Каталог и Модерация
-          </Button>
-
-          <Button
-            variant={activeSubTab === 'keys' ? 'default' : 'ghost'}
-            size="sm"
-            onClick={() => setActiveSubTab('keys')}
-            className="h-8 text-xs font-medium gap-1.5"
-          >
-            <KeyRound className="size-3.5" />
-            Ключи подписи (Ed25519)
-          </Button>
-
-          <Button
-            variant={activeSubTab === 'test_stand' ? 'default' : 'ghost'}
-            size="sm"
-            onClick={() => setActiveSubTab('test_stand')}
-            className="h-8 text-xs font-medium gap-1.5"
-          >
-            <Terminal className="size-3.5" />
-            Тестовый стенд
           </Button>
 
           <Button
@@ -863,6 +759,18 @@ export function ExtensionsModerationTab() {
                                 <Archive className="size-3" />
                               </Button>
                             )}
+
+                            {/* Кнопка полного удаления (только super_admin) */}
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => void handlePurge(ext)}
+                              disabled={isActionBusy}
+                              className="h-7 size-7 p-0 text-destructive hover:bg-destructive/10"
+                              title="Полностью удалить пакет и все его данные (только суперадминистратор, необратимо)"
+                            >
+                              <Trash2 className="size-3" />
+                            </Button>
                           </div>
                         </TableCell>
                       </TableRow>
@@ -875,170 +783,7 @@ export function ExtensionsModerationTab() {
         </div>
       )}
 
-      {/* ----------------- ВКЛАДКА 2: КЛЮЧИ ПОДПИСИ ----------------- */}
-      {activeSubTab === 'keys' && (
-        <div className="space-y-4">
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 bg-card p-3 rounded-lg border border-border/80">
-            <div>
-              <h2 className="text-xs font-semibold text-foreground">Реестр доверенных открытых ключей Ed25519</h2>
-              <p className="text-[11px] text-muted-foreground mt-0.5">
-                Платформа сверяет подпись каждого пакета манифеста с активными открытыми ключами доверенных издателей
-              </p>
-            </div>
-
-            <div className="flex items-center gap-2">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => void loadKeys()}
-                disabled={loadingKeys}
-                className="h-8 text-xs gap-1"
-              >
-                <RefreshCw className={cn('size-3.5', loadingKeys && 'animate-spin')} />
-                Обновить
-              </Button>
-
-              <Button
-                variant="default"
-                size="sm"
-                onClick={() => setCreateKeyDialogOpen(true)}
-                className="h-8 text-xs gap-1"
-              >
-                <Plus className="size-3.5" />
-                Добавить открытый ключ
-              </Button>
-            </div>
-          </div>
-
-          {/* Таблица ключей */}
-          <div className="rounded-lg border border-border bg-card overflow-hidden">
-            <Table>
-              <TableHeader>
-                <TableRow className="bg-muted/30">
-                  <TableHead className="text-xs font-medium">Идентификатор ключа (Key ID)</TableHead>
-                  <TableHead className="text-xs font-medium">Название / Издатель</TableHead>
-                  <TableHead className="text-xs font-medium w-28">Алгоритм</TableHead>
-                  <TableHead className="text-xs font-medium w-32">Статус</TableHead>
-                  <TableHead className="text-xs font-medium w-40">Дата создания</TableHead>
-                  <TableHead className="text-xs font-medium text-right w-28">Действия</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {loadingKeys ? (
-                  <TableRow>
-                    <TableCell colSpan={6} className="text-center py-10 text-muted-foreground text-xs">
-                      <Loader2 className="size-5 animate-spin mx-auto mb-2 text-primary" />
-                      Загрузка реестра открытых ключей...
-                    </TableCell>
-                  </TableRow>
-                ) : keys.length === 0 ? (
-                  <TableRow>
-                    <TableCell colSpan={6} className="text-center py-10 text-muted-foreground text-xs">
-                      Ключи подписи не найдены.
-                    </TableCell>
-                  </TableRow>
-                ) : (
-                  keys.map((k) => (
-                    <TableRow key={k.keyId} className="hover:bg-muted/20">
-                      <TableCell>
-                        <div className="flex items-center gap-2">
-                          <KeyRound className="size-3.5 text-primary shrink-0" />
-                          <span className="font-mono text-xs font-medium text-foreground">{k.keyId}</span>
-                          {k.isOfficialRoot && (
-                            <span className="inline-flex items-center px-1.5 py-0.2 rounded bg-primary/15 text-[10px] font-medium text-primary">
-                              Root Key
-                            </span>
-                          )}
-                        </div>
-                      </TableCell>
-                      <TableCell className="text-xs text-foreground font-medium">{k.name}</TableCell>
-                      <TableCell>
-                        <span className="font-mono text-xs text-muted-foreground uppercase">{k.algorithm}</span>
-                      </TableCell>
-                      <TableCell>
-                        {k.status === 'active' ? (
-                          <span className="inline-flex items-center gap-1 rounded bg-emerald-500/10 border border-emerald-500/20 px-2 py-0.5 text-xs font-medium text-emerald-700 dark:text-emerald-400">
-                            <CheckCircle2 className="size-3" />
-                            Активен
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 rounded bg-destructive/10 border border-destructive/20 px-2 py-0.5 text-xs font-medium text-destructive">
-                            <XCircle className="size-3" />
-                            Отозван
-                          </span>
-                        )}
-                      </TableCell>
-                      <TableCell className="text-xs text-muted-foreground font-mono">
-                        {k.createdAt ? new Date(k.createdAt).toLocaleString('ru-RU') : '—'}
-                      </TableCell>
-                      <TableCell className="text-right">
-                        {!k.isOfficialRoot && k.status === 'active' && (
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => void handleRevokeKey(k)}
-                            className="h-7 text-xs px-2 text-destructive hover:bg-destructive/10"
-                            title="Отозвать данный публичный ключ"
-                          >
-                            <Trash2 className="size-3 mr-1" />
-                            Отозвать
-                          </Button>
-                        )}
-                      </TableCell>
-                    </TableRow>
-                  ))
-                )}
-              </TableBody>
-            </Table>
-          </div>
-        </div>
-      )}
-
-      {/* ----------------- ВКЛАДКА 3: ТЕСТОВЫЙ СТЕНД ----------------- */}
-      {activeSubTab === 'test_stand' && (
-        <div className="space-y-4">
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 bg-card p-3 rounded-lg border border-border/80">
-            <div>
-              <h2 className="text-xs font-semibold text-foreground">Платформенный стенд верификации расширений</h2>
-              <p className="text-[11px] text-muted-foreground mt-0.5">
-                8-этапная симуляция установки, изоляции, хуков миграции, исполнения server functions и песочницы node:vm
-              </p>
-            </div>
-
-            <div className="flex items-center gap-2">
-              <Label className="text-xs text-muted-foreground">Пакет для тестирования:</Label>
-              <select
-                value={testStandExtId}
-                onChange={(e) => setTestStandExtId(e.target.value)}
-                className="h-8 rounded border border-border bg-background px-2.5 text-xs font-mono"
-              >
-                {extensions.length > 0 ? (
-                  extensions.map((e) => (
-                    <option key={e.id} value={e.id}>
-                      {e.name} ({e.id})
-                    </option>
-                  ))
-                ) : (
-                  <option value="ru.vetunion.lab-integration">
-                    Интеграция с лабораторией ВетЮнион (ru.vetunion.lab-integration)
-                  </option>
-                )}
-              </select>
-            </div>
-          </div>
-
-          {/* Карточка тест-стенда */}
-          <ExtensionTestStandCard
-            extensionId={testStandExtId}
-            extensionName={
-              extensions.find((e) => e.id === testStandExtId)?.name || 'Интеграция с лабораторией ВетЮнион'
-            }
-            manifest={extensions.find((e) => e.id === testStandExtId)?.manifest}
-          />
-        </div>
-      )}
-
-      {/* ----------------- ВКЛАДКА 4: ПАРТНЁРЫ & ВЫПЛАТЫ ----------------- */}
+      {/* ----------------- ВКЛАДКА 2: ПАРТНЁРЫ & ВЫПЛАТЫ ----------------- */}
       {activeSubTab === 'payouts' && (
         <div className="space-y-4">
           {/* Переключатель: Заявки партнёров / Заявки на выплаты */}
@@ -1428,87 +1173,6 @@ export function ExtensionsModerationTab() {
         </DialogContent>
       </Dialog>
 
-      {/* Диалог Добавления Открытого Ключа */}
-      <Dialog open={createKeyDialogOpen} onOpenChange={setCreateKeyDialogOpen}>
-        <DialogContent className="sm:max-w-[540px]">
-          <form onSubmit={handleRegisterKey}>
-            <DialogHeader>
-              <DialogTitle className="text-base flex items-center gap-2">
-                <KeyRound className="size-4 text-primary" />
-                Регистрация доверенного открытого ключа (Ed25519)
-              </DialogTitle>
-              <DialogDescription className="text-xs">
-                Добавьте открытый ключ доверенного разработчика или вендора. Платформа будет признавать пакеты с его цифровой подписью.
-              </DialogDescription>
-            </DialogHeader>
-
-            <div className="space-y-3 py-3">
-              <div className="space-y-1">
-                <Label className="text-xs font-medium">Идентификатор ключа (Key ID) *</Label>
-                <Input
-                  type="text"
-                  placeholder="vendor-vetunion-2026"
-                  value={newKeyId}
-                  onChange={(e) => setNewKeyId(e.target.value)}
-                  className="h-8 text-xs font-mono"
-                  required
-                />
-              </div>
-
-              <div className="space-y-1">
-                <Label className="text-xs font-medium">Название ключа / Компания-издатель *</Label>
-                <Input
-                  type="text"
-                  placeholder="ВетЮнион Лаборатория (Официальный релизный ключ)"
-                  value={newKeyName}
-                  onChange={(e) => setNewKeyName(e.target.value)}
-                  className="h-8 text-xs"
-                  required
-                />
-              </div>
-
-              <div className="space-y-1">
-                <Label className="text-xs font-medium">Открытый ключ PEM (Public Key) *</Label>
-                <Textarea
-                  placeholder={`-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA...\n-----END PUBLIC KEY-----`}
-                  value={newKeyPem}
-                  onChange={(e) => setNewKeyPem(e.target.value)}
-                  rows={5}
-                  className="text-xs font-mono resize-none"
-                  required
-                />
-                <p className="text-[10px] text-muted-foreground">
-                  Формат: SPKI PEM для криптографического алгоритма Ed25519. Приватный ключ никогда не передаётся!
-                </p>
-              </div>
-            </div>
-
-            <DialogFooter>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => setCreateKeyDialogOpen(false)}
-                disabled={isSubmittingKey}
-                className="text-xs"
-              >
-                Отмена
-              </Button>
-              <Button
-                type="submit"
-                variant="default"
-                size="sm"
-                disabled={isSubmittingKey || !newKeyId.trim() || !newKeyName.trim() || !newKeyPem.trim()}
-                className="text-xs gap-1"
-              >
-                {isSubmittingKey ? <Loader2 className="size-3 animate-spin" /> : <Plus className="size-3" />}
-                Зарегистрировать ключ
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
-
       {/* Диалог детального аудита прав */}
       {selectedExtIdForReview && (
         <ExtensionReviewDialog
@@ -1518,6 +1182,9 @@ export function ExtensionsModerationTab() {
             setReviewDialogOpen(open);
             if (!open) setSelectedExtIdForReview(null);
           }}
+          manifest={extensions.find((e) => e.id === selectedExtIdForReview)?.manifest}
+          version={extensions.find((e) => e.id === selectedExtIdForReview)?.version}
+          onActionCompleted={() => void loadCatalog()}
         />
       )}
 

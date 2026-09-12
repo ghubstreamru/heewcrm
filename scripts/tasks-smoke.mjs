@@ -11,14 +11,26 @@ const databasePath = path.join(tempDir, "database.sqlite");
 await copyFile(process.env.TASKS_SMOKE_DATABASE || path.join(projectRoot, "database.sqlite"), databasePath);
 const fixture = await open({ filename: databasePath, driver: sqlite3.Database });
 const medicalContext = await fixture.get(
-  `SELECT a.id AS appointment_id, a.clinic_id, a.canonical_client_id AS client_id, a.pet_id,
+  `SELECT a.id AS appointment_id, tenant.id AS clinic_id, p.client_id, a.pet_id,
           COALESCE(a.doctor_name, '') AS doctor_name
    FROM clinic_appointments a
-   JOIN clients c ON c.id = a.canonical_client_id AND c.clinic_id = a.clinic_id
-   JOIN pets p ON p.id = a.pet_id AND p.clinic_id = a.clinic_id
-   WHERE a.canonical_client_id IS NOT NULL AND a.pet_id IS NOT NULL
+   JOIN clinics tenant ON tenant.subdomain = a.subdomain
+   JOIN pets p ON p.id = a.pet_id AND p.clinic_id = tenant.id
+   WHERE tenant.id = (
+     SELECT m.clinic_id
+     FROM memberships m
+     JOIN accounts owner_account ON owner_account.id = m.account_id
+     WHERE lower(owner_account.email) = 'demo@heew.ru' AND m.role = 'clinic_owner'
+     LIMIT 1
+   ) AND a.canonical_client_id IS NOT NULL AND a.pet_id IS NOT NULL
    ORDER BY a.id LIMIT 1`,
 );
+if (medicalContext) {
+  await fixture.run(
+    "UPDATE clinic_appointments SET canonical_client_id = ? WHERE id = ?",
+    [medicalContext.client_id, medicalContext.appointment_id],
+  );
+}
 if (medicalContext && !(await fixture.get("SELECT id FROM medical_records WHERE admission_id = ?", [medicalContext.appointment_id]))) {
   await fixture.run(
     `INSERT INTO medical_records
@@ -29,7 +41,7 @@ if (medicalContext && !(await fixture.get("SELECT id FROM medical_records WHERE 
 }
 const foreignClient = await fixture.get(
   `SELECT c.id FROM clients c
-   WHERE c.clinic_id <> (SELECT clinic_id FROM memberships WHERE username = 'owner@ibolit.ru' LIMIT 1)
+   WHERE c.clinic_id <> (SELECT clinic_id FROM memberships WHERE username = 'owner' LIMIT 1)
    ORDER BY c.id LIMIT 1`,
 );
 await fixture.close();
@@ -67,7 +79,7 @@ async function waitForServer() {
 
 try {
   await waitForServer();
-  const ownerCookie = await login("owner@ibolit.ru", "owner123");
+  const ownerCookie = await login("demo@heew.ru", "owner123");
   const doctorCookie = await login("anna@ibolit.ru", "doctor123");
   const clientCookie = await login("maria@mail.ru", "client123");
 
@@ -82,7 +94,8 @@ try {
 
   const records = await request("/api/medical-records", {}, ownerCookie);
   const record = records.body.items.find((item) => item.appointmentId);
-  if (!records.response.ok || !record) throw new Error("Task context fixture missing");
+  if (!records.response.ok || !record)
+    throw new Error(`Task context fixture missing: ${JSON.stringify(records.body)}`);
   const doctorClient = await request(`/api/clients/${record.clientId}`, {}, doctorCookie);
   if (
     !doctorClient.response.ok ||

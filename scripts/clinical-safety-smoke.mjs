@@ -8,7 +8,7 @@ import { open } from "sqlite";
 const root=path.resolve(import.meta.dirname,".."),temp=await mkdtemp(path.join(os.tmpdir(),"heew-safety-")),databasePath=path.join(temp,"database.sqlite");
 await copyFile(process.env.CLINICAL_SAFETY_SMOKE_DATABASE||path.join(root,"database.sqlite"),databasePath);
 const fixture=await open({filename:databasePath,driver:sqlite3.Database});
-const context=await fixture.get(`SELECT m.clinic_id clinicId,c.subdomain FROM memberships m JOIN accounts a ON a.id=m.account_id JOIN clinics c ON c.id=m.clinic_id WHERE a.email='owner@ibolit.ru' LIMIT 1`);
+const context=await fixture.get(`SELECT m.clinic_id clinicId,c.subdomain FROM memberships m JOIN accounts a ON a.id=m.account_id JOIN clinics c ON c.id=m.clinic_id WHERE a.email='demo@heew.ru' LIMIT 1`);
 const branch=context&&await fixture.get("SELECT id FROM clinic_branches WHERE subdomain=? AND status='active' LIMIT 1",[context.subdomain]);
 const patient=context&&await fixture.get("SELECT c.id clientId,p.id petId FROM clients c JOIN pets p ON p.client_id=c.id AND p.clinic_id=c.clinic_id WHERE c.clinic_id=? AND c.status='active' AND p.status='active' LIMIT 1",[context.clinicId]);
 const doctor=context&&await fixture.get("SELECT m.id,a.name FROM memberships m JOIN accounts a ON a.id=m.account_id WHERE m.clinic_id=? AND m.role='doctor' LIMIT 1",[context.clinicId]);

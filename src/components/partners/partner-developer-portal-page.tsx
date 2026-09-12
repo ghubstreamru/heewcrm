@@ -20,6 +20,7 @@ import {
   Clock,
   Send,
   ShieldAlert,
+  Pencil,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -57,6 +58,11 @@ interface PartnerProfile {
   websiteUrl?: string;
   integrationGoals?: string;
   payoutInn?: string;
+  payoutDetails?: {
+    bankName?: string;
+    bik?: string;
+    accountNumber?: string;
+  };
   commissionPercent: number;
   referralCode: string;
   balanceRub: number;
@@ -113,6 +119,20 @@ export function PartnerDeveloperPortalPage() {
   const [regIntegrationGoals, setRegIntegrationGoals] = useState("");
   const [regCustomCode, setRegCustomCode] = useState("");
   const [isSubmittingReg, setIsSubmittingReg] = useState(false);
+
+  // Edit profile state
+  const [editOpen, setEditOpen] = useState(false);
+  const [editCompanyName, setEditCompanyName] = useState("");
+  const [editContactPhone, setEditContactPhone] = useState("");
+  const [editContactMessenger, setEditContactMessenger] = useState("");
+  const [editWebsiteUrl, setEditWebsiteUrl] = useState("");
+  const [editIntegrationGoals, setEditIntegrationGoals] = useState("");
+  const [editPayoutInn, setEditPayoutInn] = useState("");
+  const [editReferralCode, setEditReferralCode] = useState("");
+  const [editBankName, setEditBankName] = useState("");
+  const [editBik, setEditBik] = useState("");
+  const [editAccountNumber, setEditAccountNumber] = useState("");
+  const [isSubmittingEdit, setIsSubmittingEdit] = useState(false);
 
   // Apps state
   const [apps, setApps] = useState<DeveloperApp[]>([]);
@@ -260,8 +280,76 @@ export function PartnerDeveloperPortalPage() {
     }
   };
 
-  const handleCreateApp = async (e: React.FormEvent) => {
+  const openEditProfile = () => {
+    if (!profile) return;
+    setEditCompanyName(profile.companyName || "");
+    setEditContactPhone(profile.contactPhone || "");
+    setEditContactMessenger(profile.contactMessenger || "");
+    setEditWebsiteUrl(profile.websiteUrl || "");
+    setEditIntegrationGoals(profile.integrationGoals || "");
+    setEditPayoutInn(profile.payoutInn || "");
+    setEditReferralCode(profile.referralCode || "");
+    setEditBankName(profile.payoutDetails?.bankName || "");
+    setEditBik(profile.payoutDetails?.bik || "");
+    setEditAccountNumber(profile.payoutDetails?.accountNumber || "");
+    setEditOpen(true);
+  };
+
+  const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!editCompanyName.trim()) {
+      toast.error("Укажите название компании, студии или имя разработчика");
+      return;
+    }
+    if (!editContactPhone.trim()) {
+      toast.error("Укажите контактный номер телефона");
+      return;
+    }
+    if (!editContactMessenger.trim()) {
+      toast.error("Укажите контактные данные в Telegram или VK");
+      return;
+    }
+    if (!editIntegrationGoals.trim()) {
+      toast.error("Опишите планируемые интеграции и решения");
+      return;
+    }
+    setIsSubmittingEdit(true);
+    try {
+      const res = await fetch("/api/partner/profile", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          companyName: editCompanyName.trim(),
+          contactPhone: editContactPhone.trim(),
+          contactMessenger: editContactMessenger.trim(),
+          websiteUrl: editWebsiteUrl.trim(),
+          integrationGoals: editIntegrationGoals.trim(),
+          payoutInn: editPayoutInn.trim(),
+          customReferralCode: editReferralCode.trim() || undefined,
+          payoutDetails: {
+            bankName: editBankName.trim(),
+            bik: editBik.trim(),
+            accountNumber: editAccountNumber.trim(),
+          },
+        }),
+        credentials: "same-origin",
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || "Ошибка при сохранении профиля");
+      }
+      const data = await res.json();
+      setProfile(data.profile);
+      setEditOpen(false);
+      toast.success("Профиль партнёра обновлён");
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : "Ошибка сохранения");
+    } finally {
+      setIsSubmittingEdit(false);
+    }
+  };
+
+  const handleCreateApp = async (e: React.FormEvent) => {    e.preventDefault();
     if (!newAppId.trim() || !newAppName.trim()) {
       toast.error("Заполните обязательные поля приложения");
       return;
@@ -674,6 +762,15 @@ export function PartnerDeveloperPortalPage() {
           <p className="text-xs text-muted-foreground mt-1">
             Управление интеграциями, OAuth 2.0 Client Credentials, симулятор песочницы и реферальные начисления
           </p>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={openEditProfile}
+            className="h-7 text-xs gap-1.5 mt-2 px-2 text-muted-foreground hover:text-foreground"
+          >
+            <Pencil className="size-3.5" />
+            Редактировать профиль
+          </Button>
         </div>
 
         {/* Переключатель вкладок */}
@@ -1297,6 +1394,152 @@ export function PartnerDeveloperPortalPage() {
               >
                 {isSubmittingPayout ? <Loader2 className="size-3.5 animate-spin" /> : <Send className="size-3.5" />}
                 Отправить заявку
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Диалог редактирования профиля партнёра */}
+      <Dialog open={editOpen} onOpenChange={setEditOpen}>
+        <DialogContent className="sm:max-w-[560px] max-h-[85vh] overflow-y-auto">
+          <form onSubmit={handleSaveEdit}>
+            <DialogHeader>
+              <DialogTitle className="text-base flex items-center gap-2">
+                <Pencil className="size-4 text-primary" />
+                Редактирование профиля партнёра
+              </DialogTitle>
+              <DialogDescription className="text-xs">
+                Контакты, реквизиты и промокод. Статус заявки и комиссия меняются только модератором в бэкофисе.
+              </DialogDescription>
+            </DialogHeader>
+
+            <div className="space-y-3 py-3">
+              <div className="space-y-1">
+                <Label className="text-xs font-medium">Название компании / имя разработчика *</Label>
+                <Input
+                  type="text"
+                  value={editCompanyName}
+                  onChange={(e) => setEditCompanyName(e.target.value)}
+                  className="h-8 text-xs"
+                  required
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <Label className="text-xs font-medium">Телефон *</Label>
+                  <Input
+                    type="tel"
+                    value={editContactPhone}
+                    onChange={(e) => setEditContactPhone(e.target.value)}
+                    className="h-8 text-xs"
+                    required
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-xs font-medium">Telegram / VK *</Label>
+                  <Input
+                    type="text"
+                    value={editContactMessenger}
+                    onChange={(e) => setEditContactMessenger(e.target.value)}
+                    className="h-8 text-xs"
+                    required
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <Label className="text-xs font-medium">Сайт / портфолио</Label>
+                <Input
+                  type="url"
+                  value={editWebsiteUrl}
+                  onChange={(e) => setEditWebsiteUrl(e.target.value)}
+                  className="h-8 text-xs"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <Label className="text-xs font-medium">Промокод (3–24 символа латиницей)</Label>
+                <Input
+                  type="text"
+                  value={editReferralCode}
+                  onChange={(e) => setEditReferralCode(e.target.value)}
+                  className="h-8 text-xs font-mono"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <Label className="text-xs font-medium">Планируемые интеграции *</Label>
+                <Textarea
+                  value={editIntegrationGoals}
+                  onChange={(e) => setEditIntegrationGoals(e.target.value)}
+                  rows={3}
+                  className="text-xs resize-none"
+                  required
+                />
+              </div>
+
+              <div className="space-y-1">
+                <Label className="text-xs font-medium">ИНН для выплат</Label>
+                <Input
+                  type="text"
+                  value={editPayoutInn}
+                  onChange={(e) => setEditPayoutInn(e.target.value)}
+                  className="h-8 text-xs font-mono"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="space-y-1">
+                  <Label className="text-xs font-medium">Банк</Label>
+                  <Input
+                    type="text"
+                    value={editBankName}
+                    onChange={(e) => setEditBankName(e.target.value)}
+                    className="h-8 text-xs"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-xs font-medium">БИК</Label>
+                  <Input
+                    type="text"
+                    value={editBik}
+                    onChange={(e) => setEditBik(e.target.value)}
+                    className="h-8 text-xs font-mono"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-xs font-medium">Счёт / карта</Label>
+                  <Input
+                    type="text"
+                    value={editAccountNumber}
+                    onChange={(e) => setEditAccountNumber(e.target.value)}
+                    className="h-8 text-xs font-mono"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setEditOpen(false)}
+                disabled={isSubmittingEdit}
+                className="text-xs"
+              >
+                Отмена
+              </Button>
+              <Button
+                type="submit"
+                size="sm"
+                disabled={isSubmittingEdit}
+                className="text-xs gap-1.5"
+              >
+                {isSubmittingEdit ? <Loader2 className="size-3.5 animate-spin" /> : <Check className="size-3.5" />}
+                Сохранить
               </Button>
             </DialogFooter>
           </form>

@@ -416,7 +416,7 @@ export function PrintTemplatesPage() {
           }, 1000);
         }, 250);
       }
-    } catch (err) {
+    } catch {
       toast.error('Не удалось открыть диалог печати');
     }
   };

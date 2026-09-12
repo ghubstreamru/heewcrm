@@ -33,7 +33,7 @@ async function login(identifier, password) {
   return (result.response.headers.get("set-cookie") || "").split(";")[0];
 }
 async function waitForServer() {
-  for (let attempt = 0; attempt < 80; attempt += 1) {
+  for (let attempt = 0; attempt < 300; attempt += 1) {
     try { if ((await fetch(`${baseUrl}/api/settings`)).ok) return; } catch { /* starting */ }
     await new Promise((resolve) => setTimeout(resolve, 100));
   }

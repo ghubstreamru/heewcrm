@@ -61,6 +61,8 @@ export async function listSubscriptions(db, {
     params.push(billingPeriod);
   }
 
+  whereParts.push("(c.is_sandbox = 0 OR c.is_sandbox IS NULL)");
+
   if (search) {
     whereParts.push("(c.name LIKE ? OR c.subdomain LIKE ? OR c.city LIKE ?)");
     const q = `%${search}%`;

@@ -9,7 +9,7 @@ import { open } from "sqlite";
 const root=path.resolve(import.meta.dirname,".."),temp=await mkdtemp(path.join(os.tmpdir(),"heew-protocols-")),databasePath=path.join(temp,"database.sqlite");
 await copyFile(process.env.CLINICAL_PROTOCOLS_SMOKE_DATABASE||path.join(root,"database.sqlite"),databasePath);
 const fixture=await open({filename:databasePath,driver:sqlite3.Database});
-const context=await fixture.get(`SELECT m.clinic_id clinicId,c.subdomain FROM memberships m JOIN accounts a ON a.id=m.account_id JOIN clinics c ON c.id=m.clinic_id WHERE a.email='owner@ibolit.ru' LIMIT 1`);
+const context=await fixture.get(`SELECT m.clinic_id clinicId,c.subdomain FROM memberships m JOIN accounts a ON a.id=m.account_id JOIN clinics c ON c.id=m.clinic_id WHERE a.email='demo@heew.ru' LIMIT 1`);
 const branch=context&&await fixture.get("SELECT id FROM clinic_branches WHERE subdomain=? AND status='active' LIMIT 1",[context.subdomain]);
 const patient=context&&await fixture.get("SELECT c.id clientId,p.id petId,COALESCE(NULLIF(p.type,''),'other') petType FROM clients c JOIN pets p ON p.client_id=c.id AND p.clinic_id=c.clinic_id WHERE c.clinic_id=? AND c.status='active' AND p.status='active' LIMIT 1",[context.clinicId]);
 const doctor=context&&await fixture.get("SELECT m.id,a.name FROM memberships m JOIN accounts a ON a.id=m.account_id WHERE m.clinic_id=? AND m.role='doctor' LIMIT 1",[context.clinicId]);
@@ -31,7 +31,7 @@ async function waitForServer(){for(let attempt=0;attempt<120;attempt+=1){try{if(
 
 try{
   await waitForServer();
-  const owner=await login("owner@ibolit.ru","owner123"),doctorUser=await login("anna@ibolit.ru","doctor123"),client=await login("maria@mail.ru","client123");
+  const owner=await login("demo@heew.ru","owner123"),doctorUser=await login("anna@ibolit.ru","doctor123"),client=await login("maria@mail.ru","client123");
   if(!owner.cookie||!doctorUser.cookie||!client.cookie)throw new Error("Clinical protocol role login failed");
   for(const permission of ["clinical_protocols.view","clinical_protocols.use"])if(!doctorUser.user.permissions.includes(permission))throw new Error(`Existing doctor role is missing ${permission}`);
   if(doctorUser.user.permissions.includes("clinical_protocols.manage")||doctorUser.user.permissions.includes("clinical_protocols.analytics"))throw new Error("Doctor unexpectedly manages protocol catalog or analytics");

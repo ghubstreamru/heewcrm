@@ -1,19 +1,27 @@
 import { spawn } from "node:child_process";
-import { copyFile, mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import assert from "node:assert/strict";
+import sqlite3 from "sqlite3";
+import { open } from "sqlite";
+import { seedRichDemoData } from "../src-server/demo/rich-demo-seed-service.js";
+import { initializeTestDatabase } from "./test-fixture.mjs";
 
 const projectRoot = path.resolve(import.meta.dirname, "..");
 const tempDir = await mkdtemp(path.join(os.tmpdir(), "heew-super-admin-smoke-"));
-const sourceDatabase = process.env.SUPER_ADMIN_SMOKE_DATABASE
-  || path.join(projectRoot, "database.sqlite");
 
-try {
-  await copyFile(sourceDatabase, path.join(tempDir, "database.sqlite"));
-} catch (error) {
-  if (process.env.SUPER_ADMIN_SMOKE_DATABASE || error?.code !== "ENOENT") throw error;
-}
+await initializeTestDatabase({
+  projectRoot,
+  databasePath: path.join(tempDir, "database.sqlite"),
+  sourceDatabase: process.env.SUPER_ADMIN_SMOKE_DATABASE,
+});
+const fixtureDb = await open({
+  filename: path.join(tempDir, "database.sqlite"),
+  driver: sqlite3.Database,
+});
+await seedRichDemoData({ db: fixtureDb });
+await fixtureDb.close();
 
 const port = 5330;
 const baseUrl = `http://127.0.0.1:${port}`;
@@ -80,7 +88,7 @@ async function login(identifier, password) {
 try {
   await startServer();
 
-  const adminCookie = await login("admin@heew.com", "admin123");
+  const adminCookie = await login("admin@heew.ru", "admin123");
   const doctorCookie = await login("anna@ibolit.ru", "doctor123");
   const clientCookie = await login("maria@mail.ru", "client123");
 
@@ -230,22 +238,22 @@ try {
   assert.equal(updateAiSettingsRes.body.settings.monthly_credit_limit, 25000);
   console.log("12. Проверка управления платформенными воркерами (Worker Engine)...");
   const workersRes = await request("/api/admin/workers", {}, adminCookie);
-  assert.equal(workersRes.response.status, 200);
+  assert.equal(workersRes.response.status, 200, JSON.stringify(workersRes.body));
   assert.ok(Array.isArray(workersRes.body.workers));
   assert.ok(workersRes.body.workers.length >= 6, "Must contain at least 6 specialized workers");
 
   const singleWorkerRun = await request("/api/admin/workers/session_cleanup/run", json("POST", {}), adminCookie);
-  assert.equal(singleWorkerRun.response.status, 200);
+  assert.equal(singleWorkerRun.response.status, 200, JSON.stringify(singleWorkerRun.body));
   assert.equal(singleWorkerRun.body.success, true);
   assert.equal(singleWorkerRun.body.workerId, "session_cleanup");
 
   const runAllMaintenance = await request("/api/admin/workers/run-all", json("POST", {}), adminCookie);
-  assert.equal(runAllMaintenance.response.status, 200);
+  assert.equal(runAllMaintenance.response.status, 200, JSON.stringify(runAllMaintenance.body));
   assert.equal(runAllMaintenance.body.success, true);
   assert.ok(Array.isArray(runAllMaintenance.body.results));
 
   const historyRes = await request("/api/admin/workers/history?limit=10", {}, adminCookie);
-  assert.equal(historyRes.response.status, 200);
+  assert.equal(historyRes.response.status, 200, JSON.stringify(historyRes.body));
   assert.ok(Array.isArray(historyRes.body.history));
   console.log("13. Проверка Prometheus /metrics и Телеметрии (Observability)...");
   const metricsPromRes = await fetch(`${baseUrl}/metrics`);

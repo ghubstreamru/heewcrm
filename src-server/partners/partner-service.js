@@ -332,9 +332,106 @@ export async function registerPartner(db, {
 }
 
 /**
- * Список приложений разработчика
+ * Обновление профиля партнёра/разработчика.
+ * Статус заявки не меняется: отклоненным для повторной подачи по-прежнему нужен /register.
+ * Смена реферального кода прокидывается в атрибутированные клиники для консистентности.
  */
-export async function listDeveloperApps(db, accountId) {
+export async function updatePartnerProfile(db, {
+  accountId,
+  companyName,
+  contactPhone,
+  contactMessenger,
+  websiteUrl,
+  integrationGoals,
+  payoutInn,
+  payoutDetails,
+  customReferralCode,
+}) {
+  if (!accountId) {
+    throw problem(401, "unauthorized", "Требуется авторизация");
+  }
+
+  const partner = await db.get("SELECT * FROM platform_partners WHERE account_id = ?", [accountId]);
+  if (!partner) {
+    throw problem(404, "partner_not_found", "Профиль партнёра не найден");
+  }
+
+  const sets = [];
+  const params = [];
+  const need = (v) => v !== undefined && v !== null;
+
+  if (need(companyName)) {
+    const clean = String(companyName).trim();
+    if (!clean) throw problem(400, "invalid_company_name", "Укажите название компании, студии или имя разработчика");
+    sets.push("company_name = ?");
+    params.push(clean);
+  }
+  if (need(contactPhone)) {
+    const clean = String(contactPhone).trim();
+    if (!clean) throw problem(400, "invalid_contact_phone", "Укажите контактный номер телефона");
+    sets.push("contact_phone = ?");
+    params.push(clean);
+  }
+  if (need(contactMessenger)) {
+    const clean = String(contactMessenger).trim();
+    if (!clean) throw problem(400, "invalid_contact_messenger", "Укажите контактные данные для быстрой связи (Telegram или VK)");
+    sets.push("contact_messenger = ?");
+    params.push(clean);
+  }
+  if (need(websiteUrl)) {
+    sets.push("website_url = ?");
+    params.push(String(websiteUrl || "").trim());
+  }
+  if (need(integrationGoals)) {
+    const clean = String(integrationGoals).trim();
+    if (!clean) throw problem(400, "invalid_integration_goals", "Опишите планируемые интеграции и решения");
+    sets.push("integration_goals = ?");
+    params.push(clean);
+  }
+  if (need(payoutInn)) {
+    sets.push("payout_inn = ?");
+    params.push(String(payoutInn || "").trim());
+  }
+  if (need(payoutDetails) && typeof payoutDetails === "object") {
+    sets.push("payout_details_json = ?");
+    params.push(JSON.stringify(payoutDetails));
+  }
+
+  let codeChanged = null;
+  if (need(customReferralCode) && String(customReferralCode).trim()) {
+    const code = String(customReferralCode).trim().toLowerCase().replace(/[^a-z0-9-_]/g, "");
+    if (code.length < 3 || code.length > 24) {
+      throw problem(400, "invalid_referral_code", "Промокод должен быть от 3 до 24 символов (латиница и цифры)");
+    }
+    const dup = await db.get("SELECT id FROM platform_partners WHERE referral_code = ? AND id != ?", [code, partner.id]);
+    if (dup) {
+      throw problem(409, "referral_code_taken", "Этот промокод / реферальный код уже занят");
+    }
+    if (code !== partner.referral_code) {
+      sets.push("referral_code = ?");
+      params.push(code);
+      codeChanged = { from: partner.referral_code, to: code };
+    }
+  }
+
+  if (sets.length === 0) {
+    throw problem(400, "nothing_to_update", "Нет полей для обновления");
+  }
+
+  sets.push("updated_at = CURRENT_TIMESTAMP");
+  await db.run(`UPDATE platform_partners SET ${sets.join(", ")} WHERE id = ?`, [...params, partner.id]);
+
+  if (codeChanged) {
+    await db.run("UPDATE platform_partner_referrals SET referral_code = ? WHERE partner_id = ?", [codeChanged.to, partner.id]);
+    await db.run("UPDATE clinics SET referral_code = ? WHERE referral_code = ?", [codeChanged.to, codeChanged.from]);
+  }
+
+  return await getPartnerProfile(db, accountId);
+}
+
+/**
+ * Список приложений разработчика
+ */export async function listDeveloperApps(db, accountId) {
   const apps = await db.all(
     `SELECT pe.*, oc.client_id, oc.redirect_uris_json, oc.allowed_scopes_json, oc.is_active as oauth_active
      FROM platform_extensions pe
@@ -895,9 +992,10 @@ export async function suspendAdminPartner(db, {
   );
 
   // Деактивируем все OAuth-клиенты данного разработчика
+  // (в oauth_clients нет колонки updated_at — обновляем только is_active)
   await db.run(
     `UPDATE oauth_clients
-     SET is_active = 0, updated_at = CURRENT_TIMESTAMP
+     SET is_active = 0
      WHERE client_id IN (SELECT id FROM platform_extensions WHERE owner_account_id = ?)`,
     [partner.account_id]
   );
