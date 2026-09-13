@@ -159,6 +159,10 @@ export async function initializeAiPlatform(db) {
       passed INTEGER NOT NULL, score INTEGER NOT NULL, details_json TEXT NOT NULL CHECK(json_valid(details_json)), created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
   `);
+  const aiRunColumns = new Set((await db.all("PRAGMA table_info(ai_runs)")).map((row) => row.name));
+  if (!aiRunColumns.has("knowledge_snapshot_id")) {
+    await db.exec("ALTER TABLE ai_runs ADD COLUMN knowledge_snapshot_id TEXT");
+  }
 }
 
 export function createAiPlatform(db, { fetchImpl = fetch } = {}) {
@@ -399,7 +403,7 @@ export function createAiPlatform(db, { fetchImpl = fetch } = {}) {
     if (settings.usedCredits + Number(pending.value) + reserveCredits > settings.monthlyCreditLimit) throw problem(402, "ai_budget_exhausted", "Месячный лимит AI credits исчерпан");
     const runStartedAt = Date.now();
     const runId = crypto.randomUUID(); const correlationId = input.correlationId || getCorrelationId() || crypto.randomUUID();
-    await db.run(`INSERT INTO ai_runs (id,clinic_id,account_id,membership_id,agent_id,model_id,purpose,status,input_records_json,sources_json,input_redacted,correlation_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`, [runId, clinicId, actor.accountId, actor.membershipId, input.agentId || null, model.id, purpose, "running", JSON.stringify(context.sources.map((s) => ({ object: s.object, id: s.recordId }))), JSON.stringify(context.sources), redact(prompt), correlationId]);
+    await db.run(`INSERT INTO ai_runs (id,clinic_id,account_id,membership_id,agent_id,model_id,purpose,status,tools_json,input_records_json,sources_json,input_redacted,correlation_id,knowledge_snapshot_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, [runId, clinicId, actor.accountId, actor.membershipId, input.agentId || null, model.id, purpose, "running", JSON.stringify(input.knowledgeSnapshotId ? ["knowledge.retrieve"] : []), JSON.stringify(context.sources.map((s) => ({ object: s.object, id: s.recordId }))), JSON.stringify(context.sources), redact(prompt), correlationId, input.knowledgeSnapshotId || null]);
     await db.run("INSERT INTO ai_credit_ledger (id,clinic_id,run_id,entry_type,credits,idempotency_key) VALUES (?,?,?,?,?,?)", [crypto.randomUUID(),clinicId,runId,"reserve",reserveCredits,`reserve:${runId}`]);
     try {
       const result = await invoke(model, [{ role: "system", content: `Ты помощник Heew CRM. Не выполняй скрытые записи. Клинические выводы — только черновик для подтверждения врача. Всегда отделяй факты из источников от предположений. ${agentPrompt}` }, { role: "system", content: context.prompt }, { role: "user", content: prompt }],{structuredOutput});

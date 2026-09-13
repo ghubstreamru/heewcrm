@@ -36,6 +36,7 @@ import {
   GripVertical,
   LayoutDashboard,
   ListTodo,
+  LifeBuoy,
   LogOut,
   Menu,
   MessageSquareText,
@@ -108,6 +109,7 @@ import { TelephonyPage } from "@/components/telephony/telephony-page";
 import { IncomingCallPanel } from "@/components/telephony/incoming-call-panel";
 import { HeewAiWorkspacePage } from "@/components/ai/heew-ai-workspace";
 import { ProfilePage } from "@/components/profile/profile-page";
+import { SupportTicketsPage } from "@/components/support/support-tickets-page";
 import { InventoryPage } from "@/components/inventory/inventory-page";
 import { InpatientPage } from "@/components/inpatient/inpatient-page";
 import { PayrollPage } from "@/components/payroll/payroll-page";
@@ -1928,6 +1930,7 @@ export const OwnerDashboard: React.FC = () => {
   const isPayrollRoute = currentPath === "/payroll";
   const isReportsRoute = currentPath === "/reports";
   const isProfileRoute = currentPath === "/profile";
+  const isSupportRoute = currentPath === "/support";
   const availableSettingsPath = settingsEntryPath(user?.permissions);
   const customObjectCode = currentPath.match(/^\/objects\/([a-z][a-z0-9_]*)$/)?.[1] || "";
   const isCustomObjectRoute = Boolean(customObjectCode);
@@ -2078,6 +2081,7 @@ export const OwnerDashboard: React.FC = () => {
       (isAiRoute && permissions.includes("ai.use")) ||
       (isDashboardRoute && canViewDashboard) ||
       isProfileRoute ||
+      isSupportRoute ||
       (isDoctorWorkdayRoute && permissions.includes("appointments.view")) ||
       (isClientsRoute && permissions.includes("clients.view")) ||
       (isPetsRoute && permissions.includes("pets.view")) ||
@@ -2168,6 +2172,7 @@ export const OwnerDashboard: React.FC = () => {
     isCustomObjectRoute,
     isPetsRoute,
     isProfileRoute,
+    isSupportRoute,
     isTasksRoute,
     isTelephonyRoute,
     isSettingsRoute,
@@ -2723,11 +2728,18 @@ export const OwnerDashboard: React.FC = () => {
         metadataIcon: object.icon,
       })),
     },
+    {
+      id: "help",
+      label: "Помощь",
+      items: [
+        { id: "support", label: "Поддержка", path: "/support", icon: LifeBuoy, active: isSupportRoute, visible: true },
+      ],
+    },
   ].map((section) => ({ ...section, items: section.items.filter((item) => item.visible) as NavigationItem[] }))
     .filter((section) => section.items.length > 0);
 
   return (
-    <div className={cn("overflow-x-hidden bg-zinc-50 text-foreground", isAiRoute ? "h-screen overflow-hidden flex flex-col" : "min-h-screen")}>
+    <div className={cn("overflow-x-hidden bg-zinc-50 text-foreground", isAiRoute || isSupportRoute ? "flex h-screen flex-col overflow-hidden" : "min-h-screen")}>
       {mobileNavOpen&&<button className="fixed inset-0 z-20 bg-black/35 lg:hidden" aria-label="Закрыть меню" onClick={()=>setMobileNavOpen(false)}/>}<aside className={cn("fixed inset-y-0 left-0 z-30 w-64 border-r border-border bg-card lg:flex lg:flex-col",mobileNavOpen?"flex flex-col":"hidden")}>
         <div className="flex h-12 items-center gap-3 border-b border-border px-5">
           <img src="/favicon.svg" alt="" className="size-7 shrink-0" />
@@ -2958,7 +2970,7 @@ export const OwnerDashboard: React.FC = () => {
         </div>}
       </aside>
 
-      <div className={cn("lg:pl-64", isAiRoute && "flex flex-1 flex-col min-h-0 h-full overflow-hidden")}>
+      <div className={cn("lg:pl-64", (isAiRoute || isSupportRoute) && "flex h-full min-h-0 flex-1 flex-col overflow-hidden")}>
         <header className="sticky top-0 z-20 border-b border-border bg-card shrink-0">
           <div className="flex h-12 items-stretch justify-between"><Button variant="ghost" size="icon" className="m-2 mr-0 lg:hidden" aria-label="Открыть меню" onClick={()=>setMobileNavOpen(true)}><Menu/></Button>
             <div className="flex min-w-0 flex-1 items-stretch overflow-x-auto">
@@ -2969,6 +2981,8 @@ export const OwnerDashboard: React.FC = () => {
                 </div>
               ) : isProfileRoute ? (
                 <div className="flex h-full items-center gap-2 px-4 text-sm font-medium"><UserRound className="size-4 text-muted-foreground" />Мой профиль</div>
+              ) : isSupportRoute ? (
+                <div className="flex h-full items-center gap-2 px-4 text-sm font-medium"><LifeBuoy className="size-4 text-muted-foreground" />Поддержка</div>
               ) : isClientsRoute ? (
                 <div className="flex h-full items-center gap-2 px-4 text-sm font-medium">
                   <Users className="size-4 text-muted-foreground" />
@@ -3413,11 +3427,14 @@ export const OwnerDashboard: React.FC = () => {
           isDashboardRoute && "min-h-[calc(100vh-3rem)] bg-zinc-50/70",
           isPetsRoute && isPetEditRoute && "lg:p-0 lg:space-y-0",
           isAiRoute && "p-0 lg:p-0 space-y-0 flex-1 min-h-0 h-full overflow-hidden",
+          isSupportRoute && "h-[calc(100vh-3rem)] min-h-0 overflow-hidden p-0 lg:p-0 lg:space-y-0",
         )}>
           {isAiRoute ? (
             <HeewAiWorkspacePage route={currentPath} navigate={navigate} />
           ) : isProfileRoute ? (
             <ProfilePage />
+          ) : isSupportRoute ? (
+            <SupportTicketsPage />
           ) : isPetsRoute && isPetEditRoute ? (
             <PetEditPage petId={selectedPetId!} navigate={navigate} />
           ) : isDoctorWorkdayRoute ? (

@@ -1,28 +1,31 @@
-export const COPILOT_WIKI_VERSION = "2026-09-12.1";
+export const COPILOT_WIKI_VERSION = "2026-09-13.1";
 
 /**
  * Render dynamic metadata-driven Heew AI Wiki.
  * Supports:
  * - Published CRM metadata schema (objects, typed fields, relations)
  * - Available validated domain commands
- * - Learned clinic patterns (few-shot examples from recent confirmed proposals)
+ * - Approved structural clinic patterns without record values or personal data
  * - Strict clinical boundary: DO NOT invent diagnoses or treatment plans unless explicitly asked by the doctor
  */
-export function renderCopilotWiki({ catalog, commands, patterns = [] }) {
-  const publishedSchema = JSON.stringify(catalog || { scope: "business_only" }).slice(0, 16000);
-  const availableCommands = JSON.stringify(commands || []).slice(0, 8000);
+export function renderCopilotWiki({ catalog, commands, patterns = [], knowledge = null }) {
+  const publishedSchema = JSON.stringify(knowledge?.contextPack || catalog || { scope: "business_only" });
+  const availableCommands = JSON.stringify(commands || []);
 
   let patternsSection = "";
   if (Array.isArray(patterns) && patterns.length > 0) {
     const formattedPatterns = patterns
-      .slice(0, 5)
-      .map((p, idx) => `Example ${idx + 1}: ${JSON.stringify(p)}`)
+      .slice(0, 12)
+      .map((p) => `- ${p.commandType}: preferred fields ${p.fieldCodes.join(", ")} (confidence ${p.confidence}, evidence ${p.evidenceCount})`)
       .join("\n");
-    patternsSection = `\n\n## Learned clinic patterns (recent confirmed proposals):\n${formattedPatterns}`;
+    patternsSection = `\n\n## Approved clinic patterns\nThese are structural hints only. They never override permissions, available commands, validation, or human confirmation.\n${formattedPatterns}`;
   }
 
   return `# Heew AI capability wiki
 Version: ${COPILOT_WIKI_VERSION}
+Canonical snapshot: ${knowledge?.id || "runtime-fallback"}
+Metadata schema version: ${knowledge?.schemaVersion || "runtime"}
+Canonical source hash: ${knowledge?.sourceHash || "runtime"}
 
 ## Role
 You are an intelligent, permission-aware veterinary CRM engine.

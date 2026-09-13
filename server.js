@@ -214,16 +214,41 @@ import {
   runAllStatusChecks,
 } from "./src-server/status/status-service.js";
 import {
+  initializeSupportTickets,
+  registerSupportTicketRoutes,
+} from "./src-server/support/support-tickets.js";
+import {
   initializeRuntimeInfrastructure,
   startJobWorker,
   startBackupRoutine,
   startAlertRoutine,
   startFileRetentionRoutine,
+  registerJobHandler,
 } from "./src-server/infrastructure/runtime-services.js";
+import { enqueueJob } from "./src-server/jobs/job-queue.js";
+import { createJobSchedule } from "./src-server/jobs/job-scheduler.js";
+import { augmentServerClient } from "./src-server/db/client-augment.js";
 import { createFileRouter, createSignedDownloadHandler } from "./src-server/storage/file-routes.js";
 import { createStorageDriver } from "./src-server/storage/storage-driver.js";
 import { createCopilot, initializeCopilot } from "./src-server/ai/copilot.js";
 import { renderCopilotWiki } from "./src-server/ai/copilot-wiki.js";
+import {
+  AI_KNOWLEDGE_JOB_TYPE,
+  aiKnowledgeStatus,
+  currentAiKnowledgeSnapshot,
+  initializeAiKnowledgeBase,
+  installAiKnowledgeEventTrigger,
+  reconcileAiKnowledge,
+  retrieveAiKnowledgeContext,
+  resolveAiKnowledgeReview,
+} from "./src-server/ai/knowledge-base.js";
+import {
+  aiKnowledgeLearningStatus,
+  initializeAiKnowledgeLearning,
+  recordConfirmedProposalLearning,
+  retrieveTenantLearning,
+  reviewAiKnowledgePattern,
+} from "./src-server/ai/knowledge-learning.js";
 import { validateDomainCommand } from "./src-server/domain/domain-commands.js";
 import {
   WORKFLOW_NODE_LABELS,
@@ -2452,6 +2477,16 @@ async function initializeClientSchema() {
         [legacy.id],
       );
       if (!client) {
+        const normalizedLegacyPhone = normalizePhone(legacy.phone);
+        client = normalizedLegacyPhone
+          ? await db.get(
+              "SELECT id FROM clients WHERE clinic_id=? AND phone_normalized=? AND lower(trim(full_name))=lower(trim(?)) ORDER BY length(COALESCE(email,'')) DESC,id LIMIT 1",
+              [tenant.id, normalizedLegacyPhone, legacy.full_name],
+            )
+          : null;
+        if (client) await db.run("UPDATE clients SET legacy_client_id=? WHERE clinic_id=? AND id=? AND legacy_client_id IS NULL", [legacy.id, tenant.id, client.id]);
+      }
+      if (!client) {
         const branchRow = legacy.clinic_id
           ? await db.get("SELECT id FROM clinic_branches WHERE id = ?", [legacy.clinic_id])
           : null;
@@ -2477,6 +2512,13 @@ async function initializeClientSchema() {
       let pet = await db.get("SELECT id FROM pets WHERE legacy_client_id = ?", [
         legacy.id,
       ]);
+      if (!pet && legacy.pet_name) {
+        pet = await db.get(
+          "SELECT id FROM pets WHERE clinic_id=? AND client_id=? AND lower(trim(alias))=lower(trim(?)) ORDER BY (trim(COALESCE(type,''))<>'') DESC,(trim(COALESCE(breed,''))<>'') DESC,id LIMIT 1",
+          [tenant.id, client.id, legacy.pet_name],
+        );
+        if (pet) await db.run("UPDATE pets SET legacy_client_id=? WHERE clinic_id=? AND id=? AND legacy_client_id IS NULL", [legacy.id, tenant.id, pet.id]);
+      }
       if (!pet && legacy.pet_name) {
         const result = await db.run(
           `INSERT INTO pets (clinic_id, client_id, legacy_client_id, alias, created_at)
@@ -3022,6 +3064,8 @@ async function initDb() {
   await initializeDiarySchema(db);
   await initializeReception(db);
   await initializeCopilot(db);
+  await initializeAiKnowledgeBase(db);
+  await initializeAiKnowledgeLearning(db);
   await initializeClinicalEpisodes(db);
   await initializeDiagnoses(db);
   await initializeTreatmentPlans(db);
@@ -3046,6 +3090,7 @@ async function initDb() {
   await initializePlatformBilling(db);
   await initializeExtensionPlatform(db);
   await initializeWorkerTables(db);
+  await initializeSupportTickets(db);
   for (const clinic of await db.all("SELECT id FROM clinics ORDER BY id")) {
     await backfillClientCustomFields(db, clinic.id);
     await installClientManagerRelation(db, clinic.id);
@@ -3062,6 +3107,10 @@ async function initDb() {
   aiPlatform = createAiPlatform(db);
   copilot = createCopilot(db, {
     transcribeAudio: (input, actor) => aiPlatform.transcribeAudio(input, actor),
+    onProposalConfirmed: async ({ proposalId, storedCommands, confirmedCommands, actor }) => {
+      const snapshot = await currentAiKnowledgeSnapshot(db, actor.clinicId);
+      return recordConfirmedProposalLearning(db, actor, { proposalId, storedCommands, confirmedCommands, snapshotId: snapshot?.id || null });
+    },
     businessCatalog: async (actor) => {
       const permissionByObject={client:"clients.view",pet:"pets.view",appointment:"appointments.view",medical_record:"medical_records.view",invoice:"billing.invoices.view",payment:"billing.payments.view",task:"tasks.view",vaccination:"vaccinations.view",inventory:"inventory.view"};
       const systemRows=await db.all(`SELECT o.id,o.code,o.singular_label label,o.description FROM object_definitions o WHERE o.clinic_id=? AND o.definition_type='system' AND o.status='active' ORDER BY o.code`,[actor.clinicId]); const system=[];
@@ -3084,15 +3133,6 @@ async function initDb() {
       if (isIntakeOrClinical && catalog && catalog.scope === "business_only") {
         effectiveCatalog = { scope: "business_only", excluded: catalog.excluded || [], system: (catalog.system || []).filter(item => ["client", "pet", "medical_record"].includes(item.code)), custom: [] };
       }
-      // Динамическое извлечение подтвержденных шаблонов клиники (Few-Shot self-learning)
-      const recentProposals = await db.all(
-        `SELECT commands_json FROM ai_action_proposals WHERE clinic_id=? AND status='confirmed' ORDER BY confirmed_at DESC LIMIT 5`,
-        [actor.clinicId]
-      ).catch(() => []);
-      const learnedPatterns = recentProposals.map(r => {
-        try { return JSON.parse(r.commands_json); } catch { return null; }
-      }).filter(Boolean);
-
       let contextHint = "";
       if (context?.record) {
         if (context.record.object === "pets") {
@@ -3116,8 +3156,16 @@ async function initDb() {
         }
       }
 
-      const wiki = renderCopilotWiki({ catalog: effectiveCatalog, commands: capabilities, patterns: learnedPatterns });
-      const conversation=JSON.stringify((history||[]).slice(-12));const clinic=await db.get("SELECT timezone FROM clinics WHERE id=?",[actor.clinicId]);const now=new Date().toISOString();const prompt=`${wiki}\n\n## Clock\nCurrent UTC: ${now}. Clinic timezone: ${clinic?.timezone||"Europe/Moscow"}. Resolve relative dates such as сегодня/завтра into ISO timestamps in that timezone.${contextHint}\n## Conversation history (redacted, oldest first)\n${conversation}\n\n## Current request\n${JSON.stringify(text)}\n\nReturn only JSON without markdown. Do not expose hidden chain-of-thought. Schema: {"reply":"short natural Russian response that never claims an unconfirmed write or draft creation already happened","planSteps":["concise observable step"],"questions":["only blocking clarification"],"action":"search|create|update|archive|restore|task|question","entities":["client|pet|appointment|medical_record|task|invoice|payment|vaccination|inventory|custom_record"],"owner":{"fullName":"","phone":"","email":"","city":"","address":""}|null,"pet":{"alias":"","species":"cat|dog|other","breed":"","sex":"male|female|unknown","birthday":"exact YYYY-MM-DD or empty","weight":null,"color":"","chipNumber":"","note":"only facts with no dedicated safe field"}|null,"clinical":{"complaint":"symptoms, circumstances and relevant owner-reported history","findings":"existing examination and investigation results","plan":"explicit next diagnostics/procedures/treatment; keep conditional owner readiness conditional","diagnosis":"only an explicitly stated diagnosis","facts":{}}|null,"actions":[{"type":"an exact available command code","values":{"only fields listed for that command":"value"}}],"searchTerms":[]}. Parse the entire current message in light of conversation history. Preserve every business and clinical fact in an appropriate available field. For an existing animal, put profile fields into pet.update and housing, nutrition, parasite prevention, past diseases, medications and travel into pet_anamnesis.update. Convert explicitly written Russian calendar dates to exact YYYY-MM-DD; never derive a birth date from an age. For appointment.create use an exact ISO appointmentAt; for task.create use an exact ISO dueAt. A repeat appointment may omit branchId, doctorId, reasonId and durationMinutes when they should be inherited from the latest completed appointment, but never omit appointmentAt. Put a requested short patient report into appointment notes; the server replaces missing notes with a permission-filtered recent medical summary. Map кастрирован to reproductiveStatus=neutered, стерилизована to sterilized, otherwise do not invent status. Keep branded food details in nutritionComment when they are more specific than catalog selections. Put treatment instructions in currentMedications only when the user says they were prescribed. Use empty values instead of inventing facts or dates. Put every requested mutation into actions, using only command codes and fields from Available commands with format {"type":"code","values":{...}}. Never invent settings/schema/permission commands or record IDs. Put owner and pet names needed to resolve target records into searchTerms. A complete new owner + animal + clinical intake should be action=create even without the word create. Ask a question only when missing data blocks a safe action.`;const run=await aiPlatform.run({prompt,purpose:"copilot_agent_plan",structuredOutput:true,dataClasses:["personal","medical"]},actor);const cleaned=String(run.answer||"").replace(/^```(?:json)?\s*/i,"").replace(/\s*```$/i,"").trim();return JSON.parse(cleaned);},
+      const knowledge = await currentAiKnowledgeSnapshot(db, actor.clinicId);
+      const contextPack = await retrieveAiKnowledgeContext(db, actor, trimmedText, effectiveCatalog);
+      const learnedPatterns = await retrieveTenantLearning(db, actor);
+      const wiki = renderCopilotWiki({
+        catalog: effectiveCatalog,
+        commands: capabilities,
+        patterns: learnedPatterns,
+        knowledge: knowledge ? { ...knowledge, contextPack } : null,
+      });
+      const conversation=JSON.stringify((history||[]).slice(-12));const clinic=await db.get("SELECT timezone FROM clinics WHERE id=?",[actor.clinicId]);const now=new Date().toISOString();const prompt=`${wiki}\n\n## Clock\nCurrent UTC: ${now}. Clinic timezone: ${clinic?.timezone||"Europe/Moscow"}. Resolve relative dates such as сегодня/завтра into ISO timestamps in that timezone.${contextHint}\n## Conversation history (redacted, oldest first)\n${conversation}\n\n## Current request\n${JSON.stringify(text)}\n\nReturn only JSON without markdown. Do not expose hidden chain-of-thought. Schema: {"reply":"short natural Russian response that never claims an unconfirmed write or draft creation already happened","planSteps":["concise observable step"],"questions":["only blocking clarification"],"action":"search|create|update|archive|restore|task|question","entities":["client|pet|appointment|medical_record|task|invoice|payment|vaccination|inventory|custom_record"],"owner":{"fullName":"","phone":"","email":"","city":"","address":""}|null,"pet":{"alias":"","species":"cat|dog|other","breed":"","sex":"male|female|unknown","birthday":"exact YYYY-MM-DD or empty","weight":null,"color":"","chipNumber":"","note":"only facts with no dedicated safe field"}|null,"clinical":{"complaint":"symptoms, circumstances and relevant owner-reported history","findings":"existing examination and investigation results","plan":"explicit next diagnostics/procedures/treatment; keep conditional owner readiness conditional","diagnosis":"only an explicitly stated diagnosis","facts":{}}|null,"actions":[{"type":"an exact available command code","values":{"only fields listed for that command":"value"}}],"searchTerms":[]}. Parse the entire current message in light of conversation history. Preserve every business and clinical fact in an appropriate available field. For an existing animal, put profile fields into pet.update and housing, nutrition, parasite prevention, past diseases, medications and travel into pet_anamnesis.update. Convert explicitly written Russian calendar dates to exact YYYY-MM-DD; never derive a birth date from an age. For appointment.create use an exact ISO appointmentAt; for task.create use an exact ISO dueAt. A repeat appointment may omit branchId, doctorId, reasonId and durationMinutes when they should be inherited from the latest completed appointment, but never omit appointmentAt. Put a requested short patient report into appointment notes; the server replaces missing notes with a permission-filtered recent medical summary. Map кастрирован to reproductiveStatus=neutered, стерилизована to sterilized, otherwise do not invent status. Keep branded food details in nutritionComment when they are more specific than catalog selections. Put treatment instructions in currentMedications only when the user says they were prescribed. Use empty values instead of inventing facts or dates. Put every requested mutation into actions, using only command codes and fields from Available commands with format {"type":"code","values":{...}}. Never invent settings/schema/permission commands or record IDs. Put owner and pet names needed to resolve target records into searchTerms. A complete new owner + animal + clinical intake should be action=create even without the word create. Ask a question only when missing data blocks a safe action.`;const run=await aiPlatform.run({prompt,purpose:"copilot_agent_plan",structuredOutput:true,dataClasses:["personal","medical"],knowledgeSnapshotId:contextPack?.snapshotId||null},actor);const cleaned=String(run.answer||"").replace(/^```(?:json)?\s*/i,"").replace(/\s*```$/i,"").trim();return JSON.parse(cleaned);},
   });
   workflowEngine = createWorkflowEngine(db, {
     resolveActor: resolveWorkflowActor,
@@ -3157,6 +3205,7 @@ async function initDb() {
   });
   registerClientOperationsRoutes({ app, db, requirePermission });
   registerOwnerPortalRoutes({ app, db, requireSession });
+  registerSupportTicketRoutes({ app, db, requireSession });
   registerPortalAccessRoutes({ app, db, requireClinicUser, createSession, setSessionCookie });
   registerSmtpRoutes({ app, db, requireClinicUser });
   registerBookingRoutes({ app, db, requireSession, requireClinicUser });
@@ -4654,6 +4703,10 @@ app.post("/api/ai/builder/preview/:id/confirm", ...requirePermission("ai.builder
 app.post("/api/ai/clinical/drafts", ...requirePermission("ai.clinical"), async (req, res, next) => { try { res.status(201).json(await aiPlatform.clinicalDraft(req.body, aiActor(req))); } catch (error) { next(error); } });
 app.post("/api/ai/clinical/drafts/:id/confirm", ...requirePermission("ai.clinical"), async (req, res, next) => { try { res.json(await aiPlatform.confirmClinicalDraft(req.currentUser.clinic_id, req.params.id, aiActor(req))); } catch (error) { next(error); } });
 app.post("/api/ai/evaluations", ...requirePermission("ai.manage"), async (req, res, next) => { try { res.status(201).json(await aiPlatform.evaluation(req.currentUser.clinic_id, req.body.modelId)); } catch (error) { next(error); } });
+app.get("/api/ai/knowledge/status", ...requirePermission("ai.manage"), async (req, res, next) => { try { res.json(await aiKnowledgeStatus(db, req.currentUser.clinic_id)); } catch (error) { next(error); } });
+app.post("/api/ai/knowledge/reviews/:id/:action", ...requirePermission("ai.manage"), async (req, res, next) => { try { res.json(await resolveAiKnowledgeReview(db, req.currentUser.clinic_id, req.params.id, req.params.action)); } catch (error) { next(error); } });
+app.get("/api/ai/knowledge/learning", ...requirePermission("ai.manage"), async (req, res, next) => { try { res.json(await aiKnowledgeLearningStatus(db, req.currentUser.clinic_id)); } catch (error) { next(error); } });
+app.post("/api/ai/knowledge/learning/:id/:action", ...requirePermission("ai.manage"), async (req, res, next) => { try { const result=await reviewAiKnowledgePattern(db, req.currentUser.clinic_id, req.params.id, req.params.action);await db.run("INSERT INTO audit_log (clinic_id,account_id,membership_id,action,entity_type,entity_id,payload) VALUES (?,?,?,?,?,?,?)",[req.currentUser.clinic_id,req.currentUser.account_id,req.currentUser.id,"ai_knowledge.pattern_review","ai_knowledge_pattern",result.id,JSON.stringify({action:req.params.action,status:result.status})]);res.json(result); } catch (error) { next(error); } });
 
 app.get("/api/ai/copilot/catalog", ...requirePermission("ai.use"), async (req,res,next)=>{try{res.json(copilot.catalog(aiActor(req)));}catch(error){next(error);}});
 app.get("/api/ai/copilot/conversations", ...requirePermission("ai.use"), async (req,res,next)=>{try{res.json(await copilot.list(aiActor(req),{limit:req.query.limit,before:req.query.before}));}catch(error){next(error);}});
@@ -17111,6 +17164,41 @@ initDb()
     // Инфраструктурные подсистемы D5.3/D5.4: очередь задач, воркер-локи, планировщик, бэкапы
     try {
       await initializeRuntimeInfrastructure(db);
+      const runtimeClient = augmentServerClient(db);
+      await installAiKnowledgeEventTrigger(runtimeClient);
+      registerJobHandler(AI_KNOWLEDGE_JOB_TYPE, ({ client, job }) =>
+        reconcileAiKnowledge(client, job.clinicId),
+      );
+      for (const clinic of await runtimeClient.all("SELECT id,timezone FROM clinics ORDER BY id")) {
+        const existingSchedule = await runtimeClient.get(
+          "SELECT id FROM job_schedules WHERE clinic_id=? AND schedule_name=?",
+          [clinic.id, "Heew AI knowledge reconciliation"],
+        );
+        if (!existingSchedule) {
+          await createJobSchedule({
+            client: runtimeClient,
+            clinicId: clinic.id,
+            scheduleName: "Heew AI knowledge reconciliation",
+            jobType: AI_KNOWLEDGE_JOB_TYPE,
+            cronExpression: "17 2 * * *",
+            timezone: clinic.timezone || "Europe/Moscow",
+            payload: { reason: "nightly_reconciliation" },
+            priority: 25,
+          });
+        }
+        const schemaVersion = Number((await runtimeClient.get(
+          "SELECT current_version FROM metadata_schema_versions WHERE clinic_id=?",
+          [clinic.id],
+        ))?.current_version || 1);
+        await enqueueJob({
+          client: runtimeClient,
+          clinicId: clinic.id,
+          jobType: AI_KNOWLEDGE_JOB_TYPE,
+          payload: { reason: "boot_reconciliation", schemaVersion },
+          priority: 25,
+          idempotencyKey: `ai-knowledge:boot:${clinic.id}:${schemaVersion}`,
+        });
+      }
     } catch (err) {
       console.warn("[WARNING] Не удалось инициализировать инфраструктуру очередей и бэкапов:", err.message);
     }

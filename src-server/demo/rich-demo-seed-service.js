@@ -2515,6 +2515,20 @@ export async function seedRichDemoData({
 let isSeedingDemo = false;
 let activeSeedPromise = null;
 
+async function acquireDemoSeedLease(db, subdomain, observedSeededAt) {
+  const key = `demo_seed_lease:${subdomain}`;
+  const token = `${new Date().toISOString()}|${crypto.randomUUID()}`;
+  for (let attempt = 0; attempt < 600; attempt += 1) {
+    await db.run("DELETE FROM settings WHERE key=? AND datetime(substr(value,1,24)) < datetime('now','-10 minutes')", [key]);
+    const inserted = await db.run("INSERT INTO settings (key,value) VALUES (?,?) ON CONFLICT(key) DO NOTHING", [key, token]);
+    if (inserted.changes) return { key, token };
+    const refreshed = await db.get("SELECT value FROM settings WHERE key='demo_last_seeded_at'");
+    if (refreshed?.value && refreshed.value !== observedSeededAt) return null;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error("[CRITICAL] Timed out waiting for the demo seed lease");
+}
+
 /**
  * Checks whether the demo clinic data needs refreshing (e.g. not seeded today or forced),
  * and executes a fresh relative seed if necessary.
@@ -2599,6 +2613,12 @@ export async function ensureFreshDemoData({
     return { refreshed: false, seededAt: lastSeededAt };
   }
 
+  const lease = await acquireDemoSeedLease(db, subdomain, lastSeededAt);
+  if (!lease) {
+    const refreshed = await db.get("SELECT value FROM settings WHERE key='demo_last_seeded_at'");
+    return { refreshed: false, seededAt: refreshed?.value || lastSeededAt, reason: "refreshed_by_another_process" };
+  }
+
   console.log(`[INFO] Refreshing demo clinic data for [${subdomain}] (force=${force}, lastSeededAt=${lastSeededAt}, today=${todayStr})...`);
 
   isSeedingDemo = true;
@@ -2617,6 +2637,7 @@ export async function ensureFreshDemoData({
       }
       return { refreshed: true, seededAt: currentIso, summary };
     } finally {
+      await db.run("DELETE FROM settings WHERE key=? AND value=?", [lease.key, lease.token]).catch(() => {});
       isSeedingDemo = false;
       activeSeedPromise = null;
     }

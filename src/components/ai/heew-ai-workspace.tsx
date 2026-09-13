@@ -85,6 +85,31 @@ export type Card = {
   }>;
 };
 
+function mergeProposalCard(
+  cards: Card[] | null | undefined,
+  proposal?: Proposal,
+): Card[] {
+  const uniqueCards: Card[] = [];
+  const proposalIds = new Set<string>();
+
+  for (const card of cards ?? []) {
+    const proposalId = card.kind === "proposal" ? card.proposal?.id : undefined;
+    if (proposalId && proposalIds.has(proposalId)) continue;
+    if (proposalId) proposalIds.add(proposalId);
+    uniqueCards.push(card);
+  }
+
+  if (proposal && !proposalIds.has(proposal.id)) {
+    uniqueCards.push({
+      kind: "proposal",
+      title: "Предложенные действия",
+      proposal,
+    });
+  }
+
+  return uniqueCards;
+}
+
 export type Message = {
   id: string;
   role: string;
@@ -724,13 +749,13 @@ export function HeewAiWorkspacePage({
     setInitializing(true);
     setError("");
     try {
-      const historyRes = await api<{ conversations: ConversationSummary[] }>(
+      const historyRes = await api<{ items: ConversationSummary[]; nextCursor: string | null }>(
         "/api/ai/copilot/conversations?limit=25",
       );
-      setHistory(historyRes.conversations || []);
+      setHistory(historyRes.items || []);
 
-      if (historyRes.conversations && historyRes.conversations.length > 0) {
-        const first = historyRes.conversations[0];
+      if (historyRes.items && historyRes.items.length > 0) {
+        const first = historyRes.items[0];
         const convRes = await api<{ conversation: Conversation }>(
           `/api/ai/copilot/conversations/${first.id}`,
         );
@@ -885,16 +910,7 @@ export function HeewAiWorkspacePage({
 
         const assistantMsg: Message = {
           ...res.message,
-          cards: res.proposal
-            ? [
-                ...res.message.cards,
-                {
-                  kind: "proposal",
-                  title: "Предложенные действия",
-                  proposal: res.proposal,
-                },
-              ]
-            : res.message.cards,
+          cards: mergeProposalCard(res.message.cards, res.proposal),
         };
 
         return {
@@ -1281,8 +1297,11 @@ export function HeewAiWorkspacePage({
                       <p className="whitespace-pre-wrap">{msg.content}</p>
 
                       {/* Render Cards: Typo Alerts, Candidate links, Proposals */}
-                      {msg.cards?.map((card, cIdx) => (
-                        <div key={cIdx} className="mt-3 space-y-2.5">
+                      {mergeProposalCard(msg.cards).map((card, cIdx) => (
+                        <div
+                          key={card.proposal?.id ?? `${card.kind}-${cIdx}`}
+                          className="mt-3 space-y-2.5"
+                        >
                           {/* Typo Detected Notice */}
                           {card.kind === "typo_detected" && (
                             <div className="rounded-lg border border-amber-300 dark:border-amber-800/60 bg-amber-50/80 dark:bg-amber-950/30 p-2.5 text-xs text-amber-900 dark:text-amber-200">
@@ -1302,7 +1321,7 @@ export function HeewAiWorkspacePage({
                               <p className="text-xs font-semibold text-foreground">{card.title}</p>
                               {card.candidates.map((cand) => (
                                 <button
-                                  key={cand.id}
+                                  key={`${cand.entity}:${cand.id}`}
                                   onClick={() => navigate(cand.href)}
                                   className="flex w-full items-center justify-between rounded-md bg-background p-2 text-left hover:bg-accent transition-colors"
                                 >

@@ -19,6 +19,7 @@ import {
   Zap,
   Blocks,
   HardDrive,
+  LifeBuoy,
 } from 'lucide-react';
 import { PlatformOverviewTab } from './overview/platform-overview-tab';
 import { ClinicsManagementTab } from './clinics/clinics-management-tab';
@@ -33,6 +34,7 @@ import { AdminWikiTab } from './wiki/admin-wiki-tab';
 import { TelemetryTab } from './telemetry/telemetry-tab';
 import { IncidentsTab } from './incidents/incidents-tab';
 import { StatusManagementTab } from './status/status-management-tab';
+import { SupportTicketsPage } from '@/components/support/support-tickets-page';
 
 export const AdminShell: React.FC = () => {
   const {
@@ -97,6 +99,7 @@ export const AdminShell: React.FC = () => {
     {
       title: 'Тенанты и Бизнес',
       items: [
+        { id: 'support', label: 'Обращения', icon: LifeBuoy, minRole: 'tech_support_l1' },
         { id: 'overview', label: 'Сводка платформы', icon: LayoutDashboard, minRole: 'tech_support_l1' },
         { id: 'clinics', label: 'Клиники (Tenants)', icon: Building2, minRole: 'tech_support_l1' },
         { id: 'billing', label: 'Биллинг и Финансы', icon: CreditCard, minRole: 'tech_support_l2' },
@@ -177,7 +180,7 @@ export const AdminShell: React.FC = () => {
     : 'Support L1';
 
   return (
-    <div className="min-h-screen overflow-x-hidden bg-slate-50/70 dark:bg-zinc-950 text-foreground flex">
+    <div className={`${activeTab === 'support' ? 'h-screen overflow-hidden' : 'min-h-screen overflow-x-hidden'} bg-slate-50/70 text-foreground flex dark:bg-zinc-950`}>
       {/* Мобильная подложка */}
       {isMobileMenuOpen && (
         <button
@@ -344,7 +347,7 @@ export const AdminShell: React.FC = () => {
         </header>
 
         {/* Контентная область */}
-        <main className="flex-1 p-4 sm:p-6 w-full">
+        <main className={activeTab === 'support' ? 'h-[calc(100vh-3rem)] min-h-0 w-full overflow-hidden p-0' : 'flex-1 w-full p-4 sm:p-6'}>
           {activeTab === 'overview' && (
             <PlatformOverviewTab
               onNavigateTab={handleTabChange}
@@ -358,6 +361,8 @@ export const AdminShell: React.FC = () => {
               }}
             />
           )}
+
+          {activeTab === 'support' && <SupportTicketsPage platform />}
 
           {activeTab === 'clinics' && (
             <ClinicsManagementTab
