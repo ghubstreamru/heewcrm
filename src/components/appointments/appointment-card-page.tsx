@@ -129,6 +129,13 @@ interface StructuredOption {
   value: string;
   label: string;
 }
+
+function structuredOptionLabel(options: StructuredOption[] | undefined, value: string) {
+  const known = options?.find((option) => option.value === value)?.label;
+  if (known) return known;
+  const readable = value.replace(/[_-]+/g, " ").trim();
+  return readable ? readable.charAt(0).toUpperCase() + readable.slice(1) : "Не указано";
+}
 interface ResourceOption {
   id: number;
   branchId: number;
@@ -1389,11 +1396,11 @@ export function AppointmentCardPage({
       {!isNew && appointment?.episodeId && canViewEpisode && (
         <RecordContextSection title="Эпизод">
           <div className="text-sm">
-            {appointment.episodeId}
+            Клинический эпизод приёма
             {appointment.status === "completed" ? (
               <div className="mt-1 text-xs text-muted-foreground">
                 {appointment.visitResultCode
-                  ? `Результат: ${appointment.visitResultCode}`
+                  ? `Результат: ${structuredOptionLabel(options?.visitResults, appointment.visitResultCode)}`
                   : ""}
               </div>
             ) : null}
@@ -1755,7 +1762,7 @@ export function AppointmentCardPage({
         {appointment?.visitResultCode ? (
           <Field label="Результат" className="sm:col-span-2">
             <div className="rounded-lg border bg-muted/20 px-3 py-2 text-sm">
-              {appointment.visitResultCode}
+              {structuredOptionLabel(options?.visitResults, appointment.visitResultCode)}
               {appointment.visitResultNote ? ` — ${appointment.visitResultNote}` : ""}
             </div>
           </Field>
@@ -1763,7 +1770,7 @@ export function AppointmentCardPage({
         {appointment?.cancellationReasonCode ? (
           <Field label="Причина отмены" className="sm:col-span-2">
             <div className="rounded-lg border bg-muted/20 px-3 py-2 text-sm">
-              {appointment.cancellationReasonCode}
+              {structuredOptionLabel(options?.cancellationReasons, appointment.cancellationReasonCode)}
               {appointment.cancellationNote ? ` — ${appointment.cancellationNote}` : ""}
             </div>
           </Field>

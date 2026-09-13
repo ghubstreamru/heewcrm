@@ -158,7 +158,7 @@ export function ClinicSmtpSettingsCard() {
                 : "border-zinc-200 bg-zinc-100 text-zinc-600 dark:border-zinc-800 dark:bg-zinc-800 dark:text-zinc-400"
             }`}
           >
-            {form.configured && form.isActive ? "[ПОДКЛЮЧЕН]" : "[НЕ НАСТРОЕН]"}
+            {form.configured && form.isActive ? "Подключён" : "Не настроен"}
           </span>
         </div>
       </CardHeader>

@@ -1,6 +1,7 @@
 import { motion } from "motion/react";
 import { ArrowRight, CheckCircle2, Clock, Edit3, Plus } from "lucide-react";
 import { AnimalTypeIcon } from "@/components/clients/animal-type-icon";
+import { animalTypeLabel } from "@/components/clients/animal-type-data";
 import { getPetTheme } from "../portal-theme";
 import { buttonGestures, cardGestures } from "../portal-motion";
 import type { DiaryEntry, DiaryPetItem } from "./diary-types";
@@ -62,7 +63,7 @@ export function PetDiaryHeroCard({
               <AnimalTypeIcon type={pet.type} className="size-10 text-stone-600" />
             </div>
             <p className="text-xs font-semibold text-stone-600">
-              {pet.typeLabel || pet.type} · {pet.alias}
+              {pet.typeLabel || animalTypeLabel(pet.type)} · {pet.alias}
             </p>
           </div>
         )}

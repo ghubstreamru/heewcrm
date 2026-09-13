@@ -1674,7 +1674,7 @@ export const AdminWikiTab: React.FC = () => {
                               <span>{option.text}</span>
                               {isSelected && (
                                 <span className="text-[10px] font-mono px-1.5 py-0.2 rounded shrink-0 bg-muted text-foreground border border-border/60">
-                                  {option.isCorrect ? '[ПРАВИЛЬНО]' : '[НЕВЕРНО]'}
+                                  {option.isCorrect ? 'Правильно' : 'Неверно'}
                                 </span>
                               )}
                             </div>

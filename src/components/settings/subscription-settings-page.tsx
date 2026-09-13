@@ -567,7 +567,7 @@ export function SubscriptionSettingsPage({ navigate: _navigate }: SubscriptionSe
           {/* AI Copilot Requests */}
           <Card>
             <CardHeader className="flex flex-row items-center justify-between pb-2 space-y-0">
-              <CardTitle className="text-sm font-medium">AI Copilot запросы</CardTitle>
+              <CardTitle className="text-sm font-medium">Запросы к AI-помощнику</CardTitle>
               <Sparkles className="size-4 text-primary" />
             </CardHeader>
             <CardContent>
@@ -696,7 +696,7 @@ export function SubscriptionSettingsPage({ navigate: _navigate }: SubscriptionSe
                     <div className="flex items-center gap-2">
                       <CheckCircle2 className="size-3.5 text-emerald-600" />
                       <span>
-                        AI Copilot: <strong>{p.limits.max_ai_requests_per_month.toLocaleString("ru-RU")}</strong> зап./мес.
+                        AI-помощник: <strong>{p.limits.max_ai_requests_per_month.toLocaleString("ru-RU")}</strong> зап./мес.
                       </span>
                     </div>
                     {(p.features?.inpatient || p.limits.has_inpatient === 1) && (

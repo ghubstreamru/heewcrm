@@ -529,7 +529,7 @@ export function AppointmentReasonsPage() {
                           <h3 className="font-bold text-sm text-foreground leading-tight">{item.name}</h3>
                           {isArchived && (
                             <span className="rounded px-1.5 py-0.2 bg-zinc-500/10 border border-zinc-500/20 font-mono text-[10px] text-zinc-600 dark:text-zinc-400 font-bold">
-                              [В АРХИВЕ]
+                              В архиве
                             </span>
                           )}
                         </div>

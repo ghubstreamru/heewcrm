@@ -324,12 +324,12 @@ export function ClientPortalAccessCard({
         {status === "suspended" && (
           <span className="inline-flex items-center gap-1 rounded-md bg-amber-500/10 px-2 py-0.5 text-[11px] font-semibold text-amber-600 dark:text-amber-400">
             <ShieldAlert className="size-3" />
-            [ЗАБЛОКИРОВАН]
+            Заблокирован
           </span>
         )}
         {status === "not_activated" && (
           <span className="inline-flex items-center gap-1 rounded-md bg-zinc-500/10 px-2 py-0.5 text-[11px] font-semibold text-zinc-600 dark:text-zinc-400">
-            [НЕ АКТИВИРОВАН]
+            Не активирован
           </span>
         )}
       </div>

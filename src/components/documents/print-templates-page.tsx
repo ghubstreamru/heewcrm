@@ -6,7 +6,6 @@ import { TableRow } from '@tiptap/extension-table-row';
 import { TableHeader } from '@tiptap/extension-table-header';
 import { TableCell } from '@tiptap/extension-table-cell';
 import { TextAlign } from '@tiptap/extension-text-align';
-import { Underline } from '@tiptap/extension-underline';
 import { Highlight } from '@tiptap/extension-highlight';
 import { TextStyle } from '@tiptap/extension-text-style';
 import { Color } from '@tiptap/extension-color';
@@ -246,7 +245,6 @@ export function PrintTemplatesPage() {
   const editor = useEditor({
     extensions: [
       StarterKit.configure({ heading: { levels: [1, 2, 3] } }),
-      Underline,
       Highlight.configure({ multicolor: true }),
       TextStyle,
       Color,
@@ -1692,7 +1690,7 @@ export function PrintTemplatesPage() {
                 </CardDescription>
               </div>
               <span className="rounded-full bg-primary/10 border border-primary/20 px-2.5 py-0.5 font-mono text-[10px] text-primary font-bold">
-                [ЖИВОЙ ОБРАЗЕЦ]
+                Предварительный просмотр
               </span>
             </CardHeader>
             <CardContent className="p-4 sm:p-6 bg-muted/40 flex justify-center overflow-x-auto">

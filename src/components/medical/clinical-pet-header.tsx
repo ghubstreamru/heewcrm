@@ -9,6 +9,7 @@ import {
 import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { formatClinicDate } from "@/lib/clinic-time";
+import { animalTypeLabel } from "@/components/clients/animal-type-data";
 
 export interface ClinicalPetSummary {
   pet: {
@@ -149,7 +150,7 @@ export function ClinicalPetHeader({
           <div className="flex flex-wrap items-baseline gap-x-2">
             <h2 className="text-base font-semibold">{summary.pet.alias}</h2>
             <span className="text-sm text-muted-foreground">
-              {[summary.pet.type, summary.pet.breed].filter(Boolean).join(" · ") ||
+              {[animalTypeLabel(summary.pet.type), summary.pet.breed].filter(Boolean).join(" · ") ||
                 "Вид и порода не указаны"}
             </span>
           </div>
@@ -258,7 +259,9 @@ export function ClinicalPetHeader({
                   ? `Критические показатели: ${latestLab.criticalCount}`
                   : latestLab.abnormalCount
                     ? `Отклонений: ${latestLab.abnormalCount} из ${latestLab.totalCount}`
-                    : `Показателей: ${latestLab.totalCount}, без отклонений`}
+                    : latestLab.totalCount > 0
+                      ? `Показателей: ${latestLab.totalCount}, без отклонений`
+                      : "Результаты ещё не заполнены"}
               </div>
               {laboratory.length > 1 && (
                 <div className="text-xs text-muted-foreground">

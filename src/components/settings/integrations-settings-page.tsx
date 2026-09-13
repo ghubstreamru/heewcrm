@@ -179,7 +179,7 @@ export function IntegrationsSettingsPage({
             Интеграции клиники
           </h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            Внешние сервисы, телефония Mango, рассылки UniSender, Heew AI и защищенный Public API в одном центре управления.
+            Внешние сервисы, телефония Mango, рассылки UniSender, Heew AI и защищённый публичный API в одном центре управления.
           </p>
         </div>
         <Button
@@ -238,7 +238,7 @@ export function IntegrationsSettingsPage({
                     : "border-zinc-200 bg-zinc-100 text-zinc-600"
                 }`}
               >
-                {unisenderStatus?.active ? "[ПОДКЛЮЧЕН]" : "[НЕ НАСТРОЕН]"}
+                {unisenderStatus?.active ? "Подключён" : "Не настроен"}
               </span>
             </div>
             <p className="mt-1 text-xs text-muted-foreground">
@@ -270,7 +270,7 @@ export function IntegrationsSettingsPage({
                     : "border-zinc-200 bg-zinc-100 text-zinc-600"
                 }`}
               >
-                {telephonyStatus?.enabled ? "[ПОДКЛЮЧЕН]" : "[НЕ ПОДКЛЮЧЕНО]"}
+                {telephonyStatus?.enabled ? "Подключена" : "Не подключена"}
               </span>
             </div>
             <p className="mt-1 text-xs text-muted-foreground">
@@ -297,7 +297,7 @@ export function IntegrationsSettingsPage({
                 {aiCatalog?.settings?.enabled ? "Активен" : "Отключен"}
               </span>
               <span className="rounded-full border border-purple-200 bg-purple-50 px-2 py-0.5 text-[10px] font-semibold text-purple-700">
-                [COPILOT]
+                AI-помощник
               </span>
             </div>
             <p className="mt-1 text-xs text-muted-foreground">
@@ -445,7 +445,7 @@ export function IntegrationsSettingsPage({
                           : "border-zinc-200 bg-zinc-100 text-zinc-600"
                       }`}
                     >
-                      {unisenderStatus?.active ? "[АКТИВНО]" : "[НЕ НАСТРОЕНО]"}
+                      {unisenderStatus?.active ? "Активно" : "Не настроено"}
                     </span>
                   </div>
                   <p className="mt-3 text-xs leading-relaxed text-muted-foreground">
@@ -511,7 +511,7 @@ export function IntegrationsSettingsPage({
                           : "border-zinc-200 bg-zinc-100 text-zinc-600"
                       }`}
                     >
-                      {telephonyStatus?.enabled ? "[АКТИВНО]" : "[НЕ ПОДКЛЮЧЕНО]"}
+                      {telephonyStatus?.enabled ? "Активно" : "Не подключено"}
                     </span>
                   </div>
                   <p className="mt-3 text-xs leading-relaxed text-muted-foreground">
@@ -564,7 +564,7 @@ export function IntegrationsSettingsPage({
                         <Sparkles className="size-5" />
                       </div>
                       <div>
-                        <CardTitle className="text-base font-semibold">Heew AI Copilot</CardTitle>
+                        <CardTitle className="text-base font-semibold">AI-помощник Heew</CardTitle>
                         <CardDescription className="text-xs">
                           Искусственный интеллект
                         </CardDescription>
@@ -623,14 +623,14 @@ export function IntegrationsSettingsPage({
                         <Webhook className="size-5" />
                       </div>
                       <div>
-                        <CardTitle className="text-base font-semibold">Public API & Webhooks</CardTitle>
+                        <CardTitle className="text-base font-semibold">Публичный API и вебхуки</CardTitle>
                         <CardDescription className="text-xs">
                           Для разработчиков
                         </CardDescription>
                       </div>
                     </div>
                     <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
-                      [ГОТОВО К СВЯЗИ]
+                      Готово к подключению
                     </span>
                   </div>
                   <p className="mt-3 text-xs leading-relaxed text-muted-foreground">
@@ -662,7 +662,7 @@ export function IntegrationsSettingsPage({
                       onClick={() => navigate?.("/settings/api")}
                       className="w-full"
                     >
-                      Открыть Public API
+                      Открыть публичный API
                       <ExternalLink className="ml-1.5 size-3.5" />
                     </Button>
                   </div>
@@ -687,7 +687,7 @@ export function IntegrationsSettingsPage({
                       </div>
                     </div>
                     <span className="rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[10px] font-semibold text-indigo-800">
-                      [ДОСТУПНО]
+                      Доступно
                     </span>
                   </div>
                   <p className="mt-3 text-xs leading-relaxed text-muted-foreground">
@@ -742,7 +742,7 @@ export function IntegrationsSettingsPage({
                       </div>
                     </div>
                     <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">
-                      [АКТИВНО]
+                      Активно
                     </span>
                   </div>
                   <p className="mt-3 text-xs leading-relaxed text-muted-foreground">

@@ -434,11 +434,11 @@ export const RegisterWizard: React.FC<RegisterWizardProps> = ({ onClose, onSucce
                       disabled={isLoading}
                     />
                     <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 font-mono text-xs text-muted-foreground">
-                      .heew.com
+                      .heew.ru
                     </span>
                   </div>
                   <p className="text-xs text-muted-foreground">
-                    Страница клиники: <span className="font-mono text-foreground">{formData.subdomain || 'myclinic'}.heew.com</span>
+                    Страница клиники: <span className="font-mono text-foreground">{formData.subdomain || 'myclinic'}.heew.ru</span>
                   </p>
                 </div>
 
@@ -501,7 +501,7 @@ export const RegisterWizard: React.FC<RegisterWizardProps> = ({ onClose, onSucce
                 <div className="space-y-3">
                   <div className="rounded-md border border-border bg-muted/40 p-4">
                     <p className="text-xs font-medium text-muted-foreground">Адрес клиники</p>
-                    <p className="mt-1 break-all font-mono text-lg font-semibold">{result.subdomain}.heew.com</p>
+                    <p className="mt-1 break-all font-mono text-lg font-semibold">{result.subdomain}.heew.ru</p>
                   </div>
 
                   <div className="rounded-md border border-border">

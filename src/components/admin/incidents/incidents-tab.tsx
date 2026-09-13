@@ -938,7 +938,7 @@ export const IncidentsTab: React.FC<IncidentsTabProps> = ({ onNavigateTab }) => 
                       : 'bg-amber-500/10 text-amber-600 border-amber-500/20'
                   }`}
                 >
-                  {weeekConfig.configured ? '[ПОДКЛЮЧЕНО]' : '[НЕ НАСТРОЕНО]'}
+                  {weeekConfig.configured ? 'Подключено' : 'Не настроено'}
                 </span>
                 <Button
                   variant="outline"
@@ -1111,7 +1111,7 @@ export const IncidentsTab: React.FC<IncidentsTabProps> = ({ onNavigateTab }) => 
                       : 'bg-amber-500/10 text-amber-600 border-amber-500/20'
                   }`}
                 >
-                  {weeekConfig.configured ? '[ПОДКЛЮЧЕНО]' : '[НЕ НАСТРОЕНО]'}
+                  {weeekConfig.configured ? 'Подключено' : 'Не настроено'}
                 </span>
                 <Button
                   variant="outline"

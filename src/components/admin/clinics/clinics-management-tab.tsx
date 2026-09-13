@@ -456,7 +456,7 @@ export const ClinicsManagementTab: React.FC<ClinicsManagementTabProps> = ({
                   required
                 />
                 <p className="text-[10px] text-muted-foreground">
-                  Адрес будет доступен как: {createForm.subdomain || 'myclinic'}.heew.com
+                  Адрес будет доступен как: {createForm.subdomain || 'myclinic'}.heew.ru
                 </p>
               </div>
 

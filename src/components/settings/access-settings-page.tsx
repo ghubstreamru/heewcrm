@@ -161,7 +161,7 @@ const objectDefaultOptions: Array<{
   {
     key: "destroy",
     label: "Уничтожение",
-    description: "Разрешать destroy там, где lifecycle объекта это допускает",
+    description: "Разрешать удаление там, где это допускает жизненный цикл объекта",
     destructive: true,
   },
 ];

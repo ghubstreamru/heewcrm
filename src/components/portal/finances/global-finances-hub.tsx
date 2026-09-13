@@ -47,11 +47,17 @@ export function GlobalFinancesHub({
 
   const { summary, monthlyTrends, categoryBreakdown, petBreakdown, invoices } = finances;
 
-  const filteredInvoices = invoices.filter((inv) => {
-    if (filter === "paid") return inv.status === "paid";
-    if (filter === "unpaid") return inv.status === "issued" && inv.outstandingAmount > 0;
-    return true;
-  });
+  const filteredInvoices = Array.from(
+    new Map(
+      invoices
+        .filter((inv) => {
+          if (filter === "paid") return inv.status === "paid";
+          if (filter === "unpaid") return inv.status === "issued" && inv.outstandingAmount > 0;
+          return true;
+        })
+        .map((invoice) => [invoice.id, invoice]),
+    ).values(),
+  );
 
   return (
     <div className="space-y-6">
@@ -92,7 +98,7 @@ export function GlobalFinancesHub({
             {summary.outstandingTotal === 0 ? (
               <div className="flex items-center gap-2 rounded-full bg-[#d9ecea] border border-[#b8d6d3]/60 px-4 py-1.5 text-xs font-bold text-[#133c38]">
                 <Check className="size-3.5 text-[#133c38]" />
-                <span>[ВСЕ СЧЕТА ОПЛАЧЕНЫ]</span>
+                <span>Все счета оплачены</span>
               </div>
             ) : (
               <div className="flex items-center gap-2 rounded-full bg-[#fed7aa] border border-[#e5bc8c]/60 px-4 py-1.5 text-xs font-bold text-[#4a2408]">

@@ -120,16 +120,16 @@ export function UnisenderSettings() {
               <div className="flex items-center gap-2">
                 <CardTitle className="text-lg font-semibold">UniSender клиники</CardTitle>
                 <span className="rounded-full bg-sky-50 px-2 py-0.5 text-[11px] font-semibold text-sky-700 border border-sky-100">
-                  SMS & Email
+                  SMS и почта
                 </span>
                 {isFullyActive ? (
                   <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 border border-emerald-100">
                     <CheckCircle2 className="size-3" />
-                    [АКТИВНО]
+                    Активно
                   </span>
                 ) : (
                   <span className="rounded-full bg-zinc-100 px-2 py-0.5 text-[11px] font-medium text-zinc-600 border border-zinc-200">
-                    [НЕ НАСТРОЕНО]
+                    Не настроено
                   </span>
                 )}
               </div>

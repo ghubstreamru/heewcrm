@@ -52,6 +52,7 @@ export function PetFinancesView({
   }
 
   const { summary, invoices } = data;
+  const uniqueInvoices = Array.from(new Map(invoices.map((invoice) => [invoice.id, invoice])).values());
 
   return (
     <div className="space-y-4">
@@ -70,12 +71,12 @@ export function PetFinancesView({
           </span>
         ) : (
           <span className="rounded-full bg-[#d9ecea] px-3 py-1 text-xs font-bold text-[#133c38]">
-            [ВСЕ СЧЕТА ЗАКРЫТЫ]
+            Все счета закрыты
           </span>
         )}
       </div>
 
-      {invoices.length === 0 ? (
+      {uniqueInvoices.length === 0 ? (
         <div className="rounded-2xl bg-white p-8 text-center border border-black/[0.04]">
           <Receipt className="mx-auto mb-2 size-8 text-muted-foreground/50" />
           <p className="text-sm font-semibold text-[#202326]">Счетов пока нет</p>
@@ -83,7 +84,7 @@ export function PetFinancesView({
         </div>
       ) : (
         <div className="space-y-2.5">
-          {invoices.map((inv) => (
+          {uniqueInvoices.map((inv) => (
             <InvoiceCard key={inv.id} invoice={inv} />
           ))}
         </div>

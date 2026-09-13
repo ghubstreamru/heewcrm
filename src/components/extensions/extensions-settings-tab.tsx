@@ -81,7 +81,7 @@ export function ExtensionsSettingsTab() {
 
       {error && (
         <div className="rounded-md bg-destructive/10 p-3 text-xs text-destructive">
-          [ОШИБКА]: {error}
+          Ошибка: {error}
         </div>
       )}
 
@@ -160,7 +160,7 @@ export function ExtensionsSettingsTab() {
                     </Button>
                     <span className="flex items-center gap-1 rounded bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700 border border-emerald-200">
                       <ShieldCheck className="size-3.5" />
-                      [АКТИВНО]
+                      Активно
                     </span>
                   </div>
                 </div>

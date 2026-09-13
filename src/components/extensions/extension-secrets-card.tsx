@@ -143,7 +143,7 @@ export function ExtensionSecretsCard({ extensionId, extensionName }: ExtensionSe
       <CardContent className="space-y-3">
         {error && (
           <div className="rounded-md bg-destructive/10 p-2.5 text-xs text-destructive">
-            [ОШИБКА]: {error}
+            Ошибка: {error}
           </div>
         )}
 
@@ -165,17 +165,17 @@ export function ExtensionSecretsCard({ extensionId, extensionName }: ExtensionSe
                     <span className="font-mono text-xs font-semibold text-foreground">{sec.key}</span>
                     {sec.required && (
                       <span className="rounded bg-rose-50 px-1.5 py-0.5 text-[10px] font-medium text-rose-700 border border-rose-200">
-                        [ОБЯЗАТЕЛЬНО]
+                        Обязательно
                       </span>
                     )}
                     {sec.isSet ? (
                       <span className="flex items-center gap-1 rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 border border-emerald-200">
                         <ShieldCheck className="size-3" />
-                        [НАСТРОЕНО]
+                        Настроено
                       </span>
                     ) : (
                       <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] font-medium text-zinc-600 border border-zinc-200">
-                        [НЕ ЗАДАНО]
+                        Не задано
                       </span>
                     )}
                   </div>

@@ -58,7 +58,7 @@ export function InvoiceCard({ invoice }: { invoice: PortalInvoice }) {
                   : "bg-[#fed7aa] text-[#4a2408]"
               )}
             >
-              {isPaid ? "[ОПЛАЧЕН]" : isCancelled ? "[ОТМЕНЁН]" : "[К ОПЛАТЕ]"}
+              {isPaid ? "Оплачен" : isCancelled ? "Отменён" : "К оплате"}
             </span>
           </div>
 

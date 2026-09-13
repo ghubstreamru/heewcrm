@@ -16,6 +16,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { safeLabel } from "@/lib/domain-labels";
 import { cn } from "@/lib/utils";
+import { clinicDateTimeLocalToIso } from "@/lib/clinic-time";
 
 type Delivery = {
   id: string;
@@ -241,7 +242,10 @@ export function ClientOperationsPage({ navigate }: { navigate?: (path: string) =
         credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          appointmentAt: new Date(rescheduleDate).toISOString(),
+          // datetime-local is already expressed in the clinic's local time.
+          // Appending Z here shifts the appointment when the browser timezone
+          // differs from the clinic timezone (for example Moscow on a UTC host).
+          appointmentAt: clinicDateTimeLocalToIso(rescheduleDate),
           durationMinutes: rescheduleTarget.durationMinutes || 30,
           branchId: rescheduleTarget.branchId,
         }),

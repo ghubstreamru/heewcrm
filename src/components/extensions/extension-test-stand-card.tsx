@@ -181,7 +181,7 @@ export function ExtensionTestStandCard({
           </div>
           <div className="flex items-center gap-2">
             <span className="text-[11px] font-mono text-muted-foreground uppercase">
-              [DEVELOPER_SANDBOX]
+              Тестовая среда разработчика
             </span>
             {isOpen ? <ChevronDown className="size-4" /> : <ChevronRight className="size-4" />}
           </div>
@@ -243,7 +243,7 @@ export function ExtensionTestStandCard({
 
               {simError && (
                 <div className="rounded border border-destructive/20 bg-destructive/10 p-3 text-xs text-destructive">
-                  [ОШИБКА]: {simError}
+                  Ошибка: {simError}
                 </div>
               )}
 
@@ -254,12 +254,12 @@ export function ExtensionTestStandCard({
                       {simulationResult.success ? (
                         <span className="flex items-center gap-1 font-semibold text-emerald-700">
                           <CheckCircle2 className="size-4" />
-                          [УСПЕШНО]: Все этапы пройдены
+                          Все этапы успешно пройдены
                         </span>
                       ) : (
                         <span className="flex items-center gap-1 font-semibold text-destructive">
                           <XCircle className="size-4" />
-                          [ОШИБКА]: Обнаружены критические несоответствия
+                          Обнаружены критические несоответствия
                         </span>
                       )}
                       <span className="text-muted-foreground">
@@ -311,7 +311,7 @@ export function ExtensionTestStandCard({
                           {isExpanded && (
                             <div className="mt-2 space-y-1 border-t pt-2 font-mono text-[11px]">
                               {stage.error && (
-                                <div className="text-destructive">[ОШИБКА]: {stage.error}</div>
+                                <div className="text-destructive">Ошибка: {stage.error}</div>
                               )}
                               <pre className="overflow-x-auto rounded bg-muted/40 p-2 text-[10px]">
                                 {JSON.stringify(stage.details, null, 2)}
@@ -385,7 +385,7 @@ export function ExtensionTestStandCard({
 
               {invokeError && (
                 <div className="rounded border border-destructive/20 bg-destructive/10 p-3 text-xs text-destructive">
-                  [ОШИБКА ВЫЗОВА]: {invokeError}
+                  Ошибка вызова: {invokeError}
                 </div>
               )}
 

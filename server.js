@@ -1359,6 +1359,10 @@ async function initializeAuthSchema() {
   }
 
   const accountColumns = await db.all("PRAGMA table_info(accounts)");
+  if (!accountColumns.some((column) => column.name === "updated_at")) {
+    await db.exec("ALTER TABLE accounts ADD COLUMN updated_at DATETIME");
+    await db.run("UPDATE accounts SET updated_at = COALESCE(created_at, CURRENT_TIMESTAMP) WHERE updated_at IS NULL");
+  }
   if (!accountColumns.some((column) => column.name === "avatar_data_url")) {
     await db.exec("ALTER TABLE accounts ADD COLUMN avatar_data_url TEXT NOT NULL DEFAULT ''");
   }

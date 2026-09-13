@@ -431,7 +431,7 @@ export const UsersManagementTab: React.FC<UsersManagementTabProps> = ({
                             </span>
                             {u.is_sandbox === 1 && (
                               <span className="block text-[10px] text-amber-600 dark:text-amber-400 font-semibold uppercase">
-                                [Песочница]
+                                Песочница
                               </span>
                             )}
                           </div>
@@ -586,7 +586,7 @@ export const UsersManagementTab: React.FC<UsersManagementTabProps> = ({
                 />
               </div>
               <div className="space-y-1">
-                <Label htmlFor="dialog_username" className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Логин (Username) *</Label>
+                <Label htmlFor="dialog_username" className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Логин *</Label>
                 <Input
                   id="dialog_username"
                   value={userForm.username}

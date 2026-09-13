@@ -565,7 +565,7 @@ export function ImportJobsPage() {
           </div>
           <div>
             <div className="text-xl font-bold leading-none text-foreground">Защищено</div>
-            <div className="text-xs text-muted-foreground mt-1">100% Rollback · Dry-Run</div>
+            <div className="text-xs text-muted-foreground mt-1">Предпросмотр и откат изменений</div>
           </div>
         </div>
       </div>
@@ -802,7 +802,7 @@ export function ImportJobsPage() {
                             </span>
                             {isAuto && (
                               <span className="rounded px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider bg-primary/10 text-primary">
-                                [АВТО]
+                                Автоматически
                               </span>
                             )}
                           </div>

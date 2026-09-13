@@ -1281,20 +1281,20 @@ export function WorkflowsSettingsPage() {
                                   </span>
                                   {workflow.status === "published" ? (
                                     <span className="font-mono text-[10px] font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-1.5 py-0.2 rounded">
-                                      [АКТИВНО]
+                                      Активно
                                     </span>
                                   ) : workflow.status === "draft" ? (
                                     <span className="font-mono text-[10px] font-bold text-amber-600 dark:text-amber-400 bg-amber-500/10 border border-amber-500/20 px-1.5 py-0.2 rounded">
-                                      [ЧЕРНОВИК]
+                                      Черновик
                                     </span>
                                   ) : (
                                     <span className="font-mono text-[10px] font-bold text-zinc-500 bg-zinc-500/10 border border-zinc-500/20 px-1.5 py-0.2 rounded">
-                                      [ДЕАКТИВИРОВАНО]
+                                      Деактивировано
                                     </span>
                                   )}
                                   {workflow.draftVersion?.testStatus === "passed" && (
                                     <span className="font-mono text-[10px] font-bold text-blue-600 dark:text-blue-400 bg-blue-500/10 border border-blue-500/20 px-1.5 py-0.2 rounded">
-                                      [ПРОВЕРЕНО]
+                                      Проверено
                                     </span>
                                   )}
                                 </div>
@@ -1392,7 +1392,7 @@ export function WorkflowsSettingsPage() {
                         <div className="pt-3 border-t border-border/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
                           <div className="flex flex-wrap items-center gap-3 text-muted-foreground text-[11px]">
                             <span>
-                              <strong className="text-foreground font-semibold">Работает:</strong>{" "}
+                              <strong className="text-foreground font-semibold">{workflow.publishedVersion ? "Опубликовано:" : "Статус:"}</strong>{" "}
                               {workflow.publishedVersion ? `v${workflow.publishedVersion.number} · ${formatDate(workflow.publishedVersion.publishedAt)}` : "Черновик"}
                             </span>
                             <span>•</span>

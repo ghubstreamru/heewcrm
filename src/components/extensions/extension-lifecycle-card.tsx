@@ -202,7 +202,7 @@ export function ExtensionLifecycleCard({
         {error && (
           <div className="rounded-md bg-destructive/10 p-3 text-xs text-destructive flex items-center gap-2">
             <AlertTriangle className="size-4 shrink-0" />
-            <span>[ОШИБКА]: {error}</span>
+            <span>Ошибка: {error}</span>
           </div>
         )}
 
@@ -215,7 +215,7 @@ export function ExtensionLifecycleCard({
                 v{data?.currentVersion || "—"}
               </span>
               <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-medium text-emerald-800">
-                [АКТИВНО]
+                Активно
               </span>
             </div>
           </div>
@@ -228,11 +228,11 @@ export function ExtensionLifecycleCard({
               </span>
               {hasUpgrade ? (
                 <span className="rounded bg-blue-100 px-1.5 py-0.5 text-[10px] font-medium text-blue-800">
-                  [ДОСТУПНО ОБНОВЛЕНИЕ]
+                  Доступно обновление
                 </span>
               ) : (
                 <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
-                  [АКТУАЛЬНАЯ]
+                  Актуальная версия
                 </span>
               )}
             </div>
@@ -246,7 +246,7 @@ export function ExtensionLifecycleCard({
               </span>
               {data?.previousVersion && (
                 <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-800">
-                  [ДОСТУПЕН ОТКАТ]
+                  Доступен откат
                 </span>
               )}
             </div>
@@ -306,17 +306,17 @@ export function ExtensionLifecycleCard({
                           {isSuccess ? (
                             <span className="inline-flex items-center gap-1 rounded bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700 border border-emerald-200">
                               <CheckCircle2 className="size-3" />
-                              [ПРИМЕНЕНО]
+                              Применено
                             </span>
                           ) : isRolledBack ? (
                             <span className="inline-flex items-center gap-1 rounded bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-700 border border-amber-200">
                               <RotateCcw className="size-3" />
-                              [ОТКАТАНО]
+                              Отменено
                             </span>
                           ) : (
                             <span className="inline-flex items-center gap-1 rounded bg-destructive/10 px-2 py-0.5 text-[10px] font-medium text-destructive">
                               <AlertTriangle className="size-3" />
-                              [ОШИБКА]
+                              Ошибка
                             </span>
                           )}
                         </td>
@@ -400,7 +400,7 @@ export function ExtensionLifecycleCard({
 
           <div className="space-y-3 py-2 text-xs">
             <div className="rounded-md bg-amber-50 p-3 text-amber-900 border border-amber-200">
-              [ВНИМАНИЕ]: Будут вызваны процедуры отката (downFunction) для примененных миграций и восстановлен манифест целевой версии. Клинические данные не удаляются (Zero-Data-Loss).
+              Внимание: будут выполнены процедуры отката для применённых миграций и восстановлен манифест выбранной версии. Клинические данные сохранятся.
             </div>
           </div>
 

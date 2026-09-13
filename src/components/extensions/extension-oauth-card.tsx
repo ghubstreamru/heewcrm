@@ -171,7 +171,7 @@ export function ExtensionOAuthCard({ extensionId, extensionName }: ExtensionOAut
       <CardContent className="space-y-3">
         {error && (
           <div className="rounded-md bg-destructive/10 p-2.5 text-xs text-destructive">
-            [ОШИБКА]: {error}
+            Ошибка: {error}
           </div>
         )}
 
@@ -199,18 +199,18 @@ export function ExtensionOAuthCard({ extensionId, extensionName }: ExtensionOAut
                       {isConnected && (
                         <span className="flex items-center gap-1 rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 border border-emerald-200">
                           <CheckCircle2 className="size-3" />
-                          [ПОДКЛЮЧЕНО]
+                          Подключено
                         </span>
                       )}
                       {isExpired && (
                         <span className="flex items-center gap-1 rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 border border-amber-200">
                           <AlertCircle className="size-3" />
-                          [ИСТЕКЛО]
+                          Срок истёк
                         </span>
                       )}
                       {!isConnected && !isExpired && (
                         <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] font-medium text-zinc-600 border border-zinc-200">
-                          [НЕ ПОДКЛЮЧЕНО]
+                          Не подключено
                         </span>
                       )}
                     </div>

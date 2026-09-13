@@ -984,6 +984,7 @@ function ClinicsWidget({ data }: { data: DashboardData }) {
 }
 
 function ProblemsWidget({ data, navigate }: { data: DashboardData; navigate: (path: string) => void }) {
+  const uniqueDebtors = Array.from(new Map(data.debtors.map((invoice) => [invoice.id, invoice])).values());
   const problems = [
     {
       title: "Просроченные счета",
@@ -1062,7 +1063,7 @@ function ProblemsWidget({ data, navigate }: { data: DashboardData; navigate: (pa
         <div className="rounded-lg bg-muted/25 p-3">
           <p className="text-sm font-medium">Просроченные счета</p>
           <div className="mt-2 space-y-2">
-            {data.debtors.length ? data.debtors.map((invoice) => (
+            {uniqueDebtors.length ? uniqueDebtors.map((invoice) => (
               <button key={invoice.id} onClick={() => navigate("/billing")} className="flex w-full items-center justify-between gap-3 rounded-md text-left text-xs hover:bg-muted/60">
                 <span className="min-w-0"><span className="block truncate font-medium">{invoice.clientName}{invoice.petName ? ` · ${invoice.petName}` : ""}</span><span className="text-muted-foreground">{invoice.clinicName} · {formatShortDate(invoice.dueDate)}</span></span>
                 <span className="shrink-0 font-medium text-rose-700">{formatMoney(invoice.amount - invoice.paidAmount)}</span>
@@ -2973,7 +2974,7 @@ export const OwnerDashboard: React.FC = () => {
       <div className={cn("lg:pl-64", (isAiRoute || isSupportRoute) && "flex h-full min-h-0 flex-1 flex-col overflow-hidden")}>
         <header className="sticky top-0 z-20 border-b border-border bg-card shrink-0">
           <div className="flex h-12 items-stretch justify-between"><Button variant="ghost" size="icon" className="m-2 mr-0 lg:hidden" aria-label="Открыть меню" onClick={()=>setMobileNavOpen(true)}><Menu/></Button>
-            <div className="flex min-w-0 flex-1 items-stretch overflow-x-auto">
+            <div className="no-scrollbar flex min-w-0 flex-1 items-stretch overflow-x-auto">
               {isAiRoute ? (
                 <div className="flex h-full items-center gap-2 px-4 text-sm font-medium">
                   <Bot className="size-4 text-primary" />
@@ -3106,7 +3107,7 @@ export const OwnerDashboard: React.FC = () => {
                             currentPath === "/settings/ai"
                           ? "Интеграции"
                           : currentPath === "/settings/api"
-                          ? "Public API"
+                          ? "Публичный API"
                           : "Раздел"}
                       </span>
                     </div>
@@ -3152,7 +3153,7 @@ export const OwnerDashboard: React.FC = () => {
             >
               <Search className="size-4" />
               <span className="flex-1 text-left">Поиск по клинике…</span>
-              <kbd className="pointer-events-none rounded-md border bg-muted px-1.5 py-0.5 text-[10px] font-medium">⌘K</kbd>
+              <kbd className="pointer-events-none rounded-md border bg-muted px-1.5 py-0.5 text-[10px] font-medium">Ctrl+K</kbd>
             </button>
 
             {user?.permissions.includes("ai.use") && (
@@ -3170,7 +3171,7 @@ export const OwnerDashboard: React.FC = () => {
                     ? "bg-primary text-primary-foreground font-semibold"
                     : "text-foreground hover:bg-muted/80",
                 )}
-                title="Heew AI Workspace (⌘J / Ctrl+J)"
+                title="Heew AI Workspace (Ctrl+J)"
                 aria-label="Открыть Heew AI"
               >
                 <Bot className={cn("size-4 shrink-0", isAiRoute ? "text-primary-foreground" : "text-primary")} />
@@ -3183,12 +3184,12 @@ export const OwnerDashboard: React.FC = () => {
                       : "bg-muted text-muted-foreground",
                   )}
                 >
-                  ⌘J
+                  Ctrl+J
                 </kbd>
               </button>
             )}
 
-            <div className="flex h-full max-w-[calc(100vw-4rem)] shrink-0 items-center overflow-x-auto lg:max-w-none lg:overflow-visible">
+            <div className="no-scrollbar flex h-full max-w-[calc(100vw-4rem)] shrink-0 items-center overflow-x-auto lg:max-w-none lg:overflow-visible">
               {isDashboardRoute && (
                 <div className="flex h-full items-center gap-1 px-2">
                   <Button

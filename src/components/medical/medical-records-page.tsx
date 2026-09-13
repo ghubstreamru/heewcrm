@@ -37,6 +37,7 @@ import {
 import { SavedViews } from "@/components/ui/saved-views";
 import { AnimalTypeIcon } from "@/components/clients/animal-type-icon";
 import { petAgeLabel, petSexLabel } from "@/components/medical/clinical-pet-header";
+import { animalTypeLabel } from "@/components/clients/animal-type-data";
 import { MedicalRecordDetail } from "@/components/medical/medical-record-detail";
 import {
   MedicalRecordsList,
@@ -468,17 +469,17 @@ function RecordPreview({
               </span>
             </div>
             <p className="mt-0.5 truncate text-xs text-muted-foreground">
-              {[pet ? recordTypes[row.recordType] : "", petAgeLabel(row.petBirthday)].filter(Boolean).join(" · ") || "Вид не указан"}
+              {[pet ? recordTypes[row.recordType] : "", petAgeLabel(row.petBirthday || pet?.birthday)].filter(Boolean).join(" · ") || "Вид не указан"}
             </p>
           </div>
         </div>
 
         {/* Питомец: порода, пол, чип */}
         <div className="grid grid-cols-2 gap-1.5 text-xs">
-          <PreviewFact label="Вид" value={pet?.type || "Не указан"} />
+          <PreviewFact label="Вид" value={animalTypeLabel(pet?.type)} />
           <PreviewFact label="Порода" value={pet?.breed || "Не указана"} />
           <PreviewFact label="Пол" value={petSexLabel(pet?.sex)} />
-          <PreviewFact label="Возраст" value={petAgeLabel(row.petBirthday)} />
+          <PreviewFact label="Возраст" value={petAgeLabel(row.petBirthday || pet?.birthday)} />
           {pet?.chipNumber && <PreviewFact label="Чип" value={pet.chipNumber} />}
           <PreviewFact label="Питомец №" value={String(row.petId)} />
         </div>
@@ -682,7 +683,7 @@ function RecordPreview({
                         </span>
                       ) : (
                         <span className="shrink-0 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-400">
-                          OK
+                          Без отклонений
                         </span>
                       )}
                     </li>

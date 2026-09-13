@@ -234,7 +234,7 @@ export function PublicApiSettingsPage() {
       {/* Header */}
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight">Public API и интеграции</h1>
+          <h1 className="text-2xl font-bold tracking-tight">Публичный API и интеграции</h1>
           <p className="text-sm text-muted-foreground">
             Безопасный доступ к данным клиники для виджетов записи, лабораторий, 1С и внешних сервисов с ролевой изоляцией данных.
           </p>
@@ -1166,4 +1166,3 @@ export function PublicApiSettingsPage() {
     </div>
   );
 }
-

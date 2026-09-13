@@ -101,9 +101,9 @@ export const AdminShell: React.FC = () => {
       items: [
         { id: 'support', label: 'Обращения', icon: LifeBuoy, minRole: 'tech_support_l1' },
         { id: 'overview', label: 'Сводка платформы', icon: LayoutDashboard, minRole: 'tech_support_l1' },
-        { id: 'clinics', label: 'Клиники (Tenants)', icon: Building2, minRole: 'tech_support_l1' },
+        { id: 'clinics', label: 'Клиники', icon: Building2, minRole: 'tech_support_l1' },
         { id: 'billing', label: 'Биллинг и Финансы', icon: CreditCard, minRole: 'tech_support_l2' },
-        { id: 'extensions', label: 'Расширения & Ключи', icon: Blocks, minRole: 'tech_support_l2' },
+        { id: 'extensions', label: 'Расширения и ключи', icon: Blocks, minRole: 'tech_support_l2' },
         { id: 'directory', label: 'Пользователи клиник', icon: Users, minRole: 'tech_support_l1' },
       ],
     },
@@ -172,12 +172,12 @@ export const AdminShell: React.FC = () => {
   };
 
   const roleBadgeLabel = isSuperAdmin
-    ? 'Super Admin'
+    ? 'Суперадминистратор'
     : isSupportL3
-    ? 'Support L3'
+    ? 'Поддержка, уровень 3'
     : isSupportL2
-    ? 'Support L2'
-    : 'Support L1';
+    ? 'Поддержка, уровень 2'
+    : 'Поддержка, уровень 1';
 
   return (
     <div className={`${activeTab === 'support' ? 'h-screen overflow-hidden' : 'min-h-screen overflow-x-hidden'} bg-slate-50/70 text-foreground flex dark:bg-zinc-950`}>

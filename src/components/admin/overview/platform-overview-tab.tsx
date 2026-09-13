@@ -166,7 +166,7 @@ export const PlatformOverviewTab: React.FC<PlatformOverviewTabProps> = ({
         >
           <div>
             <div className="flex items-center justify-between">
-              <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">Клиники (Tenants)</span>
+              <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">Клиники</span>
               <div className="p-1.5 rounded bg-blue-500/10 text-blue-600 dark:text-blue-400">
                 <Building2 className="size-4" />
               </div>

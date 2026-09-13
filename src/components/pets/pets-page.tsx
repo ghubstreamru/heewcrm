@@ -648,7 +648,7 @@ function PetDiaryCRMTab({ petId }: { petId: number }) {
                       "rounded px-2 py-0.5 text-xs font-bold",
                       alert.triageLevel === "urgent" ? "bg-red-100 text-red-800" : "bg-amber-100 text-amber-800"
                     )}>
-                      {alert.triageLevel === "urgent" ? "[CRITICAL]" : "[ATTENTION]"}
+                      {alert.triageLevel === "urgent" ? "Срочно" : "Требует внимания"}
                     </span>
                     <span className="text-xs text-muted-foreground">{date(alert.entryDate)}</span>
                   </div>

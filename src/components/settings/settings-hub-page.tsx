@@ -154,7 +154,7 @@ export function SettingsHubPage({ navigate, user }: SettingsHubPageProps) {
         {
           id: "integrations",
           title: "Интеграции и телефония",
-          description: "IP-телефония (Mango/MANGO OFFICE), UniSender, внешние вебхуки и AI",
+          description: "IP-телефония Mango Office, UniSender, внешние вебхуки и AI",
           path: "/settings/integrations",
           icon: Plug,
           visible:
@@ -164,7 +164,7 @@ export function SettingsHubPage({ navigate, user }: SettingsHubPageProps) {
         },
         {
           id: "api",
-          title: "Public API",
+          title: "Публичный API",
           description: "Ключи доступа, вебхуки, интеграционная документация REST API",
           path: "/settings/api",
           icon: KeyRound,

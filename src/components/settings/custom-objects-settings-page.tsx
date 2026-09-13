@@ -736,7 +736,7 @@ export function CustomObjectsSettingsPage({
           </div>
           <div>
             <div className="text-xl font-bold leading-none text-foreground">Защищено</div>
-            <div className="text-xs text-muted-foreground mt-1">Impact-аудит и ролевой доступ</div>
+            <div className="text-xs text-muted-foreground mt-1">Проверка последствий и ролевой доступ</div>
           </div>
         </div>
       </div>

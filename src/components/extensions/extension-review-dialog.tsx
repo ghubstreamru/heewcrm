@@ -168,20 +168,20 @@ export function ExtensionReviewDialog({
     if (risk === "high") {
       return (
         <span className="inline-flex items-center rounded border border-destructive/30 bg-destructive/10 px-2 py-0.5 text-[11px] font-medium text-destructive">
-          [ВЫСОКИЙ РИСК]
+          Высокий риск
         </span>
       );
     }
     if (risk === "medium") {
       return (
         <span className="inline-flex items-center rounded border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-300">
-          [СРЕДНИЙ РИСК]
+          Средний риск
         </span>
       );
     }
     return (
       <span className="inline-flex items-center rounded border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-800 dark:border-emerald-700 dark:bg-emerald-950 dark:text-emerald-300">
-        [НИЗКИЙ РИСК]
+        Низкий риск
       </span>
     );
   };
@@ -208,7 +208,7 @@ export function ExtensionReviewDialog({
           </div>
         ) : error ? (
           <div className="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive">
-            [ОШИБКА]: {error}
+            Ошибка: {error}
           </div>
         ) : data ? (
           <div className="space-y-4 text-xs">
@@ -226,18 +226,18 @@ export function ExtensionReviewDialog({
                   {data.signature?.valid ? (
                     <span className="inline-flex items-center gap-1 rounded border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-800 dark:border-emerald-700 dark:bg-emerald-950 dark:text-emerald-300">
                       <ShieldCheck className="size-3.5" />
-                      [ПОДПИСАНО]
+                      Подписано
                     </span>
                   ) : (
                     <span className="inline-flex items-center gap-1 rounded border border-destructive/30 bg-destructive/10 px-2 py-0.5 text-[11px] font-medium text-destructive">
                       <AlertTriangle className="size-3.5" />
-                      [ПОДПИСЬ НЕ ДЕЙСТВИТЕЛЬНА]
+                      Подпись недействительна
                     </span>
                   )}
                   {data.isVerifiedPublisher && (
                     <span className="inline-flex items-center gap-1 rounded border border-sky-300 bg-sky-50 px-2 py-0.5 text-[11px] font-medium text-sky-800 dark:border-sky-700 dark:bg-sky-950 dark:text-sky-300">
                       <Lock className="size-3.5" />
-                      [ПРОВЕРЕННЫЙ ИЗДАТЕЛЬ]
+                      Проверенный издатель
                     </span>
                   )}
                 </div>
