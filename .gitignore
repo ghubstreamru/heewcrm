@@ -50,3 +50,9 @@ heew-stat/
 *.njsproj
 *.sln
 *.sw?
+
+# Marketing and social media drafts
+design/social/
+scratch/
+tmp-*
+

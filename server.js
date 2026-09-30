@@ -416,6 +416,10 @@ import { initializeExtensionPlatform, dispatchExtensionRecordEvent } from "./src
 import { registerExtensionRoutes } from "./src-server/extensions/extension-routes.js";
 import { initializePartnersSchema, attributeClinicReferral } from "./src-server/partners/partner-service.js";
 import { registerPartnerRoutes } from "./src-server/partners/partner-routes.js";
+import {
+  initializeKnowledgeBase,
+  registerKnowledgeBaseRoutes,
+} from "./src-server/knowledge-base/knowledge-base.js";
 import { createYooKassaClient } from "./src-server/payments/yookassa.js";
 
 const app = express();
@@ -3095,6 +3099,7 @@ async function initDb() {
   await initializeExtensionPlatform(db);
   await initializeWorkerTables(db);
   await initializeSupportTickets(db);
+  await initializeKnowledgeBase(db);
   for (const clinic of await db.all("SELECT id FROM clinics ORDER BY id")) {
     await backfillClientCustomFields(db, clinic.id);
     await installClientManagerRelation(db, clinic.id);
@@ -3210,6 +3215,7 @@ async function initDb() {
   registerClientOperationsRoutes({ app, db, requirePermission });
   registerOwnerPortalRoutes({ app, db, requireSession });
   registerSupportTicketRoutes({ app, db, requireSession });
+  registerKnowledgeBaseRoutes({ app, db, requirePlatformStaff, requireSuperAdmin });
   registerPortalAccessRoutes({ app, db, requireClinicUser, createSession, setSessionCookie });
   registerSmtpRoutes({ app, db, requireClinicUser });
   registerBookingRoutes({ app, db, requireSession, requireClinicUser });

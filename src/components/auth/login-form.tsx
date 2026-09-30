@@ -7,6 +7,10 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import loginDog from '@/assets/login-dog.jpg';
 import { RegisterWizard } from './register-wizard';
 import { LandingPage } from '@/components/landing/landing-page';
+import { PricingPage } from '@/components/landing/pricing-page';
+import { ComparisonPage } from '@/components/landing/comparison-page';
+import { AboutPage } from '@/components/landing/about-page';
+import { FeaturesPage } from '@/components/landing/features-page';
 import { toast } from 'sonner';
 import {
   ArrowLeft,
@@ -87,7 +91,7 @@ export const LoginForm: React.FC<LoginFormProps> = ({ portalType }) => {
     window.location.pathname === '/login' ||
     window.location.search.includes('login=true')
   );
-  const [showLanding, setShowLanding] = useState(!isDirectLogin && portalType === 'clinic');
+  const [showLanding, setShowLanding] = useState(!isDirectLogin && portalType === 'clinic' && (window.location.pathname.replace(/\/+$/, '') || '/') === '/');
 
   const copy = portalCopy[portalType];
   const platformName = settings?.platform_name || 'Heew';
@@ -116,6 +120,63 @@ export const LoginForm: React.FC<LoginFormProps> = ({ portalType }) => {
   };
 
   const [acceptOffer, setAcceptOffer] = useState(true);
+
+  const isPricingPage = typeof window !== 'undefined' && window.location.pathname.replace(/\/+$/, '') === '/pricing';
+  const isComparisonPage = typeof window !== 'undefined' && window.location.pathname.replace(/\/+$/, '') === '/comparison';
+  const isAboutPage = typeof window !== 'undefined' && window.location.pathname.replace(/\/+$/, '') === '/about';
+  const isFeaturesPage = typeof window !== 'undefined' && window.location.pathname.replace(/\/+$/, '') === '/features';
+
+  if (isFeaturesPage && portalType === 'clinic') {
+    return (
+      <FeaturesPage
+        onLoginClick={() => setShowLanding(false)}
+        onRegisterClick={() => {
+          setIsRegistering(true);
+          setShowLanding(false);
+        }}
+        onDemoLoginClick={handleDemoLogin}
+      />
+    );
+  }
+
+  if (isPricingPage && portalType === 'clinic') {
+    return (
+      <PricingPage
+        onLoginClick={() => setShowLanding(false)}
+        onRegisterClick={() => {
+          setIsRegistering(true);
+          setShowLanding(false);
+        }}
+        onDemoLoginClick={handleDemoLogin}
+      />
+    );
+  }
+
+  if (isComparisonPage && portalType === 'clinic') {
+    return (
+      <ComparisonPage
+        onLoginClick={() => setShowLanding(false)}
+        onRegisterClick={() => {
+          setIsRegistering(true);
+          setShowLanding(false);
+        }}
+        onDemoLoginClick={handleDemoLogin}
+      />
+    );
+  }
+
+  if (isAboutPage && portalType === 'clinic') {
+    return (
+      <AboutPage
+        onLoginClick={() => setShowLanding(false)}
+        onRegisterClick={() => {
+          setIsRegistering(true);
+          setShowLanding(false);
+        }}
+        onDemoLoginClick={handleDemoLogin}
+      />
+    );
+  }
 
   if (showLanding && portalType === 'clinic') {
     return (
@@ -194,13 +255,13 @@ export const LoginForm: React.FC<LoginFormProps> = ({ portalType }) => {
             </button>
           )}
 
-          <div className="mb-10 flex items-center gap-3">
+          <a href="/" aria-label="На главную Heew" className="mb-10 flex w-fit items-center gap-3">
             <img src="/favicon.svg" alt="" className="h-11 w-auto shrink-0" />
             <div>
               <p className="text-lg font-semibold leading-none">{platformName}</p>
               <p className="mt-1.5 text-xs text-muted-foreground">{copy.subtitle}</p>
             </div>
-          </div>
+          </a>
 
           <Card className="w-full rounded-xl border-border shadow-none">
             <CardHeader className="space-y-4 border-b border-border px-5 py-6 sm:px-7">
@@ -389,7 +450,7 @@ function ClientLoginForm() {
           <img src={loginDog} alt="" className="absolute inset-0 size-full object-cover object-[58%_center] mix-blend-multiply opacity-90" />
           <div className="absolute inset-0 bg-gradient-to-t from-[#30263e]/85 via-transparent to-[#e1d5f5]/20" />
           <div className="relative flex min-h-screen flex-col justify-between p-10 xl:p-14">
-            <div className="flex items-center gap-3 text-white"><img src="/favicon.svg" alt="Heew" className="size-9 object-contain" /><span className="text-xl font-semibold tracking-tight">Heew</span></div>
+            <a href="/" aria-label="На главную Heew" className="flex w-fit items-center gap-3 text-white"><img src="/favicon.svg" alt="Heew" className="size-9 object-contain" /><span className="text-xl font-semibold tracking-tight">Heew</span></a>
             <div className="max-w-md text-white"><p className="mb-4 text-xs font-semibold uppercase tracking-[.2em] text-white/70">Heew Care</p><h1 className="text-5xl font-semibold leading-[1.03] tracking-[-.04em] xl:text-6xl">Здоровье питомца всегда рядом</h1><p className="mt-6 max-w-sm text-base leading-7 text-white/75">Записи, назначения и важные документы в одном спокойном пространстве.</p></div>
           </div>
         </section>
@@ -398,11 +459,11 @@ function ClientLoginForm() {
           <div className="owner-login-mobile-hero relative h-[30svh] min-h-[185px] max-h-[245px] overflow-hidden bg-[#ffe5a6] lg:hidden">
             <img src={loginDog} alt="" className="absolute inset-0 size-full object-cover object-[58%_center] mix-blend-multiply opacity-90" />
             <div className="absolute inset-0 bg-gradient-to-b from-transparent via-transparent to-[#f6f5f1]" />
-            <div className="relative flex items-center gap-3 p-5"><img src="/favicon.svg" alt="Heew" className="size-8 object-contain" /><span className="text-lg font-semibold">Heew</span></div>
+            <a href="/" aria-label="На главную Heew" className="relative flex w-fit items-center gap-3 p-5"><img src="/favicon.svg" alt="Heew" className="size-8 object-contain" /><span className="text-lg font-semibold">Heew</span></a>
           </div>
           <div className="owner-login-form-wrap relative z-10 -mt-8 min-h-0 flex-1 rounded-t-[32px] bg-[#f6f5f1] px-5 pb-4 pt-6 sm:mx-auto sm:w-full sm:max-w-[520px] sm:px-8 lg:mt-0 lg:flex-none lg:max-w-[500px] lg:px-10 lg:py-0 xl:max-w-[560px] xl:px-14">
             <div className="owner-login-stagger">
-              <div className="mb-10 hidden items-center gap-3 lg:flex"><img src="/favicon.svg" alt="Heew" className="size-9 object-contain" /><span className="text-xl font-semibold tracking-tight">Heew</span></div>
+              <a href="/" aria-label="На главную Heew" className="mb-10 hidden w-fit items-center gap-3 lg:flex"><img src="/favicon.svg" alt="Heew" className="size-9 object-contain" /><span className="text-xl font-semibold tracking-tight">Heew</span></a>
               <p className="text-xs font-semibold uppercase tracking-[.2em] text-[#766d82]">Кабинет владельца</p>
               <h2 className="mt-3 text-4xl font-semibold leading-tight tracking-[-.04em] sm:text-5xl">Войти в Heew</h2>
               <p className="mt-3 max-w-md text-sm leading-6 text-muted-foreground">История здоровья и записи ваших питомцев в одном месте.</p>

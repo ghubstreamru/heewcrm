@@ -1,0 +1,98 @@
+@font-face {
+  font-family: 'Involve';
+  src: local('Involve-Regular'),
+       local('Involve Regular'),
+       url('./involve/Involve-Regular.otf') format('opentype'),
+       url('./involve/Involve-Regular.ttf') format('truetype');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Involve';
+  src: local('Involve-Medium'),
+       local('Involve Medium'),
+       url('./involve/Involve-Medium.otf') format('opentype'),
+       url('./involve/Involve-Medium.ttf') format('truetype');
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Involve';
+  src: local('Involve-SemiBold'),
+       local('Involve SemiBold'),
+       url('./involve/Involve-SemiBold.otf') format('opentype'),
+       url('./involve/Involve-SemiBold.ttf') format('truetype');
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Involve';
+  src: local('Involve-Bold'),
+       local('Involve Bold'),
+       url('./involve/Involve-Bold.otf') format('opentype'),
+       url('./involve/Involve-Bold.ttf') format('truetype');
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Involve';
+  src: local('Involve-Bold'),
+       local('Involve Bold'),
+       url('./involve/Involve-Bold.otf') format('opentype'),
+       url('./involve/Involve-Bold.ttf') format('truetype');
+  font-weight: 800;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Involve';
+  src: local('Involve-Oblique'),
+       local('Involve Oblique'),
+       url('./involve/Involve-Oblique.otf') format('opentype'),
+       url('./involve/Involve-Oblique.ttf') format('truetype');
+  font-weight: 400;
+  font-style: italic;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Involve';
+  src: local('Involve-MediumOblique'),
+       local('Involve Medium Oblique'),
+       url('./involve/Involve-MediumOblique.otf') format('opentype'),
+       url('./involve/Involve-MediumOblique.ttf') format('truetype');
+  font-weight: 500;
+  font-style: italic;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Involve';
+  src: local('Involve-SemiBoldOblique'),
+       local('Involve SemiBold Oblique'),
+       url('./involve/Involve-SemiBoldOblique.otf') format('opentype'),
+       url('./involve/Involve-SemiBoldOblique.ttf') format('truetype');
+  font-weight: 600;
+  font-style: italic;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Involve';
+  src: local('Involve-BoldOblique'),
+       local('Involve Bold Oblique'),
+       url('./involve/Involve-BoldOblique.otf') format('opentype'),
+       url('./involve/Involve-BoldOblique.ttf') format('truetype');
+  font-weight: 700;
+  font-style: italic;
+  font-display: swap;
+}

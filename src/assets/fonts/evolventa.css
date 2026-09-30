@@ -1,0 +1,76 @@
+@font-face {
+  font-family: 'Evolventa';
+  src: local('Evolventa-Regular'),
+       local('Evolventa'),
+       url('./Evolventa-Regular.woff') format('woff'),
+       url('./Evolventa-Regular.ttf') format('truetype');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Evolventa';
+  src: local('Evolventa-Regular'),
+       local('Evolventa'),
+       url('./Evolventa-Regular.woff') format('woff'),
+       url('./Evolventa-Regular.ttf') format('truetype');
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Evolventa';
+  src: local('Evolventa-Bold'),
+       local('Evolventa Bold'),
+       url('./Evolventa-Bold.woff') format('woff'),
+       url('./Evolventa-Bold.ttf') format('truetype');
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Evolventa';
+  src: local('Evolventa-Bold'),
+       local('Evolventa Bold'),
+       url('./Evolventa-Bold.woff') format('woff'),
+       url('./Evolventa-Bold.ttf') format('truetype');
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Evolventa';
+  src: local('Evolventa-Bold'),
+       local('Evolventa Bold'),
+       url('./Evolventa-Bold.woff') format('woff'),
+       url('./Evolventa-Bold.ttf') format('truetype');
+  font-weight: 800;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Evolventa';
+  src: local('Evolventa-Oblique'),
+       local('Evolventa Oblique'),
+       url('./Evolventa-Oblique.woff') format('woff'),
+       url('./Evolventa-Oblique.ttf') format('truetype');
+  font-weight: 400;
+  font-style: italic;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Evolventa';
+  src: local('Evolventa-BoldOblique'),
+       local('Evolventa Bold Oblique'),
+       url('./Evolventa-BoldOblique.woff') format('woff'),
+       url('./Evolventa-BoldOblique.ttf') format('truetype');
+  font-weight: 700;
+  font-style: italic;
+  font-display: swap;
+}

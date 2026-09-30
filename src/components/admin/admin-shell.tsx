@@ -30,7 +30,7 @@ import { AiPlatformSettings } from './ai-platform-settings';
 import { SystemHealthTab } from './system/system-health-tab';
 import { PlatformSettingsTab } from './settings/platform-settings-tab';
 import { PlatformAuditTab } from './audit/platform-audit-tab';
-import { AdminWikiTab } from './wiki/admin-wiki-tab';
+import { AdminKnowledgeHub } from './wiki/admin-knowledge-hub';
 import { TelemetryTab } from './telemetry/telemetry-tab';
 import { IncidentsTab } from './incidents/incidents-tab';
 import { StatusManagementTab } from './status/status-management-tab';
@@ -403,7 +403,7 @@ export const AdminShell: React.FC = () => {
 
           {activeTab === 'settings' && <PlatformSettingsTab />}
 
-          {activeTab === 'wiki' && <AdminWikiTab />}
+          {activeTab === 'wiki' && <AdminKnowledgeHub />}
         </main>
       </div>
     </div>

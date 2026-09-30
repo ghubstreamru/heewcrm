@@ -12,8 +12,8 @@ export const CtaBanner: React.FC<CtaBannerProps> = ({
   onDemoLoginClick,
 }) => {
   return (
-    <section className="py-16 lg:py-24 bg-zinc-50 dark:bg-zinc-950">
-      <div className="mx-auto w-[95%] max-w-[1800px] px-2 sm:px-4 lg:px-6">
+    <section className="py-8 lg:py-12 bg-zinc-50 dark:bg-zinc-950">
+      <div className="public-container">
         <div className="relative overflow-hidden rounded-[32px] bg-gradient-to-br from-zinc-900 via-[#111215] to-zinc-950 p-8 sm:p-14 lg:p-20 text-white shadow-2xl border border-zinc-800">
           {/* Декоративное радиальное свечение */}
           <div className="absolute top-0 right-0 size-96 bg-indigo-500/15 rounded-full blur-3xl pointer-events-none" />

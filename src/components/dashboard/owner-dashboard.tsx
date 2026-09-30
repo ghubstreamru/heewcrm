@@ -101,7 +101,7 @@ import { IntegrationsSettingsPage } from "@/components/settings/integrations-set
 import { SettingsHubPage } from "@/components/settings/settings-hub-page";
 import { CustomObjectPage } from "@/components/custom-objects/custom-object-page";
 import { MetadataIcon } from "@/components/metadata/metadata-icon";
-import { setClinicTimezone } from "@/lib/clinic-time";
+import { setClinicTimezone, formatClinicTimeZone } from "@/lib/clinic-time";
 import { VaccinationsPage } from "@/components/vaccinations/vaccinations-page";
 import { DoctorWorkdayPage } from "@/components/dashboard/doctor-workday-page";
 import { TasksPage } from "@/components/tasks/tasks-page";
@@ -598,13 +598,8 @@ const formatDashboardPeriod = (period: DashboardData["period"]) => {
     : `${formatter.format(start)} — ${formatter.format(end)}`;
 };
 
-const formatTimeZone = (timeZone: string, instant: string) => {
-  const offset = new Intl.DateTimeFormat("ru-RU", {
-    timeZone,
-    timeZoneName: "shortOffset",
-  }).formatToParts(new Date(instant)).find((part) => part.type === "timeZoneName")?.value;
-  return offset ? `${timeZone} (${offset.replace("GMT", "UTC")})` : timeZone;
-};
+const formatTimeZone = (timeZone: string, instant?: string) =>
+  formatClinicTimeZone(timeZone, instant);
 
 const formatShortDate = (value: string) =>
   new Intl.DateTimeFormat("ru-RU", {
@@ -794,7 +789,7 @@ function WidgetFrame({
   const quality = useContext(DashboardQualityContext);
   const widgetHeight = useContext(DashboardSizeContext);
   return (
-    <section className="flex h-full flex-col overflow-hidden rounded-xl border border-border/80 bg-card shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+    <section className="flex h-full flex-col overflow-hidden rounded-xl bg-card">
       <div className="flex h-11 shrink-0 items-center gap-2 border-b border-border/70 px-4">
         <span className="flex size-7 items-center justify-center rounded-lg bg-muted/70 text-muted-foreground">
           <Icon className="size-3.5" />
@@ -1646,7 +1641,7 @@ function WidgetExplanationContent({ explanation, widgetId, period, onNavigate }:
               <div className="mt-3 space-y-2 border-t border-border pt-3" aria-live="polite">
                 {appliedFilter && (
                   <p className="rounded-md bg-muted/60 px-3 py-2 text-xs">
-                    <b className="font-medium text-foreground">Фильтр:</b> {appliedFilter.label} · {appliedFilter.timeZone}
+                    <b className="font-medium text-foreground">Фильтр:</b> {appliedFilter.label} · {formatTimeZone(appliedFilter.timeZone, period.start)}
                     {appliedFilter.localStart && appliedFilter.localEndInclusive && ` · ${appliedFilter.localStart} — ${appliedFilter.localEndInclusive}`}
                   </p>
                 )}
@@ -1944,8 +1939,8 @@ export const OwnerDashboard: React.FC = () => {
     user?.permissions.includes("dashboard.manage") ?? false;
   const isDoctor = user?.role === "doctor" || user?.role === "chief_doctor";
   const isDoctorWorkdayRoute = isDoctor &&
-    (currentPath === "/workday" || (currentPath === "/" && !canViewDashboard));
-  const isDashboardRoute = currentPath === "/" && canViewDashboard;
+    (currentPath === "/workday" || ((currentPath === "/" || currentPath === "/dashboard") && !canViewDashboard));
+  const isDashboardRoute = (currentPath === "/" || currentPath === "/dashboard") && canViewDashboard;
   const selectedClientId = isClientsRoute
     ? Number(currentPath.match(/^\/clients\/(\d+)/)?.[1]) || null
     : null;
@@ -2126,7 +2121,7 @@ export const OwnerDashboard: React.FC = () => {
         return "/hospital";
       }
       if (canViewDashboard) {
-        return "/";
+        return "/dashboard";
       }
       if (permissions.includes("reception.view")) return "/reception";
       if (permissions.includes("appointments.view")) return "/appointments";
@@ -2667,7 +2662,7 @@ export const OwnerDashboard: React.FC = () => {
       id: "main",
       label: "Главное",
       items: [
-        { id: "dashboard", label: "Обзор", path: "/", icon: LayoutDashboard, active: isDashboardRoute, visible: canViewDashboard },
+        { id: "dashboard", label: "Обзор", path: "/dashboard", icon: LayoutDashboard, active: isDashboardRoute, visible: canViewDashboard },
         { id: "reports", label: "Отчёты", path: "/reports", icon: BarChart3, active: isReportsRoute, visible: Boolean(user?.permissions.includes("reports.view")) },
         { id: "doctor-day", label: "Мой день", path: "/workday", icon: Stethoscope, active: isDoctorWorkdayRoute, visible: isDoctor && Boolean(user?.permissions.includes("appointments.view")) },
       ],
@@ -2777,7 +2772,7 @@ export const OwnerDashboard: React.FC = () => {
           <div className="hidden" aria-hidden="true">
           {canViewDashboard && (
             <button
-              onClick={() => navigate("/")}
+              onClick={() => navigate("/dashboard")}
               className={cn(
                 "flex h-9 w-full items-center gap-2 rounded-lg px-3 text-sm font-medium",
                 isDashboardRoute
@@ -3546,7 +3541,7 @@ export const OwnerDashboard: React.FC = () => {
             )
           ) : (
             <>
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/80 bg-card px-3 py-2.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-card px-3 py-2.5">
                 <div className="flex rounded-lg bg-muted/70 p-1" aria-label="Период дашборда">
                   {([
                     ["today", "Сегодня"],
@@ -3586,7 +3581,7 @@ export const OwnerDashboard: React.FC = () => {
               </div>
 
               {isLoading && (
-                <div className="flex h-64 items-center justify-center rounded-lg border border-border bg-card text-sm text-muted-foreground">
+                <div className="flex h-64 items-center justify-center rounded-lg bg-card text-sm text-muted-foreground">
                   Загрузка данных...
                 </div>
               )}
@@ -3594,7 +3589,7 @@ export const OwnerDashboard: React.FC = () => {
               {!isLoading && data && (
                 <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
                   {activeTab.widgets.length === 0 && (
-                    <div className="rounded-lg border border-border bg-card p-8 text-center text-sm text-muted-foreground xl:col-span-2">
+                    <div className="rounded-lg bg-card p-8 text-center text-sm text-muted-foreground xl:col-span-2">
                       В этом дашборде пока нет виджетов.
                     </div>
                   )}

@@ -86,6 +86,7 @@
     "test:workflow-recipes": "node scripts/workflow-recipes-smoke.mjs",
     "test:ai-registry": "node scripts/ai-model-registry-smoke.mjs",
     "test:ai-knowledge": "node scripts/ai-knowledge-smoke.mjs && node scripts/ai-knowledge-api-smoke.mjs",
+    "test:knowledge-base": "node scripts/knowledge-base-smoke.mjs",
     "test:copilot": "node scripts/copilot-smoke.mjs && node scripts/copilot-followup-smoke.mjs && node scripts/copilot-emergency-smoke.mjs && node scripts/copilot-e2e-dialog-scenarios.mjs && node scripts/copilot-resolution-regression-smoke.mjs",
     "test:expressions": "node scripts/metadata-expressions-smoke.mjs",
     "test:client-field-migration": "node scripts/client-field-migration-smoke.mjs",

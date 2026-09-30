@@ -136,7 +136,7 @@ export const PartnerLandingPage: React.FC<PartnerLandingPageProps> = ({
     <div className="min-h-screen bg-[#fafaf9] dark:bg-zinc-950 text-zinc-900 dark:text-zinc-50 flex flex-col selection:bg-zinc-900 selection:text-white dark:selection:bg-zinc-100 dark:selection:text-zinc-900">
       {/* Строгая, чистая шапка */}
       <header className="border-b border-zinc-200/80 dark:border-zinc-800 bg-white/90 dark:bg-zinc-900/90 backdrop-blur-sm sticky top-0 z-40">
-        <div className="max-w-6xl mx-auto px-4 sm:px-8 py-3.5 flex items-center justify-between">
+        <div className="public-container py-3.5 flex items-center justify-between">
           <div className="flex items-center gap-3">
             <a href="/" className="flex items-center gap-2">
               <img src="/favicon.svg" alt="Heew" className="size-6" />
@@ -176,8 +176,8 @@ export const PartnerLandingPage: React.FC<PartnerLandingPageProps> = ({
       </header>
 
       {/* Единственный содержательный экран */}
-      <main className="flex-1 flex items-center justify-center px-4 sm:px-8 py-10 lg:py-14">
-        <div className="w-full max-w-6xl grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-14 items-start">
+      <main className="flex-1 flex items-center justify-center py-10 lg:py-14">
+        <div className="public-container grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-14 items-start">
           
           {/* Левая колонка: ясное бизнес-предложение и реальный расчёт вознаграждения */}
           <div className="lg:col-span-6 space-y-6 pt-1">

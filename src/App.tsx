@@ -13,16 +13,16 @@ const PortalActivationPage = lazy(() => import('@/components/portal/portal-activ
 const StatusPage = lazy(() => import('@/components/status/status-page').then((m) => ({ default: m.StatusPage })));
 const PartnerDeveloperPortalPage = lazy(() => import('@/components/partners/partner-developer-portal-page').then((m) => ({ default: m.PartnerDeveloperPortalPage })));
 const PartnerLandingPage = lazy(() => import('@/components/partners/partner-landing-page').then((m) => ({ default: m.PartnerLandingPage })));
+const NotFoundPage = lazy(() => import('@/components/not-found-page').then((m) => ({ default: m.NotFoundPage })));
+const PublicKnowledgeBase = lazy(() => import('@/components/knowledge-base/public-knowledge-base').then((m) => ({ default: m.PublicKnowledgeBase })));
 
-// Нормализация пути: убирает trailing slash, никогда не возвращает пустую строку
-const normPath = (p: string): string => p.replace(/\/+$/, '') || '/';
+import { matchRoute, isKnownPath, normalizePath as normPath } from '@/lib/router';
 
-// Определение текущего портала по пути URL
-// ВАЖНО: использовать startsWith (не ===) — точное сравнение ломается от trailing slash
+// Определение текущего портала по пути URL через паттерн-роутер
 const getPortalType = (): 'admin' | 'client' | 'clinic' => {
   const path = normPath(window.location.pathname);
-  if (path === '/backoffice2') return 'admin';
-  if (path.startsWith('/client-portal')) return 'client';
+  if (matchRoute('/backoffice2/*', path)) return 'admin';
+  if (matchRoute('/client-portal/*', path)) return 'client';
   return 'clinic'; // Путь '/' или любой другой — для владельцев и врачей
 };
 
@@ -42,13 +42,18 @@ const AppContent: React.FC = () => {
   // Публичная страница статуса: status.heew.ru или путь /status
   const isStatusPage =
     window.location.hostname === 'status.heew.ru' ||
-    normPath(window.location.pathname).startsWith('/status');
+    matchRoute('/status/*', window.location.pathname);
 
   // Портал разработчиков и партнёров: partner.heew.ru или путь /partner
   const isPartnerPage =
     window.location.hostname === 'partner.heew.ru' ||
     window.location.hostname.startsWith('partner.') ||
-    normPath(window.location.pathname).startsWith('/partner');
+    matchRoute('/partner/*', window.location.pathname);
+
+  const isPortalActivation = matchRoute('/portal/activate/*', window.location.pathname);
+  const isDocsPage = matchRoute('/docs/*', window.location.pathname);
+  const is404Page = matchRoute('/404', window.location.pathname);
+  const isUnknownRoute = !isKnownPath(window.location.pathname);
 
   // Платформенное рабочее пространство (если пользователь сотрудник платформы и сейчас находится в клинике)
   const platformWorkspace = availableWorkspaces.find(
@@ -71,25 +76,35 @@ const AppContent: React.FC = () => {
   // Автоматический редирект и синхронизация URL в зависимости от роли пользователя
   React.useEffect(() => {
     if (!user || isAuthLoading || isImpersonating) return;
-    if (window.location.pathname.startsWith('/portal/activate')) return;
+    if (isPortalActivation) return;
     if (isPartnerPage) return;
+    if (is404Page || isUnknownRoute || isDocsPage || normPath(window.location.pathname) === '/') return;
 
     const currentPath = window.location.pathname;
     if (['super_admin', 'tech_support_l1', 'tech_support_l2', 'tech_support_l3'].includes(user.role)) {
-      if (currentPath !== '/backoffice2') {
+      if (currentPath === '/login') {
         window.history.replaceState(null, '', '/backoffice2');
       }
     } else if (user.role === 'client') {
-      if (!currentPath.startsWith('/client-portal')) {
+      if (currentPath === '/login') {
         window.history.replaceState(null, '', '/client-portal');
       }
     } else {
       // Клинический персонал: если пользователь оказался на платформенных или клиентских путях
-      if (currentPath === '/backoffice2' || currentPath.startsWith('/client-portal')) {
-        window.history.replaceState(null, '', '/');
+      if (currentPath === '/backoffice2' || currentPath.startsWith('/client-portal') || currentPath === '/login') {
+        window.history.replaceState(null, '', '/dashboard');
       }
     }
-  }, [user, isAuthLoading, isImpersonating, isPartnerPage]);
+  }, [user, isAuthLoading, isImpersonating, isPartnerPage, isPortalActivation, isDocsPage, is404Page, isUnknownRoute]);
+
+  // Выделенная страница 404
+  if (is404Page) {
+    return (
+      <Suspense fallback={<div className="flex min-h-screen items-center justify-center bg-white text-sm text-zinc-500">Загрузка...</div>}>
+        <NotFoundPage />
+      </Suspense>
+    );
+  }
 
   // Публичная страница статуса доступна без авторизации
   if (isStatusPage) {
@@ -101,7 +116,7 @@ const AppContent: React.FC = () => {
   }
 
   // Страница самостоятельной активации кабинета владельца
-  if (window.location.pathname.startsWith('/portal/activate')) {
+  if (isPortalActivation) {
     return (
       <Suspense fallback={<div className="flex min-h-screen items-center justify-center bg-background text-sm text-muted-foreground">Загрузка формы активации...</div>}>
         <PortalActivationPage />
@@ -176,6 +191,27 @@ const AppContent: React.FC = () => {
         Проверяем сессию...
       </div>
     );
+  }
+
+  if (isUnknownRoute) {
+    return (
+      <Suspense fallback={<div className="flex min-h-screen items-center justify-center bg-white text-sm text-zinc-500">Загрузка...</div>}>
+        <NotFoundPage />
+      </Suspense>
+    );
+  }
+
+  if (isDocsPage) {
+    return (
+      <Suspense fallback={<div className="flex min-h-screen items-center justify-center bg-white text-sm text-zinc-500">Загружаем документацию...</div>}>
+        <PublicKnowledgeBase />
+      </Suspense>
+    );
+  }
+
+  // Главная и информационные страницы доступны также при действующей сессии.
+  if (['/', '/pricing', '/comparison', '/about', '/features'].includes(normPath(window.location.pathname))) {
+    return <LoginForm portalType="clinic" />;
   }
 
   // Если пользователь не авторизован

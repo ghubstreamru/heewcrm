@@ -48,7 +48,12 @@ import {
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
-import { setClinicTimezone } from "@/lib/clinic-time";
+import {
+  setClinicTimezone,
+  formatClinicTimeZone,
+  getTimeZoneOffset,
+  ALL_RUSSIAN_TIMEZONES,
+} from "@/lib/clinic-time";
 import { cn } from "@/lib/utils";
 
 type Branch = {
@@ -74,19 +79,7 @@ const emptyBranchForm = {
   isPrimary: false,
 };
 
-const zones: [string, string, string][] = [
-  ["Europe/Kaliningrad", "Калининград", "UTC+2"],
-  ["Europe/Moscow", "Москва", "UTC+3"],
-  ["Europe/Samara", "Самара", "UTC+4"],
-  ["Asia/Yekaterinburg", "Екатеринбург", "UTC+5"],
-  ["Asia/Omsk", "Омск", "UTC+6"],
-  ["Asia/Krasnoyarsk", "Красноярск", "UTC+7"],
-  ["Asia/Irkutsk", "Иркутск", "UTC+8"],
-  ["Asia/Yakutsk", "Якутск", "UTC+9"],
-  ["Asia/Vladivostok", "Владивосток", "UTC+10"],
-  ["Asia/Magadan", "Магадан", "UTC+11"],
-  ["Asia/Kamchatka", "Камчатка", "UTC+12"],
-];
+const zones = ALL_RUSSIAN_TIMEZONES;
 
 interface ClinicProfileData {
   clinicName: string;
@@ -989,7 +982,7 @@ export function ClinicPreferencesPage() {
                   >
                     <SelectTrigger id="clinic-timezone" className="w-full font-medium bg-background">
                       <SelectValue>
-                        {currentZoneMeta ? `${currentZoneMeta[1]} (${currentZoneMeta[2]})` : profile.timezone}
+                        {currentZoneMeta ? `${currentZoneMeta[1]} (${currentZoneMeta[2]})` : formatClinicTimeZone(profile.timezone)}
                       </SelectValue>
                     </SelectTrigger>
                     <SelectContent>
@@ -1016,7 +1009,7 @@ export function ClinicPreferencesPage() {
                         {currentTime || "--:--:--"}
                       </span>
                       <span className="text-[10px] font-mono font-medium text-muted-foreground">
-                        {currentZoneMeta ? currentZoneMeta[2] : "UTC"}
+                        {currentZoneMeta ? currentZoneMeta[2] : getTimeZoneOffset(profile.timezone) || "UTC"}
                       </span>
                     </div>
                     <div className="text-[11px] text-muted-foreground">

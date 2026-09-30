@@ -257,7 +257,7 @@ export const BentoFeatures: React.FC = () => {
             )}
           />
 
-          <div className="relative mx-auto w-[95%] max-w-[1800px] px-2 sm:px-4 lg:px-6 flex flex-col justify-center">
+          <div className="public-container relative flex flex-col justify-center">
             <div className="w-full grid grid-cols-12 gap-8 lg:gap-12 xl:gap-14 items-center">
               {/* ЛЕВАЯ КОЛОНКА: Парящий текст (4 колонки) */}
               <div className="col-span-4 relative z-10 flex flex-col justify-center">

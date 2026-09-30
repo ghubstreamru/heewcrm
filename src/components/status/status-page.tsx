@@ -275,7 +275,7 @@ export const StatusPage: React.FC = () => {
   return (
     <div className="min-h-screen bg-[#f7f6f3] text-zinc-900 dark:bg-zinc-950 dark:text-zinc-50 antialiased">
       <header className="sticky top-0 z-40 border-b border-black/[0.06] bg-[#f7f6f3]/85 backdrop-blur-md dark:border-white/[0.08] dark:bg-zinc-950/85">
-        <div className="mx-auto flex h-16 w-[95%] max-w-4xl items-center justify-between px-2 sm:px-4">
+        <div className="public-container flex h-16 items-center justify-between">
           <a href="https://heew.ru" className="flex items-center gap-2.5">
             <img src="/favicon.svg" alt="Heew" className="size-7 object-contain" />
             <div className="flex flex-col">
@@ -295,7 +295,7 @@ export const StatusPage: React.FC = () => {
         </div>
       </header>
 
-      <main className="mx-auto w-[95%] max-w-4xl px-2 py-8 sm:px-4 sm:py-10">
+      <main className="public-container py-8 sm:py-10">
         {loading && summary === null ? (
           <div className="flex min-h-[50vh] flex-col items-center justify-center gap-3 text-sm text-zinc-500 dark:text-zinc-400">
             <Activity className="size-6 animate-pulse text-zinc-400" />
@@ -456,7 +456,7 @@ export const StatusPage: React.FC = () => {
       </main>
 
       <footer className="border-t border-black/[0.06] py-6 dark:border-white/[0.08]">
-        <div className="mx-auto flex w-[95%] max-w-4xl flex-col items-center justify-between gap-2 px-2 text-xs text-zinc-400 sm:flex-row sm:px-4 dark:text-zinc-500">
+        <div className="public-container flex flex-col items-center justify-between gap-2 text-xs text-zinc-400 sm:flex-row dark:text-zinc-500">
           <span>© 2026 Heew CRM.</span>
           <a href="https://heew.ru" className="font-medium text-zinc-500 transition-colors hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white">
             Перейти на heew.ru

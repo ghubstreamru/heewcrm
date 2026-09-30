@@ -203,6 +203,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const finishLogin = async (nextUser: User) => {
+    if (['/', '/login', '/pricing', '/comparison', '/about', '/features'].includes(window.location.pathname.replace(/\/+$/, '') || '/')) {
+      const destination = ['super_admin', 'tech_support_l1', 'tech_support_l2', 'tech_support_l3'].includes(nextUser.role)
+        ? '/backoffice2'
+        : nextUser.role === 'client' ? '/client-portal' : '/dashboard';
+      window.history.replaceState(null, '', destination);
+    }
     setUser(nextUser);
     await fetchWorkspaces();
   };
@@ -341,7 +347,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setOriginalAdminUser(adminToSave);
       setUser(data.user);
       if (typeof window !== 'undefined') {
-        window.history.replaceState({}, '', '/');
+        window.history.replaceState({}, '', '/dashboard');
       }
 
       toast.success(`Вы вошли от имени пользователя: ${data.user.name}`);
