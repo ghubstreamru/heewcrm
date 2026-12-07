@@ -12,6 +12,10 @@ function route(handler) {
     try {
       await handler(req, res);
     } catch (error) {
+      const msg = String(error?.message || "");
+      if (error?.code === "SQLITE_CONSTRAINT" || msg.includes("UNIQUE constraint failed")) {
+        return next(problem(409, "service_recipe_conflict", "Конфликт уникальности нормы расхода"));
+      }
       next(error);
     }
   };

@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   addDays,
   addMonths,
@@ -27,18 +28,15 @@ import {
   ChevronLeft,
   ChevronRight,
   CirclePlay,
-  Clock3,
-  Columns3,
   Copy,
   ExternalLink,
-  List,
   Loader2,
   Moon,
   Pencil,
   Plus,
-  RefreshCw,
   RotateCcw,
   Search,
+  SlidersHorizontal,
   Trash2,
   UsersRound,
   X,
@@ -105,7 +103,7 @@ import { AppointmentReservationDialog } from "@/components/inventory/appointment
 import { AppointmentCardPage } from "@/components/appointments/appointment-card-page";
 
 type View = "calendar" | "kanban" | "list" | "schedule";
-type CalendarMode = "day" | "week" | "month";
+type CalendarMode = "doctors" | "day" | "week" | "month";
 type AppointmentStatus =
   | "planned"
   | "confirmed"
@@ -369,7 +367,7 @@ const templateTargets: Array<{
   { value: "recommendation", label: "Рекомендации" },
 ];
 const hours = Array.from({ length: 13 }, (_, index) => index + 8);
-const HOUR_HEIGHT = 72;
+const HOUR_HEIGHT = 60;
 const scheduleTypes: Array<{
   value: ScheduleIntervalType;
   label: string;
@@ -461,7 +459,7 @@ function statusMeta(status: AppointmentStatus) {
 }
 
 function periodFor(mode: CalendarMode, anchor: Date) {
-  if (mode === "day")
+  if (mode === "day" || mode === "doctors")
     return { from: startOfDay(anchor), to: endOfDay(anchor), days: [anchor] };
   if (mode === "week") {
     const from = startOfWeek(anchor, { weekStartsOn: 1 });
@@ -487,20 +485,6 @@ async function api<T>(path: string, options?: RequestInit): Promise<T> {
   return payload as T;
 }
 
-function StatusBadge({ status }: { status: AppointmentStatus }) {
-  const meta = statusMeta(status);
-  return (
-    <span
-      className={cn(
-        "inline-flex rounded-full border px-2 py-0.5 text-xs font-medium",
-        meta.tone,
-      )}
-    >
-      {meta.label}
-    </span>
-  );
-}
-
 export function AppointmentsPage({
   navigate,
   appointmentId,
@@ -512,7 +496,8 @@ export function AppointmentsPage({
 }) {
   const { user } = useAuth();
   const [view, setView] = useState<View>("calendar");
-  const [calendarMode, setCalendarMode] = useState<CalendarMode>("week");
+  const [calendarMode, setCalendarMode] = useState<CalendarMode>("doctors");
+  const [previewAppointment, setPreviewAppointment] = useState<Appointment | null>(null);
   const [anchor, setAnchor] = useState(new Date());
   const [appointments, setAppointments] = useState<Appointment[]>([]);
   const [options, setOptions] = useState<AppointmentOptions>({
@@ -539,6 +524,7 @@ export function AppointmentsPage({
   const [editing, setEditing] = useState<Appointment | null>(null);
   const [form, setForm] = useState<AppointmentForm>(emptyForm());
   const [isFormOpen, setIsFormOpen] = useState(false);
+  const queryPrefillAppliedRef = useRef(false);
   const [reservationAppointment, setReservationAppointment] = useState<Appointment | null>(null);
   const [declineCancelConfirmation, setDeclineCancelConfirmation] = useState(false);
   const [declinedAutoCancel, setDeclinedAutoCancel] = useState(false);
@@ -662,6 +648,63 @@ export function AppointmentsPage({
   ]);
 
   useEffect(() => {
+    if (!isNew) return;
+    const params = new URLSearchParams(window.location.search);
+    params.set("new", "1");
+    navigate(`/appointments?${params.toString()}`);
+  }, [isNew, navigate]);
+
+  useEffect(() => {
+    if (isNew || appointmentId || queryPrefillAppliedRef.current) return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("new") !== "1") return;
+    if (!options.branches.length && !options.clients.length) return;
+    queryPrefillAppliedRef.current = true;
+    const base = emptyForm(anchor);
+    const dateParam = params.get("date");
+    const timeParam = params.get("time");
+    const clientParam = Number(params.get("clientId")) || null;
+    const petParam = Number(params.get("petId")) || null;
+    const doctorParam = Number(params.get("doctorId")) || null;
+    if (dateParam) {
+      const parsed = new Date(`${dateParam}T00:00:00`);
+      if (!Number.isNaN(parsed.getTime())) base.date = parsed;
+    }
+    if (timeParam) base.time = timeParam;
+    if (doctorParam) base.doctorId = doctorParam;
+    if (clientParam) {
+      const matched = options.clients.find((c) => c.id === clientParam);
+      if (matched) {
+        base.clientId = matched.id;
+        base.petId = petParam
+          ? matched.pets.find((p) => p.id === petParam)?.id || null
+          : matched.pets.length === 1
+            ? matched.pets[0].id
+            : null;
+        base.branchId = matched.primaryBranchId || options.branches[0]?.id || null;
+      }
+    }
+    if (!base.branchId && options.branches.length > 0) {
+      base.branchId = options.branches[0].id;
+    }
+    setEditing(null);
+    setForm(base);
+    setIsFormOpen(true);
+  }, [anchor, appointmentId, isNew, options.branches, options.clients]);
+
+  useEffect(() => {
+    if (!isFormOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setIsFormOpen(false);
+        if (appointmentId) navigate("/appointments");
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [appointmentId, isFormOpen, navigate]);
+
+  useEffect(() => {
     loadOptions();
     loadMedicalTemplates();
   }, [loadMedicalTemplates, loadOptions]);
@@ -669,30 +712,58 @@ export function AppointmentsPage({
     const timer = window.setTimeout(loadAppointments, 250);
     return () => window.clearTimeout(timer);
   }, [loadAppointments]);
+
   useEffect(() => {
-    if (branchFilter === "all" || doctorFilter === "all") {
+    if (!isNew && !appointmentId) {
+      void loadAppointments();
+    }
+  }, [isNew, appointmentId, loadAppointments]);
+  useEffect(() => {
+    const branchIds =
+      branchFilter !== "all"
+        ? [branchFilter]
+        : options.branches.map((b) => String(b.id));
+    if (!branchIds.length) {
       setCalendarSchedule([]);
       return;
     }
-    const params = new URLSearchParams({
-      from: period.from.toISOString(),
-      to: new Date(period.to.getTime() + 1).toISOString(),
-      branchId: branchFilter,
+    Promise.all(
+      branchIds.map((bId) => {
+        const params = new URLSearchParams({
+          from: period.from.toISOString(),
+          to: new Date(period.to.getTime() + 1).toISOString(),
+          branchId: bId,
+        });
+        return api<{ items: ScheduleInterval[] }>(`/api/doctor-schedules?${params}`)
+          .then((result) => result.items || [])
+          .catch(() => []);
+      }),
+    ).then((groups) => {
+      const merged = groups.flat();
+      setCalendarSchedule(
+        doctorFilter !== "all"
+          ? merged.filter((item) => String(item.doctorId) === doctorFilter)
+          : merged,
+      );
     });
-    api<{ items: ScheduleInterval[] }>(`/api/doctor-schedules?${params}`)
-      .then((result) =>
-        setCalendarSchedule(
-          result.items.filter((item) => String(item.doctorId) === doctorFilter),
-        ),
-      )
-      .catch(() => setCalendarSchedule([]));
-  }, [branchFilter, doctorFilter, period.from, period.to]);
+  }, [branchFilter, doctorFilter, options.branches, period.from, period.to]);
 
-  const openCreate = (date = anchor, hour = 10) => {
-    const query = new URLSearchParams();
-    query.set("date", format(date, "yyyy-MM-dd"));
-    query.set("time", `${String(hour).padStart(2, "0")}:00`);
-    navigate(`/appointments/new?${query.toString()}`);
+  const openCreate = (date = anchor, hour = 10, prefilledDoctorId?: number | null) => {
+    setEditing(null);
+    const base = emptyForm(date);
+    base.time = `${String(hour).padStart(2, "0")}:00`;
+    if (prefilledDoctorId) {
+      base.doctorId = prefilledDoctorId;
+    } else if (doctorFilter !== "all") {
+      base.doctorId = Number(doctorFilter) || null;
+    }
+    if (branchFilter !== "all") {
+      base.branchId = Number(branchFilter) || null;
+    } else if (options.branches.length > 0) {
+      base.branchId = options.branches[0].id;
+    }
+    setForm(base);
+    setIsFormOpen(true);
   };
 
 const openEdit = (appointment: Appointment) => {
@@ -1088,166 +1159,324 @@ const openEdit = (appointment: Appointment) => {
   };
 
   const movePeriod = (direction: -1 | 1) => {
-    if (calendarMode === "day")
+    if (calendarMode === "day" || calendarMode === "doctors")
       setAnchor(direction < 0 ? subDays(anchor, 1) : addDays(anchor, 1));
     else if (calendarMode === "week")
       setAnchor(direction < 0 ? subWeeks(anchor, 1) : addWeeks(anchor, 1));
     else setAnchor(direction < 0 ? subMonths(anchor, 1) : addMonths(anchor, 1));
   };
 
-  if (isNew) {
-    return <AppointmentCardPage isNew appointmentId={null} navigate={navigate} />;
-  }
   if (appointmentId) {
     return (
       <AppointmentCardPage key={appointmentId} appointmentId={appointmentId} navigate={navigate} />
     );
   }
 
+  const activeFilterCount =
+    (branchFilter !== "all" ? 1 : 0) +
+    (doctorFilter !== "all" ? 1 : 0) +
+    (resourceFilter !== "all" ? 1 : 0) +
+    (statusFilter !== "all" ? 1 : 0);
+
+  const periodLabel =
+    calendarMode === "day" || calendarMode === "doctors"
+      ? format(anchor, "dd.MM.yyyy (EEEEEE)", { locale: ru })
+      : calendarMode === "week"
+        ? `${format(period.from, "dd.MM")} — ${format(period.to, "dd.MM.yyyy")}`
+        : format(anchor, "LLLL yyyy", { locale: ru });
+
   return (
-    <div className="flex min-h-[calc(100vh-3rem)] flex-col bg-zinc-50">
-      <div className="border-b bg-white px-4 py-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h1 className="text-lg font-semibold">Расписание</h1>
-            <p className="text-xs text-muted-foreground">
-              {view === "schedule" ? "Планирование смен и покрытие клиники" : "Приёмы, статусы и загрузка клиники"}
-            </p>
+    <div className="flex min-h-[calc(100vh-3.5rem)] w-full max-w-none flex-col bg-[#F6F7F8]">
+      {/* Compact 2-Row Clinical Dispatch Header */}
+      <div className="border-b border-[#E4E7EC] bg-white px-4 lg:px-6">
+        {/* Row 1: Title + Section tabs | View switcher + Primary CTA */}
+        <div className="flex h-[52px] items-center justify-between gap-3 border-b border-[#EEF0F3]">
+          <div className="flex items-center gap-6">
+            <h1
+              className="text-[20px] font-semibold leading-none tracking-[-0.02em] text-[#111318]"
+              style={{ fontFamily: "var(--font-heading)" }}
+            >
+              Расписание
+            </h1>
+            <nav className="flex h-[52px] items-stretch gap-5" aria-label="Раздел расписания">
+              <button
+                type="button"
+                onClick={() => view === "schedule" && setView("calendar")}
+                className={cn(
+                  "inline-flex items-center border-b-2 text-[13px] font-medium transition-colors",
+                  view !== "schedule"
+                    ? "border-[#111318] text-[#111318]"
+                    : "border-transparent text-[#525866] hover:text-[#111318]",
+                )}
+              >
+                Приёмы
+              </button>
+              {user?.permissions.includes("schedules.view") && (
+                <button
+                  type="button"
+                  onClick={() => setView("schedule")}
+                  className={cn(
+                    "inline-flex items-center border-b-2 text-[13px] font-medium transition-colors",
+                    view === "schedule"
+                      ? "border-[#111318] text-[#111318]"
+                      : "border-transparent text-[#525866] hover:text-[#111318]",
+                  )}
+                >
+                  Графики смен
+                </button>
+              )}
+            </nav>
           </div>
-          <div className="flex gap-2">
+
+          <div className="flex items-center gap-2.5">
+            {view !== "schedule" && (
+              <div
+                className="inline-flex rounded-lg bg-[#ECEEF2] p-[3px]"
+                role="tablist"
+                aria-label="Вид расписания"
+              >
+                {(
+                  [
+                    { id: "calendar", label: "Календарь" },
+                    { id: "kanban", label: "Очередь дня" },
+                    { id: "list", label: "Список" },
+                  ] as const
+                ).map((tabItem) => (
+                  <button
+                    key={tabItem.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={view === tabItem.id}
+                    onClick={() => setView(tabItem.id)}
+                    className={cn(
+                      "rounded-[6px] px-2.5 py-1 text-[12.5px] font-medium transition-colors",
+                      view === tabItem.id
+                        ? "bg-white text-[#111318] shadow-[0_1px_2px_rgba(17,19,24,0.06)]"
+                        : "text-[#525866] hover:text-[#111318]",
+                    )}
+                  >
+                    {tabItem.label}
+                  </button>
+                ))}
+              </div>
+            )}
             {view !== "schedule" && user?.permissions.includes("appointments.create") && (
-              <Button onClick={() => openCreate()}>
-                <Plus />
+              <button
+                type="button"
+                onClick={() => openCreate()}
+                className="inline-flex h-[34px] items-center gap-1.5 rounded-lg bg-[#111318] px-3.5 text-[13px] font-medium text-white transition-colors hover:bg-[#232732]"
+              >
+                <Plus className="size-4" />
                 Новая запись
-              </Button>
+              </button>
             )}
           </div>
         </div>
-        <div className="mt-3 flex flex-wrap items-center gap-2">
-          <div className="flex rounded-lg bg-muted p-1" aria-label="Раздел расписания">
-            <Button size="sm" variant={view !== "schedule" ? "secondary" : "ghost"} onClick={() => view === "schedule" && setView("calendar")}>
-              <CalendarDays /> Приёмы
-            </Button>
-            {user?.permissions.includes("schedules.view") && <Button size="sm" variant={view === "schedule" ? "secondary" : "ghost"} onClick={() => setView("schedule")}>
-              <Clock3 /> Графики смен
-            </Button>}
+
+        {/* Row 2: Unified Date Nav + Calendar Mode + Search + Compact Filters Popover */}
+        {view !== "schedule" && (
+          <div className="flex flex-wrap items-center justify-between gap-2.5 py-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex items-center rounded-lg border border-[#E4E7EC] bg-white">
+                <button
+                  type="button"
+                  onClick={() => movePeriod(-1)}
+                  className="flex h-8 w-8 items-center justify-center text-[#525866] hover:bg-[#F6F7F8] hover:text-[#111318]"
+                  aria-label="Предыдущий период"
+                >
+                  <ChevronLeft className="size-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAnchor(new Date())}
+                  className="h-8 border-x border-[#EEF0F3] px-2.5 text-[12.5px] font-medium text-[#111318] hover:bg-[#F6F7F8]"
+                >
+                  Сегодня
+                </button>
+                <button
+                  type="button"
+                  onClick={() => movePeriod(1)}
+                  className="flex h-8 w-8 items-center justify-center text-[#525866] hover:bg-[#F6F7F8] hover:text-[#111318]"
+                  aria-label="Следующий период"
+                >
+                  <ChevronRight className="size-4" />
+                </button>
+              </div>
+              <span className="text-[13.5px] font-semibold capitalize tabular-nums text-[#111318]">
+                {periodLabel}
+              </span>
+              {view === "calendar" && (
+                <div className="ml-1 inline-flex rounded-lg bg-[#ECEEF2] p-[2px]" role="tablist" aria-label="Масштаб календаря">
+                  {(
+                    [
+                      { id: "doctors", label: "По врачам" },
+                      { id: "day", label: "День" },
+                      { id: "week", label: "Неделя" },
+                      { id: "month", label: "Месяц" },
+                    ] as const
+                  ).map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={calendarMode === m.id}
+                      onClick={() => setCalendarMode(m.id)}
+                      className={cn(
+                        "rounded-[6px] px-2.5 py-1 text-[12px] font-medium transition-colors",
+                        calendarMode === m.id
+                          ? "bg-white text-[#111318] shadow-[0_1px_2px_rgba(17,19,24,0.06)]"
+                          : "text-[#525866] hover:text-[#111318]",
+                      )}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative w-64">
+                <Search className="pointer-events-none absolute left-2.5 top-2 size-4 text-[#868C98]" />
+                <Input
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                  placeholder="Поиск по клиенту, питомцу..."
+                  className="h-8 border-[#E4E7EC] bg-[#FAFBFB] pl-8 text-[12.5px] focus-visible:bg-white"
+                />
+              </div>
+
+              <Popover>
+                <PopoverTrigger
+                  render={
+                    <button
+                      type="button"
+                      className={cn(
+                        "inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-[12.5px] font-medium transition-colors",
+                        activeFilterCount > 0
+                          ? "border-[#0F766E]/40 bg-[#E6F4F2] text-[#0F766E]"
+                          : "border-[#E4E7EC] bg-white text-[#525866] hover:text-[#111318]",
+                      )}
+                    >
+                      <SlidersHorizontal className="size-3.5" />
+                      <span>Фильтры</span>
+                      {activeFilterCount > 0 && (
+                        <span className="rounded-full bg-[#0F766E] px-1.5 py-0.2 text-[11px] font-semibold tabular-nums text-white">
+                          {activeFilterCount}
+                        </span>
+                      )}
+                    </button>
+                  }
+                />
+                <PopoverContent align="end" className="w-72 space-y-3 p-3.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[13px] font-semibold text-[#111318]">Фильтры расписания</span>
+                    {activeFilterCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setBranchFilter("all");
+                          setDoctorFilter("all");
+                          setResourceFilter("all");
+                          setStatusFilter("all");
+                        }}
+                        className="text-[12px] font-medium text-[#0F766E] hover:underline"
+                      >
+                        Сбросить
+                      </button>
+                    )}
+                  </div>
+                  <div className="space-y-2.5">
+                    <div className="space-y-1">
+                      <Label className="text-[11.5px] text-[#525866]">Филиал</Label>
+                      <FilterSelect
+                        className="w-full"
+                        value={branchFilter}
+                        onValueChange={setBranchFilter}
+                        placeholder="Все филиалы"
+                        items={options.branches.map((item) => ({ value: String(item.id), label: item.name }))}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-[11.5px] text-[#525866]">Врач</Label>
+                      <FilterSelect
+                        className="w-full"
+                        value={doctorFilter}
+                        onValueChange={setDoctorFilter}
+                        placeholder="Все врачи"
+                        items={options.doctors.map((item) => ({ value: String(item.id), label: item.name }))}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-[11.5px] text-[#525866]">Кабинет / ресурс</Label>
+                      <FilterSelect
+                        className="w-full"
+                        value={resourceFilter}
+                        onValueChange={setResourceFilter}
+                        placeholder="Все ресурсы"
+                        items={options.resources
+                          .filter((item) => branchFilter === "all" || String(item.branchId) === branchFilter)
+                          .map((item) => ({ value: String(item.id), label: item.name }))}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-[11.5px] text-[#525866]">Статус</Label>
+                      <FilterSelect
+                        className="w-full"
+                        value={statusFilter}
+                        onValueChange={setStatusFilter}
+                        placeholder="Все статусы"
+                        items={[
+                          ...statuses.map((item) => ({ value: item.value, label: item.label })),
+                          ...(options?.preferences.autoCancelOnDecline
+                            ? [{ value: "archived", label: "Архив (отменённые)" }]
+                            : []),
+                        ]}
+                      />
+                    </div>
+                    <div className="border-t border-[#EEF0F3] pt-2.5">
+                      <SavedViews
+                        pageKey="appointments"
+                        align="start"
+                        triggerClassName="w-full justify-between"
+                        currentFilters={{ branchFilter, doctorFilter, resourceFilter, statusFilter }}
+                        currentColumns={[]}
+                        currentSortField=""
+                        currentSortDirection="asc"
+                        onApply={(savedView) => {
+                          const f = savedView.filters as Record<string, string>;
+                          if (f.branchFilter) setBranchFilter(f.branchFilter);
+                          if (f.doctorFilter) setDoctorFilter(f.doctorFilter);
+                          if (f.resourceFilter) setResourceFilter(f.resourceFilter);
+                          if (f.statusFilter) setStatusFilter(f.statusFilter);
+                        }}
+                      />
+                    </div>
+                  </div>
+                </PopoverContent>
+              </Popover>
+            </div>
           </div>
-          {view !== "schedule" && <Tabs
-            value={view}
-            onValueChange={(value) => setView(value as View)}
-            className="max-w-full overflow-x-auto"
-          >
-            <TabsList>
-              <TabsTrigger value="calendar">
-                <CalendarDays />
-                Календарь
-              </TabsTrigger>
-              <TabsTrigger value="kanban">
-                <Columns3 />
-                Канбан
-              </TabsTrigger>
-              <TabsTrigger value="list">
-                <List />
-                Список
-              </TabsTrigger>
-            </TabsList>
-          </Tabs>}
-          {view !== "schedule" && (
-            <>
-          <div className="relative min-w-56 flex-1 sm:max-w-sm">
-            <Search className="absolute left-2.5 top-2 size-4 text-muted-foreground" />
-            <Input
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder="Клиент, питомец, врач, причина"
-              className="pl-8"
-            />
-          </div>
-          <FilterSelect
-            value={branchFilter}
-            onValueChange={setBranchFilter}
-            placeholder="Все филиалы"
-            items={options.branches.map((item) => ({
-              value: String(item.id),
-              label: item.name,
-            }))}
-          />
-          <FilterSelect
-            value={doctorFilter}
-            onValueChange={setDoctorFilter}
-            placeholder="Все врачи"
-            items={options.doctors.map((item) => ({
-              value: String(item.id),
-              label: item.name,
-            }))}
-          />
-          <FilterSelect
-            value={resourceFilter}
-            onValueChange={setResourceFilter}
-            placeholder="Все ресурсы"
-            items={options.resources
-              .filter(
-                (item) =>
-                  branchFilter === "all" ||
-                  String(item.branchId) === branchFilter,
-              )
-              .map((item) => ({ value: String(item.id), label: item.name }))}
-          />
-          <FilterSelect
-            value={statusFilter}
-            onValueChange={setStatusFilter}
-            placeholder="Все статусы"
-            items={[
-              ...statuses.map((item) => ({
-                value: item.value,
-                label: item.label,
-              })),
-              ...(options?.preferences.autoCancelOnDecline
-                ? [{ value: "archived", label: "Архив (отменённые)" }]
-                : []),
-            ]}
-          />
-          <SavedViews
-            pageKey="appointments"
-            currentFilters={{ branchFilter, doctorFilter, resourceFilter, statusFilter }}
-            currentColumns={[]}
-            currentSortField=""
-            currentSortDirection="asc"
-            onApply={(view) => {
-              const f = view.filters as Record<string, string>;
-              if (f.branchFilter) setBranchFilter(f.branchFilter);
-              if (f.doctorFilter) setDoctorFilter(f.doctorFilter);
-              if (f.resourceFilter) setResourceFilter(f.resourceFilter);
-              if (f.statusFilter) setStatusFilter(f.statusFilter);
-            }}
-          />
-          <Button
-            variant="outline"
-            size="icon"
-            onClick={loadAppointments}
-            aria-label="Обновить"
-          >
-            <RefreshCw className={cn(isLoading && "animate-spin")} />
-          </Button>
-            </>
-          )}
-        </div>
+        )}
       </div>
 
-      <div className="flex-1 overflow-auto p-4">
+      <div
+        className={cn(
+          "flex-1 overflow-auto",
+          view === "calendar" ? "bg-white p-0" : "bg-[#F6F7F8] p-3.5 lg:px-6 lg:py-4",
+        )}
+      >
         {view === "calendar" && (
           <CalendarView
             mode={calendarMode}
-            setMode={setCalendarMode}
             anchor={anchor}
-            setAnchor={setAnchor}
             period={period}
             appointments={appointments}
+            doctors={options.doctors}
             schedule={calendarSchedule}
             isLoading={isLoading}
-            movePeriod={movePeriod}
             openCreate={openCreate}
-            openEdit={openEdit}
+            openEdit={(item) => setPreviewAppointment(item)}
             showConfirmationIndicators={options?.preferences?.showConfirmationIndicators ?? true}
             reasonColorOf={reasonColorOf}
           />
@@ -1287,18 +1516,222 @@ const openEdit = (appointment: Appointment) => {
         )}
       </div>
 
-      <Dialog open={isFormOpen} onOpenChange={(open)=>{setIsFormOpen(open);if(!open&&appointmentId)navigate("/appointments")}}>
-        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
-          <DialogHeader>
-            <DialogTitle>
-              {editing
-                ? "Редактировать или перенести запись"
-                : "Новая запись на прием"}
-            </DialogTitle>
-            <DialogDescription>
-              Система проверит занятость врача, кабинета и питомца.
-            </DialogDescription>
-          </DialogHeader>
+      {/* Right Slide-Over Quick Preview Drawer for Calendar Appointments */}
+      {previewAppointment && createPortal(
+        <div className="fixed inset-0 z-50 flex justify-end bg-black/20" onClick={() => setPreviewAppointment(null)}>
+          <aside
+            className="flex h-dvh max-h-dvh w-full max-w-[420px] flex-col border-l border-[#E4E7EC] bg-white shadow-xl"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[#EEF0F3] px-5 py-4">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 text-[12px] font-medium text-[#525866] tabular-nums">
+                  <span
+                    className={cn(
+                      "size-2 rounded-full",
+                      previewAppointment.status === "in_progress" || previewAppointment.status === "confirmed" || previewAppointment.status === "completed"
+                        ? "bg-[#0F766E]"
+                        : previewAppointment.status === "no_show" || previewAppointment.status === "cancelled"
+                          ? "bg-[#B42318]"
+                          : "bg-[#98A2B3]",
+                    )}
+                  />
+                  <span>{statusMeta(previewAppointment.status).label}</span>
+                  <span>·</span>
+                  <span>
+                    {format(new Date(previewAppointment.appointmentAt), "dd.MM.yyyy, HH:mm")}
+                  </span>
+                </div>
+                <h2
+                  className="mt-1 truncate text-[18px] font-semibold tracking-[-0.02em] text-[#111318]"
+                  style={{ fontFamily: "var(--font-heading)" }}
+                >
+                  {previewAppointment.petName}
+                </h2>
+                <p className="truncate text-[13px] text-[#525866]">
+                  {previewAppointment.clientName}
+                  {previewAppointment.clientPhone ? ` · ${previewAppointment.clientPhone}` : ""}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewAppointment(null)}
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#868C98] hover:bg-[#F6F7F8] hover:text-[#111318]"
+                aria-label="Закрыть"
+              >
+                <X className="size-4" />
+              </button>
+            </div>
+
+            <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4 text-[13px]">
+              <div className="grid grid-cols-2 gap-3 rounded-[10px] border border-[#EEF0F3] bg-[#FAFBFB] p-3.5">
+                <div>
+                  <span className="block text-[11px] text-[#868C98]">Врач</span>
+                  <span className="font-medium text-[#111318]">{previewAppointment.doctorName || "Не назначен"}</span>
+                </div>
+                <div>
+                  <span className="block text-[11px] text-[#868C98]">Филиал</span>
+                  <span className="font-medium text-[#111318]">{previewAppointment.branchName}</span>
+                </div>
+                <div>
+                  <span className="block text-[11px] text-[#868C98]">Длительность</span>
+                  <span className="tabular-nums text-[#111318]">{previewAppointment.durationMinutes} мин</span>
+                </div>
+                <div>
+                  <span className="block text-[11px] text-[#868C98]">Подтверждение</span>
+                  <span className="text-[#111318]">
+                    {confirmationLabel[previewAppointment.confirmationStatus] || "Не отправлено"}
+                  </span>
+                </div>
+              </div>
+
+              {previewAppointment.reason && (
+                <div>
+                  <span className="block text-[11.5px] font-medium text-[#868C98]">Причина обращения</span>
+                  <p className="mt-1 text-[13.5px] text-[#111318]">{previewAppointment.reason}</p>
+                </div>
+              )}
+
+              {previewAppointment.notes && (
+                <div>
+                  <span className="block text-[11.5px] font-medium text-[#868C98]">Заметки</span>
+                  <p className="mt-1 whitespace-pre-wrap rounded-lg border border-[#EEF0F3] bg-[#FAFBFB] p-2.5 text-[12.5px] text-[#525866]">
+                    {previewAppointment.notes}
+                  </p>
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-2 border-t border-[#EEF0F3] bg-[#FAFBFB] px-5 py-3.5">
+              <div className="flex flex-wrap gap-2">
+                {previewAppointment.confirmationStatus !== "confirmed" &&
+                  !terminalStatuses.has(previewAppointment.status) &&
+                  user?.permissions.includes("appointments.update") && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="flex-1 border-[#0F766E]/40 bg-white text-[#0F766E] hover:bg-[#E6F4F2]"
+                      onClick={async () => {
+                        try {
+                          await api(`/api/appointments/${previewAppointment.id}/confirmation`, {
+                            method: "PATCH",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({ confirmationStatus: "confirmed" }),
+                          });
+                          toast.success("Визит подтверждён");
+                          setPreviewAppointment(null);
+                          await loadAppointments();
+                        } catch (err) {
+                          toast.error(err instanceof Error ? err.message : "Не удалось подтвердить");
+                        }
+                      }}
+                    >
+                      <Check className="size-3.5" />
+                      Подтвердить
+                    </Button>
+                  )}
+                {["planned", "confirmed"].includes(previewAppointment.status) && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="flex-1 bg-white"
+                    onClick={async () => {
+                      await changeStatus(previewAppointment, "arrived");
+                      setPreviewAppointment(null);
+                    }}
+                  >
+                    Пришёл
+                  </Button>
+                )}
+                {!["cancelled", "no_show", "completed"].includes(previewAppointment.status) && (
+                  <Button
+                    size="sm"
+                    className="flex-1 bg-[#111318] text-white hover:bg-[#232732]"
+                    onClick={() => {
+                      const target = previewAppointment;
+                      setPreviewAppointment(null);
+                      void startAppointment(target);
+                    }}
+                  >
+                    <CirclePlay className="size-3.5" />
+                    {previewAppointment.status === "in_progress" ? "Открыть приём" : "Начать приём"}
+                  </Button>
+                )}
+              </div>
+              <div className="flex items-center justify-between gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const cid = previewAppointment.clientId;
+                    setPreviewAppointment(null);
+                    navigate(`/clients/${cid}`);
+                  }}
+                  className="text-[12.5px] font-medium text-[#525866] hover:text-[#111318]"
+                >
+                  Карточка клиента
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const id = previewAppointment.id;
+                    setPreviewAppointment(null);
+                    navigate(`/appointments/${id}`);
+                  }}
+                  className="inline-flex items-center gap-1 text-[12.5px] font-medium text-[#0F766E] hover:underline"
+                >
+                  Открыть полную карточку
+                  <ExternalLink className="size-3.5" />
+                </button>
+              </div>
+            </div>
+          </aside>
+        </div>,
+        document.body,
+      )}
+
+      {isFormOpen && createPortal(
+        <div
+          className="fixed inset-0 z-40 flex justify-end bg-[#111318]/25"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="appointment-drawer-title"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) {
+              setIsFormOpen(false);
+              if (appointmentId) navigate("/appointments");
+            }
+          }}
+        >
+          <aside className="flex h-dvh max-h-dvh w-full max-w-[540px] flex-col border-l border-[#E4E7EC] bg-white">
+            <div className="flex shrink-0 items-center justify-between border-b border-[#EEF0F3] px-6 py-4">
+              <div className="min-w-0">
+                <h2
+                  id="appointment-drawer-title"
+                  className="text-[17px] font-semibold tracking-[-0.02em] text-[#111318]"
+                  style={{ fontFamily: "var(--font-heading)" }}
+                >
+                  {editing
+                    ? "Редактировать или перенести запись"
+                    : "Новая запись на приём"}
+                </h2>
+                <p className="mt-0.5 text-xs text-[#525866]">
+                  Система проверит занятость врача, кабинета и питомца.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsFormOpen(false);
+                  if (appointmentId) navigate("/appointments");
+                }}
+                aria-label="Закрыть панель"
+                className="grid size-8 shrink-0 place-items-center rounded-lg text-[#525866] transition-colors hover:bg-[#F2F4F7] hover:text-[#111318]"
+              >
+                <X className="size-4" />
+              </button>
+            </div>
+
+            <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
           
           <Tabs defaultValue="main" className="w-full">
             <TabsList className="grid w-full grid-cols-3 mb-4">
@@ -1749,90 +2182,104 @@ const openEdit = (appointment: Appointment) => {
             )}
             </TabsContent>
           </Tabs>
-          <DialogFooter className="sm:justify-between">
-            <div className="flex flex-wrap gap-2">
-              {editing && (
-                <TaskCreateDialog
-                  variant="secondary"
-                  context={{
-                    clientId: editing.clientId,
-                    clientName: editing.clientName,
-                    petId: editing.petId,
-                    petName: editing.petName,
-                    appointmentId: editing.id,
-                  }}
-                />
-              )}
-              {editing?.petId&&<Button variant="outline" onClick={()=>navigate(`/pets/${editing.petId}`)}>Питомец</Button>}
-              {editing?.clientId&&<Button variant="outline" onClick={()=>navigate(`/clients/${editing.clientId}`)}>Владелец</Button>}
-              {editing &&
-                user?.permissions.includes("inventory.manage") &&
-                !["cancelled", "no_show", "completed"].includes(editing.status) && (
-                  <Button
-                    variant="outline"
-                    onClick={() => setReservationAppointment(editing)}
-                    disabled={isSaving}
-                  >
-                    <Bookmark />
-                    Зарезервировать
-                  </Button>
-                )}
-              {editing &&
-                user?.permissions.includes("appointments.start") &&
-                !["cancelled", "no_show", "completed"].includes(
-                  editing.status,
-                ) && (
-                  <Button
-                    variant="secondary"
-                    onClick={() => {
-                      setDeclineCancelConfirmation(false);
-                      setIsFormOpen(false);
-                      setEditing(null);
-                      setForm(emptyForm());
-                      loadAppointments();
-                      startAppointment(editing);
-                    }}
-                    disabled={isSaving}
-                  >
-                    <CirclePlay />
-                    {editing.status === "in_progress"
-                      ? "Открыть прием"
-                      : "Начать прием"}
-                  </Button>
-                )}
-              {editing?.status === "completed" &&
-                editing.doctorId &&
-                user?.permissions.includes("appointments.create") && (
-                  <Button
-                    variant="secondary"
-                    onClick={() => {
-                      setIsFormOpen(false);
-                      openRepeat(editing);
-                    }}
-                    disabled={isSaving}
-                  >
-                    <Copy />
-                    Повторный визит
-                  </Button>
-                )}
             </div>
-            <div className="flex justify-end gap-2">
-              <Button variant="outline" onClick={() => {setIsFormOpen(false);if(appointmentId)navigate("/appointments")}}>
-                Отмена
-              </Button>
-              {((editing &&
-                user?.permissions.includes("appointments.update")) ||
-                (!editing &&
-                  user?.permissions.includes("appointments.create"))) && (
-                <Button onClick={saveAppointment} disabled={isSaving}>
-                  {isSaving && <Loader2 className="animate-spin" />}
-                  {editing ? "Сохранить изменения" : "Создать запись"}
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[#EEF0F3] bg-[#FAFBFB] px-6 py-3.5">
+              <div className="flex flex-wrap gap-2">
+                {editing && (
+                  <TaskCreateDialog
+                    variant="secondary"
+                    context={{
+                      clientId: editing.clientId,
+                      clientName: editing.clientName,
+                      petId: editing.petId,
+                      petName: editing.petName,
+                      appointmentId: editing.id,
+                    }}
+                  />
+                )}
+                {editing?.petId&&<Button variant="outline" className="h-[34px] border-[#E4E7EC] bg-white text-[13px]" onClick={()=>navigate(`/pets/${editing.petId}`)}>Питомец</Button>}
+                {editing?.clientId&&<Button variant="outline" className="h-[34px] border-[#E4E7EC] bg-white text-[13px]" onClick={()=>navigate(`/clients/${editing.clientId}`)}>Владелец</Button>}
+                {editing &&
+                  user?.permissions.includes("inventory.manage") &&
+                  !["cancelled", "no_show", "completed"].includes(editing.status) && (
+                    <Button
+                      variant="outline"
+                      className="h-[34px] border-[#E4E7EC] bg-white text-[13px]"
+                      onClick={() => setReservationAppointment(editing)}
+                      disabled={isSaving}
+                    >
+                      <Bookmark />
+                      Зарезервировать
+                    </Button>
+                  )}
+                {editing &&
+                  user?.permissions.includes("appointments.start") &&
+                  !["cancelled", "no_show", "completed"].includes(
+                    editing.status,
+                  ) && (
+                    <Button
+                      variant="secondary"
+                      className="h-[34px] text-[13px]"
+                      onClick={() => {
+                        setDeclineCancelConfirmation(false);
+                        setIsFormOpen(false);
+                        setEditing(null);
+                        setForm(emptyForm());
+                        loadAppointments();
+                        startAppointment(editing);
+                      }}
+                      disabled={isSaving}
+                    >
+                      <CirclePlay />
+                      {editing.status === "in_progress"
+                        ? "Открыть прием"
+                        : "Начать прием"}
+                    </Button>
+                  )}
+                {editing?.status === "completed" &&
+                  editing.doctorId &&
+                  user?.permissions.includes("appointments.create") && (
+                    <Button
+                      variant="secondary"
+                      className="h-[34px] text-[13px]"
+                      onClick={() => {
+                        setIsFormOpen(false);
+                        openRepeat(editing);
+                      }}
+                      disabled={isSaving}
+                    >
+                      <Copy />
+                      Повторный визит
+                    </Button>
+                  )}
+              </div>
+              <div className="ml-auto flex justify-end gap-2">
+                <Button
+                  variant="outline"
+                  className="h-[34px] border-[#E4E7EC] bg-white text-[13px] text-[#111318]"
+                  onClick={() => {setIsFormOpen(false);if(appointmentId)navigate("/appointments")}}
+                >
+                  Отмена
                 </Button>
-              )}
+                {((editing &&
+                  user?.permissions.includes("appointments.update")) ||
+                  (!editing &&
+                    user?.permissions.includes("appointments.create"))) && (
+                  <Button
+                    onClick={saveAppointment}
+                    disabled={isSaving}
+                    className="h-[34px] bg-[#111318] px-3.5 text-[13px] font-medium text-white hover:bg-[#232732]"
+                  >
+                    {isSaving && <Loader2 className="animate-spin" />}
+                    {editing ? "Сохранить изменения" : "Создать запись"}
+                  </Button>
+                )}
+              </div>
             </div>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+          </aside>
+        </div>,
+        document.body,
+      )}
 
       {reservationAppointment && (
         <AppointmentReservationDialog
@@ -2346,7 +2793,7 @@ function ScheduleManager({
   const [bulkDoctorIds, setBulkDoctorIds] = useState<number[]>([]);
   const [doctorQuery, setDoctorQuery] = useState("");
   const [scheduleMode, setScheduleMode] = useState<"team" | "coverage">("team");
-  const [weekSpan, setWeekSpan] = useState<1 | 2 | 4>(2);
+  const [weekSpan, setWeekSpan] = useState<1 | 2 | 4>(1);
   const [coverageDay, setCoverageDay] = useState<Date | null>(null);
   const [activeTemplateId, setActiveTemplateId] = useState<string>("none");
   const [deleting, setDeleting] = useState<ScheduleInterval | null>(null);
@@ -2759,50 +3206,84 @@ function ScheduleManager({
 
   return (
     <>
-      <section className="space-y-4" aria-labelledby="schedule-heading">
-        <div className="rounded-xl border bg-white p-4 shadow-xs">
-          <div className="flex flex-col items-center gap-4 text-center xl:flex-row xl:text-left">
-            <div className="min-w-0 xl:mr-auto xl:min-w-56">
-              <h2 id="schedule-heading" className="text-lg font-semibold">
-                Графики врачей
+      <section className="space-y-3" aria-labelledby="schedule-heading">
+        <div className="rounded-[10px] border border-[#E4E7EC] bg-white px-4 py-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <h2 id="schedule-heading" className="text-[15px] font-semibold text-[#111318]">
+                Графики смен
               </h2>
-              <p className="mt-0.5 text-sm text-muted-foreground">
-                {format(week, "d MMM", { locale: ru })} — {format(days[days.length - 1], "d MMM yyyy", { locale: ru })}
-              </p>
-            </div>
-            <div className="flex w-full max-w-sm rounded-lg bg-muted p-1 sm:w-fit" aria-label="Режим графика">
-              <Button className="flex-1 sm:flex-none" size="sm" variant={scheduleMode === "team" ? "secondary" : "ghost"} onClick={() => setScheduleMode("team")}>
-                <UsersRound /> График команды
-              </Button>
-              <Button className="flex-1 sm:flex-none" size="sm" variant={scheduleMode === "coverage" ? "secondary" : "ghost"} onClick={() => setScheduleMode("coverage")}>
-                <BarChart3 /> Покрытие
-              </Button>
-            </div>
-            {canManage && !editor && <Button className="w-full max-w-sm sm:w-auto xl:ml-1" onClick={() => { const doctorId = bulkDoctorIds[0] || options.doctors[0]?.id; if (doctorId) openEditor(doctorId, new Date()); }} disabled={!options.doctors.length}><Plus />Добавить смену</Button>}
-          </div>
-          <div className="mt-4 grid gap-3 border-t pt-4 md:grid-cols-[minmax(240px,1fr)_180px_180px] md:items-end">
-            <div className="flex flex-col gap-1.5">
-              <Label className="text-xs text-muted-foreground">Филиал</Label>
-              <EntitySelect
-                value={branchId}
-                onValueChange={setBranchId}
-                placeholder="Выберите филиал"
-                items={options.branches.map((branch) => ({ id: branch.id, label: branch.name }))}
-                triggerClassName="h-9"
-                triggerStyle={{ height: 36 }}
-              />
-            </div>
-            <div className="flex flex-col gap-1.5">
-              <Label className="text-xs text-muted-foreground">Период</Label>
-              <div className="flex h-9 w-full items-center justify-center gap-1">
-                <Button variant="outline" size="icon" className="h-9" onClick={() => setWeek(subWeeks(week, weekSpan))} aria-label="Предыдущий период"><ChevronLeft /></Button>
-                <Button variant="outline" size="sm" className="h-9 min-w-24 flex-1" onClick={() => setWeek(startOfWeek(new Date(), { weekStartsOn: 1 }))}>Сегодня</Button>
-                <Button variant="outline" size="icon" className="h-9" onClick={() => setWeek(addWeeks(week, weekSpan))} aria-label="Следующий период"><ChevronRight /></Button>
+              <span className="text-[13px] tabular-nums text-[#525866]">
+                {format(week, "dd.MM")} — {format(days[days.length - 1], "dd.MM.yyyy")}
+              </span>
+              <div className="w-52">
+                <EntitySelect
+                  value={branchId}
+                  onValueChange={setBranchId}
+                  placeholder="Выберите филиал"
+                  items={options.branches.map((branch) => ({ id: branch.id, label: branch.name }))}
+                  triggerClassName="h-8 text-xs"
+                  triggerStyle={{ height: 32 }}
+                />
+              </div>
+              <div className="inline-flex items-center rounded-lg border border-[#E4E7EC] bg-white">
+                <button type="button" className="flex h-8 w-8 items-center justify-center text-[#525866] hover:bg-[#F6F7F8]" onClick={() => setWeek(subWeeks(week, weekSpan))} aria-label="Предыдущий период"><ChevronLeft className="size-4" /></button>
+                <button type="button" className="h-8 border-x border-[#EEF0F3] px-2.5 text-xs font-medium text-[#111318] hover:bg-[#F6F7F8]" onClick={() => setWeek(startOfWeek(new Date(), { weekStartsOn: 1 }))}>Сегодня</button>
+                <button type="button" className="flex h-8 w-8 items-center justify-center text-[#525866] hover:bg-[#F6F7F8]" onClick={() => setWeek(addWeeks(week, weekSpan))} aria-label="Следующий период"><ChevronRight className="size-4" /></button>
+              </div>
+              <div className="inline-flex rounded-lg bg-[#ECEEF2] p-[2px]" aria-label="Количество недель">
+                {([1, 2, 4] as const).map((span) => (
+                  <button
+                    key={span}
+                    type="button"
+                    onClick={() => setWeekSpan(span)}
+                    className={cn(
+                      "rounded-[6px] px-2 py-1 text-xs font-medium transition-colors",
+                      weekSpan === span ? "bg-white text-[#111318] shadow-xs" : "text-[#525866] hover:text-[#111318]",
+                    )}
+                  >
+                    {span} нед.
+                  </button>
+                ))}
               </div>
             </div>
-            <div className="flex flex-col gap-1.5">
-              <Label className="text-xs text-muted-foreground">Масштаб</Label>
-              <div className="flex h-9 w-full items-center justify-center rounded-lg bg-muted p-0.5" aria-label="Количество недель"><Button className="h-8 flex-1" size="sm" variant={weekSpan === 1 ? "secondary" : "ghost"} onClick={() => setWeekSpan(1)}>1 нед.</Button><Button className="h-8 flex-1" size="sm" variant={weekSpan === 2 ? "secondary" : "ghost"} onClick={() => setWeekSpan(2)}>2 нед.</Button><Button className="h-8 flex-1" size="sm" variant={weekSpan === 4 ? "secondary" : "ghost"} onClick={() => setWeekSpan(4)}>4 нед.</Button></div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex rounded-lg bg-[#ECEEF2] p-[2px]" aria-label="Режим графика">
+                <button
+                  type="button"
+                  onClick={() => setScheduleMode("team")}
+                  className={cn(
+                    "inline-flex items-center gap-1.5 rounded-[6px] px-2.5 py-1 text-xs font-medium transition-colors",
+                    scheduleMode === "team" ? "bg-white text-[#111318] shadow-xs" : "text-[#525866] hover:text-[#111318]",
+                  )}
+                >
+                  <UsersRound className="size-3.5" /> Команда
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setScheduleMode("coverage")}
+                  className={cn(
+                    "inline-flex items-center gap-1.5 rounded-[6px] px-2.5 py-1 text-xs font-medium transition-colors",
+                    scheduleMode === "coverage" ? "bg-white text-[#111318] shadow-xs" : "text-[#525866] hover:text-[#111318]",
+                  )}
+                >
+                  <BarChart3 className="size-3.5" /> Покрытие
+                </button>
+              </div>
+              {canManage && !editor && (
+                <button
+                  type="button"
+                  disabled={!options.doctors.length}
+                  onClick={() => {
+                    const doctorId = bulkDoctorIds[0] || options.doctors[0]?.id;
+                    if (doctorId) openEditor(doctorId, new Date());
+                  }}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#111318] px-3 text-xs font-medium text-white transition-colors hover:bg-[#232732] disabled:opacity-50"
+                >
+                  <Plus className="size-3.5" /> Добавить смену
+                </button>
+              )}
             </div>
           </div>
           {canManage && scheduleMode === "team" && !editor && (
@@ -3623,67 +4104,42 @@ function ScheduleManager({
 
 function CalendarView({
   mode,
-  setMode,
   anchor,
-  setAnchor,
   period,
   appointments,
+  doctors,
   schedule,
   isLoading,
-  movePeriod,
   openCreate,
   openEdit,
   showConfirmationIndicators,
   reasonColorOf,
 }: {
   mode: CalendarMode;
-  setMode: (mode: CalendarMode) => void;
   anchor: Date;
-  setAnchor: (date: Date) => void;
   period: ReturnType<typeof periodFor>;
   appointments: Appointment[];
+  doctors: Array<{ id: number; name: string }>;
   schedule: ScheduleInterval[];
   isLoading: boolean;
-  movePeriod: (direction: -1 | 1) => void;
-  openCreate: (date?: Date, hour?: number) => void;
+  openCreate: (date?: Date, hour?: number, doctorId?: number | null) => void;
   openEdit: (appointment: Appointment) => void;
   showConfirmationIndicators?: boolean;
   reasonColorOf?: (appointment: Appointment) => string | undefined;
 }) {
   return (
-    <div className="overflow-hidden rounded-xl border bg-white">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b p-3">
-        <div className="flex items-center gap-1">
-          <Button variant="outline" size="icon" onClick={() => movePeriod(-1)}>
-            <ChevronLeft />
-          </Button>
-          <Button variant="outline" onClick={() => setAnchor(new Date())}>
-            Сегодня
-          </Button>
-          <Button variant="outline" size="icon" onClick={() => movePeriod(1)}>
-            <ChevronRight />
-          </Button>
-          <span className="ml-2 text-sm font-semibold">
-            {mode === "day"
-              ? format(anchor, "d MMMM yyyy", { locale: ru })
-              : mode === "week"
-                ? `${format(period.from, "d MMM", { locale: ru })} — ${format(period.to, "d MMM yyyy", { locale: ru })}`
-                : format(anchor, "LLLL yyyy", { locale: ru })}
-          </span>
-        </div>
-        <Tabs
-          value={mode}
-          onValueChange={(value) => setMode(value as CalendarMode)}
-        >
-          <TabsList>
-            <TabsTrigger value="day">День</TabsTrigger>
-            <TabsTrigger value="week">Неделя</TabsTrigger>
-            <TabsTrigger value="month">Месяц</TabsTrigger>
-          </TabsList>
-        </Tabs>
-      </div>
+    <div className="bg-white">
       {isLoading ? (
         <Loading />
+      ) : mode === "doctors" ? (
+        <DoctorsDayGrid
+          day={anchor}
+          doctors={doctors}
+          appointments={appointments}
+          schedule={schedule}
+          openCreate={openCreate}
+          openEdit={openEdit}
+        />
       ) : mode === "month" ? (
         <MonthGrid
           anchor={anchor}
@@ -3709,6 +4165,208 @@ function CalendarView({
   );
 }
 
+function DoctorsDayGrid({
+  day,
+  doctors,
+  appointments,
+  schedule,
+  openCreate,
+  openEdit,
+}: {
+  day: Date;
+  doctors: Array<{ id: number; name: string }>;
+  appointments: Appointment[];
+  schedule: ScheduleInterval[];
+  openCreate: (date?: Date, hour?: number, doctorId?: number | null) => void;
+  openEdit: (appointment: Appointment) => void;
+}) {
+  const clinicalDoctors = doctors.filter((doc) => !/владелец/i.test(doc.name));
+  const columns = clinicalDoctors.length > 0 ? clinicalDoctors : doctors;
+  const dayAppointments = appointments.filter((item) =>
+    isSameDay(new Date(item.appointmentAt), day),
+  );
+
+  if (!columns.length) {
+    return (
+      <div className="py-12 text-center text-sm text-[#868C98]">
+        Нет врачей для отображения сетки
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-w-[320px] overflow-auto">
+      <div
+        className="grid border-b border-[#EEF0F3] bg-[#FAFBFB]"
+        style={{
+          gridTemplateColumns: `60px repeat(${columns.length}, minmax(220px, 1fr))`,
+        }}
+      >
+        <div className="p-2.5 text-center text-[11px] font-medium text-[#868C98]">Время</div>
+        {columns.map((doc) => {
+          const count = dayAppointments.filter((a) => a.doctorId === doc.id).length;
+          const docShifts = schedule.filter(
+            (s) =>
+              s.doctorId === doc.id &&
+              (s.intervalType === "work" || s.intervalType === "on_call") &&
+              isSameDay(new Date(s.startsAt), day),
+          );
+          const shiftText = docShifts.length
+            ? `${format(new Date(docShifts[0].startsAt), "HH:mm")}–${format(new Date(docShifts[0].endsAt), "HH:mm")}`
+            : "Смена не задана";
+          return (
+            <div
+              key={doc.id}
+              className="flex items-center justify-between gap-2 border-l border-[#EEF0F3] px-3 py-2"
+            >
+              <div className="min-w-0">
+                <div className="truncate text-[13px] font-semibold text-[#111318]">{doc.name}</div>
+                <div className="flex items-center gap-1.5 text-[11px] tabular-nums text-[#868C98]">
+                  <span className={cn("size-1.5 rounded-full", docShifts.length ? "bg-[#0F766E]" : "bg-[#D0D5DD]")} />
+                  <span>{shiftText}</span>
+                </div>
+              </div>
+              <span className="shrink-0 rounded-full bg-[#ECEEF2] px-2 py-0.5 text-[11px] font-medium tabular-nums text-[#525866]">
+                {count}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+      <div
+        className="grid"
+        style={{
+          gridTemplateColumns: `60px repeat(${columns.length}, minmax(220px, 1fr))`,
+        }}
+      >
+        <div className="bg-[#FAFBFB]">
+          {hours.map((hour) => (
+            <div
+              key={hour}
+              className="border-b border-[#EEF0F3] pr-2 pt-1 text-right text-[11.5px] tabular-nums text-[#868C98]"
+              style={{ height: HOUR_HEIGHT }}
+            >
+              {String(hour).padStart(2, "0")}:00
+            </div>
+          ))}
+        </div>
+        {columns.map((doc) => {
+          const docShifts = schedule.filter(
+            (s) =>
+              s.doctorId === doc.id &&
+              (s.intervalType === "work" || s.intervalType === "on_call"),
+          );
+          return (
+            <div
+              key={doc.id}
+              className="relative border-l border-[#EEF0F3] bg-[#F6F7F8]/60"
+              style={{ height: hours.length * HOUR_HEIGHT }}
+            >
+              {docShifts.map((item) => {
+                const dayStart = new Date(day);
+                dayStart.setHours(8, 0, 0, 0);
+                const dayEnd = new Date(day);
+                dayEnd.setHours(21, 0, 0, 0);
+                const start = new Date(Math.max(new Date(item.startsAt).getTime(), dayStart.getTime()));
+                const end = new Date(Math.min(new Date(item.endsAt).getTime(), dayEnd.getTime()));
+                if (end <= start) return null;
+                const top = ((start.getTime() - dayStart.getTime()) / 3600000) * HOUR_HEIGHT;
+                const height = ((end.getTime() - start.getTime()) / 3600000) * HOUR_HEIGHT;
+                return (
+                  <div
+                    key={`doc-shift-${item.id}`}
+                    className="pointer-events-none absolute left-0 right-0 z-[1] bg-white"
+                    style={{ top, height }}
+                  />
+                );
+              })}
+              {hours.map((hour) => (
+                <button
+                  key={hour}
+                  type="button"
+                  className="relative z-[2] block w-full border-b border-[#EEF0F3] bg-transparent text-left transition-colors hover:bg-[#E6F4F2]/35"
+                  style={{ height: HOUR_HEIGHT }}
+                  onClick={() => openCreate(day, hour, doc.id)}
+                  aria-label={`Записать к врачу ${doc.name} на ${hour}:00`}
+                />
+              ))}
+              {dayAppointments
+                .filter((item) => item.doctorId === doc.id)
+                .map((item) => {
+                  const date = new Date(item.appointmentAt);
+                  const rawTop = (((date.getHours() - 8) * 60 + date.getMinutes()) / 60) * HOUR_HEIGHT;
+                  const rawHeight = (item.durationMinutes / 60) * HOUR_HEIGHT;
+                  const top = rawTop + 2;
+                  const height = Math.max(24, rawHeight - 4);
+                  const isActive = item.status === "in_progress" || item.status === "confirmed" || item.status === "completed";
+                  const isRisk = item.status === "no_show" || item.status === "cancelled";
+                  const dotClass = isActive ? "bg-[#0F766E]" : isRisk ? "bg-[#B42318]" : "bg-[#667085]";
+                  const cardTone = isActive
+                    ? "border-[#99D5CD] bg-[#E6F4F2] hover:bg-[#D7EEEB]"
+                    : isRisk
+                      ? "border-[#FECDCA] bg-[#FEF3F2] hover:bg-[#FDE4E2]"
+                      : "border-[#D8DDE6] bg-[#F2F4F7] hover:bg-[#E9ECF1]";
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => openEdit(item)}
+                      className={cn(
+                        "absolute left-1.5 right-1.5 z-10 overflow-hidden rounded-[6px] border text-left transition-colors",
+                        height < 36 ? "flex items-center justify-between gap-2 px-2 py-0" : "px-2.5 py-1",
+                        cardTone,
+                      )}
+                      style={{ top, height }}
+                    >
+                      {height < 36 ? (
+                        <>
+                          <span
+                            className="flex min-w-0 items-center gap-1.5 text-[12px] leading-none"
+                            title={`${format(date, "HH:mm")} · ${item.petName} (${item.clientName})${item.reason ? ` — ${item.reason}` : ""}`}
+                          >
+                            <span className={cn("size-1.5 shrink-0 rounded-full", dotClass)} />
+                            <span className="shrink-0 font-semibold tabular-nums text-[#111318]">
+                              {format(date, "HH:mm")}
+                            </span>
+                            <span className="min-w-0 truncate font-medium text-[#111318]">
+                              {item.petName}
+                              <span className="font-normal text-[#525866]"> · {item.clientName}</span>
+                            </span>
+                          </span>
+                          <span className="shrink-0 text-[11px] font-medium text-[#525866]">
+                            {statusMeta(item.status).label}
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <div className="flex items-center justify-between gap-1.5 text-[11px] leading-tight">
+                            <span className="inline-flex items-center gap-1.5 font-semibold tabular-nums text-[#111318]">
+                              <span className={cn("size-1.5 shrink-0 rounded-full", dotClass)} />
+                              {format(date, "HH:mm")}
+                            </span>
+                            <span className="truncate text-[#525866]">{statusMeta(item.status).label}</span>
+                          </div>
+                          <div className="mt-0.5 truncate text-[12px] font-medium leading-tight text-[#111318]">
+                            {item.petName} · <span className="font-normal text-[#525866]">{item.clientName}</span>
+                          </div>
+                          {item.reason && height >= 50 && (
+                            <div className="mt-0.5 truncate text-[11px] leading-tight text-[#667085]">
+                              {item.reason}
+                            </div>
+                          )}
+                        </>
+                      )}
+                    </button>
+                  );
+                })}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 function TimeGrid({
   days,
   appointments,
@@ -3716,7 +4374,7 @@ function TimeGrid({
   openCreate,
   openEdit,
   showConfirmationIndicators,
-  reasonColorOf,
+  reasonColorOf: _reasonColorOf,
 }: {
   days: Date[];
   appointments: Appointment[];
@@ -3739,12 +4397,12 @@ function TimeGrid({
           <div
             key={day.toISOString()}
             className={cn(
-              "border-l p-2 text-center text-xs",
-              isSameDay(day, new Date()) && "bg-sky-50",
+              "border-l border-[#EEF0F3] p-2 text-center text-xs",
+              isSameDay(day, new Date()) ? "bg-[#E6F4F2]/70 text-[#0F766E]" : "bg-[#FAFBFB] text-[#525866]",
             )}
           >
-            <div className="font-semibold">
-              {shortWeekday(day)}, {format(day, "d MMM", { locale: ru })}
+            <div className="font-semibold tabular-nums">
+              {shortWeekday(day)}, {format(day, "dd.MM")}
             </div>
           </div>
         ))}
@@ -3777,7 +4435,7 @@ function TimeGrid({
                 key={hour}
                 className="block w-full border-b text-left hover:bg-zinc-50"
                 style={{ height: HOUR_HEIGHT }}
-                onDoubleClick={() => openCreate(day, hour)}
+                onClick={() => openCreate(day, hour)}
                 aria-label={`Создать запись ${format(day, "dd.MM")} ${hour}:00`}
               />
             ))}
@@ -3830,46 +4488,53 @@ function TimeGrid({
               .filter((item) => isSameDay(new Date(item.appointmentAt), day))
               .map((item) => {
                 const date = new Date(item.appointmentAt);
-                const top =
+                const rawTop =
                   (((date.getHours() - 8) * 60 + date.getMinutes()) / 60) *
                   HOUR_HEIGHT;
                 const rawHeight = (item.durationMinutes / 60) * HOUR_HEIGHT;
-                const height = Math.max(28, rawHeight);
-                const showDetails = rawHeight >= 34;
-                const rc = reasonColorOf?.(item);
+                const top = rawTop + 2;
+                const height = Math.max(24, rawHeight - 4);
+                const isActive = item.status === "in_progress" || item.status === "confirmed" || item.status === "completed";
+                const isRisk = item.status === "no_show" || item.status === "cancelled";
+                const dotClass = isActive ? "bg-[#0F766E]" : isRisk ? "bg-[#B42318]" : "bg-[#667085]";
                 return (
                   <button
                     key={item.id}
-                    title={`${item.clientName} · ${item.petName} · ${item.reason}`}
+                    type="button"
+                    title={`${item.clientName} · ${item.petName} · ${item.doctorName} · ${item.reason}`}
                     onClick={() => openEdit(item)}
                     className={cn(
-                      "absolute left-1 right-1 z-10 overflow-hidden rounded-md border px-2 py-0.5 text-left shadow-sm",
-                      rc ? "" : statusMeta(item.status).tone,
+                      "absolute left-1 right-1 z-10 overflow-hidden rounded-[6px] border text-left transition-colors",
+                      height < 36 ? "flex items-center px-1.5 py-0" : "px-2 py-1",
+                      isActive
+                        ? "border-[#99D5CD] bg-[#E6F4F2] hover:bg-[#D7EEEB]"
+                        : isRisk
+                          ? "border-[#FECDCA] bg-[#FEF3F2] hover:bg-[#FDE4E2]"
+                          : "border-[#D8DDE6] bg-[#F2F4F7] hover:bg-[#E9ECF1]",
                     )}
-                    style={
-                      rc
-                        ? {
-                            top,
-                            height,
-                            backgroundColor: withAlpha(rc, 0.14),
-                            borderLeft: `3px solid ${rc}`,
-                          }
-                        : { top, height }
-                    }
+                    style={{ top, height }}
                   >
-                    <div className="truncate text-xs font-semibold leading-4">
-                      {format(date, "HH:mm")} ·{" "}
-                      {showConfirmationIndicators && (
-                        <span className="mr-0.5 inline-flex align-middle text-[10px]">
-                          <ConfirmationIndicator status={item.confirmationStatus} />
-                        </span>
-                      )}
-                      {item.petName}
-                    </div>
-                    {showDetails && (
-                      <div className="truncate text-[11px] leading-3">
-                        {item.reason}
+                    {height < 36 ? (
+                      <div className="flex w-full items-center gap-1.5 truncate text-[11.5px] font-medium leading-none text-[#111318]">
+                        {showConfirmationIndicators && (
+                          <span className={cn("size-1.5 shrink-0 rounded-full", dotClass)} />
+                        )}
+                        <span className="shrink-0 font-semibold tabular-nums">{format(date, "HH:mm")}</span>
+                        <span className="truncate">{item.petName}</span>
                       </div>
+                    ) : (
+                      <>
+                        <div className="flex items-center gap-1.5 truncate text-[11.5px] font-semibold leading-tight text-[#111318]">
+                          <span className="shrink-0 tabular-nums">{format(date, "HH:mm")}</span>
+                          {showConfirmationIndicators && (
+                            <span className={cn("size-1.5 shrink-0 rounded-full", dotClass)} />
+                          )}
+                          <span className="truncate">{item.petName}</span>
+                        </div>
+                        <div className="mt-0.5 truncate text-[10.5px] leading-tight text-[#525866]">
+                          {item.reason || item.clientName}
+                        </div>
+                      </>
                     )}
                   </button>
                 );
@@ -3982,24 +4647,31 @@ function KanbanView({
   reasonColorOf,
 }: ViewProps) {
   if (isLoading) return <Loading />;
+  const columns: Array<{ id: string; label: string; dot: string; statuses: AppointmentStatus[] }> = [
+    { id: "expected", label: "Ожидаются", dot: "bg-[#98A2B3]", statuses: ["planned", "confirmed"] },
+    { id: "arrived", label: "В клинике", dot: "bg-[#525866]", statuses: ["arrived"] },
+    { id: "in_progress", label: "На приёме", dot: "bg-[#0F766E]", statuses: ["in_progress"] },
+    { id: "completed", label: "Завершены", dot: "bg-[#111318]", statuses: ["completed"] },
+  ];
   return (
-    <div className="flex min-w-max gap-3 overflow-x-auto pb-4">
-      {statuses.map((status) => {
-        const items = appointments.filter(
-          (item) => item.status === status.value,
-        );
+    <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
+      {columns.map((col) => {
+        const items = appointments.filter((item) => col.statuses.includes(item.status));
         return (
           <section
-            key={status.value}
-            className="w-64 shrink-0 rounded-xl border bg-white md:w-72"
+            key={col.id}
+            className="min-w-0 rounded-[10px] border border-[#E4E7EC] bg-white"
           >
-            <div className="flex items-center justify-between border-b p-3">
-              <StatusBadge status={status.value} />
-              <span className="text-xs text-muted-foreground">
+            <div className="flex items-center justify-between border-b border-[#EEF0F3] px-3.5 py-2.5">
+              <span className="inline-flex items-center gap-2 text-[13px] font-semibold text-[#111318]">
+                <span className={cn("size-2 rounded-full", col.dot)} />
+                {col.label}
+              </span>
+              <span className="rounded-full bg-[#F0F2F5] px-2 py-0.5 text-[11px] font-medium tabular-nums text-[#525866]">
                 {items.length}
               </span>
             </div>
-            <div className="space-y-2 p-2">
+            <div className="space-y-2 p-2.5">
               {items.map((item) => (
                 <AppointmentCard
                   key={item.id}
@@ -4014,8 +4686,8 @@ function KanbanView({
                 />
               ))}
               {!items.length && (
-                <div className="p-6 text-center text-xs text-muted-foreground">
-                  Нет приемов
+                <div className="p-6 text-center text-xs text-[#868C98]">
+                  Нет приёмов
                 </div>
               )}
             </div>
@@ -4087,7 +4759,10 @@ function ListView({
                         <ConfirmationIndicator status={item.confirmationStatus} />
                       </span>
                     )}
-                    {item.petName} · {item.clientPhone}
+                    {item.petName}{" "}
+                    {item.clientPhone && (
+                      <span className="whitespace-nowrap">· {item.clientPhone}</span>
+                    )}
                   </div>
                 </td>
                 <td className="hidden max-w-56 px-3 py-3 md:table-cell">
@@ -4279,79 +4954,81 @@ function QuickActions({
 }) {
   const { user } = useAuth();
   return (
-    <div className="flex flex-wrap items-center gap-1">
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        onClick={() => openEdit(appointment)}
-        title="Редактировать"
-        aria-label="Редактировать"
-      >
-        <Pencil />
-      </Button>
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        onClick={() => navigate(`/clients/${appointment.clientId}`)}
-        title="Карточка клиента"
-        aria-label="Карточка клиента"
-      >
-        <ExternalLink />
-      </Button>
+    <div className="flex items-center gap-1.5">
+      {!["cancelled", "no_show", "completed"].includes(appointment.status) && (
+        <Button
+          size="sm"
+          className={cn(
+            "h-7 px-2.5 text-xs text-white",
+            appointment.status === "in_progress"
+              ? "bg-[#0F766E] hover:bg-[#0D625B]"
+              : "bg-[#111318] hover:bg-[#232732]",
+          )}
+          onClick={() => startAppointment(appointment)}
+        >
+          <CirclePlay className="size-3.5" />
+          {appointment.status === "in_progress" ? "Открыть" : "Начать"}
+        </Button>
+      )}
       {appointment.status === "completed" &&
         appointment.doctorId &&
         user?.permissions.includes("appointments.create") && (
           <Button
-            variant="ghost"
+            variant="outline"
             size="sm"
+            className="h-7 px-2.5 text-xs"
             onClick={() => openRepeat(appointment)}
-            aria-label="Создать повторный визит"
           >
-            <Copy />
+            <Copy className="size-3.5" />
             Повторить
           </Button>
         )}
-      {(appointment.status === "cancelled" ||
-        appointment.status === "no_show") &&
+      {(appointment.status === "cancelled" || appointment.status === "no_show") &&
         user?.permissions.includes("appointments.update") && (
           <Button
-            variant="ghost"
+            variant="outline"
             size="sm"
+            className="h-7 px-2.5 text-xs"
             onClick={() => changeStatus(appointment, "planned")}
-            aria-label="Восстановить запись"
           >
-            <RotateCcw />
+            <RotateCcw className="size-3.5" />
             Восстановить
           </Button>
         )}
-      {!terminalStatuses.has(appointment.status) &&
-        user?.permissions.includes("appointments.update") && (
-          <Button
-            variant="ghost"
-            size="sm"
-            className="text-destructive"
-            onClick={() => changeStatus(appointment, "cancelled")}
-            aria-label="Удалить приём"
+      <details className="relative">
+        <summary className="flex h-7 w-7 cursor-pointer list-none items-center justify-center rounded-md border border-[#E4E7EC] bg-white text-xs font-semibold text-[#525866] hover:bg-[#F6F7F8]">
+          ...
+        </summary>
+        <div className="absolute right-0 z-20 mt-1 w-44 rounded-lg border border-[#E4E7EC] bg-white p-1 shadow-md">
+          <button
+            type="button"
+            className="flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-left text-xs text-[#111318] hover:bg-[#F6F7F8]"
+            onClick={() => openEdit(appointment)}
           >
-            <Trash2 />
-            Удалить
-          </Button>
-        )}
-      {!["cancelled", "no_show", "completed"].includes(appointment.status) && (
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={() => startAppointment(appointment)}
-          aria-label={
-            appointment.status === "in_progress"
-              ? "Открыть прием"
-              : "Начать прием"
-          }
-        >
-          <CirclePlay />
-          {appointment.status === "in_progress" ? "Открыть" : "Начать"}
-        </Button>
-      )}
+            <Pencil className="size-3.5 text-[#868C98]" />
+            Открыть карточку
+          </button>
+          <button
+            type="button"
+            className="flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-left text-xs text-[#111318] hover:bg-[#F6F7F8]"
+            onClick={() => navigate(`/clients/${appointment.clientId}`)}
+          >
+            <ExternalLink className="size-3.5 text-[#868C98]" />
+            Карточка клиента
+          </button>
+          {!terminalStatuses.has(appointment.status) &&
+            user?.permissions.includes("appointments.update") && (
+              <button
+                type="button"
+                className="flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-left text-xs text-[#B42318] hover:bg-[#FEF3F2]"
+                onClick={() => changeStatus(appointment, "cancelled")}
+              >
+                <Trash2 className="size-3.5" />
+                Отменить запись
+              </button>
+            )}
+        </div>
+      </details>
     </div>
   );
 }
@@ -4389,15 +5066,17 @@ function FilterSelect({
   onValueChange,
   placeholder,
   items,
+  className = "w-36 shrink-0",
 }: {
   value: string;
   onValueChange: (value: string) => void;
   placeholder: string;
   items: Array<{ value: string; label: string }>;
+  className?: string;
 }) {
   return (
     <Select value={value} onValueChange={(next) => next && onValueChange(next)}>
-      <SelectTrigger className="w-36 shrink-0">
+      <SelectTrigger className={className}>
         <SelectValue>
           {items.find((item) => item.value === value)?.label || placeholder}
         </SelectValue>

@@ -1,14 +1,7 @@
 import { useEffect, useState } from "react";
 import { ArchiveRestore, Building2, Loader2, Pencil, Plus } from "lucide-react";
 import { toast } from "sonner";
-import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+import { CustomSelect } from "@/components/ui/custom-select";
 import {
   Dialog,
   DialogContent,
@@ -19,16 +12,16 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { setClinicTimezone } from "@/lib/clinic-time";
+import {
+  SETTINGS_BTN_PRIMARY,
+  SETTINGS_BTN_SECONDARY,
+  SettingsPageHeader,
+  SettingsPanel,
+  SettingsStatusDot,
+} from "@/components/settings/settings-ui";
 
 type Branch = {
   id: number;
@@ -47,46 +40,44 @@ const emptyBranchForm = {
   phone: "",
   email: "",
 };
-const zones = [
-  ["Europe/Kaliningrad", "Калининград (UTC+2)"],
-  ["Europe/Moscow", "Москва (UTC+3)"],
-  ["Europe/Samara", "Самара (UTC+4)"],
-  ["Asia/Yekaterinburg", "Екатеринбург (UTC+5)"],
-  ["Asia/Omsk", "Омск (UTC+6)"],
-  ["Asia/Krasnoyarsk", "Красноярск (UTC+7)"],
-  ["Asia/Irkutsk", "Иркутск (UTC+8)"],
-  ["Asia/Yakutsk", "Якутск (UTC+9)"],
-  ["Asia/Vladivostok", "Владивосток (UTC+10)"],
-  ["Asia/Magadan", "Магадан (UTC+11)"],
-  ["Asia/Kamchatka", "Камчатка (UTC+12)"],
+
+const ZONE_OPTIONS = [
+  { value: "Europe/Kaliningrad", label: "Калининград (UTC+2)" },
+  { value: "Europe/Moscow", label: "Москва (UTC+3)" },
+  { value: "Europe/Samara", label: "Самара (UTC+4)" },
+  { value: "Asia/Yekaterinburg", label: "Екатеринбург (UTC+5)" },
+  { value: "Asia/Omsk", label: "Омск (UTC+6)" },
+  { value: "Asia/Krasnoyarsk", label: "Красноярск (UTC+7)" },
+  { value: "Asia/Irkutsk", label: "Иркутск (UTC+8)" },
+  { value: "Asia/Yakutsk", label: "Якутск (UTC+9)" },
+  { value: "Asia/Vladivostok", label: "Владивосток (UTC+10)" },
+  { value: "Asia/Magadan", label: "Магадан (UTC+11)" },
+  { value: "Asia/Kamchatka", label: "Камчатка (UTC+12)" },
 ];
-const statusLegend = [
-  { label: "Запланирован", tone: "border-sky-200 bg-sky-50 text-sky-800" },
-  { label: "Подтвержден", tone: "border-indigo-200 bg-indigo-50 text-indigo-800" },
-  { label: "Ожидает", tone: "border-amber-200 bg-amber-50 text-amber-900" },
-  { label: "Идёт приём", tone: "border-violet-200 bg-violet-50 text-violet-800" },
-  { label: "Завершен", tone: "border-emerald-200 bg-emerald-50 text-emerald-800" },
-  { label: "Отменен", tone: "border-zinc-200 bg-zinc-100 text-zinc-600" },
-  { label: "Не явился", tone: "border-rose-200 bg-rose-50 text-rose-800" },
-];
+
 const confirmationLegend = [
-  { label: "Не подтвержден", dot: "bg-zinc-300" },
-  { label: "Отправлено", dot: "bg-amber-400" },
-  { label: "Подтвержден", dot: "bg-emerald-500" },
-  { label: "Отказ", dot: "bg-rose-500" },
+  { label: "Не подтверждён", dot: "bg-[#98A2B3]" },
+  { label: "Отправлено", dot: "bg-[#667085]" },
+  { label: "Подтверждён", dot: "bg-[#0F766E]" },
+  { label: "Отказ", dot: "bg-[#B42318]" },
 ];
+
 export function ClinicPreferencesPage() {
+  const [clinicName, setClinicName] = useState("");
   const [timezone, setTimezone] = useState("Europe/Moscow");
   const [autoCancel, setAutoCancel] = useState(false);
   const [showIndicators, setShowIndicators] = useState(true);
   const [colorByReason, setColorByReason] = useState(false);
   const [loaded, setLoaded] = useState(false);
+  const [prefsSaving, setPrefsSaving] = useState(false);
   const [saved, setSaved] = useState({
+    clinicName: "",
     timezone: "Europe/Moscow",
     autoCancel: false,
     showIndicators: true,
     colorByReason: false,
   });
+
   const [branches, setBranches] = useState<Branch[]>([]);
   const [branchesLoading, setBranchesLoading] = useState(true);
   const [branchDialogOpen, setBranchDialogOpen] = useState(false);
@@ -97,15 +88,23 @@ export function ClinicPreferencesPage() {
   const [deactivationReason, setDeactivationReason] = useState("");
 
   useEffect(() => {
-    fetch("/api/clinic/preferences")
-      .then((r) => r.json())
+    let active = true;
+    fetch("/api/clinic/preferences", { credentials: "same-origin" })
+      .then(async (r) => {
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d.error || "Не удалось загрузить настройки клиники");
+        return d;
+      })
       .then((d) => {
+        if (!active) return;
         const next = {
-          timezone: d.timezone,
-          autoCancel: d.auto_cancel_on_decline ?? false,
+          clinicName: String(d.clinic_name || ""),
+          timezone: d.timezone || "Europe/Moscow",
+          autoCancel: Boolean(d.auto_cancel_on_decline),
           showIndicators: d.show_confirmation_indicators ?? true,
-          colorByReason: d.color_by_reason ?? false,
+          colorByReason: Boolean(d.color_by_reason),
         };
+        setClinicName(next.clinicName);
         setTimezone(next.timezone);
         setClinicTimezone(next.timezone);
         setAutoCancel(next.autoCancel);
@@ -113,7 +112,14 @@ export function ClinicPreferencesPage() {
         setColorByReason(next.colorByReason);
         setSaved(next);
         setLoaded(true);
+      })
+      .catch((error) => {
+        if (!active) return;
+        toast.error(error instanceof Error ? error.message : "Не удалось загрузить настройки клиники");
       });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const loadBranches = async () => {
@@ -204,278 +210,311 @@ export function ClinicPreferencesPage() {
 
   const dirty =
     loaded &&
-    (timezone !== saved.timezone ||
+    (clinicName.trim() !== saved.clinicName.trim() ||
+      timezone !== saved.timezone ||
       autoCancel !== saved.autoCancel ||
       showIndicators !== saved.showIndicators ||
       colorByReason !== saved.colorByReason);
 
   const save = async () => {
-    const r = await fetch("/api/clinic/preferences", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
+    if (!clinicName.trim()) {
+      toast.error("Укажите название клиники");
+      return;
+    }
+    setPrefsSaving(true);
+    try {
+      const r = await fetch("/api/clinic/preferences", {
+        method: "PUT",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          clinic_name: clinicName.trim(),
+          timezone,
+          auto_cancel_on_decline: autoCancel,
+          show_confirmation_indicators: showIndicators,
+          color_by_reason: colorByReason,
+        }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        toast.error(d.error || "Не удалось сохранить настройки");
+        return;
+      }
+      const next = {
+        clinicName: String(d.clinic_name ?? clinicName.trim()),
         timezone,
-        auto_cancel_on_decline: autoCancel,
-        show_confirmation_indicators: showIndicators,
-        color_by_reason: colorByReason,
-      }),
-    });
-    const d = await r.json();
-    if (!r.ok) return toast.error(d.error);
-    setClinicTimezone(timezone);
-    setSaved({ timezone, autoCancel, showIndicators, colorByReason });
-    toast.success("Настройки сохранены");
+        autoCancel,
+        showIndicators,
+        colorByReason,
+      };
+      setClinicName(next.clinicName);
+      setClinicTimezone(timezone);
+      setSaved(next);
+      toast.success("Настройки сохранены");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Не удалось сохранить настройки");
+    } finally {
+      setPrefsSaving(false);
+    }
   };
 
   const reset = () => {
+    setClinicName(saved.clinicName);
     setTimezone(saved.timezone);
     setAutoCancel(saved.autoCancel);
     setShowIndicators(saved.showIndicators);
     setColorByReason(saved.colorByReason);
   };
 
+  const activeBranchesCount = branches.filter((b) => b.status === "active").length;
+
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Основные настройки</CardTitle>
-        <CardDescription>
-          Время записей, оплат, медицинских карт и кассовых смен показывается в
-          часовом поясе клиники.
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="w-full space-y-6">
-        <section className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h3 className="text-sm font-semibold text-foreground">Филиалы</h3>
-              <p className="text-sm text-muted-foreground">
-                Адреса, в которых клиника ведёт приёмы, склад и стационар.
-              </p>
-            </div>
-            <Button onClick={() => openBranchDialog()}>
-              <Plus /> Добавить филиал
-            </Button>
+    <div className="min-w-0 space-y-5">
+      <SettingsPageHeader
+        title="Основные и филиалы"
+        description="Название клиники, часовой пояс, адреса филиалов и поведение календаря приёмов."
+        actions={
+          <button
+            type="button"
+            className={SETTINGS_BTN_PRIMARY}
+            onClick={() => openBranchDialog()}
+          >
+            <Plus className="size-4" />
+            Добавить филиал
+          </button>
+        }
+      />
+
+      <SettingsPanel
+        title="Профиль клиники и время"
+        description="Время записей, оплат, медкарт и кассовых смен отображается в часовом поясе клиники."
+      >
+        <div className="grid gap-4 md:grid-cols-2">
+          <div className="space-y-1.5">
+            <Label htmlFor="clinic-name" className="text-[12px] font-medium text-[#525866]">
+              Название клиники
+            </Label>
+            <Input
+              id="clinic-name"
+              value={clinicName}
+              onChange={(event) => setClinicName(event.target.value)}
+              placeholder="Ветеринарный центр «Айболит»"
+              className="h-9 border-[#E4E7EC] text-[13px]"
+            />
           </div>
-
-          {branchesLoading ? (
-            <div className="grid min-h-28 place-items-center rounded-lg border text-sm text-muted-foreground">
-              <Loader2 className="animate-spin" />
-              Загружаем филиалы…
-            </div>
-          ) : branches.length === 0 ? (
-            <div className="grid min-h-28 place-items-center rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
-              Филиалов пока нет. Добавьте первый филиал клиники.
-            </div>
-          ) : (
-            <div className="grid gap-3 lg:grid-cols-2">
-              {branches.map((branch) => (
-                <div
-                  key={branch.id}
-                  className="flex flex-wrap items-start gap-3 rounded-lg border p-4"
-                >
-                  <div className="grid size-10 shrink-0 place-items-center rounded-lg bg-muted">
-                    <Building2 className="size-5" />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <p className="font-medium">{branch.name}</p>
-                      <span
-                        className={
-                          branch.status === "active"
-                            ? "rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-medium text-emerald-800"
-                            : "rounded-full bg-zinc-100 px-2 py-0.5 text-xs font-medium text-zinc-600"
-                        }
-                      >
-                        {branch.status === "active" ? "Работает" : "Неактивен"}
-                      </span>
-                    </div>
-                    <p className="mt-1 text-sm text-muted-foreground">
-                      {[branch.city, branch.address].filter(Boolean).join(", ") ||
-                        "Адрес не указан"}
-                    </p>
-                    {(branch.phone || branch.email) && (
-                      <p className="mt-1 text-xs text-muted-foreground">
-                        {[branch.phone, branch.email].filter(Boolean).join(" · ")}
-                      </p>
-                    )}
-                  </div>
-                  <div className="flex gap-1">
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => openBranchDialog(branch)}
-                      aria-label={`Изменить филиал ${branch.name}`}
-                    >
-                      <Pencil />
-                    </Button>
-                    {branch.status === "active" ? (
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => {
-                          setDeactivationReason("");
-                          setDeactivatingBranch(branch);
-                        }}
-                      >
-                        Деактивировать
-                      </Button>
-                    ) : (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={branchBusy}
-                        onClick={() => void updateBranchStatus(branch, "active")}
-                      >
-                        <ArchiveRestore /> Восстановить
-                      </Button>
-                    )}
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-
-        <section className="space-y-3">
-          <h3 className="text-sm font-semibold text-foreground">Время</h3>
-          <div>
-            <Label className="mb-2 block" htmlFor="clinic-timezone">
+          <div className="space-y-1.5">
+            <Label className="text-[12px] font-medium text-[#525866]">
               Часовой пояс
             </Label>
-            <Select
+            <CustomSelect
               value={timezone}
-              onValueChange={(v) => v && setTimezone(v)}
+              onChange={setTimezone}
+              options={ZONE_OPTIONS}
+              ariaLabel="Часовой пояс клиники"
+            />
+          </div>
+        </div>
+      </SettingsPanel>
+
+      <SettingsPanel
+        title={`Филиалы (${activeBranchesCount})`}
+        description="Адреса, по которым клиника ведёт приёмы, складской учёт и стационар."
+        contentClassName="p-0"
+      >
+        {branchesLoading ? (
+          <div className="flex h-32 items-center justify-center gap-2 text-[13px] text-[#525866]">
+            <Loader2 className="size-4 animate-spin" />
+            Загрузка филиалов…
+          </div>
+        ) : branches.length === 0 ? (
+          <div className="flex flex-col items-center justify-center gap-3 px-6 py-10 text-center">
+            <p className="text-[13px] text-[#525866]">
+              Филиалов пока нет. Добавьте первый филиал клиники.
+            </p>
+            <button
+              type="button"
+              className={SETTINGS_BTN_SECONDARY}
+              onClick={() => openBranchDialog()}
             >
-              <SelectTrigger id="clinic-timezone">
-                <SelectValue>
-                  {zones.find(([id]) => id === timezone)?.[1]}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                {zones.map(([id, label]) => (
-                  <SelectItem key={id} value={id}>
-                    {label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+              <Plus className="size-4" />
+              Добавить филиал
+            </button>
           </div>
-        </section>
-
-        <section className="space-y-3">
-          <h3 className="text-sm font-semibold text-foreground">Календарь</h3>
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <div className="flex items-center justify-between rounded-lg border p-5">
-              <div className="space-y-0.5">
-                <Label
-                  htmlFor="auto-cancel-switch"
-                  className="cursor-pointer text-base"
-                >
-                  Авто-отмена при отказе
-                </Label>
-                <p className="text-sm text-muted-foreground">
-                  Предлагать отменить прием, если статус подтверждения изменен на
-                  «Отказ»
-                </p>
-              </div>
-              <Switch
-                id="auto-cancel-switch"
-                checked={autoCancel}
-                onCheckedChange={setAutoCancel}
-              />
-            </div>
-
-            <div className="flex items-center justify-between rounded-lg border p-5">
-              <div className="space-y-0.5">
-                <Label
-                  htmlFor="indicators-switch"
-                  className="cursor-pointer text-base"
-                >
-                  Индикаторы связи
-                </Label>
-                <p className="text-sm text-muted-foreground">
-                  Показывать цветовые точки статуса подтверждения на карточках
-                  приемов
-                </p>
-              </div>
-              <Switch
-                id="indicators-switch"
-                checked={showIndicators}
-                onCheckedChange={setShowIndicators}
-              />
-            </div>
-
-            <div className="flex items-center justify-between rounded-lg border p-4 sm:col-span-2">
-              <div className="space-y-0.5">
-                <Label
-                  htmlFor="color-by-reason-switch"
-                  className="cursor-pointer text-base"
-                >
-                  Раскрашивать записи по цвету причины
-                </Label>
-                <p className="text-sm text-muted-foreground">
-                  Фон карточки окрашивается в цвет причины приема (задаётся в
-                  разделе «Причины приема»)
-                </p>
-              </div>
-              <Switch
-                id="color-by-reason-switch"
-                checked={colorByReason}
-                onCheckedChange={setColorByReason}
-              />
-            </div>
-          </div>
-
-          <div className="space-y-3 rounded-lg border bg-muted/30 p-4">
-            <div>
-              <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                Цвета статусов
-              </p>
-              <div className="flex flex-wrap gap-1.5">
-                {statusLegend.map((item) => (
-                  <span
-                    key={item.label}
-                    className={`inline-flex rounded-full border px-2 py-0.5 text-xs font-medium ${item.tone}`}
+        ) : (
+          <div className="divide-y divide-[#EEF0F3]">
+            {branches.map((branch) => (
+              <div
+                key={branch.id}
+                className="flex flex-wrap items-center justify-between gap-4 px-5 py-3.5 transition-colors hover:bg-[#FAFBFB]"
+              >
+                <div className="flex min-w-0 items-start gap-3">
+                  <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg border border-[#E4E7EC] bg-[#FAFBFB] text-[#525866]">
+                    <Building2 className="size-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <span className="text-[13px] font-medium text-[#111318]">
+                        {branch.name}
+                      </span>
+                      <SettingsStatusDot
+                        tone={branch.status === "active" ? "active" : "neutral"}
+                        label={branch.status === "active" ? "Работает" : "Неактивен"}
+                      />
+                    </div>
+                    <p className="mt-0.5 text-[12px] text-[#525866]">
+                      {[branch.city, branch.address].filter(Boolean).join(", ") ||
+                        "Адрес не указан"}
+                      {(branch.phone || branch.email) &&
+                        ` · ${[branch.phone, branch.email].filter(Boolean).join(" · ")}`}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    className={SETTINGS_BTN_SECONDARY}
+                    onClick={() => openBranchDialog(branch)}
+                    aria-label={`Изменить филиал ${branch.name}`}
                   >
-                    {item.label}
-                  </span>
-                ))}
+                    <Pencil className="size-3.5" />
+                    Изменить
+                  </button>
+                  {branch.status === "active" ? (
+                    <button
+                      type="button"
+                      className="inline-flex h-[34px] items-center justify-center rounded-lg px-2.5 text-[12px] font-medium text-[#525866] transition-colors hover:bg-[#FEF3F2] hover:text-[#B42318]"
+                      onClick={() => {
+                        setDeactivationReason("");
+                        setDeactivatingBranch(branch);
+                      }}
+                    >
+                      Деактивировать
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className={SETTINGS_BTN_SECONDARY}
+                      disabled={branchBusy}
+                      onClick={() => void updateBranchStatus(branch, "active")}
+                    >
+                      <ArchiveRestore className="size-3.5" />
+                      Восстановить
+                    </button>
+                  )}
+                </div>
               </div>
-            </div>
-            <div>
-              <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                Индикаторы подтверждения
-              </p>
-              <div className="flex flex-wrap gap-3">
-                {confirmationLegend.map((item) => (
-                  <span
-                    key={item.label}
-                    className="inline-flex items-center gap-1.5 text-xs text-muted-foreground"
-                  >
-                    <span
-                      className={`size-2.5 rounded-full ring-1 ring-black/5 ${item.dot}`}
-                    />
-                    {item.label}
-                  </span>
-                ))}
-              </div>
-            </div>
+            ))}
           </div>
-        </section>
-      </CardContent>
+        )}
+      </SettingsPanel>
+
+      <SettingsPanel
+        title="Поведение календаря приёмов"
+        description="Правила подтверждения визитов и отображения карточек в расписании."
+        contentClassName="p-0"
+      >
+        <div className="divide-y divide-[#EEF0F3]">
+          <div className="flex items-center justify-between gap-4 px-5 py-3.5">
+            <div className="min-w-0">
+              <Label
+                htmlFor="auto-cancel-switch"
+                className="cursor-pointer text-[13px] font-medium text-[#111318]"
+              >
+                Предлагать отмену при отказе клиента
+              </Label>
+              <p className="mt-0.5 text-[12px] text-[#525866]">
+                Если статус подтверждения изменён на «Отказ», сразу предлагать отменить приём.
+              </p>
+            </div>
+            <Switch
+              id="auto-cancel-switch"
+              checked={autoCancel}
+              onCheckedChange={setAutoCancel}
+            />
+          </div>
+
+          <div className="flex items-center justify-between gap-4 px-5 py-3.5">
+            <div className="min-w-0">
+              <Label
+                htmlFor="indicators-switch"
+                className="cursor-pointer text-[13px] font-medium text-[#111318]"
+              >
+                Индикаторы подтверждения на карточках
+              </Label>
+              <p className="mt-0.5 text-[12px] text-[#525866]">
+                Показывать статус подтверждения визита точкой в сетке расписания.
+              </p>
+            </div>
+            <Switch
+              id="indicators-switch"
+              checked={showIndicators}
+              onCheckedChange={setShowIndicators}
+            />
+          </div>
+
+          <div className="flex items-center justify-between gap-4 px-5 py-3.5">
+            <div className="min-w-0">
+              <Label
+                htmlFor="color-by-reason-switch"
+                className="cursor-pointer text-[13px] font-medium text-[#111318]"
+              >
+                Окрашивать записи по цвету причины приёма
+              </Label>
+              <p className="mt-0.5 text-[12px] text-[#525866]">
+                Использовать цвет из справочника «Причины приёма» в качестве акцента карточки.
+              </p>
+            </div>
+            <Switch
+              id="color-by-reason-switch"
+              checked={colorByReason}
+              onCheckedChange={setColorByReason}
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-2 bg-[#FAFBFB] px-5 py-3">
+            <span className="text-[11px] font-medium text-[#868C98]">
+              Индикаторы подтверждения:
+            </span>
+            {confirmationLegend.map((item) => (
+              <span
+                key={item.label}
+                className="inline-flex items-center gap-1.5 text-[12px] text-[#525866]"
+              >
+                <span className={`size-2 rounded-full ${item.dot}`} />
+                {item.label}
+              </span>
+            ))}
+          </div>
+        </div>
+      </SettingsPanel>
+
       {dirty && (
-        <div className="sticky bottom-0 z-10 mt-2 flex items-center gap-2 border-t border-border/60 bg-background/95 p-3 backdrop-blur supports-[backdrop-filter]:bg-background/80">
-          <span className="mr-auto text-xs text-muted-foreground">
+        <div className="sticky bottom-4 z-10 flex items-center justify-between gap-3 rounded-xl border border-[#E4E7EC] bg-white px-4 py-3 shadow-sm">
+          <span className="text-[13px] text-[#525866]">
             Есть несохранённые изменения
           </span>
-          <Button variant="ghost" onClick={reset} disabled={!loaded}>
-            Отменить
-          </Button>
-          <Button onClick={save} disabled={!loaded}>
-            Сохранить
-          </Button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              className={SETTINGS_BTN_SECONDARY}
+              onClick={reset}
+              disabled={!loaded || prefsSaving}
+            >
+              Отменить
+            </button>
+            <button
+              type="button"
+              className={SETTINGS_BTN_PRIMARY}
+              onClick={() => void save()}
+              disabled={!loaded || prefsSaving}
+            >
+              {prefsSaving && <Loader2 className="size-3.5 animate-spin" />}
+              Сохранить изменения
+            </button>
+          </div>
         </div>
       )}
+
       <Dialog open={branchDialogOpen} onOpenChange={setBranchDialogOpen}>
         <DialogContent>
           <DialogHeader>
@@ -483,8 +522,7 @@ export function ClinicPreferencesPage() {
               {editingBranch ? "Изменить филиал" : "Новый филиал"}
             </DialogTitle>
             <DialogDescription>
-              Филиал станет доступен в расписании, стационаре, складе и финансовых
-              документах клиники.
+              Филиал станет доступен в расписании, стационаре, складе и финансовых документах.
             </DialogDescription>
           </DialogHeader>
           <div className="grid gap-4 py-1">
@@ -544,16 +582,22 @@ export function ClinicPreferencesPage() {
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setBranchDialogOpen(false)}>
+            <button
+              type="button"
+              className={SETTINGS_BTN_SECONDARY}
+              onClick={() => setBranchDialogOpen(false)}
+            >
               Отмена
-            </Button>
-            <Button
+            </button>
+            <button
+              type="button"
+              className={SETTINGS_BTN_PRIMARY}
               disabled={branchBusy || !branchForm.name.trim()}
               onClick={() => void saveBranch()}
             >
-              {branchBusy && <Loader2 className="animate-spin" />}
+              {branchBusy && <Loader2 className="size-3.5 animate-spin" />}
               {editingBranch ? "Сохранить" : "Создать филиал"}
-            </Button>
+            </button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -566,8 +610,7 @@ export function ClinicPreferencesPage() {
           <DialogHeader>
             <DialogTitle>Деактивировать филиал?</DialogTitle>
             <DialogDescription>
-              Филиал исчезнет из новых записей, но сохранится во всей истории.
-              Активные записи и госпитализации должны быть завершены заранее.
+              Филиал исчезнет из новых записей, но сохранится во всей истории. Активные приёмы и госпитализации должны быть завершены заранее.
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-1.5">
@@ -580,11 +623,16 @@ export function ClinicPreferencesPage() {
             />
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setDeactivatingBranch(null)}>
+            <button
+              type="button"
+              className={SETTINGS_BTN_SECONDARY}
+              onClick={() => setDeactivatingBranch(null)}
+            >
               Отмена
-            </Button>
-            <Button
-              variant="destructive"
+            </button>
+            <button
+              type="button"
+              className="inline-flex h-[34px] items-center justify-center gap-1.5 rounded-lg bg-[#B42318] px-3.5 text-[13px] font-medium text-white transition-colors hover:bg-[#912018] disabled:opacity-50"
               disabled={branchBusy || !deactivationReason.trim()}
               onClick={() =>
                 deactivatingBranch &&
@@ -595,12 +643,12 @@ export function ClinicPreferencesPage() {
                 )
               }
             >
-              {branchBusy && <Loader2 className="animate-spin" />}
+              {branchBusy && <Loader2 className="size-3.5 animate-spin" />}
               Деактивировать
-            </Button>
+            </button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </Card>
+    </div>
   );
 }

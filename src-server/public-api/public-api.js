@@ -456,10 +456,25 @@ export function registerPublicApiRoutes({ app, customObjectService, publicApiSer
       publicApiService.requireScope(req.apiPrincipal, "objects:read");
       const limit = Math.max(1, Math.min(100, Number(req.query.limit) || 50));
       const offset = Math.max(0, Number(req.query.offset) || 0);
-      const result = await customObjectService.listRecords(req.apiPrincipal.clinic_id, req.params.code, req.apiPrincipal.actor, { status: req.query.status, search: req.query.search, limit: 200, offset: 0 });
-      if (!result) throw apiError(404, "object_not_found", "Объект не найден");
-      if (result.forbidden) throw apiError(403, "forbidden", "Нет доступа к объекту");
-      const filtered = applyFiltersAndSort(result.items, req.query);
+      const hasInMemoryQuery = Boolean(req.query.sort) || Object.keys(req.query).some((key) => key.startsWith("filter[") || key === "filter");
+      if (!hasInMemoryQuery) {
+        const result = await customObjectService.listRecords(req.apiPrincipal.clinic_id, req.params.code, req.apiPrincipal.actor, { status: req.query.status, search: req.query.search, limit, offset });
+        if (!result) throw apiError(404, "object_not_found", "Объект не найден");
+        if (result.forbidden) throw apiError(403, "forbidden", "Нет доступа к объекту");
+        const total = Number(result.total ?? result.items.length);
+        return res.json({ data: result.items, pagination: { limit, offset, total, hasMore: offset + result.items.length < total }, meta: { requestId: req.publicRequestId } });
+      }
+      const allItems = [];
+      const pageSize = 200;
+      const maxScan = 5000;
+      for (let scanOffset = 0; scanOffset < maxScan; scanOffset += pageSize) {
+        const page = await customObjectService.listRecords(req.apiPrincipal.clinic_id, req.params.code, req.apiPrincipal.actor, { status: req.query.status, search: req.query.search, limit: pageSize, offset: scanOffset });
+        if (!page) throw apiError(404, "object_not_found", "Объект не найден");
+        if (page.forbidden) throw apiError(403, "forbidden", "Нет доступа к объекту");
+        allItems.push(...page.items);
+        if (page.items.length < pageSize) break;
+      }
+      const filtered = applyFiltersAndSort(allItems, req.query);
       res.json({ data: filtered.slice(offset, offset + limit), pagination: { limit, offset, total: filtered.length, hasMore: offset + limit < filtered.length }, meta: { requestId: req.publicRequestId } });
     } catch (error) { publicError(res, error, req.publicRequestId); }
   });

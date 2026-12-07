@@ -132,7 +132,7 @@ export const TelemetryTab: React.FC = () => {
   // Загрузка настроек алертов и WEEEK
   useEffect(() => {
     fetch('/api/admin/telemetry/alerts', { credentials: 'same-origin' })
-      .then((res) => (res.ok ? res.json() : null))
+      .then((res) => (res.ok ? res.json().catch(() => null) : Promise.reject(new Error('alerts'))))
       .then((data) => {
         if (data?.channels) {
           setAlertChannels((prev) => ({
@@ -145,28 +145,37 @@ export const TelemetryTab: React.FC = () => {
           }));
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        toast.error('Не удалось загрузить настройки каналов оповещений');
+      });
 
     fetch('/api/admin/integrations/weeek/config', { credentials: 'same-origin' })
-      .then((res) => (res.ok ? res.json() : null))
+      .then((res) => (res.ok ? res.json().catch(() => null) : Promise.reject(new Error('weeek'))))
       .then((data) => {
-        if (data) setWeeekConfig(data);
+        if (!data) return;
+        setWeeekConfig(data);
+        if (!data.configured) return;
+        fetch('/api/admin/integrations/weeek/projects', { credentials: 'same-origin' })
+          .then((res) => (res.ok ? res.json().catch(() => null) : null))
+          .then((proj) => {
+            if (proj?.projects && Array.isArray(proj.projects)) setWeeekProjects(proj.projects);
+          })
+          .catch(() => {
+            toast.error('Не удалось загрузить проекты WEEEK');
+          });
+        const targetBoardId = data.boardId || data.defaultBoardId || 1;
+        fetch(`/api/admin/integrations/weeek/board-columns?boardId=${encodeURIComponent(String(targetBoardId))}`, { credentials: 'same-origin' })
+          .then((res) => (res.ok ? res.json().catch(() => null) : null))
+          .then((cols) => {
+            if (cols?.columns && Array.isArray(cols.columns)) setWeeekColumns(cols.columns);
+          })
+          .catch(() => {
+            toast.error('Не удалось загрузить колонки доски WEEEK');
+          });
       })
-      .catch(() => {});
-
-    fetch('/api/admin/integrations/weeek/projects', { credentials: 'same-origin' })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (data?.projects && Array.isArray(data.projects)) setWeeekProjects(data.projects);
-      })
-      .catch(() => {});
-
-    fetch('/api/admin/integrations/weeek/board-columns?boardId=1', { credentials: 'same-origin' })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (data?.columns && Array.isArray(data.columns)) setWeeekColumns(data.columns);
-      })
-      .catch(() => {});
+      .catch(() => {
+        toast.error('Не удалось загрузить конфигурацию WEEEK');
+      });
   }, []);
 
   const handleSaveAlertChannels = async (e: React.FormEvent) => {
@@ -353,7 +362,7 @@ export const TelemetryTab: React.FC = () => {
             }`}
           >
             <Bell className="size-3.5 text-amber-600" />
-            Алерты (Ntfy & VK)
+            Алерты и каналы
           </button>
         </div>
       </div>

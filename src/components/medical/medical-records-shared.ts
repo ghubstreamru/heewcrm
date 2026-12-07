@@ -162,6 +162,13 @@ export interface LegalEnvelope {
     }>;
   }>;
 }
+export interface MedicalRecordsSummary {
+  totalActive: number;
+  drafts: number;
+  myDrafts: number;
+  completed7d: number;
+  archived: number;
+}
 export const recordTypes: Record<string, string> = {
   consultation: "Консультация",
   procedure: "Процедура",
@@ -177,15 +184,6 @@ export const itemTypes: Record<string, string> = {
   procedure: "Процедура",
   medication: "Препарат",
 };
-export const recordTypeTint: Record<string, string> = {
-  consultation: "bg-sky-500/10 text-sky-700 dark:text-sky-400",
-  procedure: "bg-violet-500/10 text-violet-700 dark:text-violet-400",
-  diagnostic: "bg-cyan-500/10 text-cyan-700 dark:text-cyan-400",
-  laboratory: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",
-  surgery: "bg-rose-500/10 text-rose-700 dark:text-rose-400",
-  vaccination: "bg-amber-500/10 text-amber-700 dark:text-amber-400",
-  other: "bg-muted text-muted-foreground",
-};
 export const invoiceStatuses: Record<string, string> = {
   draft: "Черновик",
   open: "Выставлен",
@@ -198,14 +196,37 @@ export function recordStatusBadge(status: RecordRow["status"]) {
   if (status === "completed")
     return {
       label: "Завершена",
-      className: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",
+      dotClassName: "bg-[#0F766E]",
+      textClassName: "text-[#0F766E]",
+      className: "bg-[#E6F4F2] text-[#0F766E]",
     };
   if (status === "archived")
-    return { label: "В архиве", className: "bg-muted text-muted-foreground" };
+    return {
+      label: "В архиве",
+      dotClassName: "bg-[#98A2B3]",
+      textClassName: "text-[#868C98]",
+      className: "bg-[#F2F4F7] text-[#525866]",
+    };
   return {
     label: "Черновик",
-    className: "bg-amber-500/10 text-amber-700 dark:text-amber-400",
+    dotClassName: "bg-[#98A2B3]",
+    textClassName: "text-[#525866]",
+    className: "bg-[#F2F4F7] text-[#111318]",
   };
+}
+const ruPluralRules = new Intl.PluralRules("ru-RU");
+export function pluralRu(count: number, one: string, few: string, many: string) {
+  const form = ruPluralRules.select(Math.abs(count));
+  const formatted = new Intl.NumberFormat("ru-RU").format(count);
+  if (form === "one") return `${formatted} ${one}`;
+  if (form === "few") return `${formatted} ${few}`;
+  return `${formatted} ${many}`;
+}
+export function cleanDoctorName(name: string | null | undefined) {
+  return String(name || "")
+    .replace(/^Д-р\s+/i, "")
+    .replace(/\s*\([^)]*\)\s*$/, "")
+    .trim();
 }
 export async function api<T>(url: string, options?: RequestInit): Promise<T> {
   const response = await fetch(url, { credentials: "same-origin", ...options });

@@ -2,7 +2,7 @@
  * Heew CRM - OpenID Connect & SSO Routes Registration
  */
 
-export function registerOidcRoutes({ app, oidcService, requireSuperAdmin }) {
+export function registerOidcRoutes({ app, db, oidcService, requireSuperAdmin }) {
   // 1. OIDC Discovery Endpoint
   app.get("/.well-known/openid-configuration", (req, res) => {
     res.json(oidcService.getDiscovery(req));
@@ -70,7 +70,7 @@ export function registerOidcRoutes({ app, oidcService, requireSuperAdmin }) {
   if (requireSuperAdmin) {
     app.get("/api/admin/oauth-clients", ...requireSuperAdmin, async (req, res, next) => {
       try {
-        const clients = await req.db.all(
+        const clients = await db.all(
           "SELECT id, client_id, name, redirect_uris_json, allowed_scopes_json, is_trusted, is_active, created_at FROM oauth_clients ORDER BY id DESC"
         );
         res.json({

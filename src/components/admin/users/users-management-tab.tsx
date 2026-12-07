@@ -26,6 +26,16 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
 import { toast } from 'sonner';
 import {
   Users,
@@ -203,14 +213,22 @@ export const UsersManagementTab: React.FC<UsersManagementTabProps> = ({
     }
   };
 
-  const handleDeleteUser = async (id: number) => {
-    if (!confirm('Вы уверены, что хотите удалить этого пользователя?')) return;
+  const [deleteUserId, setDeleteUserId] = useState<number | null>(null);
+
+  const handleDeleteUser = (id: number) => {
+    setDeleteUserId(id);
+  };
+
+  const confirmDeleteUser = async () => {
+    if (deleteUserId == null) return;
+    const id = deleteUserId;
+    setDeleteUserId(null);
     try {
       const res = await fetch(`/api/users/${id}`, {
         method: 'DELETE',
         credentials: 'same-origin',
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
         toast.success('Пользователь удален');
         fetchUsers();
@@ -538,7 +556,14 @@ export const UsersManagementTab: React.FC<UsersManagementTabProps> = ({
                   onValueChange={(val: any) => setUserForm({ ...userForm, role: val })}
                 >
                   <SelectTrigger id="dialog_role" className="rounded-lg h-9">
-                    <SelectValue placeholder="Выберите роль" />
+                    <SelectValue placeholder="Выберите роль">
+                      {({
+                        super_admin: 'Супер Админ',
+                        clinic_owner: 'Владелец клиники',
+                        doctor: 'Врач',
+                        client: 'Клиент клиники',
+                      } as Record<string, string>)[userForm.role] || userForm.role}
+                    </SelectValue>
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="super_admin">Супер Админ</SelectItem>
@@ -560,6 +585,23 @@ export const UsersManagementTab: React.FC<UsersManagementTabProps> = ({
           </form>
         </DialogContent>
       </Dialog>
+
+      <AlertDialog open={deleteUserId !== null} onOpenChange={(open) => { if (!open) setDeleteUserId(null); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Удалить пользователя?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Учетная запись и её доступ к клинике будут удалены. Это действие нельзя отменить.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Отмена</AlertDialogCancel>
+            <AlertDialogAction variant="destructive" onClick={() => void confirmDeleteUser()}>
+              Удалить
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 };

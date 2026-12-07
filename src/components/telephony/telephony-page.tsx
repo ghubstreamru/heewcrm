@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Activity, CalendarClock, Clock3, Copy, Headphones, Loader2, PhoneCall, PhoneIncoming, PhoneMissed, PhoneOutgoing, RefreshCw, Save, Settings2, Users, Wifi, WifiOff } from "lucide-react";
+import { Activity, CalendarClock, Clock3, Copy, Headphones, Loader2, PhoneCall, PhoneIncoming, PhoneMissed, PhoneOutgoing, Save, Settings2, Users, Wifi, WifiOff } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/context/auth-context";
 import { Button } from "@/components/ui/button";
@@ -117,7 +117,7 @@ export function TelephonyPage({ settingsOnly = false, navigate }: { settingsOnly
       <section className="overflow-hidden rounded-2xl border bg-gradient-to-br from-zinc-950 via-zinc-900 to-emerald-950 p-5 text-white shadow-sm">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div><div className="mb-2 flex items-center gap-2 text-xs font-medium text-emerald-300"><Activity className="size-4" />КОММУНИКАЦИОННЫЙ ЦЕНТР</div><h1 className="text-2xl font-semibold tracking-tight">Телефония</h1><p className="mt-1 max-w-2xl text-sm text-zinc-300">Звонки, доступность команды и качество ответа в одном рабочем пространстве.</p></div>
-          <div className="flex flex-wrap gap-2">{canManage && <Button variant="secondary" onClick={() => navigate?.("/settings/telephony")}><Settings2 />Настройки Mango</Button>}<Button className="border-white/20 bg-white/10 text-white hover:bg-white/20" variant="outline" onClick={load}><RefreshCw />Обновить</Button></div>
+          <div className="flex flex-wrap gap-2">{canManage && <Button variant="secondary" onClick={() => navigate?.("/settings/telephony")}><Settings2 />Настройки Mango</Button>}</div>
         </div>
         <div className="mt-5 flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-white/10 pt-4 text-xs text-zinc-300">
           <span className="flex items-center gap-2">{dashboard.integration.enabled ? <Wifi className="size-4 text-emerald-400" /> : <WifiOff className="size-4 text-amber-400" />}<strong className="text-white">{dashboard.integration.provider}</strong>{dashboard.integration.enabled ? "подключена" : "ожидает подключения"}</span>

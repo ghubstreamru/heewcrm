@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Loader2, Plus } from "lucide-react";
+import { ChevronDown, Loader2, Plus } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
@@ -58,14 +58,18 @@ function NativeSelect({
   return (
     <label className="block space-y-1.5 text-sm">
       <span className="block">{label}</span>
-      <select
-        value={value}
-        disabled={disabled}
-        onChange={(event) => onChange(event.target.value)}
-        className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-sm outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
-      >
-        {children}
-      </select>
+      <div className="relative inline-flex w-full items-center">
+        <select
+          value={value}
+          disabled={disabled}
+          onChange={(event) => onChange(event.target.value)}
+          style={{ appearance: "none", WebkitAppearance: "none", MozAppearance: "none", backgroundImage: "none" }}
+          className="h-[34px] w-full appearance-none rounded-lg border border-[#E4E7EC] bg-white bg-none py-0 pr-8 pl-3 text-[13px] text-[#111318] outline-none focus:border-[#111318] disabled:cursor-not-allowed disabled:bg-[#F9FAFB] disabled:opacity-50"
+        >
+          {children}
+        </select>
+        <ChevronDown className="pointer-events-none absolute right-2.5 size-4 text-[#868C98]" />
+      </div>
     </label>
   );
 }
@@ -148,7 +152,7 @@ export function AppointmentReservationDialog({
         <DialogHeader>
           <DialogTitle>Резерв для приёма</DialogTitle>
           <DialogDescription>
-            {appointmentLabel}. Партии будут зафиксированы по FEFO/FIFO без фактического списания со склада.
+            {appointmentLabel}. Партии подберутся автоматически без списания со склада.
           </DialogDescription>
         </DialogHeader>
         {loading ? (

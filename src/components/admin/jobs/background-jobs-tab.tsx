@@ -127,24 +127,30 @@ export const BackgroundJobsTab: React.FC = () => {
   const fetchWorkers = async () => {
     try {
       const res = await fetch('/api/admin/workers', { credentials: 'same-origin' });
-      if (res.ok) {
-        const data = await res.json();
-        setWorkers(data.workers || []);
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        toast.error(errData.error || 'Не удалось загрузить список воркеров');
+        return;
       }
+      const data = await res.json().catch(() => ({}));
+      setWorkers(data.workers || []);
     } catch {
-      // ignore
+      toast.error('Ошибка сети при загрузке воркеров');
     }
   };
 
   const fetchWorkerHistory = async () => {
     try {
       const res = await fetch('/api/admin/workers/history?limit=30', { credentials: 'same-origin' });
-      if (res.ok) {
-        const data = await res.json();
-        setWorkerHistory(data.history || []);
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        toast.error(errData.error || 'Не удалось загрузить историю запусков');
+        return;
       }
+      const data = await res.json().catch(() => ({}));
+      setWorkerHistory(data.history || []);
     } catch {
-      // ignore
+      toast.error('Ошибка сети при загрузке истории воркеров');
     }
   };
 
@@ -152,10 +158,13 @@ export const BackgroundJobsTab: React.FC = () => {
     setIsLoading(true);
     try {
       const res = await fetch('/api/admin/jobs/workflows', { credentials: 'same-origin' });
-      if (res.ok) {
-        const data = await res.json();
-        setWorkflows(data.items || []);
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        toast.error(errData.error || 'Не удалось загрузить автоматизации');
+        return;
       }
+      const data = await res.json().catch(() => ({}));
+      setWorkflows(data.items || []);
     } catch {
       toast.error('Ошибка при загрузке автоматизаций');
     } finally {
@@ -510,7 +519,7 @@ export const BackgroundJobsTab: React.FC = () => {
                       workerHistory.map((run) => (
                         <TableRow key={run.id} className="text-xs">
                           <TableCell className="font-mono text-[11px] text-muted-foreground whitespace-nowrap">
-                            {new Date(run.started_at).toLocaleString()}
+                            {new Date(run.started_at.includes('T') ? run.started_at : `${run.started_at.replace(' ', 'T')}Z`).toLocaleString()}
                           </TableCell>
                           <TableCell>
                             <p className="font-bold text-foreground">{run.worker_name}</p>
@@ -537,7 +546,7 @@ export const BackgroundJobsTab: React.FC = () => {
                             )}
                           </TableCell>
                           <TableCell className="text-right font-semibold text-foreground">
-                            {run.items_processed} строк
+                            {run.items_processed} {Math.abs(run.items_processed) % 100 >= 11 && Math.abs(run.items_processed) % 100 <= 14 ? 'строк' : Math.abs(run.items_processed) % 10 === 1 ? 'строка' : Math.abs(run.items_processed) % 10 >= 2 && Math.abs(run.items_processed) % 10 <= 4 ? 'строки' : 'строк'}
                           </TableCell>
                           <TableCell className="text-right font-mono text-[11px] text-muted-foreground">
                             {run.duration_ms !== null ? `${run.duration_ms} ms` : '—'}

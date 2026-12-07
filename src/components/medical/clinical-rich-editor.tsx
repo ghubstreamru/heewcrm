@@ -62,6 +62,25 @@ export function ClinicalRichContent({html,className}:{html:string;className?:str
 
 // eslint-disable-next-line react/only-export-components
 export function clinicalTextPreview(value:string) {
-  if(typeof document!=="undefined") { const element=document.createElement("div");element.innerHTML=String(value||"");return (element.textContent||"").replace(/\s+/g," ").trim(); }
-  return String(value||"").replace(/<[^>]*>/g," ").replace(/\s+/g," ").trim();
+  let raw = "";
+  if (typeof document !== "undefined") {
+    const element = document.createElement("div");
+    element.innerHTML = String(value || "");
+    element.querySelectorAll("p, br, div, li, h1, h2, h3, h4").forEach((node) => {
+      if (node.tagName === "BR") node.replaceWith("\n");
+      else node.append("\n");
+    });
+    raw = element.textContent || "";
+  } else {
+    raw = String(value || "")
+      .replace(/<(?:br|\/p|\/div|\/li|\/h[1-6])[^>]*>/gi, "\n")
+      .replace(/<[^>]*>/g, " ");
+  }
+  const lines = raw
+    .split(/\r?\n/)
+    .map((line) => line.replace(/\s+/g, " ").trim())
+    .filter(Boolean)
+    // Убираем пустые заголовки шаблонов вида «Причина обращения:» без значения после двоеточия
+    .filter((line) => !/^[^:]{2,60}:\s*[-—–.]?\s*$/.test(line));
+  return lines.join(" · ").replace(/\s+/g, " ").trim();
 }

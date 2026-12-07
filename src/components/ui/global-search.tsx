@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CalendarDays, CreditCard, FileHeart, Home, ListTodo, PawPrint, PhoneCall, Search, Settings, Stethoscope, Syringe, User, Users, X } from "lucide-react";
+import { createPortal } from "react-dom";
+import { BarChart3, BedDouble, CalendarDays, CreditCard, FileHeart, FlaskConical, Headset, Home, ListTodo, Package, PawPrint, PhoneCall, Search, Settings, Stethoscope, Syringe, User, Users, Wallet, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { safeLabel } from "@/lib/domain-labels";
+import { animalTypeLabel } from "@/components/clients/animal-type-data";
+import { useAuth } from "@/context/auth-context";
 
 interface SearchResult {
   id: number;
@@ -61,17 +64,23 @@ const statusLabels: Record<string, string> = {
   partial: "Частично",
 };
 
-const navLinks = [
-  { label: "Дашборд", icon: Home, route: "/" },
-  { label: "Клиенты", icon: Users, route: "/clients" },
-  { label: "Питомцы", icon: PawPrint, route: "/pets" },
-  { label: "Приёмы", icon: CalendarDays, route: "/appointments" },
-  { label: "Медкарты", icon: Stethoscope, route: "/medical-records" },
-  { label: "Поручения", icon: ListTodo, route: "/tasks" },
-  { label: "Телефония", icon: PhoneCall, route: "/telephony" },
-  { label: "Вакцинации", icon: Syringe, route: "/vaccinations" },
-  { label: "Финансы", icon: CreditCard, route: "/billing" },
-  { label: "Настройки", icon: Settings, route: "/settings" },
+const navLinks: Array<{ label: string; icon: typeof Home; route: string; permission?: string }> = [
+  { label: "Дашборд", icon: Home, route: "/", permission: "dashboard.view" },
+  { label: "Регистратура", icon: Headset, route: "/reception", permission: "reception.view" },
+  { label: "Клиенты", icon: Users, route: "/clients", permission: "clients.view" },
+  { label: "Питомцы", icon: PawPrint, route: "/pets", permission: "pets.view" },
+  { label: "Приёмы", icon: CalendarDays, route: "/appointments", permission: "appointments.view" },
+  { label: "Медкарты", icon: Stethoscope, route: "/medical-records", permission: "medical_records.view" },
+  { label: "Стационар", icon: BedDouble, route: "/inpatient", permission: "inpatient.view" },
+  { label: "Лаборатория", icon: FlaskConical, route: "/laboratory", permission: "laboratory.view" },
+  { label: "Вакцинации", icon: Syringe, route: "/vaccinations", permission: "vaccinations.view" },
+  { label: "Склад", icon: Package, route: "/inventory", permission: "inventory.view" },
+  { label: "Поручения", icon: ListTodo, route: "/tasks", permission: "tasks.view" },
+  { label: "Телефония", icon: PhoneCall, route: "/telephony", permission: "telephony.view" },
+  { label: "Финансы", icon: CreditCard, route: "/billing", permission: "billing.invoices.view" },
+  { label: "Зарплата", icon: Wallet, route: "/payroll", permission: "payroll.view" },
+  { label: "Отчёты", icon: BarChart3, route: "/reports", permission: "reports.view" },
+  { label: "Настройки", icon: Settings, route: "/settings", permission: "clinic_settings.manage" },
 ];
 
 function Highlight({ text, query }: { text: string; query: string }) {
@@ -85,10 +94,10 @@ function subtitleText(item: SearchResult): string {
   if (item.subtitle) return item.subtitle;
   switch (item.kind) {
     case "client": return [item.phone, item.email].filter(Boolean).join(" · ") || `Клиент #${item.id}`;
-    case "pet": return [item.owner_name, item.chip && `чип ${item.chip}`, item.type].filter(Boolean).join(" · ") || "Питомец";
-    case "appointment": return item.appointment_at ? new Date(item.appointment_at).toLocaleDateString("ru-RU", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "Приём";
-    case "task": return [item.task_type === "call" ? "Звонок" : "Задача", item.status].filter(Boolean).join(" · ");
-    case "medical": return [item.status, item.created_at && new Date(item.created_at).toLocaleDateString("ru-RU")].filter(Boolean).join(" · ");
+    case "pet": return [item.owner_name, item.chip && `чип ${item.chip}`, item.type && animalTypeLabel(item.type)].filter(Boolean).join(" · ") || "Питомец";
+    case "appointment": return item.appointment_at ? new Date(item.appointment_at).toLocaleDateString("ru-RU", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "Приём";
+    case "task": return [(item.type || item.task_type) === "call" ? "Звонок" : "Задача", item.status && safeLabel(statusLabels, item.status, item.status)].filter(Boolean).join(" · ");
+    case "medical": return [item.status && safeLabel(statusLabels, item.status, item.status), item.created_at && new Date(item.created_at).toLocaleDateString("ru-RU")].filter(Boolean).join(" · ");
     case "invoice": return item.amount != null ? `${item.amount.toLocaleString("ru-RU")} ₽` : "Счёт";
     default: return "";
   }
@@ -170,13 +179,23 @@ export function GlobalSearch({ open, onOpenChange }: { open: boolean; onOpenChan
     window.dispatchEvent(new PopStateEvent("popstate"));
   };
 
+  const { user } = useAuth();
+  const userPermissions = user?.permissions;
+
   const navResults = useMemo<SearchResult[]>(() => {
     if (query.length < 2) return [];
     const q = query.toLowerCase();
-    return navLinks.filter(l => l.label.toLowerCase().includes(q)).map(l => ({
-      id: 0, name: l.label, kind: "nav" as const, route: l.route, subtitle: "Раздел",
-    }));
-  }, [query]);
+    const perms = new Set(userPermissions || []);
+    return navLinks
+      .filter((l) => (!l.permission || perms.has(l.permission)) && l.label.toLowerCase().includes(q))
+      .map((l) => ({
+        id: 0,
+        name: l.label,
+        kind: "nav" as const,
+        route: l.route,
+        subtitle: "Раздел",
+      }));
+  }, [query, userPermissions]);
 
   const filteredSearch = activeTab === "all" ? results : results.filter(r => r.kind === activeTab);
   const showNav = activeTab === "all" || activeTab === "nav";
@@ -198,8 +217,21 @@ export function GlobalSearch({ open, onOpenChange }: { open: boolean; onOpenChan
   const orderedKinds = kindOrder.filter(k => grouped[k]);
   const showEmpty = query.length >= 2 && !loading && displayItems.length === 0;
 
+  useEffect(() => {
+    if (!open) return;
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onOpenChange(false);
+      }
+    };
+    window.addEventListener("keydown", handleEsc);
+    return () => window.removeEventListener("keydown", handleEsc);
+  }, [open, onOpenChange]);
+
   const onKeydown = (e: React.KeyboardEvent) => {
-    if (e.key === "ArrowDown") { e.preventDefault(); setSelected(s => Math.min(s + 1, displayItems.length - 1)); }
+    if (e.key === "Escape") { e.preventDefault(); onOpenChange(false); }
+    else if (e.key === "ArrowDown") { e.preventDefault(); setSelected(s => Math.min(s + 1, displayItems.length - 1)); }
     else if (e.key === "ArrowUp") { e.preventDefault(); setSelected(s => Math.max(s - 1, 0)); }
     else if (e.key === "Enter" && displayItems[selected]) { navigate(displayItems[selected].route); }
   };
@@ -217,11 +249,17 @@ export function GlobalSearch({ open, onOpenChange }: { open: boolean; onOpenChan
   let globalIdx = -1;
   const nextIdx = () => ++globalIdx;
 
-  return (
+  return createPortal(
     <>
       <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-sm" onClick={() => onOpenChange(false)} />
-      <div className="fixed inset-0 z-50 flex items-start justify-center pt-[12vh]">
-        <div ref={dialogRef} className="w-full max-w-[680px] rounded-2xl border border-border/60 bg-popover shadow-2xl">
+      <div className="pointer-events-none fixed inset-0 z-50 flex items-start justify-center px-4 pt-[12vh]">
+        <div
+          ref={dialogRef}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Поиск по клинике"
+          className="pointer-events-auto w-full max-w-[680px] rounded-xl border border-[#E4E7EC] bg-white shadow-xl"
+        >
           {/* Search input */}
           <div className="flex items-center gap-3 border-b border-border/60 px-4 py-3.5">
             <Search className="size-5 shrink-0 text-muted-foreground" />
@@ -307,6 +345,7 @@ export function GlobalSearch({ open, onOpenChange }: { open: boolean; onOpenChan
           </div>
         </div>
       </div>
-    </>
+    </>,
+    document.body,
   );
 }

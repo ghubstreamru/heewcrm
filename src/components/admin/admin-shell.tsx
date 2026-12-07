@@ -113,11 +113,11 @@ export const AdminShell: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen overflow-x-hidden bg-zinc-50/60 dark:bg-background text-foreground">
+    <div className="min-h-screen overflow-x-hidden bg-background text-foreground">
       {/* Мобильная подложка */}
       {isMobileMenuOpen && (
         <button
-          className="fixed inset-0 z-40 bg-black/50 lg:hidden backdrop-blur-sm transition-opacity"
+          className="fixed inset-0 z-40 bg-black/40 lg:hidden backdrop-blur-sm transition-opacity"
           aria-label="Закрыть меню"
           onClick={() => setIsMobileMenuOpen(false)}
         />
@@ -125,24 +125,24 @@ export const AdminShell: React.FC = () => {
 
       {/* Фиксированный левый сайдбар */}
       <aside
-        className={`fixed inset-y-0 left-0 z-50 w-64 border-r border-border/80 bg-card flex flex-col justify-between transition-transform duration-200 lg:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-50 w-60 border-r border-sidebar-border bg-sidebar flex flex-col justify-between transition-transform duration-200 lg:translate-x-0 ${
           isMobileMenuOpen ? 'translate-x-0 shadow-2xl' : '-translate-x-full lg:translate-x-0'
         }`}
       >
         <div className="flex flex-col h-full overflow-hidden">
           {/* Логотип и заголовок */}
-          <div className="flex h-16 items-center justify-between border-b border-border/80 px-5 shrink-0 bg-card">
-            <div className="flex items-center gap-3">
-              <img src="/favicon.svg" alt="" className="size-8 shrink-0 drop-shadow-sm" />
+          <div className="flex h-13 items-center justify-between border-b border-sidebar-border px-4 shrink-0">
+            <div className="flex items-center gap-2.5">
+              <img src="/favicon.svg" alt="" className="size-7 shrink-0" />
               <div>
                 <div className="flex items-center gap-1.5">
-                  <p className="text-base font-black text-foreground tracking-tight">Heew</p>
-                  <span className="px-1.5 py-0.2 text-[9px] font-black rounded bg-primary/10 text-primary border border-primary/20 uppercase tracking-widest">
-                    Super
+                  <p className="text-sm font-semibold text-foreground tracking-tight leading-none">Heew</p>
+                  <span className="px-1.5 py-0.5 text-[9px] font-semibold rounded bg-primary/10 text-primary uppercase tracking-wider">
+                    Admin
                   </span>
                 </div>
-                <p className="text-[10px] text-muted-foreground font-semibold uppercase tracking-wider">
-                  Control Plane
+                <p className="mt-0.5 text-[10px] text-muted-foreground">
+                  Управление платформой
                 </p>
               </div>
             </div>
@@ -158,10 +158,10 @@ export const AdminShell: React.FC = () => {
           </div>
 
           {/* Навигационное дерево */}
-          <nav className="flex-1 space-y-5 overflow-y-auto p-3" aria-label="Основная навигация">
+          <nav className="flex-1 space-y-4 overflow-y-auto px-2.5 py-3" aria-label="Основная навигация">
             {navSections.map((section) => (
               <div key={section.title} className="space-y-1">
-                <p className="px-3 text-[10px] font-bold uppercase tracking-[0.12em] text-muted-foreground/75 mb-1.5">
+                <p className="px-2.5 text-[10px] font-semibold uppercase tracking-[0.1em] text-muted-foreground/70 mb-1">
                   {section.title}
                 </p>
                 <div className="space-y-0.5">
@@ -173,13 +173,13 @@ export const AdminShell: React.FC = () => {
                         key={item.id}
                         type="button"
                         onClick={() => handleTabChange(item.id)}
-                        className={`flex min-h-9 w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold transition-all ${
+                        className={`flex min-h-8 w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[13px] transition-colors ${
                           isActive
-                            ? 'bg-zinc-900 text-white shadow-sm dark:bg-zinc-100 dark:text-zinc-900'
-                            : 'text-muted-foreground hover:bg-muted/70 hover:text-foreground'
+                            ? 'bg-primary/10 font-semibold text-primary'
+                            : 'font-medium text-muted-foreground hover:bg-muted/70 hover:text-foreground'
                         }`}
                       >
-                        <Icon className={`size-4 shrink-0 ${isActive ? 'text-inherit' : 'text-primary'}`} />
+                        <Icon className={`size-4 shrink-0 ${isActive ? 'text-primary' : 'text-muted-foreground/80'}`} />
                         <span className="truncate">{item.label}</span>
                       </button>
                     );
@@ -190,24 +190,24 @@ export const AdminShell: React.FC = () => {
           </nav>
 
           {/* Нижний блок: статус изоляции и профиль */}
-          <div className="p-3 border-t border-border/80 bg-muted/20 space-y-3 shrink-0">
-            <div className="px-3 py-2 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center gap-2">
+          <div className="p-2.5 border-t border-sidebar-border space-y-2.5 shrink-0">
+            <div className="px-2.5 py-2 rounded-lg bg-emerald-500/10 border border-emerald-500/20 flex items-center gap-2">
               <ShieldCheck className="size-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
               <div className="min-w-0">
-                <p className="text-[11px] font-bold text-emerald-800 dark:text-emerald-300 truncate">
+                <p className="text-[11px] font-semibold text-emerald-800 dark:text-emerald-300 truncate">
                   Изоляция активна
                 </p>
-                <p className="text-[9px] text-muted-foreground truncate">Строгий tenant-boundary</p>
+                <p className="text-[10px] text-muted-foreground truncate">Строгий tenant-boundary</p>
               </div>
             </div>
 
-            <div className="flex items-center justify-between gap-2 px-2">
+            <div className="flex items-center justify-between gap-2 px-1.5">
               <div className="flex items-center gap-2 min-w-0">
-                <div className="size-8 rounded-full bg-primary/10 border border-primary/20 flex items-center justify-center text-primary font-bold text-xs shrink-0">
+                <div className="size-8 rounded-full bg-primary/10 flex items-center justify-center text-primary font-semibold text-xs shrink-0">
                   {user?.name?.[0] || 'A'}
                 </div>
                 <div className="min-w-0">
-                  <p className="text-xs font-bold text-foreground truncate">{user?.name || 'Администратор'}</p>
+                  <p className="text-xs font-semibold text-foreground truncate">{(user?.name || 'Администратор').replace(/\s*\([^)]*\)\s*$/, '')}</p>
                   <p className="text-[10px] text-muted-foreground font-mono truncate">@{user?.username}</p>
                 </div>
               </div>
@@ -227,9 +227,9 @@ export const AdminShell: React.FC = () => {
       </aside>
 
       {/* Основная рабочая зона */}
-      <div className="lg:pl-64 flex flex-col min-h-screen">
+      <div className="lg:pl-60 flex flex-col min-h-screen">
         {/* Верхняя шапка */}
-        <header className="sticky top-0 z-30 flex h-16 items-center justify-between border-b border-border/80 bg-card/90 px-4 sm:px-8 backdrop-blur-md">
+        <header className="sticky top-0 z-30 flex h-13 items-center justify-between border-b border-border/80 bg-card/90 px-4 sm:px-6 backdrop-blur-md">
           <div className="flex items-center gap-3">
             <button
               onClick={() => setIsMobileMenuOpen(true)}
@@ -238,25 +238,22 @@ export const AdminShell: React.FC = () => {
             >
               <Menu className="size-5" />
             </button>
-            <div>
-              <div className="flex items-center gap-2 text-xs text-muted-foreground font-medium">
-                <span>Платформа</span>
-                <span>/</span>
-                <span className="text-foreground font-bold">{getActiveTabTitle()}</span>
-              </div>
-              <h1 className="text-sm sm:text-base font-black text-foreground tracking-tight">
+            <div className="flex items-center gap-2 text-sm">
+              <span className="hidden text-muted-foreground sm:inline">Платформа</span>
+              <span className="hidden text-muted-foreground/50 sm:inline">/</span>
+              <h1 className="font-semibold text-foreground tracking-[-0.01em]">
                 {getActiveTabTitle()}
               </h1>
             </div>
           </div>
 
           {/* Быстрые действия в шапке */}
-          <div className="flex items-center gap-2 sm:gap-3">
+          <div className="flex items-center gap-2">
             <Button
-              variant="outline"
+              variant="ghost"
               size="sm"
-              onClick={() => setActiveTab('wiki')}
-              className={`h-8 text-xs font-semibold gap-1.5 rounded-lg ${activeTab === 'wiki' ? 'bg-primary/10 text-primary border-primary/30' : ''}`}
+              onClick={() => handleTabChange('wiki')}
+              className={`h-8 text-xs font-medium gap-1.5 rounded-lg ${activeTab === 'wiki' ? 'bg-primary/10 text-primary' : ''}`}
             >
               <BookOpen className="size-3.5" />
               База знаний
@@ -266,10 +263,10 @@ export const AdminShell: React.FC = () => {
               variant="outline"
               size="sm"
               onClick={() => {
-                setActiveTab('users');
+                handleTabChange('users');
                 setIsCreateUserOpen(true);
               }}
-              className="h-8 text-xs font-semibold gap-1.5 rounded-lg hidden sm:inline-flex"
+              className="h-8 text-xs font-medium gap-1.5 rounded-lg hidden sm:inline-flex"
             >
               <Plus className="size-3.5" />
               Пользователь
@@ -278,10 +275,10 @@ export const AdminShell: React.FC = () => {
             <Button
               size="sm"
               onClick={() => {
-                setActiveTab('clinics');
+                handleTabChange('clinics');
                 setIsCreateClinicOpen(true);
               }}
-              className="h-8 text-xs font-bold gap-1.5 bg-primary text-primary-foreground rounded-lg shadow-sm hover:bg-primary/90"
+              className="h-8 text-xs font-medium gap-1.5 rounded-lg"
             >
               <Plus className="size-3.5" />
               Новая клиника
@@ -295,11 +292,11 @@ export const AdminShell: React.FC = () => {
             <PlatformOverviewTab
               onNavigateTab={handleTabChange}
               onOpenCreateClinic={() => {
-                setActiveTab('clinics');
+                handleTabChange('clinics');
                 setIsCreateClinicOpen(true);
               }}
               onOpenCreateUser={() => {
-                setActiveTab('users');
+                handleTabChange('users');
                 setIsCreateUserOpen(true);
               }}
             />

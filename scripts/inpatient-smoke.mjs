@@ -9,6 +9,7 @@ const root=path.resolve(import.meta.dirname,".."),temp=await mkdtemp(path.join(o
 await copyFile(process.env.INPATIENT_SMOKE_DATABASE||path.join(root,"database.sqlite"),databasePath);
 const fixture=await open({filename:databasePath,driver:sqlite3.Database});
 const context=await fixture.get("SELECT m.clinic_id clinicId,c.subdomain FROM memberships m JOIN accounts a ON a.id=m.account_id JOIN clinics c ON c.id=m.clinic_id WHERE lower(a.email)='owner@ibolit.ru' LIMIT 1");
+if(!context)throw new Error("Inpatient fixture is incomplete: owner@ibolit.ru not found in database.sqlite");
 const branch=await fixture.get("SELECT id FROM clinic_branches WHERE subdomain=? AND status='active' ORDER BY id LIMIT 1",[context.subdomain]);
 const patient=await fixture.get(`SELECT p.id petId,p.client_id clientId FROM pets p JOIN clients c ON c.id=p.client_id AND c.clinic_id=p.clinic_id WHERE p.clinic_id=? AND p.status='active' AND NOT EXISTS(SELECT 1 FROM inpatient_admissions a WHERE a.clinic_id=p.clinic_id AND a.pet_id=p.id AND a.status IN ('admitted','discharge_ready')) LIMIT 1`,[context.clinicId]);
 const doctor=await fixture.get("SELECT m.id FROM memberships m JOIN accounts a ON a.id=m.account_id WHERE m.clinic_id=? AND m.role='doctor' AND m.is_banned=0 LIMIT 1",[context.clinicId]);

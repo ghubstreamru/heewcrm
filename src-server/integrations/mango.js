@@ -412,6 +412,10 @@ export function registerMangoRoutes({ app, getDb, requirePermission, clinicDayRa
     res.status(201).json({ call: callDto(row) });
   });
 
+  const recentWebhookDeliveries = new Map();
+  const WEBHOOK_REPLAY_TTL_MS = 15 * 60 * 1000;
+  const WEBHOOK_MAX_SKEW_MS = 10 * 60 * 1000;
+
   app.post("/api/telephony/mango/webhook/:token", async (req, res) => {
     const db = getDb();
     const integration = await db.get("SELECT * FROM telephony_integrations WHERE webhook_token_hash=? AND provider='mango' AND enabled=1", [sha256(req.params.token)]);
@@ -423,6 +427,22 @@ export function registerMangoRoutes({ app, getDb, requirePermission, clinicDayRa
     if (apiKey !== integration.api_key || !safeEqual(sign, expected)) return res.status(403).end();
     let payload;
     try { payload = typeof req.body.json === "string" ? JSON.parse(req.body.json) : req.body; } catch { return res.status(400).end(); }
+    const nowMs = Date.now();
+    if (payload.timestamp != null && payload.timestamp !== "") {
+      const rawTs = Number(payload.timestamp);
+      const tsMs = rawTs > 1e11 ? rawTs : rawTs * 1000;
+      if (!Number.isFinite(tsMs) || Math.abs(nowMs - tsMs) > WEBHOOK_MAX_SKEW_MS) {
+        return res.status(403).json({ error: "Устаревшая метка времени вебхука" });
+      }
+    }
+    for (const [k, exp] of recentWebhookDeliveries) {
+      if (exp <= nowMs) recentWebhookDeliveries.delete(k);
+    }
+    const replayKey = sha256(`${integration.id}:${sign}:${json}`);
+    if (recentWebhookDeliveries.has(replayKey)) {
+      return res.json({ accepted: true, duplicate: true });
+    }
+    recentWebhookDeliveries.set(replayKey, nowMs + WEBHOOK_REPLAY_TTL_MS);
     const from = parseParty(payload.from);
     const to = parseParty(payload.to);
     const extension = from.extension || to.extension || cleanExtension(payload.extension);
@@ -445,7 +465,7 @@ export function registerMangoRoutes({ app, getDb, requirePermission, clinicDayRa
       }
       if (status === "missed") await ensureMissedCallTask(db, { clinicId: integration.clinic_id, callId: existing.id, membershipId: mapped?.membership_id || existing.membership_id, clientId: client?.id || existing.client_id, clientName: client?.full_name || "", number: externalNumber });
     } else {
-      const inserted = await db.run(`INSERT INTO telephony_calls (clinic_id, provider_call_id, direction, status, from_number, to_number, extension, membership_id, client_id, started_at, connected_at, completed_at, disconnect_reason) VALUES (?,?,'${direction}',?,?,?,?,?,?,?, ?, ?, ?)`, [integration.clinic_id, providerCallId, status, from.number, to.number, extension, mapped?.membership_id || null, client?.id || null, now, status === "connected" ? now : null, ["completed","missed","failed"].includes(status) ? now : null, String(payload.disconnect_reason || "").slice(0,300)]);
+      const inserted = await db.run(`INSERT INTO telephony_calls (clinic_id, provider_call_id, direction, status, from_number, to_number, extension, membership_id, client_id, started_at, connected_at, completed_at, disconnect_reason) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, [integration.clinic_id, providerCallId, direction, status, from.number, to.number, extension, mapped?.membership_id || null, client?.id || null, now, status === "connected" ? now : null, ["completed","missed","failed"].includes(status) ? now : null, String(payload.disconnect_reason || "").slice(0,300)]);
       if (status === "missed") await ensureMissedCallTask(db, { clinicId: integration.clinic_id, callId: inserted.lastID, membershipId: mapped?.membership_id || null, clientId: client?.id || null, clientName: client?.full_name || "", number: externalNumber });
     }
     res.json({ accepted: true });

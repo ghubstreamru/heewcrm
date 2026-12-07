@@ -87,7 +87,7 @@ export const PlatformOverviewTab: React.FC<PlatformOverviewTabProps> = ({
   return (
     <div className="space-y-6 animate-fade-in">
       {/* 1. Статус-бар платформы */}
-      <div className="rounded-2xl border border-border/80 bg-card p-5 shadow-sm">
+      <div className="rounded-xl border border-border/80 bg-card p-5 shadow-sm">
         <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
           <div className="flex items-center gap-3.5">
             <div className={`p-2.5 rounded-xl ${isHealthy ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20' : 'bg-amber-500/10 text-amber-600 border border-amber-500/20'}`}>
@@ -95,7 +95,7 @@ export const PlatformOverviewTab: React.FC<PlatformOverviewTabProps> = ({
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <p className="text-sm font-black text-foreground">
+                <p className="text-sm font-semibold text-foreground">
                   {isHealthy ? 'Состояние платформы: В норме' : 'Состояние платформы: Требуется проверка'}
                 </p>
                 <span className="px-2 py-0.5 rounded-md text-[10px] font-mono font-bold bg-muted text-muted-foreground border">
@@ -148,7 +148,7 @@ export const PlatformOverviewTab: React.FC<PlatformOverviewTabProps> = ({
         {/* Карточка 1: Клиники */}
         <div
           onClick={() => onNavigateTab('clinics')}
-          className="rounded-2xl border border-border/80 bg-card p-5 shadow-sm hover:border-primary/40 hover:shadow-md transition-all cursor-pointer group flex flex-col justify-between"
+          className="rounded-xl border border-border/80 bg-card p-5 shadow-sm hover:border-primary/40 hover:shadow-md transition-all cursor-pointer group flex flex-col justify-between"
         >
           <div>
             <div className="flex items-center justify-between">
@@ -157,7 +157,7 @@ export const PlatformOverviewTab: React.FC<PlatformOverviewTabProps> = ({
                 <Building2 className="size-4" />
               </div>
             </div>
-            <p className="text-3xl font-black text-foreground mt-2 tracking-tight">
+            <p className="text-3xl font-semibold text-foreground mt-2 tracking-tight">
               {isLoading ? '...' : (data?.clinics.total ?? 0)}
             </p>
           </div>
@@ -172,7 +172,7 @@ export const PlatformOverviewTab: React.FC<PlatformOverviewTabProps> = ({
         {/* Карточка 2: Пользователи */}
         <div
           onClick={() => onNavigateTab('users')}
-          className="rounded-2xl border border-border/80 bg-card p-5 shadow-sm hover:border-primary/40 hover:shadow-md transition-all cursor-pointer group flex flex-col justify-between"
+          className="rounded-xl border border-border/80 bg-card p-5 shadow-sm hover:border-primary/40 hover:shadow-md transition-all cursor-pointer group flex flex-col justify-between"
         >
           <div>
             <div className="flex items-center justify-between">
@@ -181,19 +181,19 @@ export const PlatformOverviewTab: React.FC<PlatformOverviewTabProps> = ({
                 <Users className="size-4" />
               </div>
             </div>
-            <p className="text-3xl font-black text-foreground mt-2 tracking-tight">
+            <p className="text-3xl font-semibold text-foreground mt-2 tracking-tight">
               {isLoading ? '...' : (data?.users.total ?? 0)}
             </p>
           </div>
           <div className="pt-3 border-t border-border/50 mt-4 flex items-center gap-1.5 flex-wrap text-[10px] font-mono text-muted-foreground">
             <span className="bg-muted px-1.5 py-0.5 rounded font-bold">{data?.users.byRole.clinic_owner ?? 0} вл.</span>
             <span className="bg-muted px-1.5 py-0.5 rounded font-bold">{data?.users.byRole.doctor ?? 0} врач.</span>
-            <span className="bg-muted px-1.5 py-0.5 rounded font-bold">{data?.users.byRole.client ?? 0} клинт.</span>
+            <span className="bg-muted px-1.5 py-0.5 rounded font-bold">{data?.users.byRole.client ?? 0} клиент.</span>
           </div>
         </div>
 
         {/* Карточка 3: Активность 24ч */}
-        <div className="rounded-2xl border border-border/80 bg-card p-5 shadow-sm flex flex-col justify-between">
+        <div className="rounded-xl border border-border/80 bg-card p-5 shadow-sm flex flex-col justify-between">
           <div>
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">Активность за 24 часа</span>
@@ -202,7 +202,7 @@ export const PlatformOverviewTab: React.FC<PlatformOverviewTabProps> = ({
               </div>
             </div>
             <div className="flex items-baseline gap-2 mt-2">
-              <p className="text-3xl font-black text-foreground tracking-tight">
+              <p className="text-3xl font-semibold text-foreground tracking-tight">
                 {isLoading ? '...' : ((data?.activity24h.appointments ?? 0) + (data?.activity24h.invoices ?? 0) + (data?.activity24h.medicalRecords ?? 0))}
               </p>
               <span className="text-xs text-muted-foreground">событий</span>
@@ -217,7 +217,7 @@ export const PlatformOverviewTab: React.FC<PlatformOverviewTabProps> = ({
         {/* Карточка 4: AI Экономика */}
         <div
           onClick={() => onNavigateTab('ai')}
-          className="rounded-2xl border border-border/80 bg-card p-5 shadow-sm hover:border-primary/40 hover:shadow-md transition-all cursor-pointer group flex flex-col justify-between"
+          className="rounded-xl border border-border/80 bg-card p-5 shadow-sm hover:border-primary/40 hover:shadow-md transition-all cursor-pointer group flex flex-col justify-between"
         >
           <div>
             <div className="flex items-center justify-between">
@@ -227,7 +227,7 @@ export const PlatformOverviewTab: React.FC<PlatformOverviewTabProps> = ({
               </div>
             </div>
             <div className="flex items-baseline gap-2 mt-2">
-              <p className="text-3xl font-black text-foreground tracking-tight">
+              <p className="text-3xl font-semibold text-foreground tracking-tight">
                 {isLoading ? '...' : (data?.ai.totalCreditsSpent?.toLocaleString() ?? 0)}
               </p>
               <span className="text-xs text-muted-foreground">credits</span>
@@ -244,7 +244,7 @@ export const PlatformOverviewTab: React.FC<PlatformOverviewTabProps> = ({
 
       {/* 3. Быстрые переходы по доменам управления */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <div className="p-5 rounded-2xl border border-border/80 bg-card shadow-sm flex flex-col justify-between hover:border-primary/30 transition-all">
+        <div className="p-5 rounded-xl border border-border/80 bg-card shadow-sm flex flex-col justify-between hover:border-primary/30 transition-all">
           <div className="space-y-2">
             <div className="flex items-center gap-2">
               <div className="p-2 rounded-xl bg-blue-500/10 text-blue-600 dark:text-blue-400">
@@ -266,7 +266,7 @@ export const PlatformOverviewTab: React.FC<PlatformOverviewTabProps> = ({
           </Button>
         </div>
 
-        <div className="p-5 rounded-2xl border border-border/80 bg-card shadow-sm flex flex-col justify-between hover:border-primary/30 transition-all">
+        <div className="p-5 rounded-xl border border-border/80 bg-card shadow-sm flex flex-col justify-between hover:border-primary/30 transition-all">
           <div className="space-y-2">
             <div className="flex items-center gap-2">
               <div className="p-2 rounded-xl bg-purple-500/10 text-purple-600 dark:text-purple-400">
@@ -288,7 +288,7 @@ export const PlatformOverviewTab: React.FC<PlatformOverviewTabProps> = ({
           </Button>
         </div>
 
-        <div className="p-5 rounded-2xl border border-border/80 bg-card shadow-sm flex flex-col justify-between hover:border-primary/30 transition-all">
+        <div className="p-5 rounded-xl border border-border/80 bg-card shadow-sm flex flex-col justify-between hover:border-primary/30 transition-all">
           <div className="space-y-2">
             <div className="flex items-center gap-2">
               <div className="p-2 rounded-xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">

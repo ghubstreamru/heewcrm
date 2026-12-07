@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { addDays, format, subYears, addYears } from "date-fns";
+import { addDays, format } from "date-fns";
 import { ru } from "date-fns/locale";
 import {
   Bookmark,
@@ -12,7 +12,9 @@ import {
   Loader2,
   Pencil,
   Phone,
+  Plus,
   RotateCcw,
+  Sparkles,
   TimerReset,
   Trash2,
 } from "lucide-react";
@@ -348,6 +350,8 @@ const invoiceStatuses: Record<string, string> = {
 };
 const channelLabels: Record<string, string> = {
   phone: "Телефон",
+  site: "Сайт",
+  website: "Сайт",
   whatsapp: "WhatsApp",
   telegram: "Telegram",
   sms: "SMS",
@@ -566,19 +570,23 @@ function StatusLadder({
     ladderSteps.findIndex((step) => step.status === status),
     0,
   );
-  const [, forceTick] = useState(0);
+  const [tick, forceTick] = useState(0);
   useEffect(() => {
     if (status !== "in_progress") return;
     const timer = window.setInterval(() => forceTick((value) => value + 1), 30000);
     return () => window.clearInterval(timer);
   }, [status]);
   const elapsedMinutes = useMemo(() => {
+    void tick;
     if (status !== "in_progress" || !startedAt) return 0;
-    return Math.max(
-      0,
-      Math.floor((Date.now() - new Date(startedAt).getTime()) / 60000),
-    );
-  }, [status, startedAt]);
+    const trimmed = startedAt.trim();
+    const normalizedStartedAt = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(trimmed)
+      ? `${trimmed.replace(" ", "T")}Z`
+      : trimmed;
+    const startedMs = new Date(normalizedStartedAt).getTime();
+    if (Number.isNaN(startedMs)) return 0;
+    return Math.max(0, Math.floor((Date.now() - startedMs) / 60000));
+  }, [status, startedAt, tick]);
   const elapsedLabel =
     elapsedMinutes >= 60
       ? `${Math.floor(elapsedMinutes / 60)} ч ${elapsedMinutes % 60} мин`
@@ -696,6 +704,64 @@ export function AppointmentCardPage({
   const canWriteWorkspace = Boolean(user?.permissions.includes("medical_records.write"));
   const canViewEpisode = Boolean(user?.permissions.includes("clinical_episodes.view"));
   const canViewFinance = Boolean(user?.permissions.includes("billing.invoices.view"));
+  const canCreateClient = Boolean(user?.permissions.includes("clients.manage"));
+  const [quickClientOpen, setQuickClientOpen] = useState(false);
+  const [quickClientSaving, setQuickClientSaving] = useState(false);
+  const [quickClientForm, setQuickClientForm] = useState({
+    fullName: "",
+    phone: "",
+    petAlias: "",
+    petType: "cat",
+    petBreed: "",
+  });
+
+  const handleQuickCreateClient = async () => {
+    if (!quickClientForm.fullName.trim() || !quickClientForm.petAlias.trim()) {
+      toast.error("Укажите ФИО клиента и кличку питомца");
+      return;
+    }
+    setQuickClientSaving(true);
+    try {
+      const createdClient = await api<{ id?: number; client?: { id: number } }>("/api/clients", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          fullName: quickClientForm.fullName.trim(),
+          phone: quickClientForm.phone.trim(),
+          primaryBranchId: form.branchId || options?.branches?.[0]?.id || null,
+        }),
+      });
+      const newClientId = Number(createdClient.id || createdClient.client?.id);
+      if (!newClientId) throw new Error("Не удалось получить ID созданного клиента");
+      const createdPet = await api<{ id?: number; pet?: { id: number } }>(
+        `/api/clients/${newClientId}/pets`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            alias: quickClientForm.petAlias.trim(),
+            type: quickClientForm.petType,
+            breed: quickClientForm.petBreed.trim(),
+          }),
+        },
+      );
+      const newPetId = Number(createdPet.id || createdPet.pet?.id) || null;
+      await loadOptions();
+      setForm((current) => ({
+        ...current,
+        clientId: newClientId,
+        petId: newPetId,
+        branchId: current.branchId || options?.branches?.[0]?.id || null,
+      }));
+      setQuickClientOpen(false);
+      setQuickClientForm({ fullName: "", phone: "", petAlias: "", petType: "cat", petBreed: "" });
+      toast.success("Клиент и питомец добавлены и выбраны в записи");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Не удалось создать клиента");
+    } finally {
+      setQuickClientSaving(false);
+    }
+  };
 
   const selectedClient =
     options?.clients.find((client) => client.id === form.clientId) || null;
@@ -719,7 +785,26 @@ export function AppointmentCardPage({
 
   const loadOptions = useCallback(async () => {
     try {
-      setOptions(await api<AppointmentOptions>("/api/appointments/options"));
+      const loaded = await api<AppointmentOptions>("/api/appointments/options");
+      setOptions(loaded);
+      const params = new URLSearchParams(window.location.search);
+      const clientParam = Number(params.get("clientId")) || null;
+      const petParam = Number(params.get("petId")) || null;
+      if (clientParam) {
+        const matchedClient = loaded.clients.find((c) => c.id === clientParam);
+        if (matchedClient) {
+          setForm((current) => ({
+            ...current,
+            clientId: matchedClient.id,
+            petId: petParam
+              ? matchedClient.pets.find((p) => p.id === petParam)?.id || current.petId
+              : matchedClient.pets.length === 1
+                ? matchedClient.pets[0].id
+                : current.petId,
+            branchId: current.branchId || matchedClient.primaryBranchId || loaded.branches[0]?.id || null,
+          }));
+        }
+      }
     } catch (error) {
       toast.error(
         error instanceof Error
@@ -806,8 +891,9 @@ export function AppointmentCardPage({
   useEffect(() => {
     if (!appointment?.petId) return;
     let active = true;
-    const from = subYears(new Date(), 2).toISOString();
-    const to = addYears(new Date(), 1).toISOString();
+    const now = new Date();
+    const from = new Date(now.getTime() - 180 * 24 * 60 * 60 * 1000).toISOString();
+    const to = new Date(now.getTime() + 180 * 24 * 60 * 60 * 1000).toISOString();
     api<{ items: Appointment[] }>(
       `/api/appointments?petId=${appointment.petId}&from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`,
     )
@@ -1367,15 +1453,23 @@ export function AppointmentCardPage({
 
       {!isNew && appointment?.episodeId && canViewEpisode && (
         <RecordContextSection title="Эпизод">
-          <div className="text-sm">
-            {appointment.episodeId}
-            {appointment.status === "completed" ? (
-              <div className="mt-1 text-xs text-muted-foreground">
-                {appointment.visitResultCode
-                  ? `Результат: ${appointment.visitResultCode}`
-                  : ""}
+          <div className="space-y-1.5 text-sm">
+            <div className="font-medium">
+              Клинический эпизод
+            </div>
+            {appointment.status === "completed" && appointment.visitResultCode ? (
+              <div className="text-xs text-muted-foreground">
+                Результат: {appointment.visitResultCode}
               </div>
             ) : null}
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-7 text-xs"
+              onClick={() => setActiveTab("episode")}
+            >
+              Открыть эпизод
+            </Button>
           </div>
         </RecordContextSection>
       )}
@@ -1402,42 +1496,58 @@ export function AppointmentCardPage({
       return (
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Клиент" className="sm:col-span-2" required>
-            <Combobox
-              items={options?.clients || []}
-              value={selectedClient}
-              onValueChange={(client: ClientOption | null) =>
-                setForm((current) => ({
-                  ...current,
-                  clientId: client?.id || null,
-                  petId: null,
-                  branchId: client?.primaryBranchId || current.branchId,
-                }))
-              }
-              itemToStringLabel={(client: ClientOption) => client.fullName}
-              itemToStringValue={(client: ClientOption) => client.fullName}
-              isItemEqualToValue={(item: ClientOption, value: ClientOption) =>
-                item.id === value.id
-              }
-            >
-              <ComboboxInput placeholder="Найдите клиента по имени" showClear />
-              <ComboboxContent>
-                <ComboboxEmpty>Клиент не найден</ComboboxEmpty>
-                <ComboboxList>
-                  {(client: ClientOption) => (
-                    <ComboboxItem key={client.id} value={client}>
-                      <div>
-                        <div>{client.fullName}</div>
-                        <div className="text-xs text-muted-foreground">
-                          {client.phone || "Без телефона"} ·{" "}
-                          {client.pets.map((pet: PetOption) => pet.alias).join(", ") ||
-                            "Без питомцев"}
-                        </div>
-                      </div>
-                    </ComboboxItem>
-                  )}
-                </ComboboxList>
-              </ComboboxContent>
-            </Combobox>
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+              <div className="min-w-0 flex-1">
+                <Combobox
+                  items={options?.clients || []}
+                  value={selectedClient}
+                  onValueChange={(client: ClientOption | null) =>
+                    setForm((current) => ({
+                      ...current,
+                      clientId: client?.id || null,
+                      petId: client?.pets?.length === 1 ? client.pets[0].id : null,
+                      branchId: client?.primaryBranchId || current.branchId,
+                    }))
+                  }
+                  itemToStringLabel={(client: ClientOption) => client.fullName}
+                  itemToStringValue={(client: ClientOption) => client.fullName}
+                  isItemEqualToValue={(item: ClientOption, value: ClientOption) =>
+                    item.id === value.id
+                  }
+                >
+                  <ComboboxInput placeholder="Найдите клиента по имени" showClear />
+                  <ComboboxContent>
+                    <ComboboxEmpty>Клиент не найден</ComboboxEmpty>
+                    <ComboboxList>
+                      {(client: ClientOption) => (
+                        <ComboboxItem key={client.id} value={client}>
+                          <div>
+                            <div>{client.fullName}</div>
+                            <div className="text-xs text-muted-foreground">
+                              {client.phone || "Без телефона"} ·{" "}
+                              {client.pets.map((pet: PetOption) => pet.alias).join(", ") ||
+                                "Без питомцев"}
+                            </div>
+                          </div>
+                        </ComboboxItem>
+                      )}
+                    </ComboboxList>
+                  </ComboboxContent>
+                </Combobox>
+              </div>
+              {canCreateClient && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="shrink-0"
+                  onClick={() => setQuickClientOpen(true)}
+                >
+                  <Plus className="size-4" />
+                  Новый клиент
+                </Button>
+              )}
+            </div>
           </Field>
           <Field label="Питомец" required>
             <EntitySelect
@@ -1473,6 +1583,33 @@ export function AppointmentCardPage({
               items={(options?.branches || []).map((branch) => ({
                 id: branch.id,
                 label: branch.name,
+              }))}
+            />
+          </Field>
+          <Field label="Причина приёма" required>
+            <EntitySelect
+              value={form.reasonId}
+              onValueChange={(reasonId) => {
+                const selectedReason = (options?.reasons || []).find(
+                  (item) => item.id === reasonId,
+                );
+                setForm((current) => ({
+                  ...current,
+                  reasonId,
+                  reason: selectedReason?.name || current.reason,
+                  durationMinutes:
+                    selectedReason?.defaultDurationMinutes ||
+                    current.durationMinutes,
+                }));
+              }}
+              placeholder={
+                appointment && !form.reasonId && form.reason
+                  ? `${form.reason} · историческая причина`
+                  : "Выберите причину приёма"
+              }
+              items={(options?.reasons || []).map((reason) => ({
+                id: reason.id,
+                label: `${reason.name} · ${reason.defaultDurationMinutes} мин`,
               }))}
             />
           </Field>
@@ -1753,20 +1890,94 @@ export function AppointmentCardPage({
 
   const workspaceView = () => {
     if (!appointment) return null;
+    const canUseAi = Boolean(user?.permissions.includes("ai.use"));
+    const openAiWithPrompt = (prompt: string, autoSend = false) => {
+      window.dispatchEvent(
+        new CustomEvent("heew:open-copilot", {
+          detail: { prompt, autoSend },
+        }),
+      );
+    };
     return (
       <div className="space-y-4">
         {clinicalSummary && <ClinicalPetHeader summary={clinicalSummary} />}
-        {canViewEpisode && (
-          <ClinicalEpisodePanel
-            appointmentId={appointment.id}
-            revision={episodeRevision}
-          />
+        {canUseAi && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[#E4E7EC] bg-white px-3.5 py-2.5">
+            <div className="flex min-w-0 items-center gap-2">
+              <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-[#E6F4F2] text-[#0F766E]">
+                <Sparkles className="size-3.5" />
+              </span>
+              <div className="min-w-0">
+                <p className="text-[12.5px] font-semibold text-[#111318]">
+                  Heew AI для приёма
+                </p>
+                <p className="text-[11px] text-[#868C98]">
+                  Подготовит сводку или черновик осмотра — подтверждение остаётся за врачом
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() =>
+                  openAiWithPrompt(
+                    `Дай краткую сводку по пациенту ${appointment.petName}`,
+                    true,
+                  )
+                }
+                className="inline-flex h-7 items-center rounded-md border border-[#E4E7EC] bg-[#FAFBFB] px-2.5 text-[12px] font-medium text-[#111318] transition-colors hover:border-[#CFD5DF] hover:bg-white"
+              >
+                Сводка по пациенту
+              </button>
+              {canWriteWorkspace && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    openAiWithPrompt(
+                      `Создай черновик медкарты для питомца ${appointment.petName}: жалобы: , осмотр: , план: `,
+                      false,
+                    )
+                  }
+                  className="inline-flex h-7 items-center rounded-md bg-[#111318] px-2.5 text-[12px] font-medium text-white transition-colors hover:bg-[#232732]"
+                >
+                  Разобрать диктовку осмотра
+                </button>
+              )}
+            </div>
+          </div>
         )}
         {canWriteWorkspace ? (
           <>
+            {medicalTemplates.length > 0 && (
+              <div className="rounded-[10px] border border-[#E4E7EC] bg-[#FAFBFB] p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-[12.5px] font-semibold text-[#111318]">Клинические шаблоны</p>
+                  <span className="text-[11.5px] text-[#868C98]">
+                    Вставка в нужный раздел без удаления введённого текста
+                  </span>
+                </div>
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {medicalTemplates.map((template) => (
+                    <Button
+                      key={template.id}
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-7 bg-white px-2.5 text-[12px] font-medium text-[#111318] hover:border-[#111318]/40"
+                      onClick={() => applyMedicalTemplate(template)}
+                    >
+                      <span>{template.title}</span>
+                      <span className="ml-1.5 text-[10.5px] font-normal text-[#868C98]">
+                        {templateTargets.find((item) => item.value === template.target)?.label}
+                      </span>
+                    </Button>
+                  ))}
+                </div>
+              </div>
+            )}
             {medical && (
-              <div className="grid gap-4 sm:grid-cols-2">
-                <Field label="Тип медицинской записи" className="sm:col-span-2">
+              <div className="grid gap-4 sm:grid-cols-3">
+                <Field label="Тип записи">
                   <StringSelect
                     value={medical.recordType || "consultation"}
                     onValueChange={(recordType) =>
@@ -1810,16 +2021,16 @@ export function AppointmentCardPage({
                     }
                   />
                 </Field>
-                <Field label="Жалобы и анамнез" className="sm:col-span-2">
+                <Field label="Жалобы и анамнез" className="sm:col-span-3">
                   <ClinicalRichEditor
                     value={medical.complaint || ""}
                     onChange={(complaint) => setMedical({ ...medical, complaint })}
                     petId={appointment.petId}
                     contextType="medical_complaint"
-                    minHeight="150px"
+                    minHeight="130px"
                   />
                 </Field>
-                <Field label="Осмотр" className="sm:col-span-2">
+                <Field label="Осмотр" className="sm:col-span-3">
                   <ClinicalRichEditor
                     value={medical.description || ""}
                     onChange={(description) =>
@@ -1827,19 +2038,19 @@ export function AppointmentCardPage({
                     }
                     petId={appointment.petId}
                     contextType="medical_exam"
-                    minHeight="180px"
+                    minHeight="150px"
                   />
                 </Field>
-                <Field label="Диагноз" className="sm:col-span-2">
+                <Field label="Диагноз" className="sm:col-span-3">
                   <ClinicalRichEditor
                     value={medical.diagnosis || ""}
                     onChange={(diagnosis) => setMedical({ ...medical, diagnosis })}
                     petId={appointment.petId}
                     contextType="medical_diagnosis"
-                    minHeight="130px"
+                    minHeight="110px"
                   />
                 </Field>
-                <Field label="Рекомендации" className="sm:col-span-2">
+                <Field label="Назначения и рекомендации" className="sm:col-span-3">
                   <ClinicalRichEditor
                     value={medical.recommendation || ""}
                     onChange={(recommendation) =>
@@ -1847,85 +2058,58 @@ export function AppointmentCardPage({
                     }
                     petId={appointment.petId}
                     contextType="medical_recommendation"
-                    minHeight="150px"
+                    minHeight="130px"
                   />
                 </Field>
               </div>
             )}
-            {medicalTemplates.length > 0 && (
-              <div className="rounded-xl border bg-muted/20 p-3">
-                <div>
-                  <p className="text-sm font-medium">Клинические шаблоны</p>
-                  <p className="text-xs text-muted-foreground">
-                    Добавляют заготовку в нужный раздел, не удаляя введенный текст.
-                  </p>
-                </div>
-                <div className="mt-3 grid gap-2 sm:grid-cols-2">
-                  {medicalTemplates.map((template) => (
-                    <div
-                      key={template.id}
-                      className="flex items-center gap-1 rounded-lg border bg-background p-1"
-                    >
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        className="h-auto min-w-0 flex-1 justify-start py-2 text-left"
-                        onClick={() => applyMedicalTemplate(template)}
-                      >
-                        <span className="min-w-0">
-                          <span className="block truncate">{template.title}</span>
-                          <span className="block text-[10px] font-normal text-muted-foreground">
-                            {
-                              templateTargets.find(
-                                (item) => item.value === template.target,
-                              )?.label
-                            }
-                            {template.isSystem ? " · системный" : ""}
-                          </span>
-                        </span>
-                      </Button>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                variant="outline"
-                onClick={() => saveWorkspace(false)}
-                disabled={isSaving || !medical}
-              >
-                {isSaving && <Loader2 className="animate-spin" />}
-                Сохранить черновик
-              </Button>
-              {canComplete && (
+            <div className="sticky bottom-0 z-10 -mx-4 flex flex-wrap items-center justify-between gap-2 border-t border-[#EEF0F3] bg-white/95 px-4 py-3 backdrop-blur">
+              <div className="flex flex-wrap items-center gap-2">
                 <Button
-                  onClick={() => saveWorkspace(true)}
+                  variant="outline"
+                  onClick={() => saveWorkspace(false)}
                   disabled={isSaving || !medical}
                 >
                   {isSaving && <Loader2 className="animate-spin" />}
-                  Завершить приём
+                  Сохранить черновик
                 </Button>
-              )}
-              {appointment.status !== "in_progress" &&
-                !terminalStatuses.has(appointment.status) &&
-                user?.permissions.includes("appointments.start") && (
+                {canComplete && (
                   <Button
-                    variant="secondary"
-                    onClick={startAppointment}
-                    disabled={isSaving}
+                    className="bg-[#111318] text-white hover:bg-[#232732]"
+                    onClick={() => saveWorkspace(true)}
+                    disabled={isSaving || !medical}
                   >
-                    <CirclePlay />
-                    Начать приём
+                    {isSaving && <Loader2 className="animate-spin" />}
+                    Завершить приём
                   </Button>
                 )}
+                {appointment.status !== "in_progress" &&
+                  !terminalStatuses.has(appointment.status) &&
+                  user?.permissions.includes("appointments.start") && (
+                    <Button
+                      className="bg-[#0F766E] text-white hover:bg-[#0D625B]"
+                      onClick={startAppointment}
+                      disabled={isSaving}
+                    >
+                      <CirclePlay />
+                      Начать приём
+                    </Button>
+                  )}
+              </div>
             </div>
           </>
         ) : (
           <p className="rounded-lg border bg-muted/20 p-4 text-sm text-muted-foreground">
             Нет прав на изменение медицинской записи.
           </p>
+        )}
+        {canViewEpisode && (
+          <div className="border-t border-[#EEF0F3] pt-4">
+            <ClinicalEpisodePanel
+              appointmentId={appointment.id}
+              revision={episodeRevision}
+            />
+          </div>
         )}
       </div>
     );
@@ -2112,12 +2296,56 @@ export function AppointmentCardPage({
           }}
         />
       )}
-      {!isNew && appointment && !terminalStatuses.has(appointment.status) && (
-        <Button onClick={startAppointment} disabled={isSaving}>
-          {isSaving && <Loader2 className="animate-spin" />}
-          {appointment.status === "in_progress" ? "Открыть приём" : "Начать приём"}
-        </Button>
-      )}
+      {!isNew &&
+        appointment &&
+        !terminalStatuses.has(appointment.status) &&
+        appointment.confirmationStatus !== "confirmed" &&
+        user?.permissions.includes("appointments.update") && (
+          <Button
+            variant="outline"
+            className="border-[#0F766E]/40 text-[#0F766E] hover:bg-[#E6F4F2]"
+            onClick={async () => {
+              setIsSaving(true);
+              try {
+                await api(`/api/appointments/${appointment.id}/confirmation`, {
+                  method: "PATCH",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ confirmationStatus: "confirmed" }),
+                });
+                toast.success("Визит подтверждён");
+                await loadAppointmentData(appointment.id);
+              } catch (err) {
+                toast.error(err instanceof Error ? err.message : "Не удалось подтвердить визит");
+              } finally {
+                setIsSaving(false);
+              }
+            }}
+            disabled={isSaving}
+          >
+            <Check className="size-4" />
+            Подтвердить визит
+          </Button>
+        )}
+      {!isNew &&
+        appointment &&
+        !terminalStatuses.has(appointment.status) &&
+        (appointment.status !== "in_progress" ? (
+          <Button
+            className="bg-[#111318] text-white hover:bg-[#232732]"
+            onClick={startAppointment}
+            disabled={isSaving}
+          >
+            {isSaving && <Loader2 className="animate-spin" />}
+            Начать приём
+          </Button>
+        ) : activeTab !== "workspace" ? (
+          <Button
+            className="bg-[#0F766E] text-white hover:bg-[#0D625B]"
+            onClick={() => setActiveTab("workspace")}
+          >
+            Перейти к осмотру
+          </Button>
+        ) : null)}
       {!isNew &&
         appointment &&
         user?.permissions.includes("appointments.update") &&
@@ -2281,12 +2509,6 @@ export function AppointmentCardPage({
               />
             </div>
           </div>
-          <div className="flex shrink-0 flex-wrap items-center gap-2">
-            <Button variant="outline" size="sm" onClick={backToSchedule}>
-              <CalendarDays className="size-4" />
-              К расписанию
-            </Button>
-          </div>
         </div>
         {cancelledBanner}
       </div>
@@ -2447,6 +2669,71 @@ export function AppointmentCardPage({
             <Button onClick={createRepeatAppointment} disabled={isSaving}>
               {isSaving && <Loader2 className="animate-spin" />}
               Создать повторный визит
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={quickClientOpen} onOpenChange={setQuickClientOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Новый клиент и питомец</DialogTitle>
+            <DialogDescription>
+              Создайте клиента и питомца прямо сейчас — они сразу подставятся в запись.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-3">
+            <Field label="ФИО владельца" required>
+              <Input
+                value={quickClientForm.fullName}
+                onChange={(e) => setQuickClientForm((f) => ({ ...f, fullName: e.target.value }))}
+                placeholder="Иванова Мария Сергеевна"
+              />
+            </Field>
+            <Field label="Телефон">
+              <Input
+                value={quickClientForm.phone}
+                onChange={(e) => setQuickClientForm((f) => ({ ...f, phone: e.target.value }))}
+                placeholder="+7 999 000-00-00"
+              />
+            </Field>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="Кличка питомца" required>
+                <Input
+                  value={quickClientForm.petAlias}
+                  onChange={(e) => setQuickClientForm((f) => ({ ...f, petAlias: e.target.value }))}
+                  placeholder="Мурзик"
+                />
+              </Field>
+              <Field label="Вид животного">
+                <select
+                  className="h-9 w-full rounded-md border bg-background px-3 text-sm"
+                  value={quickClientForm.petType}
+                  onChange={(e) => setQuickClientForm((f) => ({ ...f, petType: e.target.value }))}
+                >
+                  <option value="cat">Кошка</option>
+                  <option value="dog">Собака</option>
+                  <option value="bird">Птица</option>
+                  <option value="reptile">Рептилия</option>
+                  <option value="other">Другое</option>
+                </select>
+              </Field>
+            </div>
+            <Field label="Порода">
+              <Input
+                value={quickClientForm.petBreed}
+                onChange={(e) => setQuickClientForm((f) => ({ ...f, petBreed: e.target.value }))}
+                placeholder="Например, Британская или Корги"
+              />
+            </Field>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setQuickClientOpen(false)} disabled={quickClientSaving}>
+              Отмена
+            </Button>
+            <Button onClick={handleQuickCreateClient} disabled={quickClientSaving}>
+              {quickClientSaving && <Loader2 className="animate-spin" />}
+              Создать и выбрать
             </Button>
           </DialogFooter>
         </DialogContent>

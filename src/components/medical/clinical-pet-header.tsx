@@ -8,6 +8,7 @@ import {
 } from "lucide-react";
 import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
+import { animalTypeLabel } from "@/components/clients/animal-type-data";
 import { formatClinicDate } from "@/lib/clinic-time";
 
 export interface ClinicalPetSummary {
@@ -149,7 +150,7 @@ export function ClinicalPetHeader({
           <div className="flex flex-wrap items-baseline gap-x-2">
             <h2 className="text-base font-semibold">{summary.pet.alias}</h2>
             <span className="text-sm text-muted-foreground">
-              {[summary.pet.type, summary.pet.breed].filter(Boolean).join(" · ") ||
+              {[summary.pet.type ? animalTypeLabel(summary.pet.type) : null, summary.pet.breed].filter(Boolean).join(" · ") ||
                 "Вид и порода не указаны"}
             </span>
           </div>
@@ -162,7 +163,7 @@ export function ClinicalPetHeader({
         </span>
       </div>
 
-      <div className="grid divide-y text-sm sm:grid-cols-2 sm:divide-x sm:divide-y-0 xl:grid-cols-6">
+      <div className="grid divide-y text-sm sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6 2xl:divide-x 2xl:divide-y-0">
         <ClinicalCell icon={Activity} title="Вес и динамика">
           {currentWeight ? (
             <>

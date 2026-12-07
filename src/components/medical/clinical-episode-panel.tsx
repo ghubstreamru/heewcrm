@@ -230,6 +230,7 @@ const diagnosisStatusLabels = {
   confirmed: "Подтверждённый",
 } as const;
 const laboratoryStatusLabels: Record<string, string> = {
+  draft: "Черновик",
   ordered: "Назначено",
   collected: "Проба взята",
   sent: "Отправлено",
@@ -753,8 +754,10 @@ export function ClinicalEpisodePanel({
 
   const saveCheckpoint = async () => {
     if (!checkpointTarget) return;
-    if (checkpointTarget.status === "deviated" && !deviationReason.trim())
-      return toast.error("Укажите причину отклонения");
+    const effectiveDeviation =
+      checkpointTarget.status === "deviated"
+        ? deviationReason.trim() || "Изменено по решению врача"
+        : deviationReason;
     setSaving(true);
     try {
       await request(
@@ -768,7 +771,7 @@ export function ClinicalEpisodePanel({
               checkpointTarget.status === "in_progress"
                 ? null
                 : Number(actualCost),
-            deviationReason,
+            deviationReason: effectiveDeviation,
           }),
         },
       );
@@ -855,7 +858,7 @@ export function ClinicalEpisodePanel({
                   </div>
                   <details className="mt-2 text-xs text-muted-foreground"><summary className="cursor-pointer font-medium">Почему показано</summary><div className="mt-1">Проверка основана на данных: {clinicalSafetySourcesLabel(item.sources)}.</div></details>
                   {item.decision ? <p className="mt-2 text-xs font-medium text-emerald-700">{item.decision.decision === "overridden" ? "Решение врача" : "Ознакомление"}: {item.decision.actorName || "Сотрудник"} · {item.decision.reason || "без комментария"}</p> : clinicalSafety.capabilities.canDecide && !clinicalSafety.capabilities.locked ? <div className="mt-2 flex flex-wrap gap-2"><Button size="sm" variant="outline" onClick={() => { setSafetyDecision({ warning: item, decision: "acknowledged" }); setSafetyReason(""); }}>Ознакомлен</Button><Button size="sm" variant="outline" onClick={() => { setSafetyDecision({ warning: item, decision: "overridden" }); setSafetyReason(""); }}>Продолжить по решению врача</Button></div> : <p className="mt-2 text-xs text-muted-foreground">Решение доступно врачу с соответствующим полномочием в активном эпизоде.</p>}
-                  {safetyDecision?.warning.fingerprint === item.fingerprint && <div className="mt-3 space-y-2 rounded-lg bg-muted/40 p-3"><Label htmlFor={`safety-reason-${item.fingerprint}`}>{safetyDecision.decision === "overridden" ? "Клиническая причина решения" : "Комментарий (необязательно)"}</Label><Textarea id={`safety-reason-${item.fingerprint}`} value={safetyReason} onChange={(event) => setSafetyReason(event.target.value)} placeholder="Зафиксируйте принятое решение" /><div className="flex gap-2"><Button size="sm" disabled={saving || (safetyDecision.decision === "overridden" && !safetyReason.trim())} onClick={() => void decideSafetyWarning()}>Зафиксировать</Button><Button size="sm" variant="ghost" onClick={() => { setSafetyDecision(null); setSafetyReason(""); }}>Отмена</Button></div></div>}
+                  {safetyDecision?.warning.fingerprint === item.fingerprint && <div className="mt-3 space-y-2 rounded-lg bg-muted/40 p-3">{safetyDecision.decision === "overridden" && <div className="flex flex-wrap gap-1.5">{["Оценено врачом, риск приемлем", "Ложная отметка", "Схема скорректирована"].map((preset) => <button key={preset} type="button" onClick={() => setSafetyReason(preset)} className="rounded-md border border-[#E4E7EC] bg-white px-2 py-0.5 text-xs text-[#525866] hover:bg-[#FAFBFB]">{preset}</button>)}</div>}<Label htmlFor={`safety-reason-${item.fingerprint}`}>{safetyDecision.decision === "overridden" ? "Причина решения врача" : "Комментарий (необязательно)"}</Label><Textarea id={`safety-reason-${item.fingerprint}`} value={safetyReason} onChange={(event) => setSafetyReason(event.target.value)} placeholder="Укажите комментарий или выберите вариант выше" /><div className="flex gap-2"><Button size="sm" disabled={saving || (safetyDecision.decision === "overridden" && !safetyReason.trim())} onClick={() => void decideSafetyWarning()}>Сохранить</Button><Button size="sm" variant="ghost" onClick={() => { setSafetyDecision(null); setSafetyReason(""); }}>Отмена</Button></div></div>}
                 </div>
               ))}
             </div>
@@ -885,7 +888,7 @@ export function ClinicalEpisodePanel({
             </div>
             <p className="mt-1 text-xs text-muted-foreground">
               Заявка, образец и результат имеют отдельную историю. Добавление в
-              счёт создаёт только draft.
+              счёт создаёт только черновик.
             </p>
             <div className="mt-3 space-y-2">
               {data.laboratoryOrders.map((order) => (
@@ -1029,7 +1032,7 @@ export function ClinicalEpisodePanel({
                         setLaboratoryBill(event.target.checked)
                       }
                     />
-                    Добавить связанные услуги в draft-счёт
+                    Добавить связанные услуги в черновик счёта
                   </label>
                   <div className="flex justify-end">
                     <Button

@@ -136,7 +136,19 @@ try{
   const direct=await open({filename:databasePath,driver:sqlite3.Database});const foreignOrder=crypto.randomUUID();await direct.run("INSERT INTO laboratory_orders (id,clinic_id,episode_id,appointment_id,medical_record_id,client_id,pet_id,priority,idempotency_key,created_by_membership_id) SELECT ?,?,episode_id,id,?,canonical_client_id,pet_id,'routine','foreign-order',? FROM clinic_appointments WHERE id=?",[foreignOrder,foreignClinic.id,started.medicalRecordId,labMembership.lastID,appointment.lastID]).catch(()=>{});const history=await direct.get("SELECT COUNT(*) count FROM laboratory_history WHERE clinic_id=? AND order_id=?",[context.clinicId,created.id]);const audits=await direct.get("SELECT COUNT(*) count FROM audit_log WHERE clinic_id=? AND entity_type LIKE 'laboratory_%'",[context.clinicId]);const versions=await direct.get("SELECT COUNT(*) count FROM laboratory_reports WHERE clinic_id=? AND order_test_id=?",[context.clinicId,orderTest.id]);const roleCounts=await direct.all("SELECT cr.code,COUNT(*) count FROM clinic_roles cr JOIN role_permissions rp ON rp.role_id=cr.id WHERE cr.clinic_id=? AND cr.is_system=1 AND rp.permission LIKE 'laboratory.%' GROUP BY cr.code",[context.clinicId]);await direct.close();
   if(Number(history.count)<10||Number(audits.count)<12||Number(versions.count)!==2)throw new Error("Laboratory history, audit or versions are incomplete");
   const counts=Object.fromEntries(roleCounts.map(item=>[item.code,Number(item.count)]));if(counts.owner!==7||counts.manager!==7||counts.doctor!==3||counts.assistant!==3||counts.laboratory!==4)throw new Error(`Laboratory role migration is incomplete: ${JSON.stringify(counts)}`);
-  console.log("Laboratory D2.4 smoke passed: 76 checks.");
+  const summaryData=ok(await request("/api/laboratory/summary",{},doctorUser.cookie),"laboratory summary");
+  if(typeof summaryData.active!=="number"||typeof summaryData.pendingVerification!=="number"||typeof summaryData.critical!=="number"||typeof summaryData.overdue!=="number"||summaryData.total!==2)throw new Error(`Laboratory summary contract failed: ${JSON.stringify(summaryData)}`);
+  const dupBarcode=await request(`/api/laboratory/orders/${created.id}/samples`,json("POST",{specimenType:"Сыворотка",container:"Пробирка",barcode:"LAB-SMOKE-001"}),lab.cookie);
+  if(dupBarcode.response.status!==409)throw new Error(`Duplicate barcode returned ${dupBarcode.response.status} instead of 409`);
+  const dupAnalyteInCreate=await request("/api/laboratory/tests",json("POST",{code:"dup_analyte_test",name:"Дубль показателей",kind:"test",specimenType:"Кровь",container:"Пробирка",analytes:[{code:"hb",name:"Гемоглобин 1",valueType:"number"},{code:"hb",name:"Гемоглобин 2",valueType:"number"}]}),owner.cookie);
+  if(dupAnalyteInCreate.response.status!==400)throw new Error(`Duplicate analyte code in create returned ${dupAnalyteInCreate.response.status} instead of 400`);
+  const ackReplay=ok(await request(`/api/laboratory/reports/${correction.id}/acknowledge`,json("POST",{actionCode:"repeat_test",note:"Повтор"}),doctorUser.cookie),"idempotent acknowledge");
+  if(!ackReplay.replayed)throw new Error("Acknowledge replay did not return replayed=true");
+  ok(await request(`/api/laboratory/providers/${provider.id}/status`,json("PATCH",{status:"deactivated"}),owner.cookie),"deactivate provider for historical order check");
+  const historicalWithDeactivatedProvider=ok(await request(`/api/laboratory/orders/${created.id}`,{},doctorUser.cookie),"historical order with deactivated provider");
+  if(!historicalWithDeactivatedProvider.providerName)throw new Error("Historical order lost providerName when provider was deactivated");
+  ok(await request(`/api/laboratory/providers/${provider.id}/status`,json("PATCH",{status:"active"}),owner.cookie),"restore provider after historical check");
+  console.log("Laboratory D2.4 smoke passed: 82 checks.");
 }finally{
   server.kill("SIGTERM");await Promise.race([new Promise(resolve=>server.once("exit",resolve)),new Promise(resolve=>setTimeout(resolve,2000))]);await rm(temp,{recursive:true,force:true});
 }

@@ -185,10 +185,10 @@ function TableRenderer<T extends { id: string | number }>({
       })}
     </div>
     <div className="hidden min-w-0 max-w-full overflow-x-auto overscroll-x-contain md:block">
-    <table className="w-max min-w-full text-sm">
-      <thead className="border-b bg-muted/40 text-left text-xs text-muted-foreground"><tr>
-        {selectionEnabled && <th className="w-11 px-3 py-3"><span className="sr-only">Выбор</span></th>}
-        {visible.map((column) => <th key={column.fieldCode} className={cn("px-3 py-3 font-medium", column.frozen === "left" && "sticky z-10 bg-muted", column.frozen === "left" && (selectionEnabled ? "left-11" : "left-0"))} style={{ width: column.width, minWidth: column.width }}>{fieldMap.get(column.fieldCode)?.label || column.fieldCode}</th>)}
+    <table className={cn("min-w-full text-sm tabular-nums", visible.length <= 8 ? "w-full" : "w-max")}>
+      <thead className="border-b border-[#EEF0F3] bg-[#FAFBFB] text-left text-[11px] font-medium uppercase tracking-wider text-[#868C98]"><tr>
+        {selectionEnabled && <th className="w-11 px-3 py-2.5"><span className="sr-only">Выбор</span></th>}
+        {visible.map((column) => <th key={column.fieldCode} className={cn("px-3.5 py-2.5 font-medium whitespace-nowrap", column.frozen === "left" && "sticky z-10 bg-[#FAFBFB]", column.frozen === "left" && (selectionEnabled ? "left-11" : "left-0"))} style={visible.length <= 8 ? undefined : { width: column.width, minWidth: column.width }}>{fieldMap.get(column.fieldCode)?.label || column.fieldCode}</th>)}
         {onQuickCreateField && <th className="w-12 px-2 py-2"><Button size="icon-sm" variant="ghost" onClick={onQuickCreateField} aria-label="Быстро создать поле"><Plus /></Button></th>}
         {getRecordActions && <th className="w-12 px-2 py-2"><span className="sr-only">Действия</span></th>}
       </tr></thead>
@@ -200,9 +200,9 @@ function TableRenderer<T extends { id: string | number }>({
             ? <span className="block truncate">{display(values[fieldCode], fieldMap.get(fieldCode)?.dataType)}</span>
             : custom;
         };
-        return <tr key={record.id} className={cn("border-b last:border-0 hover:bg-muted/40", onOpenRecord && "cursor-pointer", checked && "bg-muted/50")} onClick={() => onOpenRecord?.(record)}>
-          {selectionEnabled && <td className="px-3 py-3" onClick={(event) => event.stopPropagation()}><input type="checkbox" className="size-4 rounded border-input accent-zinc-900" checked={checked} aria-label={`Выбрать ${display(values[primaryFieldCode])}`} onChange={(event) => { const next = new Set(selected); if (event.target.checked) next.add(record.id); else next.delete(record.id); setSelected(next); }} /></td>}
-          {visible.map((column) => <td key={column.fieldCode} className={cn("px-3 py-3", column.frozen === "left" && "sticky z-[1] bg-card", column.frozen === "left" && (selectionEnabled ? "left-11" : "left-0"), column.fieldCode === primaryFieldCode && "font-medium")} style={{ width: column.width, maxWidth: column.width }}><div className="min-w-0 overflow-hidden">{render(column.fieldCode)}</div></td>)}
+        return <tr key={record.id} className={cn("border-b border-[#EEF0F3] last:border-0 transition-colors hover:bg-[#F9FAFB]", onOpenRecord && "cursor-pointer", checked && "bg-[#F9FAFB]")} onClick={() => onOpenRecord?.(record)}>
+          {selectionEnabled && <td className="px-3 py-3" onClick={(event) => event.stopPropagation()}><input type="checkbox" className="size-4 rounded border-[#D0D5DD] accent-[#111318]" checked={checked} aria-label={`Выбрать ${display(values[primaryFieldCode])}`} onChange={(event) => { const next = new Set(selected); if (event.target.checked) next.add(record.id); else next.delete(record.id); setSelected(next); }} /></td>}
+          {visible.map((column) => <td key={column.fieldCode} className={cn("px-3.5 py-3 text-[13px] text-[#111318]", column.frozen === "left" && "sticky z-[1] bg-white", column.frozen === "left" && (selectionEnabled ? "left-11" : "left-0"), column.fieldCode === primaryFieldCode && "font-medium")} style={visible.length <= 8 ? { maxWidth: 280 } : { width: column.width, maxWidth: column.width }}><div className="min-w-0 overflow-hidden">{render(column.fieldCode)}</div></td>)}
           {onQuickCreateField && <td />}
           {getRecordActions && <td className="px-2 py-2" onClick={(event) => event.stopPropagation()}><RecordActionsMenu compact label={`Действия: ${display(values[primaryFieldCode])}`} actions={getRecordActions(record)} /></td>}
         </tr>;
@@ -277,7 +277,12 @@ export function UniversalRecordView<T extends { id: string | number }>({
   useEffect(() => { loadSchema(); }, [loadSchema]);
 
   const active = useMemo(() => schema?.views.find((view) => view.id === activeId) || null, [activeId, schema]);
-  const isDirty = useMemo(() => !active || (draft ? JSON.stringify(draft) !== JSON.stringify(active) : false), [active, draft]);
+  const [baselineJson, setBaselineJson] = useState("");
+  const isDirty = useMemo(() => {
+    if (!draft) return false;
+    if (active) return JSON.stringify(draft) !== JSON.stringify(active);
+    return Boolean(baselineJson) && JSON.stringify(draft) !== baselineJson;
+  }, [active, baselineJson, draft]);
   useEffect(() => {
     if (!schema || !legacyStorageKey || !legacyColumnMap) return;
     const marker = `heew_metadata_view_migrated:${objectCode}:${legacyStorageKey}`;
@@ -300,15 +305,17 @@ export function UniversalRecordView<T extends { id: string | number }>({
   useEffect(() => {
     if (!schema) return;
     if (active) {
-      setDraft(structuredClone(active)); setType(active.type); onViewApplied?.(active);
+      setDraft(structuredClone(active)); setBaselineJson(JSON.stringify(active)); setType(active.type); onViewApplied?.(active);
     } else {
-      setDraft({
+      const initialView: MetadataViewDefinition = {
         id: "", objectId: schema.object.id, type: "table", ownerMembershipId: user?.id || 0,
         visibility: "personal", name: `Все ${schema.object.pluralLabel.toLocaleLowerCase("ru")}`,
         icon: schema.object.icon, position: 0, columns: defaultColumns(schema.fields, defaultColumnCodes),
         filters: [], sorts: [], group: {}, rendererConfig: {}, isFavorite: false, isPinned: false,
         status: "active",
-      });
+      };
+      setDraft(initialView);
+      setBaselineJson(JSON.stringify(initialView));
       setType("table");
     }
   }, [active, defaultColumnCodes, onViewApplied, schema, user?.id]);
@@ -373,19 +380,19 @@ export function UniversalRecordView<T extends { id: string | number }>({
   const groupCode = draft.rendererConfig.groupFieldCode || draft.group.fieldCode || "status";
   const dateCode = draft.rendererConfig.dateFieldCode || "created_at";
   const titleCode = draft.rendererConfig.titleFieldCode || primaryFieldCode;
-  return <div className="min-w-0 max-w-full overflow-hidden rounded-xl border bg-card" style={{ contain: "inline-size" }}>
-    <div className="flex flex-wrap items-center gap-2 border-b p-2.5">
+  return <div className="min-w-0 max-w-full overflow-hidden rounded-[10px] border border-[#E4E7EC] bg-white" style={{ contain: "inline-size" }}>
+    <div className="flex flex-wrap items-center gap-2 border-b border-[#EEF0F3] px-3 py-2.5">
       <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
-        {schema.views.map((view) => <button key={view.id} type="button" onClick={() => setActiveId(view.id)} className={cn("flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-sm", activeId === view.id ? "bg-muted font-medium" : "text-muted-foreground hover:bg-muted/60")}>
+        {schema.views.map((view) => <button key={view.id} type="button" onClick={() => setActiveId(view.id)} className={cn("flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-[13px] transition-colors", activeId === view.id ? "bg-[#F2F4F7] font-medium text-[#111318]" : "text-[#525866] hover:bg-[#F9FAFB] hover:text-[#111318]")}>
           {view.isPinned && <Pin className="size-3" />}{view.isFavorite && <Star className="size-3 fill-current" />}{view.name}
         </button>)}
-        {!schema.views.length && <span className="hidden px-2 text-xs text-muted-foreground sm:inline">Несохранённое представление</span>}
+        {!schema.views.length && <span className="hidden px-2 text-xs text-[#868C98] sm:inline">Все {schema.object.pluralLabel.toLocaleLowerCase("ru")}</span>}
       </div>
-      {!fixedType && <div className="flex items-center rounded-lg bg-muted p-0.5" aria-label="Тип представления">
-        {([ ["table", Table2, "Таблица"], ["kanban", KanbanSquare, "Доска"], ["calendar", CalendarDays, "Календарь"] ] as const).map(([value, Icon, label]) => <button key={value} type="button" aria-label={label} title={label} onClick={() => chooseType(value)} className={cn("rounded-md p-1.5", type === value ? "bg-background shadow-sm" : "text-muted-foreground")}><Icon className="size-4" /></button>)}
+      {!fixedType && <div className="flex items-center rounded-lg bg-[#ECEEF2] p-0.5" aria-label="Тип представления">
+        {([ ["table", Table2, "Таблица"], ["kanban", KanbanSquare, "Доска"], ["calendar", CalendarDays, "Календарь"] ] as const).map(([value, Icon, label]) => <button key={value} type="button" aria-label={label} title={label} onClick={() => chooseType(value)} className={cn("rounded-md p-1.5 transition-colors", type === value ? "bg-white text-[#111318]" : "text-[#525866] hover:text-[#111318]")}><Icon className="size-4" /></button>)}
       </div>}
-      <Button size="sm" variant="outline" onClick={() => setConfigOpen(true)}><ListFilter />Настроить</Button>
-      {isDirty && <Button size="sm" onClick={() => draft.id ? saveExisting() : setSaveOpen(true)} disabled={saving}><Save />Сохранить</Button>}
+      <Button size="sm" variant="outline" className="h-8 border-[#E4E7EC] bg-white text-[13px] text-[#111318] hover:bg-[#F9FAFB]" onClick={() => setConfigOpen(true)}><ListFilter className="size-3.5" />Настроить</Button>
+      {isDirty && <Button size="sm" className="h-8 bg-[#111318] text-[13px] text-white hover:bg-[#232732]" onClick={() => draft.id ? saveExisting() : setSaveOpen(true)} disabled={saving}><Save className="size-3.5" />Сохранить</Button>}
     </div>
     {selected.size > 0 && <div className="border-b bg-muted/30 px-3 py-2 text-sm">Выбрано записей: <b>{selected.size}</b></div>}
     {loading ? <div className="flex h-48 items-center justify-center text-sm text-muted-foreground"><Loader2 className="mr-2 size-4 animate-spin" />Загрузка записей…</div>

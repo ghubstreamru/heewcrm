@@ -532,7 +532,7 @@ export function WorkflowsSettingsPage() {
         method: "POST",
         body: JSON.stringify({
           confirm: true,
-          reason: `Публикация workflow v${publishPreview.workflow.draftVersion?.number}`,
+          reason: `Публикация автоматизации v${publishPreview.workflow.draftVersion?.number}`,
         }),
       });
       setPublishPreview(null);
@@ -592,7 +592,7 @@ export function WorkflowsSettingsPage() {
         body: JSON.stringify({
           confirm: true,
           versionNumber: version.number,
-          reason: `Rollback на snapshot v${version.number}`,
+          reason: `Откат на версию v${version.number}`,
         }),
       });
       toast.success(`Snapshot v${version.number} опубликован новой версией`);
@@ -859,7 +859,7 @@ export function WorkflowsSettingsPage() {
         </div>
       )}
       <Tabs value={tab} onValueChange={(value) => setTab(String(value))}>
-        <TabsList className="max-w-full overflow-x-auto">
+        <TabsList className="max-w-full overflow-x-auto overflow-y-hidden">
           <TabsTrigger value="definitions">
             <WorkflowIcon />
             Правила
@@ -1659,7 +1659,7 @@ export function WorkflowsSettingsPage() {
                     </div>
                     <p className="mt-1">
                       Future-step references и циклы блокируются
-                      backend-валидацией.
+                      серверной проверкой.
                     </p>
                   </div>
                 </>

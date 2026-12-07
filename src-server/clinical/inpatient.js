@@ -258,14 +258,109 @@ async function boardData(db, current) {
     (SELECT COUNT(*) FROM inpatient_places p JOIN inpatient_placements pl ON pl.place_id=p.id AND pl.clinic_id=p.clinic_id AND pl.ended_at IS NULL WHERE p.clinic_id=w.clinic_id AND p.ward_id=w.id) occupied,
     (SELECT COUNT(*) FROM inpatient_places p JOIN inpatient_reservations r ON r.place_id=p.id AND r.clinic_id=p.clinic_id AND r.status='active' WHERE p.clinic_id=w.clinic_id AND p.ward_id=w.id AND datetime(r.starts_at)<=CURRENT_TIMESTAMP AND datetime(COALESCE(r.ends_at,'9999-12-31'))>CURRENT_TIMESTAMP) reserved
     FROM inpatient_wards w JOIN clinic_branches b ON b.id=w.branch_id WHERE w.clinic_id=? ORDER BY b.name,w.sort_order,w.name`, [current.clinicId]);
-  const places = await db.all(`SELECT p.*,w.name ward_name,w.branch_id,pl.admission_id,a.display_number,a.pet_id,pt.alias pet_name,pt.type pet_type,pt.breed pet_breed,a.client_id,c.full_name client_name,a.care_level,a.responsible_membership_id,ac.name doctor_name,a.admitted_at,
-    (SELECT r.id FROM inpatient_reservations r WHERE r.clinic_id=p.clinic_id AND r.place_id=p.id AND r.status='active' AND datetime(r.starts_at)<=CURRENT_TIMESTAMP AND datetime(COALESCE(r.ends_at,'9999-12-31'))>CURRENT_TIMESTAMP LIMIT 1) reservation_id
+  const places = await db.all(`SELECT p.*,w.name ward_name,w.branch_id,pl.admission_id,a.display_number,a.status admission_status,a.pet_id,pt.alias pet_name,pt.type pet_type,pt.breed pet_breed,a.client_id,c.full_name client_name,a.care_level,a.responsible_membership_id,ac.name doctor_name,a.admitted_at,a.expected_discharge_at,a.diagnosis_summary,
+    (SELECT COUNT(*) FROM inpatient_order_occurrences occ WHERE occ.clinic_id=p.clinic_id AND occ.admission_id=pl.admission_id AND occ.status='scheduled' AND occ.scheduled_at IS NOT NULL AND datetime(occ.scheduled_at)<CURRENT_TIMESTAMP) overdue_count,
+    (SELECT COUNT(*) FROM inpatient_order_occurrences occ WHERE occ.clinic_id=p.clinic_id AND occ.admission_id=pl.admission_id AND occ.status='scheduled') pending_count,
+    (SELECT occ.scheduled_at FROM inpatient_order_occurrences occ WHERE occ.clinic_id=p.clinic_id AND occ.admission_id=pl.admission_id AND occ.status='scheduled' AND occ.scheduled_at IS NOT NULL ORDER BY datetime(occ.scheduled_at) ASC LIMIT 1) next_occurrence_at,
+    (SELECT r.title FROM inpatient_order_occurrences occ JOIN inpatient_order_revisions r ON r.id=occ.revision_id AND r.clinic_id=occ.clinic_id WHERE occ.clinic_id=p.clinic_id AND occ.admission_id=pl.admission_id AND occ.status='scheduled' AND occ.scheduled_at IS NOT NULL ORDER BY datetime(occ.scheduled_at) ASC LIMIT 1) next_occurrence_title,
+    (SELECT obs.severity FROM inpatient_observations obs WHERE obs.clinic_id=p.clinic_id AND obs.admission_id=pl.admission_id AND (obs.severity!='normal' OR obs.requires_doctor=1) ORDER BY datetime(obs.measured_at) DESC,obs.created_at DESC LIMIT 1) alert_severity,
+    (SELECT MAX(obs.requires_doctor) FROM inpatient_observations obs WHERE obs.clinic_id=p.clinic_id AND obs.admission_id=pl.admission_id AND datetime(obs.measured_at)>=datetime('now','-24 hours')) requires_doctor,
+    (SELECT COUNT(*) FROM inpatient_handovers h WHERE h.clinic_id=p.clinic_id AND h.admission_id=pl.admission_id AND h.acknowledged_at IS NULL) unack_handover_count,
+    (SELECT r.id FROM inpatient_reservations r WHERE r.clinic_id=p.clinic_id AND r.place_id=p.id AND r.status='active' AND datetime(r.starts_at)<=CURRENT_TIMESTAMP AND datetime(COALESCE(r.ends_at,'9999-12-31'))>CURRENT_TIMESTAMP LIMIT 1) reservation_id,
+    (SELECT rpt.alias FROM inpatient_reservations r JOIN pets rpt ON rpt.id=r.pet_id AND rpt.clinic_id=r.clinic_id WHERE r.clinic_id=p.clinic_id AND r.place_id=p.id AND r.status='active' AND datetime(r.starts_at)<=CURRENT_TIMESTAMP AND datetime(COALESCE(r.ends_at,'9999-12-31'))>CURRENT_TIMESTAMP LIMIT 1) reservation_pet_name,
+    (SELECT rc.full_name FROM inpatient_reservations r JOIN clients rc ON rc.id=r.client_id AND rc.clinic_id=r.clinic_id WHERE r.clinic_id=p.clinic_id AND r.place_id=p.id AND r.status='active' AND datetime(r.starts_at)<=CURRENT_TIMESTAMP AND datetime(COALESCE(r.ends_at,'9999-12-31'))>CURRENT_TIMESTAMP LIMIT 1) reservation_client_name,
+    (SELECT r.starts_at FROM inpatient_reservations r WHERE r.clinic_id=p.clinic_id AND r.place_id=p.id AND r.status='active' AND datetime(r.starts_at)<=CURRENT_TIMESTAMP AND datetime(COALESCE(r.ends_at,'9999-12-31'))>CURRENT_TIMESTAMP LIMIT 1) reservation_starts_at,
+    (SELECT r.ends_at FROM inpatient_reservations r WHERE r.clinic_id=p.clinic_id AND r.place_id=p.id AND r.status='active' AND datetime(r.starts_at)<=CURRENT_TIMESTAMP AND datetime(COALESCE(r.ends_at,'9999-12-31'))>CURRENT_TIMESTAMP LIMIT 1) reservation_ends_at
     FROM inpatient_places p JOIN inpatient_wards w ON w.id=p.ward_id AND w.clinic_id=p.clinic_id
     LEFT JOIN inpatient_placements pl ON pl.place_id=p.id AND pl.clinic_id=p.clinic_id AND pl.ended_at IS NULL LEFT JOIN inpatient_admissions a ON a.id=pl.admission_id AND a.clinic_id=pl.clinic_id
     LEFT JOIN pets pt ON pt.id=a.pet_id AND pt.clinic_id=a.clinic_id LEFT JOIN clients c ON c.id=a.client_id AND c.clinic_id=a.clinic_id
     LEFT JOIN memberships m ON m.id=a.responsible_membership_id AND m.clinic_id=a.clinic_id LEFT JOIN accounts ac ON ac.id=m.account_id
     WHERE p.clinic_id=? ORDER BY w.sort_order,w.name,p.sort_order,p.name`, [current.clinicId]);
-  return { wards:wards.map(wardDto), places:places.map(row=>({ id:row.id,wardId:row.ward_id,wardName:row.ward_name,branchId:Number(row.branch_id),code:row.code,name:row.name,placeType:row.place_type,status:row.status,operationalStatus:row.operational_status,hasOxygen:Boolean(row.has_oxygen),hasHeating:Boolean(row.has_heating),isIsolation:Boolean(row.is_isolation),maxWeight:row.max_weight,admissionId:row.admission_id||null,admissionNumber:row.display_number||null,petId:row.pet_id||null,petName:row.pet_name||"",petType:row.pet_type||"",petBreed:row.pet_breed||"",clientId:row.client_id||null,clientName:row.client_name||"",careLevel:row.care_level||null,responsibleId:row.responsible_membership_id||null,doctorName:row.doctor_name||"",admittedAt:row.admitted_at||null,reservationId:row.reservation_id||null })) };
+  return {
+    wards: wards.map(wardDto),
+    places: places.map(row => ({
+      id: row.id, wardId: row.ward_id, wardName: row.ward_name, branchId: Number(row.branch_id), code: row.code, name: row.name, placeType: row.place_type,
+      status: row.status, operationalStatus: row.operational_status, note: row.note || "",
+      hasOxygen: Boolean(row.has_oxygen), hasHeating: Boolean(row.has_heating), isIsolation: Boolean(row.is_isolation), maxWeight: row.max_weight,
+      admissionId: row.admission_id || null, admissionNumber: row.display_number || null, admissionStatus: row.admission_status || null,
+      petId: row.pet_id || null, petName: row.pet_name || "", petType: row.pet_type || "", petBreed: row.pet_breed || "",
+      clientId: row.client_id || null, clientName: row.client_name || "", careLevel: row.care_level || null,
+      responsibleId: row.responsible_membership_id || null, doctorName: row.doctor_name || "",
+      admittedAt: row.admitted_at || null, expectedDischargeAt: row.expected_discharge_at || null, diagnosisSummary: row.diagnosis_summary || "",
+      overdueCount: Number(row.overdue_count || 0), pendingCount: Number(row.pending_count || 0),
+      nextOccurrenceAt: row.next_occurrence_at || null, nextOccurrenceTitle: row.next_occurrence_title || "",
+      alertSeverity: row.alert_severity || null, requiresDoctor: Boolean(row.requires_doctor),
+      unackHandoverCount: Number(row.unack_handover_count || 0),
+      reservationId: row.reservation_id || null, reservationPetName: row.reservation_pet_name || "",
+      reservationClientName: row.reservation_client_name || "", reservationStartsAt: row.reservation_starts_at || null, reservationEndsAt: row.reservation_ends_at || null,
+    })),
+  };
+}
+
+async function shiftOccurrencesData(db, current, query = {}) {
+  const scope = String(query.scope || "today");
+  const where = ["x.clinic_id=?", "a.status IN ('admitted','discharge_ready')"];
+  const params = [current.clinicId];
+  if (scope === "scheduled") {
+    where.push("x.status='scheduled'");
+  } else if (scope === "overdue") {
+    where.push("x.status='scheduled' AND x.scheduled_at IS NOT NULL AND datetime(x.scheduled_at)<CURRENT_TIMESTAMP");
+  } else if (scope === "today") {
+    where.push("(x.status='scheduled' OR date(COALESCE(x.completed_at,x.scheduled_at))=date('now'))");
+  }
+  if (query.branchId) {
+    where.push("a.branch_id=?");
+    params.push(id(query.branchId, "Филиал"));
+  }
+  if (query.wardId) {
+    where.push("w.id=?");
+    params.push(uuid(query.wardId, "Палата"));
+  }
+  if (query.orderType && ORDER_TYPES.has(String(query.orderType))) {
+    where.push("o.order_type=?");
+    params.push(String(query.orderType));
+  }
+  const items = await db.all(
+    `SELECT x.id,x.admission_id admissionId,a.display_number admissionNumber,x.order_id orderId,o.order_type orderType,
+      r.title,r.instructions,r.medication_name medicationName,r.dose_value doseValue,r.dose_unit doseUnit,r.route,r.priority,r.schedule_kind scheduleKind,
+      x.scheduled_at scheduledAt,x.status,x.completed_at completedAt,x.result_note resultNote,x.deviation_reason deviationReason,
+      cb.name completedByName,
+      a.pet_id petId,pt.alias petName,pt.type petType,pt.breed petBreed,c.full_name clientName,a.care_level careLevel,
+      a.branch_id branchId,b.name branchName,w.id wardId,w.name wardName,ip.name placeName,doc.name doctorName
+      FROM inpatient_order_occurrences x
+      JOIN inpatient_orders o ON o.id=x.order_id AND o.clinic_id=x.clinic_id
+      JOIN inpatient_order_revisions r ON r.id=x.revision_id AND r.clinic_id=x.clinic_id
+      JOIN inpatient_admissions a ON a.id=x.admission_id AND a.clinic_id=x.clinic_id
+      JOIN pets pt ON pt.id=a.pet_id AND pt.clinic_id=a.clinic_id
+      JOIN clients c ON c.id=a.client_id AND c.clinic_id=a.clinic_id
+      JOIN clinic_branches b ON b.id=a.branch_id
+      LEFT JOIN inpatient_placements pl ON pl.admission_id=a.id AND pl.clinic_id=a.clinic_id AND pl.ended_at IS NULL
+      LEFT JOIN inpatient_places ip ON ip.id=pl.place_id AND ip.clinic_id=pl.clinic_id
+      LEFT JOIN inpatient_wards w ON w.id=ip.ward_id AND w.clinic_id=ip.clinic_id
+      LEFT JOIN memberships dm ON dm.id=a.responsible_membership_id LEFT JOIN accounts doc ON doc.id=dm.account_id
+      LEFT JOIN memberships cm ON cm.id=x.completed_by_membership_id LEFT JOIN accounts cb ON cb.id=cm.account_id
+      WHERE ${where.join(" AND ")}
+      ORDER BY CASE WHEN x.status='scheduled' AND x.scheduled_at IS NOT NULL AND datetime(x.scheduled_at)<CURRENT_TIMESTAMP THEN 0 WHEN x.status='scheduled' THEN 1 ELSE 2 END,
+        datetime(COALESCE(x.scheduled_at,x.created_at)) ASC
+      LIMIT 300`,
+    params,
+  );
+  const prnOrders = await db.all(
+    `SELECT o.id,o.admission_id admissionId,a.display_number admissionNumber,o.order_type orderType,
+      r.title,r.instructions,r.medication_name medicationName,r.dose_value doseValue,r.dose_unit doseUnit,r.route,r.priority,
+      a.pet_id petId,pt.alias petName,pt.type petType,w.name wardName,ip.name placeName,a.branch_id branchId
+      FROM inpatient_orders o
+      JOIN inpatient_order_revisions r ON r.order_id=o.id AND r.clinic_id=o.clinic_id AND r.revision=o.current_revision
+      JOIN inpatient_admissions a ON a.id=o.admission_id AND a.clinic_id=o.clinic_id
+      JOIN pets pt ON pt.id=a.pet_id AND pt.clinic_id=a.clinic_id
+      LEFT JOIN inpatient_placements pl ON pl.admission_id=a.id AND pl.clinic_id=a.clinic_id AND pl.ended_at IS NULL
+      LEFT JOIN inpatient_places ip ON ip.id=pl.place_id AND ip.clinic_id=pl.clinic_id
+      LEFT JOIN inpatient_wards w ON w.id=ip.ward_id AND w.clinic_id=ip.clinic_id
+      WHERE o.clinic_id=? AND o.status='active' AND r.schedule_kind='prn' AND a.status IN ('admitted','discharge_ready')
+      ORDER BY pt.alias,r.title`,
+    [current.clinicId],
+  );
+  return { items, prnOrders };
 }
 
 async function detailData(db, current, admissionId) {
@@ -294,6 +389,7 @@ function estimateFor(row, now = new Date()) {
 
 export function registerInpatientRoutes({ app, db, requirePermission, postServiceConsumptionInTransaction }) {
   app.get("/api/inpatient/board",...requirePermission("hospital.census.view"),route(async(req,res)=>res.json(await boardData(db,actor(req)))));
+  app.get("/api/inpatient/occurrences",...requirePermission("hospital.census.view"),route(async(req,res)=>res.json(await shiftOccurrencesData(db,actor(req),req.query))));
   app.get("/api/inpatient/references",...requirePermission("hospital.census.view"),route(async(req,res)=>{const current=actor(req),canBilling=req.currentUser.permissions?.includes("billing.invoices.view");const [branches,staffRows,patients,services,warehouses,tariffs,places,invoices]=await Promise.all([
     db.all("SELECT id,name FROM clinic_branches WHERE subdomain=? AND status='active' ORDER BY name",[current.subdomain]),
     db.all("SELECT m.id,a.name,m.role FROM memberships m JOIN accounts a ON a.id=m.account_id WHERE m.clinic_id=? AND m.role!='client' AND m.is_banned=0 AND a.is_banned=0 ORDER BY a.name",[current.clinicId]),

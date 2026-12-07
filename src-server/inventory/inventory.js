@@ -13,12 +13,32 @@ function problem(status, code, message) {
   return Object.assign(new Error(message), { status, code });
 }
 
+function mapInventoryError(error) {
+  const msg = String(error?.message || "");
+  if (error?.code === "SQLITE_CONSTRAINT" || msg.includes("UNIQUE constraint failed")) {
+    if (msg.includes(".barcode")) {
+      return problem(409, "duplicate_barcode", "Позиция с таким штрихкодом уже существует");
+    }
+    if (msg.includes(".document_number")) {
+      return problem(409, "duplicate_document_number", "Документ с таким номером уже существует");
+    }
+    if (msg.includes(".serial_number")) {
+      return problem(409, "serial_already_received", "Серийный номер уже зарегистрирован на складе");
+    }
+    if (msg.includes(".code")) {
+      return problem(409, "duplicate_code", "Запись с таким внутренним кодом уже существует");
+    }
+    return problem(409, "inventory_conflict", "Конфликт уникальности данных склада");
+  }
+  return error;
+}
+
 function route(handler) {
   return async (req, res, next) => {
     try {
       await handler(req, res);
     } catch (error) {
-      next(error);
+      next(mapInventoryError(error));
     }
   };
 }
@@ -854,57 +874,61 @@ export async function initializeInventory(db) {
 
   const clinics = await db.all("SELECT id,subdomain FROM clinics ORDER BY id");
   for (const clinic of clinics) {
-    for (const unit of [
-      ["piece", "Штука", "шт", 0],
-      ["dose", "Доза", "доз", 3],
-      ["milliliter", "Миллилитр", "мл", 3],
-      ["gram", "Грамм", "г", 3],
-      ["package", "Упаковка", "уп", 0],
-    ]) {
+    await ensureClinicInventoryDefaults(db, clinic.id, clinic.subdomain);
+  }
+}
+
+export async function ensureClinicInventoryDefaults(db, clinicId, subdomain) {
+  for (const unit of [
+    ["piece", "Штука", "шт", 0],
+    ["dose", "Доза", "доз", 3],
+    ["milliliter", "Миллилитр", "мл", 3],
+    ["gram", "Грамм", "г", 3],
+    ["package", "Упаковка", "уп", 0],
+  ]) {
+    await db.run(
+      `INSERT OR IGNORE INTO inventory_units
+       (id,clinic_id,code,name,symbol,precision) VALUES (?,?,?,?,?,?)`,
+      [crypto.randomUUID(), clinicId, ...unit],
+    );
+  }
+  const existingCategory = await db.get(
+    "SELECT id FROM inventory_categories WHERE clinic_id=? AND code='general'",
+    [clinicId],
+  );
+  if (!existingCategory) {
+    await db.run(
+      "INSERT INTO inventory_categories (id,clinic_id,code,name) VALUES (?,?,'general','Без категории')",
+      [crypto.randomUUID(), clinicId],
+    );
+  }
+  const branches = await db.all(
+    "SELECT id,name FROM clinic_branches WHERE subdomain=? AND status='active' ORDER BY id",
+    [subdomain],
+  );
+  if (!branches.length) {
+    const existingWarehouse = await db.get(
+      "SELECT id FROM inventory_warehouses WHERE clinic_id=? AND code='main'",
+      [clinicId],
+    );
+    if (!existingWarehouse) {
       await db.run(
-        `INSERT OR IGNORE INTO inventory_units
-         (id,clinic_id,code,name,symbol,precision) VALUES (?,?,?,?,?,?)`,
-        [crypto.randomUUID(), clinic.id, ...unit],
+        "INSERT INTO inventory_warehouses (id,clinic_id,code,name) VALUES (?,?,'main','Основной склад')",
+        [crypto.randomUUID(), clinicId],
       );
     }
-    const existingCategory = await db.get(
-      "SELECT id FROM inventory_categories WHERE clinic_id=? AND code='general'",
-      [clinic.id],
-    );
-    if (!existingCategory) {
-      await db.run(
-        "INSERT INTO inventory_categories (id,clinic_id,code,name) VALUES (?,?,'general','Без категории')",
-        [crypto.randomUUID(), clinic.id],
-      );
-    }
-    const branches = await db.all(
-      "SELECT id,name FROM clinic_branches WHERE subdomain=? AND status='active' ORDER BY id",
-      [clinic.subdomain],
-    );
-    if (!branches.length) {
+  } else {
+    for (const branch of branches) {
+      const warehouseCode = `branch_${branch.id}`;
       const existingWarehouse = await db.get(
-        "SELECT id FROM inventory_warehouses WHERE clinic_id=? AND code='main'",
-        [clinic.id],
+        "SELECT id FROM inventory_warehouses WHERE clinic_id=? AND code=?",
+        [clinicId, warehouseCode],
       );
       if (!existingWarehouse) {
         await db.run(
-          "INSERT INTO inventory_warehouses (id,clinic_id,code,name) VALUES (?,?,'main','Основной склад')",
-          [crypto.randomUUID(), clinic.id],
+          "INSERT INTO inventory_warehouses (id,clinic_id,branch_id,code,name) VALUES (?,?,?,?,?)",
+          [crypto.randomUUID(), clinicId, branch.id, warehouseCode, `Склад · ${branch.name}`],
         );
-      }
-    } else {
-      for (const branch of branches) {
-        const warehouseCode = `branch_${branch.id}`;
-        const existingWarehouse = await db.get(
-          "SELECT id FROM inventory_warehouses WHERE clinic_id=? AND code=?",
-          [clinic.id, warehouseCode],
-        );
-        if (!existingWarehouse) {
-          await db.run(
-            "INSERT INTO inventory_warehouses (id,clinic_id,branch_id,code,name) VALUES (?,?,?,?,?)",
-            [crypto.randomUUID(), clinic.id, branch.id, warehouseCode, `Склад · ${branch.name}`],
-          );
-        }
       }
     }
   }
@@ -944,34 +968,103 @@ export function registerInventoryRoutes({ app, db, requirePermission }) {
     const { page, limit, offset } = pagination(req.query);
     const query = optionalText(req.query.query, 120);
     const status = ITEM_STATUSES.has(req.query.status) ? req.query.status : "active";
+    const categoryId = optionalText(req.query.categoryId, 80);
+    const warehouseId = optionalText(req.query.warehouseId, 80);
     const where = ["i.clinic_id=?", "i.status=?"];
     const params = [current.clinicId, status];
+    if (categoryId) {
+      where.push("i.category_id=?");
+      params.push(categoryId);
+    }
     if (query) {
       const smart = buildSmartCondition(["i.name", "i.code", "i.barcode"], query);
       where.push(`(${smart.sql})`);
       params.push(...smart.params);
     }
     const total = await db.get(`SELECT COUNT(*) count FROM inventory_items i WHERE ${where.join(" AND ")}`, params);
+    const warehouseMovementClause = warehouseId ? " AND m.warehouse_id=?" : "";
+    const warehouseSubClause = warehouseId ? " AND warehouse_id=?" : "";
+    const joinParams = warehouseId ? [warehouseId, current.clinicId, warehouseId] : [current.clinicId];
     const rows = await db.all(
       `SELECT i.*,c.name category_name,c.depletion_strategy,su.name storage_unit_name,su.symbol storage_unit_symbol,
         au.name sale_unit_name,au.symbol sale_unit_symbol,
         COALESCE(SUM(m.quantity_delta),0) quantity,
-        MIN(CASE WHEN b.expires_at>=date('now') AND COALESCE(bb.balance,0)>0 THEN b.expires_at END) nearest_expiry
+        MIN(CASE WHEN date(b.expires_at)>=date('now') AND COALESCE(bb.balance,0)>0 THEN b.expires_at END) nearest_expiry
        FROM inventory_items i
        JOIN inventory_categories c ON c.id=i.category_id AND c.clinic_id=i.clinic_id
        JOIN inventory_units su ON su.id=i.storage_unit_id AND su.clinic_id=i.clinic_id
        JOIN inventory_units au ON au.id=i.sale_unit_id AND au.clinic_id=i.clinic_id
-       LEFT JOIN inventory_stock_movements m ON m.item_id=i.id AND m.clinic_id=i.clinic_id
+       LEFT JOIN inventory_stock_movements m ON m.item_id=i.id AND m.clinic_id=i.clinic_id${warehouseMovementClause}
        LEFT JOIN inventory_batches b ON b.id=m.batch_id AND b.clinic_id=i.clinic_id
        LEFT JOIN (
          SELECT batch_id,SUM(quantity_delta) balance FROM inventory_stock_movements
-         WHERE clinic_id=? GROUP BY batch_id
+         WHERE clinic_id=?${warehouseSubClause} GROUP BY batch_id
        ) bb ON bb.batch_id=b.id
        WHERE ${where.join(" AND ")}
-       GROUP BY i.id ORDER BY i.name LIMIT ? OFFSET ?`,
-      [current.clinicId, ...params, limit, offset],
+       GROUP BY i.id, c.id, su.id, au.id ORDER BY i.name LIMIT ? OFFSET ?`,
+      [...joinParams, ...params, limit, offset],
     );
     res.json({ items: rows.map(itemDto), page, limit, total: Number(total.count) });
+  }));
+
+  app.get("/api/inventory/items/:id/batches", ...requirePermission("inventory.view"), route(async (req, res) => {
+    const current = actor(req);
+    const item = await db.get(
+      `SELECT i.id,i.name,u.symbol unit,c.depletion_strategy strategy
+       FROM inventory_items i
+       JOIN inventory_units u ON u.id=i.storage_unit_id AND u.clinic_id=i.clinic_id
+       JOIN inventory_categories c ON c.id=i.category_id AND c.clinic_id=i.clinic_id
+       WHERE i.clinic_id=? AND i.id=?`,
+      [current.clinicId, String(req.params.id || "")],
+    );
+    if (!item) throw problem(404, "inventory_reference_not_found", "Позиция не найдена");
+    const warehouseId = optionalText(req.query.warehouseId, 80);
+    const warehouseFilter = warehouseId ? " AND l.warehouse_id=?" : "";
+    const params = [
+      current.clinicId,
+      item.id,
+      current.clinicId,
+      current.clinicId,
+      item.id,
+      ...(warehouseId ? [warehouseId] : []),
+    ];
+    const batches = await db.all(
+      `WITH ledger AS (
+         SELECT batch_id,warehouse_id,SUM(quantity_delta) on_hand_quantity
+         FROM inventory_stock_movements
+         WHERE clinic_id=? AND item_id=?
+         GROUP BY batch_id,warehouse_id
+         HAVING SUM(quantity_delta)>0.0000001
+       ), reserved AS (
+         SELECT a.batch_id,r.warehouse_id,SUM(a.quantity) reserved_quantity
+         FROM inventory_reservation_allocations a
+         JOIN inventory_reservations r ON r.id=a.reservation_id AND r.clinic_id=a.clinic_id
+         WHERE a.clinic_id=? AND r.status='active'
+         GROUP BY a.batch_id,r.warehouse_id
+       )
+       SELECT b.id batchId,b.batch_number batchNumber,b.serial_number serialNumber,
+         b.expires_at expiresAt,b.purchase_price unitCost,b.created_at receivedAt,
+         w.id warehouseId,w.name warehouseName,
+         l.on_hand_quantity onHandQuantity,COALESCE(r.reserved_quantity,0) reservedQuantity,
+         l.on_hand_quantity-COALESCE(r.reserved_quantity,0) availableQuantity
+       FROM ledger l
+       JOIN inventory_batches b ON b.id=l.batch_id AND b.clinic_id=? AND b.item_id=?
+       JOIN inventory_warehouses w ON w.id=l.warehouse_id AND w.clinic_id=b.clinic_id
+       LEFT JOIN reserved r ON r.batch_id=l.batch_id AND r.warehouse_id=l.warehouse_id
+       WHERE 1=1${warehouseFilter}
+       ORDER BY CASE WHEN b.expires_at IS NULL THEN 1 ELSE 0 END,b.expires_at,b.created_at,w.name`,
+      params,
+    );
+    res.json({
+      item: { id: item.id, name: item.name, unit: item.unit, strategy: item.strategy === "fifo" ? "fifo" : "fefo" },
+      batches: batches.map((row) => ({
+        ...row,
+        unitCost: Number(row.unitCost),
+        onHandQuantity: Number(row.onHandQuantity),
+        reservedQuantity: Number(row.reservedQuantity),
+        availableQuantity: Math.max(0, Number(row.availableQuantity)),
+      })),
+    });
   }));
 
   app.get("/api/inventory/alerts", ...requirePermission("inventory.view"), route(async (req, res) => {
@@ -1008,7 +1101,7 @@ export function registerInventoryRoutes({ app, db, requirePermission }) {
          JOIN inventory_units u ON u.id=i.storage_unit_id AND u.clinic_id=i.clinic_id
          LEFT JOIN inventory_stock_movements m ON m.clinic_id=i.clinic_id AND m.item_id=i.id
          WHERE i.clinic_id=? AND i.status='active' AND i.min_stock>0
-         GROUP BY i.id
+         GROUP BY i.id, u.symbol
          HAVING COALESCE(SUM(m.quantity_delta),0)<=i.min_stock
          ORDER BY (i.min_stock-COALESCE(SUM(m.quantity_delta),0)) DESC,i.name
          LIMIT ? OFFSET ?`,
@@ -1049,8 +1142,8 @@ export function registerInventoryRoutes({ app, db, requirePermission }) {
           JOIN inventory_warehouses w ON w.id=t.to_warehouse_id AND w.clinic_id=t.clinic_id
           JOIN inventory_warehouses fw ON fw.id=t.from_warehouse_id AND fw.clinic_id=t.clinic_id
           WHERE l.clinic_id=? AND t.status='shipped'
-          GROUP BY l.id
-        ) ORDER BY expectedAt IS NULL,expectedAt,createdAt,documentNumber LIMIT ? OFFSET ?`,
+          GROUP BY l.id, t.id, t.document_number, t.shipped_at, i.name, u.symbol, w.id, w.name, fw.name
+        ) sub ORDER BY sub."expectedAt" IS NULL,sub."expectedAt",sub."createdAt",sub."documentNumber" LIMIT ? OFFSET ?`,
         [current.clinicId, current.clinicId, limit, offset],
       ),
       db.get(
@@ -1058,7 +1151,7 @@ export function registerInventoryRoutes({ app, db, requirePermission }) {
          SELECT COUNT(*) count FROM balances x
          JOIN inventory_batches b ON b.id=x.batch_id AND b.clinic_id=?
          WHERE x.quantity>0.0000001 AND b.expires_at IS NOT NULL
-           AND b.expires_at<=date('now','+' || ? || ' days')`,
+           AND date(b.expires_at)<=date('now','+' || ? || ' days')`,
         [current.clinicId, current.clinicId, expiryDays],
       ),
       db.all(
@@ -1072,7 +1165,7 @@ export function registerInventoryRoutes({ app, db, requirePermission }) {
          JOIN inventory_units u ON u.id=i.storage_unit_id AND u.clinic_id=i.clinic_id
          JOIN inventory_warehouses w ON w.id=x.warehouse_id AND w.clinic_id=b.clinic_id
          WHERE x.quantity>0.0000001 AND b.expires_at IS NOT NULL
-           AND b.expires_at<=date('now','+' || ? || ' days')
+           AND date(b.expires_at)<=date('now','+' || ? || ' days')
          ORDER BY date(b.expires_at),i.name,w.name LIMIT ? OFFSET ?`,
         [current.clinicId, current.clinicId, expiryDays, limit, offset],
       ),
@@ -1263,7 +1356,7 @@ export function registerInventoryRoutes({ app, db, requirePermission }) {
        LEFT JOIN inventory_batches b ON b.id=a.batch_id AND b.clinic_id=l.clinic_id
        LEFT JOIN inventory_transfer_receipts r ON r.allocation_id=a.id AND r.transfer_id=l.transfer_id AND r.clinic_id=l.clinic_id
        WHERE l.clinic_id=? AND l.transfer_id IN (${placeholders})
-       ORDER BY l.rowid,a.rowid`,
+       ORDER BY l.id,a.id`,
       [current.clinicId, ...transfers.map((entry) => entry.id)],
     );
     const linesByTransfer = new Map();
@@ -1427,7 +1520,11 @@ export function registerInventoryRoutes({ app, db, requirePermission }) {
         m.source_type AS sourceType,m.source_id AS sourceId,m.note,m.reverses_movement_id AS reversesMovementId,m.created_at AS createdAt,
         i.id itemId,i.name itemName,u.symbol unit,w.id warehouseId,w.name warehouseName,
         b.batch_number AS batchNumber,b.serial_number AS serialNumber,b.expires_at AS expiresAt,
-        a.name actorName
+        a.name actorName,
+        EXISTS(
+          SELECT 1 FROM inventory_stock_movements rev
+          WHERE rev.clinic_id=m.clinic_id AND rev.reverses_movement_id=m.id
+        ) AS isReversed
        FROM inventory_stock_movements m
        JOIN inventory_items i ON i.id=m.item_id AND i.clinic_id=m.clinic_id
        JOIN inventory_units u ON u.id=i.storage_unit_id AND u.clinic_id=i.clinic_id
@@ -1437,7 +1534,17 @@ export function registerInventoryRoutes({ app, db, requirePermission }) {
        WHERE ${where.join(" AND ")} ORDER BY datetime(m.created_at) DESC,m.id DESC LIMIT ? OFFSET ?`,
       [...params, limit, offset],
     );
-    res.json({ items, page, limit, total: Number(total.count) });
+    res.json({
+      items: items.map((row) => ({
+        ...row,
+        quantityDelta: Number(row.quantityDelta),
+        unitCost: Number(row.unitCost),
+        isReversed: Boolean(row.isReversed),
+      })),
+      page,
+      limit,
+      total: Number(total.count),
+    });
   }));
 
   app.get("/api/inventory/purchases", ...requirePermission("inventory.view"), route(async (req, res) => {
@@ -1459,7 +1566,7 @@ export function registerInventoryRoutes({ app, db, requirePermission }) {
        JOIN inventory_suppliers s ON s.id=p.supplier_id AND s.clinic_id=p.clinic_id
        JOIN inventory_warehouses w ON w.id=p.warehouse_id AND w.clinic_id=p.clinic_id
        LEFT JOIN inventory_purchase_lines l ON l.purchase_id=p.id AND l.clinic_id=p.clinic_id
-       WHERE ${where.join(" AND ")} GROUP BY p.id
+       WHERE ${where.join(" AND ")} GROUP BY p.id, s.id, w.id
        ORDER BY date(p.document_date) DESC,datetime(p.created_at) DESC LIMIT ? OFFSET ?`,
       [...params, limit, offset],
     );
@@ -2232,6 +2339,51 @@ export function registerInventoryRoutes({ app, db, requirePermission }) {
     res.status(201).json({ id });
   }));
 
+  app.patch("/api/inventory/items/:id", ...requirePermission("inventory.manage"), route(async (req, res) => {
+    const current = actor(req);
+    await withTransaction(db, async (tx) => {
+      const item = await tenantRow(tx, "inventory_items", current.clinicId, req.params.id, "Позиция");
+      const name = req.body.name !== undefined ? requiredText(req.body.name, "Название позиции") : item.name;
+      const categoryId = req.body.categoryId !== undefined
+        ? (await activeRow(tx, "inventory_categories", current.clinicId, req.body.categoryId, "Категория")).id
+        : item.category_id;
+      const barcode = req.body.barcode !== undefined ? optionalText(req.body.barcode, 80) : item.barcode;
+      const saleUnitId = req.body.saleUnitId !== undefined
+        ? (await activeRow(tx, "inventory_units", current.clinicId, req.body.saleUnitId, "Единица продажи")).id
+        : item.sale_unit_id;
+      const saleToStorageFactor = req.body.saleToStorageFactor !== undefined
+        ? positiveNumber(req.body.saleToStorageFactor, "Коэффициент продажи")
+        : Number(item.sale_to_storage_factor);
+      const salePrice = req.body.salePrice !== undefined
+        ? positiveNumber(req.body.salePrice, "Цена продажи", { allowZero: true })
+        : Number(item.sale_price);
+      const taxRate = req.body.taxRate !== undefined
+        ? Math.min(100, positiveNumber(req.body.taxRate, "Ставка налога", { allowZero: true }))
+        : Number(item.tax_rate);
+      const minStock = req.body.minStock !== undefined
+        ? positiveNumber(req.body.minStock, "Минимальный остаток", { allowZero: true })
+        : Number(item.min_stock);
+      await tx.run(
+        `UPDATE inventory_items
+         SET name=?,category_id=?,barcode=?,sale_unit_id=?,sale_to_storage_factor=?,
+             sale_price=?,tax_rate=?,min_stock=?,updated_by_account_id=?,updated_at=CURRENT_TIMESTAMP
+         WHERE clinic_id=? AND id=?`,
+        [name, categoryId, barcode, saleUnitId, saleToStorageFactor, salePrice, taxRate, minStock, current.accountId, current.clinicId, item.id],
+      );
+      await audit(tx, req, "update", "inventory_item", item.id, {
+        name,
+        categoryId,
+        barcode,
+        saleUnitId,
+        saleToStorageFactor,
+        salePrice,
+        taxRate,
+        minStock,
+      });
+    });
+    res.json({ id: req.params.id });
+  }));
+
   app.patch("/api/inventory/items/:id/status", ...requirePermission("inventory.manage"), route(async (req, res) => {
     const current = actor(req);
     const status = String(req.body.status || "");
@@ -2268,6 +2420,9 @@ export function registerInventoryRoutes({ app, db, requirePermission }) {
       const item = await activeRow(tx, "inventory_items", current.clinicId, req.body.itemId, "Позиция");
       const warehouse = await activeRow(tx, "inventory_warehouses", current.clinicId, req.body.warehouseId, "Склад");
       const quantity = positiveNumber(req.body.quantity, "Количество");
+      if (item.track_serials && quantity !== 1) {
+        throw problem(400, "serial_quantity_invalid", "Серийная позиция вносится по одной единице на серийный номер");
+      }
       const unitCost = positiveNumber(req.body.unitCost ?? 0, "Себестоимость", { allowZero: true });
       const batch = await findOrCreateBatch(tx, current, item, warehouse, req.body, unitCost);
       const movementId = await appendMovement(tx, current, {
@@ -2305,15 +2460,17 @@ export function registerInventoryRoutes({ app, db, requirePermission }) {
         const tracking = await validateTracking(item, input);
         const subtotal = Math.round(quantity * unitPrice * 100) / 100;
         const taxAmount = Math.round(subtotal * taxRate) / 100;
-        normalizedLines.push({ id: crypto.randomUUID(), item, quantity, unitPrice, taxRate, ...tracking, subtotal, taxAmount, total: subtotal + taxAmount });
+        const lineTotal = Math.round((subtotal + taxAmount) * 100) / 100;
+        normalizedLines.push({ id: crypto.randomUUID(), item, quantity, unitPrice, taxRate, ...tracking, subtotal, taxAmount, total: lineTotal });
       }
-      const subtotal = normalizedLines.reduce((sum, line) => sum + line.subtotal, 0);
-      const taxTotal = normalizedLines.reduce((sum, line) => sum + line.taxAmount, 0);
+      const subtotal = Math.round(normalizedLines.reduce((sum, line) => sum + line.subtotal, 0) * 100) / 100;
+      const taxTotal = Math.round(normalizedLines.reduce((sum, line) => sum + line.taxAmount, 0) * 100) / 100;
+      const grandTotal = Math.round((subtotal + taxTotal) * 100) / 100;
       await tx.run(
         `INSERT INTO inventory_purchase_documents
          (id,clinic_id,supplier_id,warehouse_id,document_number,document_date,expected_at,note,subtotal,tax_total,total,created_by_account_id)
          VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
-        [id, current.clinicId, supplier.id, warehouse.id, requiredText(req.body.documentNumber, "Номер документа", 120), isoDate(req.body.documentDate, "Дата документа", true), isoDate(req.body.expectedAt, "Ожидаемая дата"), optionalText(req.body.note), subtotal, taxTotal, subtotal + taxTotal, current.accountId],
+        [id, current.clinicId, supplier.id, warehouse.id, requiredText(req.body.documentNumber, "Номер документа", 120), isoDate(req.body.documentDate, "Дата документа", true), isoDate(req.body.expectedAt, "Ожидаемая дата"), optionalText(req.body.note), subtotal, taxTotal, grandTotal, current.accountId],
       );
       for (const line of normalizedLines) {
         await tx.run(
@@ -2323,7 +2480,7 @@ export function registerInventoryRoutes({ app, db, requirePermission }) {
           [line.id, current.clinicId, id, line.item.id, line.quantity, line.unitPrice, line.taxRate, line.batchNumber, line.serialNumber, line.expiresAt, line.subtotal, line.taxAmount, line.total],
         );
       }
-      await audit(tx, req, "create", "inventory_purchase", id, { supplierId: supplier.id, warehouseId: warehouse.id, lineCount: normalizedLines.length, total: subtotal + taxTotal });
+      await audit(tx, req, "create", "inventory_purchase", id, { supplierId: supplier.id, warehouseId: warehouse.id, lineCount: normalizedLines.length, total: grandTotal });
     });
     res.status(201).json({ id, status: "draft" });
   }));
@@ -2402,6 +2559,29 @@ export function registerInventoryRoutes({ app, db, requirePermission }) {
       }
       const already = await tx.get("SELECT id FROM inventory_stock_movements WHERE clinic_id=? AND reverses_movement_id=?", [current.clinicId, movement.id]);
       if (already) throw problem(409, "movement_already_reversed", "Движение уже сторнировано");
+      if (Number(movement.quantity_delta) > 0) {
+        const balanceRow = await tx.get(
+          `SELECT COALESCE(SUM(quantity_delta),0) AS onHand
+           FROM inventory_stock_movements
+           WHERE clinic_id=? AND item_id=? AND warehouse_id=? AND batch_id=?`,
+          [current.clinicId, movement.item_id, movement.warehouse_id, movement.batch_id],
+        );
+        const reservedRow = await tx.get(
+          `SELECT COALESCE(SUM(a.quantity),0) AS reserved
+           FROM inventory_reservation_allocations a
+           JOIN inventory_reservations r ON r.id=a.reservation_id AND r.clinic_id=a.clinic_id
+           WHERE a.clinic_id=? AND a.batch_id=? AND r.warehouse_id=? AND r.status='active'`,
+          [current.clinicId, movement.batch_id, movement.warehouse_id],
+        );
+        const available = Number(balanceRow?.onHand || 0) - Number(reservedRow?.reserved || 0);
+        if (available - Number(movement.quantity_delta) < -0.0000001) {
+          throw problem(
+            409,
+            "insufficient_inventory_for_reversal",
+            "Нельзя сторнировать движение: часть партии уже списана, перемещена или зарезервирована",
+          );
+        }
+      }
       const id = await appendMovement(tx, current, {
         itemId: movement.item_id,
         warehouseId: movement.warehouse_id,

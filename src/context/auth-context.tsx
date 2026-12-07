@@ -63,7 +63,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return;
     }
     if (!res.ok) throw new Error('Не удалось восстановить сессию');
-    const data = await res.json();
+    const data = await res.json().catch(() => null);
+    if (!data?.user) throw new Error('Некорректный ответ сервера');
     setUser(data.user);
     setOriginalAdminUser(data.originalAdminUser || null);
   };
@@ -123,10 +124,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   // Загрузка глобальных настроек с бэкенда
   const refreshSettings = async () => {
     try {
-      const res = await fetch('/api/settings');
+      const res = await fetch('/api/settings', { credentials: 'same-origin' });
       if (res.ok) {
-        const data = await res.json();
-        setSettings(data);
+        const data = await res.json().catch(() => null);
+        if (data) setSettings(data);
       }
     } catch (err) {
       console.error('Ошибка загрузки настроек:', err);
@@ -135,7 +136,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const finishLogin = (nextUser: User) => {
     setUser(nextUser);
-    toast.success(`Добро пожаловать, ${nextUser.name}!`);
+    const cleanName = String(nextUser.name || '').replace(/\s*\([^)]*\)\s*$/, '').trim() || nextUser.name;
+    toast.success(`Добро пожаловать, ${cleanName}!`);
   };
 
   // Обычный вход по email или телефону
@@ -195,6 +197,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
     setUser(null);
     setOriginalAdminUser(null);
+    if (window.location.pathname !== '/login' && !window.location.pathname.startsWith('/backoffice2')) {
+      window.history.replaceState(null, '', '/login');
+    }
     toast.success('Вы вышли из системы');
   };
 
@@ -221,6 +226,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       // Сохраняем оригинального админа, если это первая имперсонация
       const adminToSave = originalAdminUser || user;
       setOriginalAdminUser(adminToSave);
+
+      // Сбрасываем путь /backoffice2 на /, чтобы OwnerDashboard не ругался на недоступный раздел
+      window.history.replaceState(null, '', '/');
 
       // Переключаем текущего пользователя на целевого
       setUser(data.user);
@@ -252,6 +260,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       const adminToSave = originalAdminUser || user;
       setOriginalAdminUser(adminToSave);
+      window.history.replaceState(null, '', '/');
       setUser(data.user);
       toast.success(`[РЕЖИМ ПРОСМОТРА] Вход в клинику от имени: ${data.user.name}`);
       return true;

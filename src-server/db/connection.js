@@ -1,6 +1,7 @@
 import sqlite3 from 'sqlite3';
 import { open } from 'sqlite';
 import { recordSlowQuery } from '../telemetry/metrics.js';
+import { openPostgres } from './postgres.js';
 
 const SLOW_QUERY_THRESHOLD_MS = 500;
 
@@ -29,6 +30,7 @@ function withSlowQueryMeasurement(db) {
 }
 
 export function openDatabase(filename = './database.sqlite') {
+  if (process.env.DATABASE_URL) return openPostgres(process.env.DATABASE_URL);
   return open({
     filename,
     driver: sqlite3.Database,

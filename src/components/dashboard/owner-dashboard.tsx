@@ -12,6 +12,7 @@ import React, {
 import { toast } from "sonner";
 import {
   AlertTriangle,
+  ArrowLeft,
   BarChart3,
   Bed,
   Box,
@@ -50,11 +51,11 @@ import {
   PinOff,
   Plug,
   Plus,
-  RefreshCw,
   Rows3,
   Search,
   Settings,
   ShieldCheck,
+  Sparkles,
   Stethoscope,
   Syringe,
   Table2,
@@ -103,9 +104,11 @@ import { WorkflowsSettingsPage } from "@/components/settings/workflows-settings-
 import { IntegrationsSettingsPage } from "@/components/settings/integrations-settings-page";
 import { CustomObjectPage } from "@/components/custom-objects/custom-object-page";
 import { MetadataIcon } from "@/components/metadata/metadata-icon";
-import { setClinicTimezone } from "@/lib/clinic-time";
+import { formatIsoDateRu, formatTimeZoneRu, setClinicTimezone } from "@/lib/clinic-time";
 import { VaccinationsPage } from "@/components/vaccinations/vaccinations-page";
 import { DoctorWorkdayPage } from "@/components/dashboard/doctor-workday-page";
+import { ExecutiveDashboardView } from "@/components/dashboard/executive-dashboard-view";
+import { type OnboardingStatus } from "@/components/dashboard/clinic-onboarding-card";
 import { TasksPage } from "@/components/tasks/tasks-page";
 import { TelephonyPage } from "@/components/telephony/telephony-page";
 import { IncomingCallPanel } from "@/components/telephony/incoming-call-panel";
@@ -123,8 +126,10 @@ const PrintTemplatesPage = lazy(() =>
 
 const settingsNavClass = (active: boolean) =>
   cn(
-    "flex w-auto shrink-0 items-center gap-2.5 whitespace-nowrap rounded-lg px-3 py-2.5 text-left text-sm font-medium transition-colors xl:w-full",
-    active && "bg-muted",
+    "flex w-auto min-w-0 shrink-0 items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] transition-colors lg:w-full",
+    active
+      ? "bg-[#F3F4F6] font-medium text-[#111318]"
+      : "font-normal text-[#525866] hover:bg-[#F9FAFB] hover:text-[#111318]",
   );
 
 function settingsEntryPath(permissions: string[] = []) {
@@ -140,7 +145,7 @@ function settingsEntryPath(permissions: string[] = []) {
   if (allowed.has("workflow.manage") || allowed.has("workflow.run")) return "/settings/workflows";
   if (allowed.has("imports.manage")) return "/settings/imports";
   if (allowed.has("api.manage")) return "/settings/api";
-  if (["ai.use", "ai.clinical", "ai.builder", "ai.manage"].some((permission) => allowed.has(permission))) return "/settings/ai";
+  if (["ai.builder", "ai.manage"].some((permission) => allowed.has(permission))) return "/settings/ai";
   if (allowed.has("staff.manage")) return "/settings/access";
   return null;
 }
@@ -587,26 +592,13 @@ const formatDateTime = (value: string, timeZone?: string) =>
   }).format(new Date(value));
 
 const formatDashboardPeriod = (period: DashboardData["period"]) => {
-  const formatter = new Intl.DateTimeFormat("ru-RU", {
-    timeZone: "UTC",
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-  });
-  const start = new Date(`${period.localStart}T12:00:00Z`);
-  const end = new Date(`${period.localEndInclusive}T12:00:00Z`);
-  return start.getTime() === end.getTime()
-    ? formatter.format(start)
-    : `${formatter.format(start)} — ${formatter.format(end)}`;
+  const start = formatIsoDateRu(period.localStart);
+  const end = formatIsoDateRu(period.localEndInclusive);
+  return start === end ? start : `${start} — ${end}`;
 };
 
-const formatTimeZone = (timeZone: string, instant: string) => {
-  const offset = new Intl.DateTimeFormat("ru-RU", {
-    timeZone,
-    timeZoneName: "shortOffset",
-  }).formatToParts(new Date(instant)).find((part) => part.type === "timeZoneName")?.value;
-  return offset ? `${timeZone} (${offset.replace("GMT", "UTC")})` : timeZone;
-};
+const formatTimeZone = (timeZone: string, instant: string) =>
+  formatTimeZoneRu(timeZone, instant);
 
 const formatShortDate = (value: string) =>
   new Intl.DateTimeFormat("ru-RU", {
@@ -752,7 +744,7 @@ function MetricTile({
       <p
         className={cn(
           "relative shrink-0 truncate font-semibold tracking-tight tabular-nums text-foreground",
-          compact ? "mt-1.5 text-xl xl:text-2xl" : "mt-3 text-2xl xl:text-3xl",
+          compact ? "mt-1 text-lg xl:text-xl" : "mt-2 text-xl xl:text-2xl",
         )}
       >
         {value}
@@ -869,7 +861,7 @@ function OverviewWidget({ data }: { data: DashboardData }) {
   const countDelta = (key: "appointments" | "noShows") => data.summary[key] - comparison[key];
   return (
     <WidgetFrame title="Итоги периода" icon={BarChart3}>
-      <div className="grid h-full grid-cols-2 grid-rows-3 gap-2 lg:grid-cols-3 lg:grid-rows-2">
+      <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-3">
         <MetricTile
           title="Выставлено"
           value={formatMoney(data.summary.revenueTotal)}
@@ -1015,13 +1007,13 @@ function ProblemsWidget({ data, navigate }: { data: DashboardData; navigate: (pa
 
   return (
     <WidgetFrame title="Очередь руководителя" icon={AlertTriangle}>
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+      <div className="grid grid-cols-2 gap-2">
         {problems.map((item) => (
           <div
             key={item.title}
-            className="rounded-lg bg-muted/45 p-3"
+            className="min-w-0 rounded-lg bg-muted/45 p-3"
           >
-            <p className="text-xs text-muted-foreground">{item.title}</p>
+            <p className="break-words text-xs text-muted-foreground">{item.title}</p>
             <p className={cn("mt-1.5 text-2xl font-semibold tabular-nums", item.value > 0 ? item.activeTone : "text-emerald-700")}>
               {item.value}
             </p>
@@ -1065,7 +1057,7 @@ function ProblemsWidget({ data, navigate }: { data: DashboardData; navigate: (pa
           <p className="text-sm font-medium">Просроченные счета</p>
           <div className="mt-2 space-y-2">
             {data.debtors.length ? data.debtors.map((invoice) => (
-              <button key={invoice.id} onClick={() => navigate("/billing")} className="flex w-full items-center justify-between gap-3 rounded-md text-left text-xs hover:bg-muted/60">
+              <button key={invoice.id} onClick={() => navigate(`/billing?invoiceId=${invoice.id}`)} className="flex w-full items-center justify-between gap-3 rounded-md text-left text-xs hover:bg-muted/60">
                 <span className="min-w-0"><span className="block truncate font-medium">{invoice.clientName}{invoice.petName ? ` · ${invoice.petName}` : ""}</span><span className="text-muted-foreground">{invoice.clinicName} · {formatShortDate(invoice.dueDate)}</span></span>
                 <span className="shrink-0 font-medium text-rose-700">{formatMoney(invoice.amount - invoice.paidAmount)}</span>
               </button>
@@ -1565,6 +1557,28 @@ function DashboardWidget({ id, data, size, navigate }: { id: WidgetId; data: Das
   );
 }
 
+const DASHBOARD_FIELD_LABELS: Record<string, string> = {
+  id: "Номер",
+  name: "Название",
+  clinic_id: "Филиал",
+  branch_id: "Филиал",
+  amount: "Сумма счёта",
+  paid_amount: "Оплаченная сумма",
+  invoice_date: "Дата счёта",
+  due_date: "Срок оплаты",
+  appointment_at: "Дата и время приёма",
+  status: "Статус",
+  confirmation_status: "Статус подтверждения",
+  doctor_membership_id: "Врач",
+  starts_at: "Начало смены",
+  ends_at: "Окончание смены",
+  interval_type: "Тип интервала",
+  due_at: "Срок выполнения",
+  quantity: "Текущий остаток",
+  min_quantity: "Минимальный остаток",
+  unit: "Единица измерения",
+};
+
 function WidgetExplanationContent({ explanation, widgetId, period, onNavigate }: {
   explanation: DashboardMetricExplanation;
   widgetId: WidgetId;
@@ -1612,73 +1626,170 @@ function WidgetExplanationContent({ explanation, widgetId, period, onNavigate }:
   };
 
   return (
-    <div className="space-y-5 text-sm text-muted-foreground">
-      <div className="space-y-3">
+    <div className="space-y-5 text-[13px] text-[#525866]">
+      <div className="divide-y divide-[#EEF0F3] rounded-[10px] border border-[#E4E7EC] bg-[#FAFBFB]">
         {explanation.metrics.map((metric) => (
-          <div key={`${metric.label}:${metric.formula}`} className="rounded-lg border border-border bg-muted/30 p-3 leading-6">
-            <p className="font-semibold text-foreground">{metric.label}</p>
-            <p>{metric.formula}</p>
+          <div key={`${metric.label}:${metric.formula}`} className="px-4 py-3 leading-relaxed">
+            <p className="font-semibold text-[#111318]">{metric.label}</p>
+            <p className="mt-0.5 text-[12.5px] text-[#525866]">{metric.formula}</p>
           </div>
         ))}
       </div>
-      <div className="space-y-2" aria-label="Источники данных">
-        <p className="text-xs font-semibold uppercase tracking-wide text-foreground">Источники данных</p>
-        {explanation.sources.map((source) => (
-          <div key={source.object} className="rounded-lg border border-border p-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <p className="text-sm font-semibold text-foreground">{source.label}</p>
-                <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-foreground">{source.object}</code>
+
+      <div className="space-y-3" aria-label="Источники данных">
+        <p className="text-[11.5px] font-semibold uppercase tracking-[0.06em] text-[#868C98]">
+          Источники данных
+        </p>
+        {explanation.sources.map((source) => {
+          const valueHeaders =
+            activeSource === source.object && records.length > 0
+              ? records[0].values.map((v) => v.label)
+              : [];
+          return (
+            <div
+              key={source.object}
+              className="overflow-hidden rounded-[10px] border border-[#E4E7EC] bg-white"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+                <div className="min-w-0">
+                  <p className="text-[13.5px] font-semibold text-[#111318]">{source.label}</p>
+                  <div className="mt-1.5 flex flex-wrap gap-1.5">
+                    {source.fields.map((field) => (
+                      <span
+                        key={field}
+                        className="rounded-md bg-[#F2F4F7] px-2 py-0.5 text-[11.5px] text-[#525866]"
+                      >
+                        {DASHBOARD_FIELD_LABELS[field] || field}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+                {source.canOpen ? (
+                  <button
+                    type="button"
+                    onClick={() => void openSource(source.object)}
+                    className="inline-flex h-8 shrink-0 items-center rounded-lg border border-[#E4E7EC] bg-white px-3 text-[12.5px] font-medium text-[#111318] transition-colors hover:border-[#CBD0D8] hover:bg-[#FAFBFB]"
+                  >
+                    {activeSource === source.object ? "Скрыть записи" : "Показать записи"}
+                  </button>
+                ) : (
+                  <span className="text-[12px] text-[#868C98]">Нет доступа к записям</span>
+                )}
               </div>
-              {source.canOpen ? (
-                <Button type="button" variant="outline" size="sm" onClick={() => void openSource(source.object)}>
-                  {activeSource === source.object ? "Скрыть записи" : "Показать записи"}
-                </Button>
-              ) : (
-                <span className="text-xs">Нет доступа к записям</span>
+
+              {activeSource === source.object && (
+                <div className="border-t border-[#EEF0F3]" aria-live="polite">
+                  {appliedFilter && (
+                    <div className="border-b border-[#EEF0F3] bg-[#FAFBFB] px-4 py-2 text-[12px] text-[#525866] tabular-nums">
+                      <span className="font-medium text-[#111318]">Фильтр:</span>{" "}
+                      {appliedFilter.label} · {formatTimeZoneRu(appliedFilter.timeZone, appliedFilter.asOf)}
+                      {appliedFilter.localStart &&
+                        appliedFilter.localEndInclusive &&
+                        ` · ${formatIsoDateRu(appliedFilter.localStart)} — ${formatIsoDateRu(appliedFilter.localEndInclusive)}`}
+                    </div>
+                  )}
+
+                  {recordsLoading ? (
+                    <p className="py-6 text-center text-[12.5px] text-[#868C98]">
+                      Загружаем записи...
+                    </p>
+                  ) : recordsError ? (
+                    <p className="bg-[#FEF3F2] px-4 py-3 text-[12.5px] text-[#B42318]">
+                      {recordsError}
+                    </p>
+                  ) : records.length === 0 ? (
+                    <p className="py-6 text-center text-[12.5px] text-[#868C98]">
+                      Подходящих записей нет.
+                    </p>
+                  ) : (
+                    <div className="w-full overflow-x-auto">
+                      <table className="w-full border-collapse text-[12.5px]">
+                        <thead>
+                          <tr className="border-b border-[#EEF0F3] bg-[#FAFBFB] text-left text-[11px] font-medium text-[#868C98]">
+                            <th className="px-4 py-2 font-medium">Запись</th>
+                            {valueHeaders.map((header) => (
+                              <th
+                                key={header}
+                                className={cn(
+                                  "whitespace-nowrap px-3 py-2 font-medium",
+                                  ["Выставлено", "Оплачено", "Остаток", "Минимум"].includes(header)
+                                    ? "text-right"
+                                    : "text-left",
+                                )}
+                              >
+                                {header}
+                              </th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#EEF0F3]">
+                          {records.map((record) => (
+                            <tr
+                              key={record.id}
+                              onClick={record.href ? () => onNavigate(record.href!) : undefined}
+                              className={cn(
+                                "transition-colors",
+                                record.href && "cursor-pointer hover:bg-[#F9FAFB]",
+                              )}
+                            >
+                              <td className="min-w-[180px] px-4 py-2.5">
+                                <p className="font-medium text-[#111318]">{record.title}</p>
+                                {record.subtitle && (
+                                  <p className="mt-0.5 text-[11.5px] text-[#868C98]">
+                                    {record.subtitle}
+                                  </p>
+                                )}
+                              </td>
+                              {record.values.map((val) => {
+                                const isNumeric = [
+                                  "Выставлено",
+                                  "Оплачено",
+                                  "Остаток",
+                                  "Минимум",
+                                ].includes(val.label);
+                                const isStatus = val.label === "Статус";
+                                const statusDot =
+                                  val.value === "Оплачен" ||
+                                  val.value === "Подтверждён" ||
+                                  val.value === "Завершён"
+                                    ? "bg-[#0F766E]"
+                                    : val.value === "Просрочен" ||
+                                        val.value === "Неявка" ||
+                                        val.value === "Отменён"
+                                      ? "bg-[#B42318]"
+                                      : "bg-[#98A2B3]";
+                                return (
+                                  <td
+                                    key={`${record.id}:${val.label}`}
+                                    className={cn(
+                                      "whitespace-nowrap px-3 py-2.5",
+                                      isNumeric
+                                        ? "text-right font-medium text-[#111318] tabular-nums"
+                                        : "text-[#525866]",
+                                    )}
+                                  >
+                                    {isStatus ? (
+                                      <span className="inline-flex items-center gap-1.5">
+                                        <span className={cn("size-1.5 rounded-full", statusDot)} />
+                                        {val.value}
+                                      </span>
+                                    ) : (
+                                      val.value
+                                    )}
+                                  </td>
+                                );
+                              })}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
               )}
             </div>
-            <div className="mt-2 flex flex-wrap gap-1.5">
-              {source.fields.map((field) => (
-                <code key={field} className="rounded bg-muted/70 px-1.5 py-0.5 font-mono text-[11px]">{field}</code>
-              ))}
-            </div>
-            {activeSource === source.object && (
-              <div className="mt-3 space-y-2 border-t border-border pt-3" aria-live="polite">
-                {appliedFilter && (
-                  <p className="rounded-md bg-muted/60 px-3 py-2 text-xs">
-                    <b className="font-medium text-foreground">Фильтр:</b> {appliedFilter.label} · {appliedFilter.timeZone}
-                    {appliedFilter.localStart && appliedFilter.localEndInclusive && ` · ${appliedFilter.localStart} — ${appliedFilter.localEndInclusive}`}
-                  </p>
-                )}
-                {recordsLoading ? (
-                  <p className="py-3 text-center text-xs">Загружаем разрешённые записи…</p>
-                ) : recordsError ? (
-                  <p className="rounded-md bg-destructive/10 p-3 text-xs text-destructive">{recordsError}</p>
-                ) : records.length === 0 ? (
-                  <p className="py-3 text-center text-xs">Подходящих записей нет.</p>
-                ) : records.map((record) => {
-                  const content = (
-                    <>
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate font-medium text-foreground">{record.title}</p>
-                        {record.subtitle && <p className="mt-0.5 truncate text-xs">{record.subtitle}</p>}
-                      </div>
-                      <div className="flex flex-wrap justify-start gap-x-3 gap-y-1 text-[11px] sm:justify-end">
-                        {record.values.map((value) => <span key={`${record.id}:${value.label}`}><b className="font-medium text-foreground">{value.label}:</b> {value.value}</span>)}
-                      </div>
-                    </>
-                  );
-                  return record.href ? (
-                    <button key={record.id} type="button" onClick={() => onNavigate(record.href!)} className="flex w-full flex-col items-stretch gap-3 rounded-md border border-border bg-background p-3 text-left hover:bg-muted/50 sm:flex-row sm:items-center">{content}</button>
-                  ) : (
-                    <div key={record.id} className="flex flex-col items-stretch gap-3 rounded-md border border-border bg-background p-3 sm:flex-row sm:items-center">{content}</div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        ))}
+          );
+        })}
       </div>
     </div>
   );
@@ -1886,10 +1997,40 @@ export const OwnerDashboard: React.FC = () => {
   const [isRenameDialogOpen, setIsRenameDialogOpen] = useState(false);
   const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
   const [isProfileMenuOpen, setIsProfileMenuOpen] = useState(false);
+  const [copilotOpen, setCopilotOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [onboarding, setOnboarding] = useState<OnboardingStatus | null>(null);
+  const onboardingDismissKey = `heew.onboarding.dismissed.${user?.subdomain ?? "default"}`;
+  const [onboardingDismissed, setOnboardingDismissed] = useState<boolean>(
+    () => localStorage.getItem(`heew.onboarding.dismissed.${user?.subdomain ?? "default"}`) === "true",
+  );
+  const fetchOnboarding = useCallback(async () => {
+    if (!user?.subdomain || user.role === "client") return;
+    try {
+      const res = await fetch("/api/onboarding/status", { credentials: "same-origin" });
+      if (res.ok) {
+        const payload = await res.json().catch(() => null);
+        if (payload && Array.isArray(payload.steps)) {
+          setOnboarding(payload);
+        }
+      }
+    } catch {
+      // non-blocking onboarding check
+    }
+  }, [user?.subdomain, user?.role]);
+  useEffect(() => {
+    setOnboardingDismissed(localStorage.getItem(onboardingDismissKey) === "true");
+  }, [onboardingDismissKey]);
+  const dismissOnboarding = useCallback(() => {
+    setOnboardingDismissed(true);
+    localStorage.setItem(onboardingDismissKey, "true");
+  }, [onboardingDismissKey]);
   const [renameValue, setRenameValue] = useState("");
   const [draggedWidgetId, setDraggedWidgetId] = useState<string | null>(null);
   const [currentPath, setCurrentPath] = useState(window.location.pathname);
+  useEffect(() => {
+    void fetchOnboarding();
+  }, [fetchOnboarding, currentPath]);
   const [customObjects, setCustomObjects] = useState<Array<{ code: string; pluralLabel: string; icon: string }>>([]);
   const [customObjectsLoaded, setCustomObjectsLoaded] = useState(false);
   const [telephonyEnabled, setTelephonyEnabled] = useState(false);
@@ -1904,16 +2045,23 @@ export const OwnerDashboard: React.FC = () => {
     currentPath === "/pets" || currentPath.startsWith("/pets/");
   const isAppointmentsRoute =
     currentPath === "/appointments" || currentPath.startsWith("/appointments/");
-  const isClientOperationsRoute = currentPath === "/client-operations";
+  const isClientOperationsRoute =
+    currentPath === "/client-operations" ||
+    currentPath === "/communications" ||
+    currentPath === "/engagement";
   const isReceptionRoute = currentPath === "/reception";
   const isUnisenderReportsRoute = currentPath === "/unisender-reports";
-  const isMedicalRoute = currentPath === "/medical-records" || currentPath.startsWith("/medical-records/");
+  const isMedicalRoute = currentPath === "/medical" || currentPath === "/medical-records" || currentPath.startsWith("/medical-records/");
   const isLaboratoryRoute = currentPath === "/laboratory" || currentPath.startsWith("/laboratory/");
   const isTasksRoute = currentPath === "/tasks" || currentPath.startsWith("/tasks/");
   const isTelephonyRoute = currentPath === "/telephony";
   const isBillingRoute = currentPath === "/billing";
   const isInventoryRoute = currentPath === "/inventory";
-  const isInpatientRoute = currentPath === "/hospital" || currentPath.startsWith("/hospital/");
+  const isInpatientRoute =
+    currentPath === "/hospital" ||
+    currentPath.startsWith("/hospital/") ||
+    currentPath === "/inpatient" ||
+    currentPath.startsWith("/inpatient/");
   const isPayrollRoute = currentPath === "/payroll";
   const isReportsRoute = currentPath === "/reports";
   const isProfileRoute = currentPath === "/profile";
@@ -1941,7 +2089,9 @@ export const OwnerDashboard: React.FC = () => {
   const isAppointmentNewRoute = isAppointmentsRoute && currentPath === "/appointments/new";
   const selectedMedicalRecordId = isMedicalRoute ? Number(currentPath.match(/^\/medical-records\/(\d+)/)?.[1]) || null : null;
   const selectedTaskId = isTasksRoute ? Number(currentPath.match(/^\/tasks\/(\d+)/)?.[1]) || null : null;
-  const selectedAdmissionId = isInpatientRoute ? currentPath.match(/^\/hospital\/([0-9a-f-]+)$/i)?.[1] || null : null;
+  const selectedAdmissionId = isInpatientRoute
+    ? currentPath.match(/^\/(?:hospital|inpatient)\/([0-9a-f-]+)$/i)?.[1] || null
+    : null;
   const selectedLaboratoryOrderId = isLaboratoryRoute ? currentPath.match(/^\/laboratory\/([0-9a-f-]{36})/i)?.[1] || null : null;
   const [mobileNavOpen,setMobileNavOpen]=useState(false);
 
@@ -1982,6 +2132,18 @@ export const OwnerDashboard: React.FC = () => {
     if (!user) return;
 
     const permissions = user.permissions;
+    if (
+      currentPath === "/settings" &&
+      !permissions.includes("clinic_settings.manage") &&
+      availableSettingsPath
+    ) {
+      window.history.replaceState({}, "", availableSettingsPath);
+      setCurrentPath(availableSettingsPath);
+      return;
+    }
+    const canManageAiSettings = permissions.some((permission) =>
+      ["ai.builder", "ai.manage"].includes(permission),
+    );
     const canOpenSettings =
       ((currentPath === "/settings/general" || currentPath === "/settings") &&
         permissions.includes("clinic_settings.manage")) ||
@@ -1996,15 +2158,16 @@ export const OwnerDashboard: React.FC = () => {
       (currentPath === "/settings/integrations" &&
         (permissions.includes("communications.manage") ||
           permissions.includes("telephony.manage") ||
-          permissions.some((permission) => ["ai.use", "ai.clinical", "ai.builder", "ai.manage"].includes(permission)))) ||
+          canManageAiSettings)) ||
       (currentPath === "/settings/views-layouts" &&
         (permissions.includes("views.manage") || permissions.includes("layouts.manage"))) ||
-      (currentPath === "/settings/objects" && permissions.includes("objects.manage")) ||
+      ((currentPath === "/settings/objects" || currentPath === "/settings/custom-objects") &&
+        permissions.includes("objects.manage")) ||
       (currentPath === "/settings/imports" && permissions.includes("imports.manage")) ||
       (currentPath === "/settings/api" && permissions.includes("api.manage")) ||
       (currentPath === "/settings/workflows" &&
         (permissions.includes("workflow.manage") || permissions.includes("workflow.run"))) ||
-      (currentPath === "/settings/ai" && permissions.some((permission) => ["ai.use", "ai.clinical", "ai.builder", "ai.manage"].includes(permission))) ||
+      (currentPath === "/settings/ai" && canManageAiSettings) ||
       (currentPath === "/settings/access" && permissions.includes("staff.manage"));
     const routeAllowed =
       (isDashboardRoute && canViewDashboard) ||
@@ -2068,6 +2231,7 @@ export const OwnerDashboard: React.FC = () => {
       toast.error("Раздел недоступен. Открыт первый доступный раздел.");
     }
   }, [
+    availableSettingsPath,
     canViewDashboard,
     currentPath,
     isAppointmentsRoute,
@@ -2157,11 +2321,20 @@ export const OwnerDashboard: React.FC = () => {
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === "k") { e.preventDefault(); setSearchOpen(o => !o); }
+      if (e.key === "Escape") setMobileNavOpen(false);
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); setSearchOpen(o => !o); }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "j" && user?.permissions.includes("ai.use")) { e.preventDefault(); setCopilotOpen(o => !o); }
     };
+    const openCopilotHandler = () => {
+      if (user?.permissions.includes("ai.use")) setCopilotOpen(true);
+    };
+    window.addEventListener("heew:open-copilot", openCopilotHandler);
     document.addEventListener("keydown", handler);
-    return () => document.removeEventListener("keydown", handler);
-  }, []);
+    return () => {
+      window.removeEventListener("heew:open-copilot", openCopilotHandler);
+      document.removeEventListener("keydown", handler);
+    };
+  }, [user?.permissions]);
 
   useEffect(() => {
     setDashboardStorageReady(false);
@@ -2442,6 +2615,7 @@ export const OwnerDashboard: React.FC = () => {
     }
     const nextTabs = tabs.filter((tab) => tab.id !== activeTab.id);
     updateTabs(nextTabs, nextTabs[0].id);
+    setIsDashboardEditing(false);
     setIsDeleteDialogOpen(false);
   };
 
@@ -2556,7 +2730,7 @@ export const OwnerDashboard: React.FC = () => {
       items: [
         { id: "appointments", label: "Расписание", path: "/appointments", icon: CalendarDays, active: isAppointmentsRoute, visible: Boolean(user?.permissions.includes("appointments.view")) },
         { id: "reception", label: "Регистратура", path: "/reception", icon: UserRound, active: isReceptionRoute, visible: Boolean(user?.permissions.includes("reception.view")) },
-        { id: "tasks", label: user?.role === "doctor" ? "Мои дела" : "Поручения", path: "/tasks", icon: ListTodo, active: isTasksRoute, visible: Boolean(user?.permissions.includes("tasks.view")) },
+        { id: "tasks", label: "Задачи", path: "/tasks", icon: ListTodo, active: isTasksRoute, visible: Boolean(user?.permissions.includes("tasks.view")) },
       ],
     },
     {
@@ -2565,7 +2739,7 @@ export const OwnerDashboard: React.FC = () => {
       items: [
         { id: "clients", label: "Клиенты", path: "/clients", icon: Users, active: isClientsRoute, visible: Boolean(user?.permissions.includes("clients.view")) },
         { id: "pets", label: "Питомцы", path: "/pets", icon: PawPrint, active: isPetsRoute, visible: Boolean(user?.permissions.includes("pets.view")) },
-        { id: "communications", label: "Коммуникации", path: "/client-operations", icon: MessageSquareText, active: isClientOperationsRoute, visible: Boolean(user?.permissions.includes("communications.view")) },
+        { id: "communications", label: "Коммуникации", path: "/client-operations", icon: MessageSquareText, active: isClientOperationsRoute, visible: user?.role !== "doctor" && Boolean(user?.permissions.includes("communications.view")) },
         { id: "mailing-reports", label: "Отчёты рассылок", path: "/unisender-reports", icon: ChartLine, active: isUnisenderReportsRoute, visible: Boolean(user?.permissions.includes("communications.view") && unisenderReportsEnabled) },
         { id: "telephony", label: "Телефония", path: "/telephony", icon: PhoneCall, active: isTelephonyRoute, visible: Boolean(user?.permissions.includes("telephony.view") && telephonyEnabled) },
       ],
@@ -2585,7 +2759,7 @@ export const OwnerDashboard: React.FC = () => {
       label: "Учёт",
       items: [
         { id: "billing", label: "Финансы", path: "/billing", icon: CreditCard, active: isBillingRoute, visible: Boolean(user?.permissions.some((permission) => permission.startsWith("billing."))) },
-        { id: "inventory", label: "Склад", path: "/inventory", icon: Package, active: isInventoryRoute, visible: Boolean(user?.permissions.includes("inventory.view")) },
+        { id: "inventory", label: "Склад", path: "/inventory", icon: Package, active: isInventoryRoute, visible: (user?.role !== "doctor" || Boolean(user?.permissions.includes("inventory.manage"))) && Boolean(user?.permissions.includes("inventory.view")) },
         { id: "payroll", label: user?.permissions.includes("payroll.view") ? "Зарплата" : "Моя зарплата", path: "/payroll", icon: WalletCards, active: isPayrollRoute, visible: Boolean(user?.permissions.includes("payroll.view") || user?.permissions.includes("payroll.self.view")) },
       ],
     },
@@ -2605,20 +2779,258 @@ export const OwnerDashboard: React.FC = () => {
     .filter((section) => section.items.length > 0);
 
   return (
-    <div className="min-h-screen overflow-x-hidden bg-zinc-50 text-foreground">
-      {mobileNavOpen&&<button className="fixed inset-0 z-20 bg-black/35 lg:hidden" aria-label="Закрыть меню" onClick={()=>setMobileNavOpen(false)}/>}<aside className={cn("fixed inset-y-0 left-0 z-30 w-64 border-r border-border bg-card lg:flex lg:flex-col",mobileNavOpen?"flex flex-col":"hidden")}>
-        <div className="flex h-12 items-center gap-3 border-b border-border px-5">
-          <img src="/favicon.svg" alt="" className="size-7 shrink-0" />
-          <p className="truncate text-sm font-semibold">Heew</p>
+    <div className="min-h-screen overflow-x-hidden bg-background text-foreground">
+      {mobileNavOpen&&<button className="fixed inset-0 z-20 bg-black/35 lg:hidden" aria-label="Закрыть меню" onClick={()=>setMobileNavOpen(false)}/>}<aside className={cn("fixed inset-y-0 left-0 z-30 w-60 border-r border-[#E4E7EC] bg-white lg:flex lg:flex-col",mobileNavOpen?"flex flex-col":"hidden")}>
+        {isSettingsRoute ? (
+          <>
+            <div className="flex h-13 items-center border-b border-[#EEF0F3] px-3">
+              <button
+                type="button"
+                onClick={() => navigate("/")}
+                className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-[13px] font-medium text-[#525866] transition-colors hover:bg-[#F3F4F6] hover:text-[#111318]"
+              >
+                <ArrowLeft className="size-4 shrink-0" />
+                <span className="truncate">Вернуться в CRM</span>
+              </button>
+            </div>
+            <nav
+              className="flex-1 space-y-4 overflow-y-auto px-2.5 py-3"
+              aria-label="Навигация настроек"
+            >
+              {(user?.permissions.includes("clinic_settings.manage") ||
+                user?.permissions.includes("documents.manage") ||
+                user?.permissions.includes("appointment_reasons.manage") ||
+                user?.permissions.includes("resources.manage")) && (
+                <div>
+                  <p className="mb-1 px-2.5 text-[10px] font-semibold uppercase tracking-[0.1em] text-[#868C98]">
+                    Клиника
+                  </p>
+                  <div className="space-y-0.5">
+                    {user?.permissions.includes("clinic_settings.manage") && (
+                      <button
+                        type="button"
+                        onClick={() => navigate("/settings/general")}
+                        className={settingsNavClass(
+                          currentPath === "/settings/general" ||
+                            currentPath === "/settings",
+                        )}
+                      >
+                        <Settings className="size-4 shrink-0" />
+                        <span className="truncate">Основные и филиалы</span>
+                      </button>
+                    )}
+                    {user?.permissions.includes("documents.manage") && (
+                      <button
+                        type="button"
+                        onClick={() => navigate("/settings/documents")}
+                        className={settingsNavClass(
+                          currentPath === "/settings/documents" ||
+                            currentPath === "/documents",
+                        )}
+                      >
+                        <FileText className="size-4 shrink-0" />
+                        <span className="truncate">Документы и печать</span>
+                      </button>
+                    )}
+                    {user?.permissions.includes(
+                      "appointment_reasons.manage",
+                    ) && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          navigate("/settings/appointment-reasons")
+                        }
+                        className={settingsNavClass(
+                          currentPath === "/settings/appointment-reasons",
+                        )}
+                      >
+                        <CalendarDays className="size-4 shrink-0" />
+                        <span className="truncate">Причины приёма</span>
+                      </button>
+                    )}
+                    {user?.permissions.includes("resources.manage") && (
+                      <button
+                        type="button"
+                        onClick={() => navigate("/settings/resources")}
+                        className={settingsNavClass(
+                          currentPath === "/settings/resources",
+                        )}
+                      >
+                        <Building2 className="size-4 shrink-0" />
+                        <span className="truncate">Кабинеты и ресурсы</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {user?.permissions.includes("staff.manage") && (
+                <div>
+                  <p className="mb-1 px-2.5 text-[10px] font-semibold uppercase tracking-[0.1em] text-[#868C98]">
+                    Команда и доступ
+                  </p>
+                  <div className="space-y-0.5">
+                    <button
+                      type="button"
+                      onClick={() => navigate("/settings/access")}
+                      className={settingsNavClass(
+                        currentPath === "/settings/access",
+                      )}
+                    >
+                      <ShieldCheck className="size-4 shrink-0" />
+                      <span className="truncate">Роли и сотрудники</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {(user?.permissions.includes("communications.manage") ||
+                user?.permissions.includes("telephony.manage") ||
+                user?.permissions.some((permission) =>
+                  ["ai.builder", "ai.manage"].includes(permission),
+                ) ||
+                user?.permissions.includes("imports.manage")) && (
+                <div>
+                  <p className="mb-1 px-2.5 text-[10px] font-semibold uppercase tracking-[0.1em] text-[#868C98]">
+                    Интеграции и данные
+                  </p>
+                  <div className="space-y-0.5">
+                    {(user?.permissions.includes("communications.manage") ||
+                      user?.permissions.includes("telephony.manage") ||
+                      user?.permissions.some((permission) =>
+                        ["ai.builder", "ai.manage"].includes(permission),
+                      )) && (
+                      <button
+                        type="button"
+                        onClick={() => navigate("/settings/integrations")}
+                        className={settingsNavClass(
+                          [
+                            "/settings/integrations",
+                            "/settings/telephony",
+                            "/settings/ai",
+                          ].includes(currentPath),
+                        )}
+                      >
+                        <Plug className="size-4 shrink-0" />
+                        <span className="truncate">Интеграции</span>
+                      </button>
+                    )}
+                    {user?.permissions.includes("imports.manage") && (
+                      <button
+                        type="button"
+                        onClick={() => navigate("/settings/imports")}
+                        className={settingsNavClass(
+                          currentPath === "/settings/imports",
+                        )}
+                      >
+                        <FileUp className="size-4 shrink-0" />
+                        <span className="truncate">Импорт данных</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {(user?.permissions.includes("views.manage") ||
+                user?.permissions.includes("layouts.manage") ||
+                user?.permissions.includes("objects.manage") ||
+                user?.permissions.includes("workflow.manage") ||
+                user?.permissions.includes("workflow.run") ||
+                user?.permissions.includes("api.manage")) && (
+                <details
+                  className="group border-t border-[#EEF0F3] pt-3"
+                  open={[
+                    "/settings/views-layouts",
+                    "/settings/objects",
+                    "/settings/custom-objects",
+                    "/settings/workflows",
+                    "/settings/api",
+                  ].includes(currentPath)}
+                >
+                  <summary className="mb-1 flex cursor-pointer list-none items-center justify-between px-2.5 text-[10px] font-semibold uppercase tracking-[0.1em] text-[#868C98] hover:text-[#111318]">
+                    <span>Расширенные</span>
+                    <ChevronDown className="size-3.5 transition-transform group-open:rotate-180" />
+                  </summary>
+                  <div className="mt-1 space-y-0.5">
+                    {(user?.permissions.includes("views.manage") ||
+                      user?.permissions.includes("layouts.manage")) && (
+                      <button
+                        type="button"
+                        onClick={() => navigate("/settings/views-layouts")}
+                        className={settingsNavClass(
+                          currentPath === "/settings/views-layouts",
+                        )}
+                      >
+                        <Columns3 className="size-4 shrink-0" />
+                        <span className="truncate">Макеты карточек</span>
+                      </button>
+                    )}
+                    {user?.permissions.includes("objects.manage") && (
+                      <button
+                        type="button"
+                        onClick={() => navigate("/settings/objects")}
+                        className={settingsNavClass(
+                          currentPath === "/settings/objects" ||
+                            currentPath === "/settings/custom-objects",
+                        )}
+                      >
+                        <Box className="size-4 shrink-0" strokeWidth={2} />
+                        <span className="truncate">Свои объекты</span>
+                      </button>
+                    )}
+                    {(user?.permissions.includes("workflow.manage") ||
+                      user?.permissions.includes("workflow.run")) && (
+                      <button
+                        type="button"
+                        onClick={() => navigate("/settings/workflows")}
+                        className={settingsNavClass(
+                          currentPath === "/settings/workflows",
+                        )}
+                      >
+                        <GitBranch className="size-4 shrink-0" />
+                        <span className="truncate">Автоматизации</span>
+                      </button>
+                    )}
+                    {user?.permissions.includes("api.manage") && (
+                      <button
+                        type="button"
+                        onClick={() => navigate("/settings/api")}
+                        className={settingsNavClass(
+                          currentPath === "/settings/api",
+                        )}
+                      >
+                        <KeyRound className="size-4 shrink-0" />
+                        <span className="truncate">Внешний API</span>
+                      </button>
+                    )}
+                  </div>
+                </details>
+              )}
+            </nav>
+          </>
+        ) : (
+          <>
+        <div className="flex h-13 items-center justify-between gap-2 border-b border-[#EEF0F3] px-4">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <img src="/favicon.svg" alt="" className="size-7 shrink-0" />
+            <div className="min-w-0">
+              <p className="truncate font-heading text-sm font-semibold leading-none tracking-[-0.015em] text-[#111318]">Heew</p>
+              <p className="mt-0.5 truncate text-[11px] text-[#868C98]">
+                {user?.clinic_name && !/^Клиника\s+[a-z0-9_-]+$/i.test(user.clinic_name)
+                  ? user.clinic_name
+                  : data?.clinics?.[0]?.name?.split(" ")[0] || user?.clinic_name || "Клиника"}
+              </p>
+            </div>
+          </div>
         </div>
 
-        <nav className="flex-1 space-y-4 overflow-y-auto p-3" aria-label="Основная навигация">
+        <nav className="flex-1 space-y-4 overflow-y-auto px-2.5 py-3" aria-label="Основная навигация">
           {navigationSections.map((section) => (
             <section key={section.id} aria-labelledby={`navigation-${section.id}`}>
-              <h2 id={`navigation-${section.id}`} className="mb-1 px-3 text-[10px] font-semibold uppercase tracking-[0.12em] text-muted-foreground/75">
+              <h2 id={`navigation-${section.id}`} className="mb-1 px-2.5 text-[10px] font-semibold uppercase tracking-[0.1em] text-[#868C98]">
                 {section.label}
               </h2>
-              <div className="space-y-1">
+              <div className="space-y-0.5">
                 {section.items.map((item) => {
                   const Icon = item.icon;
                   return (
@@ -2627,11 +3039,24 @@ export const OwnerDashboard: React.FC = () => {
                       type="button"
                       onClick={() => navigate(item.path)}
                       className={cn(
-                        "flex min-h-9 w-full items-center gap-2 rounded-lg px-3 text-left text-sm font-medium",
-                        item.active ? "bg-zinc-900 text-white" : "text-muted-foreground hover:bg-muted hover:text-foreground",
+                        "group flex min-h-8 w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[13px] transition-colors",
+                        item.active
+                          ? "bg-[#F3F4F6] font-medium text-[#111318]"
+                          : "font-normal text-[#525866] hover:bg-[#F9FAFB] hover:text-[#111318]",
                       )}
                     >
-                      {Icon ? <Icon className="size-4 shrink-0" /> : <MetadataIcon code={item.metadataIcon} />}
+                      {Icon ? (
+                        <Icon
+                          className={cn(
+                            "size-4 shrink-0 transition-colors",
+                            item.active
+                              ? "text-[#111318]"
+                              : "text-[#868C98] group-hover:text-[#111318]",
+                          )}
+                        />
+                      ) : (
+                        <MetadataIcon code={item.metadataIcon} />
+                      )}
                       <span className="truncate">{item.label}</span>
                     </button>
                   );
@@ -2639,206 +3064,65 @@ export const OwnerDashboard: React.FC = () => {
               </div>
             </section>
           ))}
-          <div className="hidden" aria-hidden="true">
-          {canViewDashboard && (
-            <button
-              onClick={() => navigate("/")}
-              className={cn(
-                "flex h-9 w-full items-center gap-2 rounded-lg px-3 text-sm font-medium",
-                isDashboardRoute
-                  ? "bg-zinc-900 text-white"
-                  : "text-muted-foreground hover:bg-muted hover:text-foreground",
-              )}
-            >
-              <LayoutDashboard className="size-4" />
-              Дашборд
-            </button>
-          )}
-          {user?.role === "doctor" && user.permissions.includes("appointments.view") && (
-            <button
-              onClick={() => navigate("/workday")}
-              className={cn(
-                "flex h-9 w-full items-center gap-2 rounded-lg px-3 text-sm font-medium",
-                isDoctorWorkdayRoute
-                  ? "bg-zinc-900 text-white"
-                  : "text-muted-foreground hover:bg-muted hover:text-foreground",
-              )}
-            >
-              <Stethoscope className="size-4" />
-              Мой день
-            </button>
-          )}
-          {user?.permissions.includes("clients.view") && (
-            <button
-              onClick={() => navigate("/clients")}
-              className={cn(
-                "flex h-9 w-full items-center gap-2 rounded-lg px-3 text-sm font-medium",
-                isClientsRoute
-                  ? "bg-zinc-900 text-white"
-                  : "text-muted-foreground hover:bg-muted hover:text-foreground",
-              )}
-            >
-              <Users className="size-4" />
-              Клиенты
-            </button>
-          )}
-          {user?.permissions.includes("pets.view") && (
-            <button
-              onClick={() => navigate("/pets")}
-              className={cn(
-                "flex h-9 w-full items-center gap-2 rounded-lg px-3 text-sm font-medium",
-                isPetsRoute
-                  ? "bg-zinc-900 text-white"
-                  : "text-muted-foreground hover:bg-muted hover:text-foreground",
-              )}
-            >
-              <PawPrint className="size-4" />
-              Питомцы
-            </button>
-          )}
-          {user?.permissions.includes("appointments.view") && (
-            <button
-              onClick={() => navigate("/appointments")}
-              className={cn(
-                "flex h-9 w-full items-center gap-2 rounded-lg px-3 text-sm font-medium",
-                isAppointmentsRoute
-                  ? "bg-zinc-900 text-white"
-                  : "text-muted-foreground hover:bg-muted hover:text-foreground",
-              )}
-            >
-              <CalendarDays className="size-4" />
-              Приемы
-            </button>
-          )}
-          {user?.permissions.includes("reception.view") && (
-            <button onClick={() => navigate("/reception")} className={cn("flex h-9 w-full items-center gap-2 rounded-lg px-3 text-sm font-medium", isReceptionRoute ? "bg-zinc-900 text-white" : "text-muted-foreground hover:bg-muted hover:text-foreground")}>
-              <UserRound className="size-4" />
-              Регистратура
-            </button>
-          )}
-          {user?.permissions.includes("communications.view") && (
-            <button onClick={() => navigate("/client-operations")} className={cn("flex h-9 w-full items-center gap-2 rounded-lg px-3 text-sm font-medium", isClientOperationsRoute ? "bg-zinc-900 text-white" : "text-muted-foreground hover:bg-muted hover:text-foreground")}>
-              <MessageSquareText className="size-4" />
-              Клиентские операции
-            </button>
-          )}
-          {user?.permissions.includes("communications.view") && unisenderReportsEnabled && (
-            <button onClick={() => navigate("/unisender-reports")} className={cn("flex h-9 w-full items-center gap-2 rounded-lg px-3 text-sm font-medium", isUnisenderReportsRoute ? "bg-zinc-900 text-white" : "text-muted-foreground hover:bg-muted hover:text-foreground")}>
-              <ChartLine className="size-4" />
-              Отчеты UniSender
-            </button>
-          )}
-          {user?.permissions.includes("medical_records.view") && (
-            <button
-              onClick={() => navigate("/medical-records")}
-              className={cn(
-                "flex h-9 w-full items-center gap-2 rounded-lg px-3 text-sm font-medium",
-                isMedicalRoute
-                  ? "bg-zinc-900 text-white"
-                  : "text-muted-foreground hover:bg-muted hover:text-foreground",
-              )}
-            >
-              <FileHeart className="size-4" />
-              Медкарты
-            </button>
-          )}
-          {user?.permissions.includes("tasks.view") && (
-            <button
-              onClick={() => navigate("/tasks")}
-              className={cn(
-                "flex h-9 w-full items-center gap-2 rounded-lg px-3 text-sm font-medium",
-                isTasksRoute
-                  ? "bg-zinc-900 text-white"
-                  : "text-muted-foreground hover:bg-muted hover:text-foreground",
-              )}
-            >
-              <ListTodo className="size-4" />
-              {user?.role === "doctor" ? "Мои дела" : "Поручения"}
-            </button>
-          )}
-          {user?.permissions.includes("telephony.view") && telephonyEnabled && (
-            <button
-              onClick={() => navigate("/telephony")}
-              className={cn(
-                "flex h-9 w-full items-center gap-2 rounded-lg px-3 text-sm font-medium",
-                isTelephonyRoute
-                  ? "bg-zinc-900 text-white"
-                  : "text-muted-foreground hover:bg-muted hover:text-foreground",
-              )}
-            >
-              <PhoneCall className="size-4" />
-              Телефония
-            </button>
-          )}
-          {user?.permissions.includes("vaccinations.view") && (
-            <button
-              onClick={() => navigate("/vaccinations")}
-              className={cn(
-                "flex h-9 w-full items-center gap-2 rounded-lg px-3 text-sm font-medium",
-                isVaccinationsRoute
-                  ? "bg-zinc-900 text-white"
-                  : "text-muted-foreground hover:bg-muted hover:text-foreground",
-              )}
-            >
-              <Syringe className="size-4" />
-              Вакцинации
-            </button>
-          )}
-          {user?.permissions.some((permission) =>
-            permission.startsWith("billing."),
-          ) && (
-            <button
-              onClick={() => navigate("/billing")}
-              className={cn(
-                "flex h-9 w-full items-center gap-2 rounded-lg px-3 text-sm font-medium",
-                isBillingRoute
-                  ? "bg-zinc-900 text-white"
-                  : "text-muted-foreground hover:bg-muted hover:text-foreground",
-              )}
-            >
-              <CreditCard className="size-4" />
-              Финансы
-            </button>
-          )}
-          {customObjects.map((object) => (
-            <button
-              key={object.code}
-              onClick={() => navigate(`/objects/${object.code}`)}
-              className={cn(
-                "flex h-9 w-full items-center gap-2 rounded-lg px-3 text-sm font-medium",
-                customObjectCode === object.code
-                  ? "bg-zinc-900 text-white"
-                  : "text-muted-foreground hover:bg-muted hover:text-foreground",
-              )}
-            >
-              <MetadataIcon code={object.icon} />
-              <span className="truncate">{object.pluralLabel}</span>
-            </button>
-          ))}
-          {user?.permissions.includes("inventory.view") && (
-            <button onClick={() => navigate("/inventory")} className={cn("flex h-9 w-full items-center gap-2 rounded-lg px-3 text-sm font-medium", isInventoryRoute ? "bg-zinc-900 text-white" : "text-muted-foreground hover:bg-muted hover:text-foreground")}>
-              <Package className="size-4" />
-              Склад
-            </button>
-          )}
-          </div>
         </nav>
 
-        {availableSettingsPath && <div className="border-t border-border p-3">
-            <Button
-              variant={isSettingsRoute ? "secondary" : "ghost"}
-              className="mb-1 w-full justify-start"
+        {onboarding && !onboarding.allDone && !onboardingDismissed && (
+          <div className="border-t border-[#EEF0F3] px-2.5 py-2.5">
+            <button
+              type="button"
+              onClick={() => {
+                const nextStep = onboarding.steps.find((step) => !step.done);
+                if (isDashboardRoute && nextStep) {
+                  navigate(nextStep.href);
+                } else {
+                  navigate("/");
+                }
+              }}
+              className="w-full rounded-lg border border-[#E4E7EC] bg-[#FAFBFB] p-2.5 text-left transition-colors hover:border-[#CFD5DF] hover:bg-white"
+            >
+              <div className="flex items-center justify-between gap-2 text-[11.5px]">
+                <span className="font-semibold text-[#111318]">Запуск клиники</span>
+                <span className="font-medium text-[#0F766E] tabular-nums">
+                  {onboarding.completedCount}/{onboarding.totalCount}
+                </span>
+              </div>
+              <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-[#ECEEF2]">
+                <div
+                  className="h-full rounded-full bg-[#0F766E] transition-all"
+                  style={{
+                    width: `${Math.max(8, Math.round((onboarding.completedCount / Math.max(1, onboarding.totalCount)) * 100))}%`,
+                  }}
+                />
+              </div>
+              <p className="mt-1.5 truncate text-[11px] text-[#525866]">
+                Далее: {onboarding.steps.find((step) => !step.done)?.title || "Обзор"}
+              </p>
+            </button>
+          </div>
+        )}
+
+        {availableSettingsPath && <div className="border-t border-[#EEF0F3] p-2.5">
+            <button
+              type="button"
+              className={cn(
+                "group flex min-h-8 w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[13px] transition-colors",
+                isSettingsRoute
+                  ? "bg-[#F3F4F6] font-medium text-[#111318]"
+                  : "font-normal text-[#525866] hover:bg-[#F9FAFB] hover:text-[#111318]",
+              )}
               onClick={() => navigate(availableSettingsPath)}
             >
-              <Settings className="size-4" />
+              <Settings className={cn("size-4 shrink-0 transition-colors", isSettingsRoute ? "text-[#111318]" : "text-[#868C98] group-hover:text-[#111318]")} />
               Настройки
-            </Button>
+            </button>
         </div>}
+          </>
+        )}
       </aside>
 
-      <div className="lg:pl-64">
-        <header className="sticky top-0 z-20 border-b border-border bg-card">
-          <div className="flex h-12 items-stretch justify-between"><Button variant="ghost" size="icon" className="m-2 mr-0 lg:hidden" aria-label="Открыть меню" onClick={()=>setMobileNavOpen(true)}><Menu/></Button>
+      <div className="min-w-0 lg:pl-60">
+        <header className="sticky top-0 z-20 border-b border-border/80 bg-card/90 backdrop-blur-md">
+          <div className="flex h-13 items-stretch justify-between"><Button variant="ghost" size="icon" className="m-2 mr-0 lg:hidden" aria-label="Открыть меню" onClick={()=>setMobileNavOpen(true)}><Menu/></Button>
             <div className="flex min-w-0 flex-1 items-stretch overflow-x-auto">
               {isProfileRoute ? (
                 <div className="flex h-full items-center gap-2 px-4 text-sm font-medium"><UserRound className="size-4 text-muted-foreground" />Мой профиль</div>
@@ -2882,7 +3166,7 @@ export const OwnerDashboard: React.FC = () => {
               ) : isTasksRoute ? (
                 <div className="flex h-full items-center gap-2 px-4 text-sm font-medium">
                   <ListTodo className="size-4 text-muted-foreground" />
-                  {user?.role === "doctor" ? "Мои дела" : "Контроль поручений"}
+                  Задачи
                 </div>
               ) : isTelephonyRoute ? (
                 <div className="flex h-full items-center gap-2 px-4 text-sm font-medium">
@@ -2909,6 +3193,11 @@ export const OwnerDashboard: React.FC = () => {
                   <Bed className="size-4 text-muted-foreground" />
                   Стационар
                 </div>
+              ) : isReportsRoute ? (
+                <div className="flex h-full items-center gap-2 px-4 text-sm font-medium">
+                  <BarChart3 className="size-4 text-muted-foreground" />
+                  Отчёты
+                </div>
               ) : isPayrollRoute ? (
                 <div className="flex h-full items-center gap-2 px-4 text-sm font-medium">
                   <WalletCards className="size-4 text-muted-foreground" />
@@ -2930,21 +3219,24 @@ export const OwnerDashboard: React.FC = () => {
                   Настройки
                 </div>
               ) : (
-                tabs.map((tab) => (
+                tabs.map((tab, idx) => (
                   <button
                     key={tab.id}
-                    onClick={() => setActiveTabId(tab.id)}
+                    onClick={() => {
+                      setActiveTabId(tab.id);
+                      if (idx === 0) setIsDashboardEditing(false);
+                    }}
                     className={cn(
-                      "flex h-full min-w-32 max-w-52 items-center gap-2 border-x border-y-0 px-3 text-sm transition-colors",
+                      "flex h-full min-w-28 max-w-52 items-center gap-2 border-b-2 border-r border-r-border/60 px-3.5 text-sm transition-colors",
                       tab.id === activeTab.id
-                        ? "border-border bg-zinc-50 text-foreground"
-                        : "border-transparent bg-transparent text-muted-foreground hover:border-border hover:bg-muted hover:text-foreground",
+                        ? "border-b-[#111318] bg-white font-semibold text-[#111318]"
+                        : "border-b-transparent bg-transparent font-medium text-muted-foreground hover:bg-muted/60 hover:text-foreground",
                     )}
                   >
-                    {tab.pinned && <Pin className="size-3.5" />}
-                    <span className="truncate">{tab.title}</span>
-                    {tab.visibility === "personal" && (
-                      <span className="rounded-full bg-muted px-1.5 py-0.5 text-[9px] font-medium text-muted-foreground">Личный</span>
+                    {tab.pinned && idx > 0 && <Pin className="size-3.5" />}
+                    <span className="truncate">{idx === 0 && tab.title === "Основной" ? "Обзор" : tab.title}</span>
+                    {tab.visibility === "personal" && idx > 0 && (
+                      <span className="rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">Личный</span>
                     )}
                   </button>
                 ))
@@ -2964,16 +3256,20 @@ export const OwnerDashboard: React.FC = () => {
             </div>
 
             <button
+              type="button"
               onClick={() => setSearchOpen(true)}
-              className="hidden h-full shrink-0 items-center gap-2.5 border-x border-border px-4 text-sm text-muted-foreground hover:bg-muted/50 lg:flex lg:min-w-56"
+              aria-label="Поиск по клинике"
+              className="flex h-full shrink-0 items-center gap-2.5 border-x border-border px-3 text-sm text-muted-foreground hover:bg-muted/50 lg:min-w-56 lg:px-4"
             >
-              <Search className="size-4" />
-              <span className="flex-1 text-left">Поиск по клинике…</span>
-              <kbd className="pointer-events-none rounded-md border bg-muted px-1.5 py-0.5 text-[10px] font-medium">⌘K</kbd>
+              <Search className="size-4 shrink-0" />
+              <span className="hidden flex-1 text-left lg:inline">Поиск по клинике…</span>
+              <kbd className="pointer-events-none hidden rounded-md border bg-muted px-1.5 py-0.5 text-[10px] font-medium lg:inline">
+                {typeof navigator !== "undefined" && /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent) ? "⌘K" : "Ctrl K"}
+              </kbd>
             </button>
 
             <div className="flex h-full max-w-[calc(100vw-4rem)] shrink-0 items-center overflow-x-auto lg:max-w-none lg:overflow-visible">
-              {isDashboardRoute && (
+              {isDashboardRoute && activeTab.id !== tabs[0]?.id && (
                 <div className="flex h-full items-center gap-1 px-2">
                   <Button
                     variant={isDashboardEditing ? "secondary" : "ghost"}
@@ -3030,19 +3326,34 @@ export const OwnerDashboard: React.FC = () => {
                       </Button>
                     </>
                   )}
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    onClick={fetchDashboard}
-                    disabled={isLoading}
-                    title="Обновить данные"
-                    aria-label="Обновить данные"
-                  >
-                    <RefreshCw
-                      className={cn("size-4", isLoading && "animate-spin")}
-                    />
-                  </Button>
                 </div>
+              )}
+
+              {user?.permissions.includes("ai.use") && (
+                <button
+                  type="button"
+                  className={cn(
+                    "flex h-full shrink-0 items-center gap-2 border-l border-border px-3.5 text-[13px] font-medium transition-colors",
+                    copilotOpen
+                      ? "bg-[#F3F4F6] text-[#111318]"
+                      : "text-[#525866] hover:bg-muted/50 hover:text-[#111318]",
+                  )}
+                  onClick={() => setCopilotOpen((prev) => !prev)}
+                  aria-label="Открыть Heew AI"
+                  aria-pressed={copilotOpen}
+                  title="Heew AI (Ctrl+J)"
+                >
+                  <Sparkles className="size-4 shrink-0 text-[#0F766E]" />
+                  <span className="hidden sm:inline">Heew AI</span>
+                  <kbd className="pointer-events-none hidden rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground lg:inline">
+                    {typeof navigator !== "undefined" &&
+                    /Mac|iPhone|iPad/i.test(
+                      navigator.platform || navigator.userAgent,
+                    )
+                      ? "⌘J"
+                      : "Ctrl J"}
+                  </kbd>
+                </button>
               )}
 
               <div
@@ -3058,7 +3369,7 @@ export const OwnerDashboard: React.FC = () => {
                 >
                   {user?.avatarUrl ? <img src={user.avatarUrl} alt="" className="size-7 shrink-0 rounded-full border object-cover" /> : <CircleUserRound className="size-5 shrink-0 text-muted-foreground" />}
                   <span className="hidden truncate font-medium sm:block">
-                    {user?.name || user?.username || "Пользователь"}
+                    {(user?.name || user?.username || "Пользователь").replace(/\s*\([^)]*\)\s*$/, "")}
                   </span>
                   <ChevronDown
                     className={cn(
@@ -3070,12 +3381,12 @@ export const OwnerDashboard: React.FC = () => {
 
                 {isProfileMenuOpen && (
                   <div
-                    className="absolute right-2 top-[calc(100%+0.25rem)] z-50 w-48 rounded-lg border border-border bg-card p-1 shadow-lg"
+                    className="fixed right-3 top-14 z-50 w-52 rounded-lg border border-border bg-card p-1 shadow-xl"
                     role="menu"
                   >
                     <div className="border-b border-border px-2.5 py-2">
-                      <p className="truncate text-sm font-medium">{user?.name || user?.username || "Пользователь"}</p>
-                      <p className="truncate text-xs text-muted-foreground">{user?.role === "clinic_owner" ? "Владелец клиники" : "Сотрудник клиники"}</p>
+                      <p className="truncate text-sm font-medium">{(user?.name || user?.username || "Пользователь").replace(/\s*\([^)]*\)\s*$/, "")}</p>
+                      <p className="truncate text-xs text-muted-foreground">{user?.role === "clinic_owner" ? "Владелец клиники" : user?.role === "doctor" ? "Врач" : "Сотрудник клиники"}</p>
                     </div>
                     <button
                       type="button"
@@ -3116,7 +3427,11 @@ export const OwnerDashboard: React.FC = () => {
 
         <main className={cn(
           "min-w-0 space-y-3 p-3 lg:p-4",
-          isDashboardRoute && "min-h-[calc(100vh-3rem)] bg-zinc-50/70",
+          isDashboardRoute && !isDashboardEditing && activeTab.id === tabs[0]?.id
+            ? "min-h-[calc(100vh-3rem)] space-y-0 bg-[#F6F7F8] p-0 lg:p-0"
+            : isDashboardRoute && "min-h-[calc(100vh-3rem)] bg-[#F6F7F8]",
+          isReportsRoute && "min-h-[calc(100vh-3rem)] space-y-0 bg-[#F6F7F8] p-0 lg:p-0",
+          isAppointmentsRoute && !selectedAppointmentId && !isAppointmentNewRoute && "min-h-[calc(100vh-3rem)] space-y-0 bg-white p-0 lg:p-0",
           isPetsRoute && isPetEditRoute && "lg:p-0 lg:space-y-0",
         )}>
           {isProfileRoute ? (
@@ -3170,145 +3485,7 @@ export const OwnerDashboard: React.FC = () => {
           ) : isCustomObjectRoute ? (
             <CustomObjectPage objectCode={customObjectCode} navigate={navigate} />
           ) : isSettingsRoute ? (
-            <div className="grid min-w-0 gap-6 xl:grid-cols-[260px_minmax(0,1fr)]">
-              <Card className="h-fit min-w-0">
-                <CardHeader>
-                  <CardTitle className="text-sm">Настройки клиники</CardTitle>
-                </CardHeader>
-                <CardContent className="space-y-4">
-                  <div>
-                    <p className="px-3 pb-1 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                      Клиника
-                    </p>
-                    <div className="flex gap-1 overflow-x-auto pb-1 xl:flex-col xl:gap-0 xl:space-y-1 xl:overflow-visible xl:pb-0">
-                      {user?.permissions.includes("clinic_settings.manage") && (
-                        <button
-                          onClick={() => navigate("/settings/general")}
-                          className={settingsNavClass(
-                            currentPath === "/settings/general" ||
-                              currentPath === "/settings",
-                          )}
-                        >
-                          <Settings className="size-4" />
-                          Основные
-                        </button>
-                      )}
-                      {user?.permissions.includes("documents.manage") && (
-                        <button
-                          onClick={() => navigate("/settings/documents")}
-                          className={settingsNavClass(
-                            currentPath === "/settings/documents",
-                          )}
-                        >
-                          <FileText className="size-4" />
-                          Документы и печать
-                        </button>
-                      )}
-                      {user?.permissions.includes(
-                        "appointment_reasons.manage",
-                      ) && (
-                        <button
-                          onClick={() =>
-                            navigate("/settings/appointment-reasons")
-                          }
-                          className={settingsNavClass(
-                            currentPath === "/settings/appointment-reasons",
-                          )}
-                        >
-                          <CalendarDays className="size-4" />
-                          Причины приема
-                        </button>
-                      )}
-                      {user?.permissions.includes("resources.manage") && (
-                        <button
-                          onClick={() => navigate("/settings/resources")}
-                          className={settingsNavClass(
-                            currentPath === "/settings/resources",
-                          )}
-                        >
-                          <Building2 className="size-4" />
-                          Кабинеты и ресурсы
-                        </button>
-                      )}
-                      {(user?.permissions.includes("views.manage") || user?.permissions.includes("layouts.manage")) && (
-                        <button
-                          onClick={() => navigate("/settings/views-layouts")}
-                          className={settingsNavClass(currentPath === "/settings/views-layouts")}
-                        >
-                          <Columns3 className="size-4" />
-                          Представления и макеты
-                        </button>
-                      )}
-                      {user?.permissions.includes("objects.manage") && (
-                        <button
-                          onClick={() => navigate("/settings/objects")}
-                          className={settingsNavClass(currentPath === "/settings/objects")}
-                        >
-                          <Box className="size-4 shrink-0" strokeWidth={2} />
-                          Пользовательские объекты
-                        </button>
-                      )}
-                      {(user?.permissions.includes("workflow.manage") ||
-                        user?.permissions.includes("workflow.run")) && (
-                        <button
-                          onClick={() => navigate("/settings/workflows")}
-                          className={settingsNavClass(currentPath === "/settings/workflows")}
-                        >
-                          <GitBranch className="size-4 shrink-0" />
-                          Автоматизации
-                        </button>
-                      )}
-                      {user?.permissions.includes("imports.manage") && (
-                        <button
-                          onClick={() => navigate("/settings/imports")}
-                          className={settingsNavClass(currentPath === "/settings/imports")}
-                        >
-                          <FileUp className="size-4 shrink-0" />
-                          Импорт данных
-                        </button>
-                      )}
-                      {user?.permissions.includes("api.manage") && (
-                        <button
-                          onClick={() => navigate("/settings/api")}
-                          className={settingsNavClass(currentPath === "/settings/api")}
-                        >
-                          <KeyRound className="size-4 shrink-0" />
-                          Public API
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                  <div>
-                    <p className="px-3 pb-1 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                      Роли и интеграции
-                    </p>
-                    <div className="flex gap-1 overflow-x-auto pb-1 xl:flex-col xl:gap-0 xl:space-y-1 xl:overflow-visible xl:pb-0">
-                      {user?.permissions.includes("staff.manage") && (
-                        <button
-                          onClick={() => navigate("/settings/access")}
-                          className={settingsNavClass(
-                            currentPath === "/settings/access",
-                          )}
-                        >
-                          <ShieldCheck className="size-4" />
-                          Роли и полномочия
-                        </button>
-                      )}
-                      {(user?.permissions.includes("communications.manage") || user?.permissions.includes("telephony.manage") || user?.permissions.some((permission) => ["ai.use", "ai.clinical", "ai.builder", "ai.manage"].includes(permission))) && (
-                        <button
-                          onClick={() => navigate("/settings/integrations")}
-                          className={settingsNavClass(
-                            ["/settings/integrations", "/settings/telephony", "/settings/ai"].includes(currentPath),
-                          )}
-                        >
-                          <Plug className="size-4" />
-                          Интеграции
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                </CardContent>
-              </Card>
+            <div className="w-full max-w-none min-w-0">
               {currentPath === "/settings/access" ? (
                 <AccessSettingsPage />
               ) : currentPath === "/settings/appointment-reasons" ? (
@@ -3324,7 +3501,8 @@ export const OwnerDashboard: React.FC = () => {
                 <IntegrationsSettingsPage initialTab="mango" />
               ) : currentPath === "/settings/views-layouts" ? (
                 <ViewsLayoutsSettingsPage />
-              ) : currentPath === "/settings/objects" ? (
+              ) : currentPath === "/settings/objects" ||
+                currentPath === "/settings/custom-objects" ? (
                 <CustomObjectsSettingsPage navigate={navigate} />
               ) : currentPath === "/settings/workflows" ? (
                 <WorkflowsSettingsPage />
@@ -3337,7 +3515,7 @@ export const OwnerDashboard: React.FC = () => {
               ) : (
                 <Suspense
                   fallback={
-                    <div className="flex h-64 items-center justify-center text-sm text-muted-foreground">
+                    <div className="flex h-64 items-center justify-center text-sm text-[#525866]">
                       Загрузка редактора…
                     </div>
                   }
@@ -3346,6 +3524,28 @@ export const OwnerDashboard: React.FC = () => {
                 </Suspense>
               )}
             </div>
+          ) : !isDashboardEditing && activeTab.id === tabs[0]?.id ? (
+            <ExecutiveDashboardView
+              data={data}
+              period={dashboardPeriod}
+              isLoading={isLoading}
+              onPeriodChange={setDashboardPeriod}
+              onRefresh={() => {
+                void fetchDashboard();
+                void fetchOnboarding();
+              }}
+              onExplain={(widgetId) => setExplanationWidgetId(widgetId)}
+              navigate={navigate}
+              onboarding={onboarding}
+              onboardingDismissed={onboardingDismissed}
+              onOnboardingChange={setOnboarding}
+              onOnboardingDismiss={dismissOnboarding}
+              onOpenAi={
+                user?.permissions.includes("ai.use")
+                  ? () => setCopilotOpen(true)
+                  : undefined
+              }
+            />
           ) : (
             <>
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/80 bg-card px-3 py-2.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
@@ -3393,6 +3593,51 @@ export const OwnerDashboard: React.FC = () => {
                 </div>
               )}
 
+              {!isLoading && data && data.summary.appointments === 0 && data.summary.revenueTotal === 0 && (
+                <Card className="border-primary/25 bg-card">
+                  <CardHeader className="pb-2">
+                    <CardTitle className="text-base">Быстрый старт клиники</CardTitle>
+                    <p className="text-sm text-muted-foreground">
+                      Основной филиал, склад и причины приёма уже настроены. Выполните три шага, чтобы начать работу:
+                    </p>
+                  </CardHeader>
+                  <CardContent className="grid gap-3 md:grid-cols-3">
+                    <div className="flex flex-col justify-between gap-3 rounded-lg border bg-muted/20 p-3">
+                      <div>
+                        <p className="text-sm font-medium">1. Добавьте первого клиента и питомца</p>
+                        <p className="mt-1 text-xs text-muted-foreground">Или создайте их прямо из формы записи на приём.</p>
+                      </div>
+                      <Button size="sm" variant="outline" className="w-fit" onClick={() => navigate("/clients")}>
+                        Открыть клиентов
+                      </Button>
+                    </div>
+                    <div className="flex flex-col justify-between gap-3 rounded-lg border bg-muted/20 p-3">
+                      <div>
+                        <p className="text-sm font-medium">2. Создайте первый приём</p>
+                        <p className="mt-1 text-xs text-muted-foreground">Кликните по любому слоту календаря или создайте запись.</p>
+                      </div>
+                      <Button size="sm" className="w-fit" onClick={() => navigate("/appointments/new")}>
+                        Новая запись
+                      </Button>
+                    </div>
+                    <div className="flex flex-col justify-between gap-3 rounded-lg border bg-muted/20 p-3">
+                      <div>
+                        <p className="text-sm font-medium">3. Добавьте услуги и сотрудников</p>
+                        <p className="mt-1 text-xs text-muted-foreground">Настройте прайс-лист и доступы для врачей и регистраторов.</p>
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        <Button size="sm" variant="outline" onClick={() => navigate("/billing")}>
+                          Услуги
+                        </Button>
+                        <Button size="sm" variant="outline" onClick={() => navigate("/settings/access")}>
+                          Сотрудники
+                        </Button>
+                      </div>
+                    </div>
+                  </CardContent>
+                </Card>
+              )}
+
               {!isLoading && data && (
                 <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
                   {activeTab.widgets.length === 0 && (
@@ -3410,10 +3655,10 @@ export const OwnerDashboard: React.FC = () => {
                       className={cn(
                         "group relative min-w-0 rounded-lg transition",
                         widget.width === "full" && "xl:col-span-2",
-                        widget.height === "compact" && widget.widgetId === "overview" && "h-[21rem] sm:h-60",
-                        widget.height === "compact" && widget.widgetId !== "overview" && "h-60",
-                        widget.height === "regular" && "h-[23rem]",
-                        widget.height === "tall" && "h-[32rem]",
+                        widget.widgetId === "overview" && "min-h-[17rem]",
+                        widget.height === "compact" && widget.widgetId !== "overview" && "min-h-60",
+                        widget.height === "regular" && widget.widgetId !== "overview" && "min-h-[23rem]",
+                        widget.height === "tall" && widget.widgetId !== "overview" && "min-h-[32rem]",
                         draggedWidgetId === widget.instanceId && "opacity-50",
                       )}
                     >
@@ -3520,10 +3765,18 @@ export const OwnerDashboard: React.FC = () => {
         </main>
       </div>
 
-      {user?.permissions.includes("ai.use") && <CopilotSidebar route={currentPath} navigate={navigate} />}
+      {user?.permissions.includes("ai.use") && (
+        <CopilotSidebar
+          route={currentPath}
+          navigate={navigate}
+          open={copilotOpen}
+          onOpenChange={setCopilotOpen}
+          hideFloatingTrigger
+        />
+      )}
 
       <Dialog open={explanationWidgetId !== null} onOpenChange={(open) => !open && setExplanationWidgetId(null)}>
-        <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg">
+        <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
           <DialogHeader>
             <DialogTitle>
               Как рассчитано: {availableWidgets.find((widget) => widget.id === explanationWidgetId)?.title || "Виджет"}

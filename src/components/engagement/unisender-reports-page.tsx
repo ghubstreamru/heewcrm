@@ -44,7 +44,7 @@ export function UnisenderReportsPage() {
       <div><h1 className="text-xl font-semibold">Отчеты UniSender</h1><p className="text-sm text-muted-foreground">Доставка и стоимость сервисных сообщений текущей клиники.</p></div>
       <div className="flex flex-wrap items-center gap-2">
         <div className="flex rounded-lg border bg-card p-1" aria-label="Период отчета">{[7,30,90].map((value) => <button key={value} type="button" onClick={() => setDays(value)} className={`rounded-md px-3 py-1.5 text-xs font-medium ${days === value ? "bg-zinc-900 text-white" : "text-muted-foreground hover:bg-muted"}`}>{value} дней</button>)}</div>
-        <Button variant="outline" size="sm" onClick={() => void load()} disabled={loading}><RefreshCw className={loading ? "size-4 animate-spin" : "size-4"} />Обновить</Button>
+        <div />
       </div>
     </div>
     <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">

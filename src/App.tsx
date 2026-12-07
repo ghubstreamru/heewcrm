@@ -3,10 +3,9 @@ import { AuthProvider, useAuth } from '@/context/auth-context';
 import { LoginForm } from '@/components/auth/login-form';
 import { SuperAdminDashboard } from '@/components/dashboard/super-admin';
 import { OwnerDashboard } from '@/components/dashboard/owner-dashboard';
+import { ClientPortal } from '@/components/portal/client-portal';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle, CardFooter } from '@/components/ui/card';
 import { Toaster } from '@/components/ui/sonner';
-import { User as UserIcon } from 'lucide-react';
 
 // Определение текущего портала по пути URL
 const getPortalType = (): 'admin' | 'client' | 'clinic' => {
@@ -17,7 +16,7 @@ const getPortalType = (): 'admin' | 'client' | 'clinic' => {
 };
 
 const AppContent: React.FC = () => {
-  const { user, isAuthLoading, isImpersonating, stopImpersonation, logout, settings } = useAuth();
+  const { user, isAuthLoading, isImpersonating, stopImpersonation } = useAuth();
   const portalType = getPortalType();
 
   // Автоматический редирект и синхронизация URL в зависимости от роли пользователя
@@ -25,19 +24,22 @@ const AppContent: React.FC = () => {
     if (!user || isAuthLoading || isImpersonating) return;
 
     const currentPath = window.location.pathname;
-    let targetPath = '/';
+    const search = window.location.search;
     if (user.role === 'super_admin') {
-      targetPath = '/backoffice2';
-    } else if (user.role === 'client') {
-      targetPath = '/client-portal';
-    } else {
-      targetPath = '/';
+      if (currentPath !== '/backoffice2') {
+        window.history.replaceState(null, '', '/backoffice2' + search);
+      }
+      return;
     }
-
-    if (currentPath !== targetPath) {
-      const isParamRelevant = currentPath === targetPath;
-      const nextSearch = isParamRelevant ? window.location.search : '';
-      window.history.replaceState(null, '', targetPath + nextSearch);
+    if (user.role === 'client') {
+      if (currentPath !== '/client-portal') {
+        window.history.replaceState(null, '', '/client-portal' + search);
+      }
+      return;
+    }
+    // Для ролей клиники не затираем глубокие пути (/clients, /appointments и т.д.) и query-параметры
+    if (currentPath === '/backoffice2' || currentPath === '/client-portal') {
+      window.history.replaceState(null, '', '/' + search);
     }
   }, [user, isAuthLoading, isImpersonating]);
 
@@ -90,9 +92,9 @@ const AppContent: React.FC = () => {
           </Button>
         </div>
 
-        {/* Боевой экран клиники */}
+        {/* Боевой экран клиники или портала клиента */}
         <div className="flex-1">
-          <OwnerDashboard />
+          {user.role === 'client' ? <ClientPortal /> : <OwnerDashboard />}
         </div>
       </div>
     );
@@ -100,62 +102,12 @@ const AppContent: React.FC = () => {
 
   // 1. Портал Супер-администратора платформы
   if (user.role === 'super_admin') {
-    return (
-      <>
-        <SuperAdminDashboard />
-        <Toaster position="top-right" richColors />
-      </>
-    );
+    return <SuperAdminDashboard />;
   }
 
   // 2. Портал клиентов клиники
   if (user.role === 'client') {
-    return (
-      <div className="min-h-screen bg-background flex flex-col">
-        <header className="border-b border-border/40 bg-card px-6 py-4 flex justify-between items-center shadow-sm">
-          <div className="flex items-center gap-3">
-            <img src="/favicon.svg" alt="" className="h-10 w-auto shrink-0" />
-            <div>
-              <h1 className="text-lg font-bold text-foreground leading-tight">
-                {settings?.platform_name || 'Heew'}
-              </h1>
-              <p className="text-xs text-muted-foreground font-medium uppercase tracking-wider">Кабинет клиента клиники</p>
-            </div>
-          </div>
-          <Button variant="outline" onClick={logout} className="border-destructive/20 text-destructive hover:bg-destructive/10">
-            Выйти
-          </Button>
-        </header>
-
-        <main className="flex-grow flex items-center justify-center p-4 bg-radial from-muted/50 to-background animate-fade-in">
-          <Card className="w-full max-w-lg border-border/50 shadow-lg text-center bg-card/90">
-            <CardHeader className="space-y-2">
-              <div className="inline-flex justify-center items-center w-16 h-16 rounded-full bg-primary/10 border border-primary/20 mx-auto shadow-sm">
-                <UserIcon className="size-8 text-primary" />
-              </div>
-              <CardTitle className="text-2xl font-bold">{user.name}</CardTitle>
-              <CardDescription className="text-sm">{workspaceLabel}</CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              <div className="p-4 rounded-xl border border-border/30 bg-muted/20">
-                <p className="text-sm font-semibold text-muted-foreground uppercase tracking-wider mb-1">
-                  Личный кабинет
-                </p>
-                <p className="text-lg font-bold text-primary">{roleNames[user.role] || user.role}</p>
-              </div>
-              <p className="text-sm text-muted-foreground px-4">
-                Электронная медицинская карта, история визитов и назначения ваших питомцев в клинике {workspaceLabel}.
-              </p>
-            </CardContent>
-            <CardFooter className="flex justify-center border-t border-border/40 bg-muted/20 px-6 py-4 rounded-b-xl">
-              <Button onClick={logout} variant="destructive" className="font-semibold active:scale-[0.98]">
-                Выйти из аккаунта
-              </Button>
-            </CardFooter>
-          </Card>
-        </main>
-      </div>
-    );
+    return <ClientPortal />;
   }
 
   // 3. Рабочий кабинет ветеринарной клиники (Владелец, Врач, Администратор)
@@ -166,7 +118,7 @@ const App: React.FC = () => {
   return (
     <AuthProvider>
       <AppContent />
-      <Toaster position="top-right" richColors />
+      <Toaster position="bottom-right" richColors />
     </AuthProvider>
   );
 };

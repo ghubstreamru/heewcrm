@@ -5,15 +5,22 @@ import React, {
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 import { format, parseISO } from "date-fns";
 import { ru } from "date-fns/locale";
 import type { DateRange } from "react-day-picker";
 import { toast } from "sonner";
 import {
+  ArrowLeft,
   CalendarDays,
+  CalendarPlus,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  CreditCard,
   Download,
   Eye,
-  Mail,
+  MessageSquare,
   Pencil,
   Phone,
   Printer,
@@ -21,7 +28,7 @@ import {
   Search,
   ShieldCheck,
   SlidersHorizontal,
-  SquarePen,
+  Stethoscope,
   Trash2,
   UserRound,
   Users,
@@ -53,7 +60,6 @@ import {
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
-import { SavedViews } from "@/components/ui/saved-views";
 import { ArchiveRecordDialog } from "@/components/ui/archive-record-dialog";
 import { RecordActionsMenu } from "@/components/ui/record-actions-menu";
 import { UniversalRecordView } from "@/components/metadata/universal-record-view";
@@ -68,7 +74,7 @@ import {
 import { useAuth } from "@/context/auth-context";
 import { formatClinicDate } from "@/lib/clinic-time";
 import { TaskCreateDialog } from "@/components/tasks/task-create-dialog";
-import { RecordContextSection, RecordFact, RecordWorkspace } from "@/components/ui/record-workspace";
+import { RecordContextSection, RecordFact } from "@/components/ui/record-workspace";
 import { domainLabel } from "@/lib/domain-labels";
 import { DATA_TYPE_LABELS, metadataLabel } from "@/lib/metadata-labels";
 
@@ -351,6 +357,8 @@ interface ClientFilters {
   branchId: string;
   status: "active" | "archived" | "all";
   blacklist: "all" | "false" | "true";
+  vipOnly: boolean;
+  hasDebtOnly: boolean;
   phone: string;
   email: string;
   petName: string;
@@ -361,6 +369,14 @@ interface ClientFilters {
   diagnosis: string;
   invoiceDateFrom: string;
   invoiceDateTo: string;
+}
+
+interface ClientsSummary {
+  activeCount: number;
+  vipCount: number;
+  recentCount: number;
+  debtorCount: number;
+  debtTotal: number;
 }
 
 const emptyClientForm: ClientFormState = {
@@ -416,6 +432,8 @@ const defaultClientFilters: ClientFilters = {
   branchId: "",
   status: "active",
   blacklist: "all",
+  vipOnly: false,
+  hasDebtOnly: false,
   phone: "",
   email: "",
   petName: "",
@@ -428,14 +446,49 @@ const defaultClientFilters: ClientFilters = {
   invoiceDateTo: "",
 };
 
+const ruPluralRules = new Intl.PluralRules("ru-RU");
+function pluralRu(count: number, one: string, few: string, many: string) {
+  const form = ruPluralRules.select(Math.abs(count));
+  if (form === "one") return `${new Intl.NumberFormat("ru-RU").format(count)} ${one}`;
+  if (form === "few") return `${new Intl.NumberFormat("ru-RU").format(count)} ${few}`;
+  return `${new Intl.NumberFormat("ru-RU").format(count)} ${many}`;
+}
+
+const CLIENT_SOURCE_LABELS: Record<string, string> = {
+  referral: "Рекомендация",
+  site: "Сайт",
+  website: "Сайт",
+  search: "Поиск",
+  social: "Соцсети",
+  ads: "Реклама",
+  walk_in: "Обратился лично",
+  phone: "Звонок",
+  vk: "ВКонтакте",
+  telegram: "Telegram",
+  instagram: "Instagram",
+};
+const formatClientSource = (value: string | null | undefined) => {
+  const trimmed = String(value || "").trim();
+  if (!trimmed) return "";
+  return CLIENT_SOURCE_LABELS[trimmed.toLowerCase()] || trimmed;
+};
+
 const formatMoney = (value: number) =>
-  new Intl.NumberFormat("ru-RU", {
-    style: "currency",
-    currency: "RUB",
-    maximumFractionDigits: 0,
-  }).format(value || 0);
+  `${new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 0 }).format(Math.round(Number(value) || 0))} ₽`;
 const formatDate = (value: string | null | undefined) =>
   value ? formatClinicDate(value) : "—";
+const formatDateTime = (value: string | null | undefined) => {
+  if (!value) return "—";
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return formatClinicDate(value);
+  return parsed.toLocaleString("ru-RU", {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+};
 const parseDate = (value: string) => (value ? parseISO(value) : undefined);
 const formatPickerDate = (value: Date) => format(value, "dd.MM.yyyy");
 const formatApiDate = (value: Date) => format(value, "yyyy-MM-dd");
@@ -608,7 +661,7 @@ function DateRangePicker({
     ? selected.to
       ? `${formatPickerDate(selected.from)} — ${formatPickerDate(selected.to)}`
       : `с ${formatPickerDate(selected.from)}`
-    : "Выберите начало и конец";
+    : "Выберите даты";
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -617,12 +670,12 @@ function DateRangePicker({
           <Button
             type="button"
             variant="outline"
-            className="w-full justify-start font-normal"
+            className="w-full justify-start overflow-hidden font-normal"
           />
         }
       >
-        <CalendarDays className="size-4 text-muted-foreground" />
-        <span className={cn(!selected?.from && "text-muted-foreground")}>
+        <CalendarDays className="size-4 shrink-0 text-muted-foreground" />
+        <span className={cn("truncate", !selected?.from && "text-muted-foreground")}>
           {label}
         </span>
       </PopoverTrigger>
@@ -793,7 +846,7 @@ function ClientDocumentsDialog({
         }),
       });
       await loadIssued();
-      toast.success("Неизменяемый экземпляр сохранен в истории клиента");
+      toast.success("Документ сформирован и сохранён в истории клиента");
       if (result.document.format === "docx")
         downloadDocx(result.fileBase64, result.fileName);
       else printHtml(result.html);
@@ -831,8 +884,8 @@ function ClientDocumentsDialog({
         <DialogHeader>
           <DialogTitle>Печатные формы</DialogTitle>
           <DialogDescription>
-            Выдавать можно только утвержденные клиникой версии. Каждый выданный
-            экземпляр сохраняется неизменяемым.
+            Выберите утверждённый шаблон для печати. Сформированный документ
+            автоматически сохранится в истории клиента.
           </DialogDescription>
         </DialogHeader>
         {templates.length ? (
@@ -983,6 +1036,14 @@ function ClientFormDialog({
 }) {
   const [form, setForm] = useState<ClientFormState>(emptyClientForm);
   const [saving, setSaving] = useState(false);
+  const [addFirstPet, setAddFirstPet] = useState(false);
+  const [firstPet, setFirstPet] = useState<{
+    alias: string;
+    type: string;
+    breed: string;
+    sex: "male" | "female" | "unknown";
+  }>({ alias: "", type: "Собака", breed: "", sex: "unknown" });
+  const [showExtended, setShowExtended] = useState(false);
 
   useEffect(() => {
     setForm(
@@ -1040,7 +1101,19 @@ function ClientFormDialog({
           }
         : emptyClientForm,
     );
+    setAddFirstPet(false);
+    setFirstPet({ alias: "", type: "Собака", breed: "", sex: "unknown" });
+    setShowExtended(false);
   }, [initial, open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onOpenChange(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, onOpenChange]);
 
   const save = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -1060,7 +1133,35 @@ function ClientFormDialog({
           }),
         },
       );
-      toast.success(initial ? "Карточка клиента обновлена" : "Клиент добавлен");
+      let petCreated = false;
+      if (!initial && addFirstPet && firstPet.alias.trim()) {
+        try {
+          await api(`/api/clients/${payload.client.id}/pets`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              alias: firstPet.alias.trim(),
+              type: firstPet.type || "Собака",
+              breed: firstPet.breed.trim(),
+              sex: firstPet.sex,
+            }),
+          });
+          petCreated = true;
+        } catch (petError) {
+          toast.error(
+            petError instanceof Error
+              ? `Клиент создан, но питомец не добавлен: ${petError.message}`
+              : "Клиент создан, но не удалось добавить питомца",
+          );
+        }
+      }
+      toast.success(
+        initial
+          ? "Карточка клиента обновлена"
+          : petCreated
+            ? "Клиент и питомец добавлены"
+            : "Клиент добавлен",
+      );
       onSaved(payload.client);
       onOpenChange(false);
     } catch (error) {
@@ -1077,31 +1178,72 @@ function ClientFormDialog({
     value: ClientFormState[K],
   ) => setForm((current) => ({ ...current, [key]: value }));
 
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-4xl">
-        <form onSubmit={save}>
-          <DialogHeader>
-            <DialogTitle>
+  if (!open) return null;
+
+  return createPortal(
+    <div
+      className="fixed inset-0 z-50 flex justify-end bg-[#111318]/30"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="client-form-drawer-title"
+      onClick={(event) => {
+        if (event.target === event.currentTarget) onOpenChange(false);
+      }}
+    >
+      <form
+        onSubmit={save}
+        className="flex h-dvh max-h-dvh w-full max-w-[520px] flex-col border-l border-[#E4E7EC] bg-white"
+      >
+        <div className="flex shrink-0 items-center justify-between border-b border-[#EEF0F3] px-6 py-4">
+          <div className="min-w-0">
+            <h2
+              id="client-form-drawer-title"
+              className="text-[17px] font-semibold tracking-[-0.02em] text-[#111318]"
+              style={{ fontFamily: "var(--font-heading)" }}
+            >
               {initial ? "Редактировать клиента" : "Новый клиент"}
-            </DialogTitle>
-            <DialogDescription>
-              Основные данные владельца питомцев. Телефон или email обязателен.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="grid gap-4 py-5 sm:grid-cols-2">
-            <Field label="ФИО">
+            </h2>
+            <p className="mt-0.5 text-xs text-[#525866]">
+              Укажите ФИО и телефон или email. Остальные реквизиты можно заполнить позже.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onOpenChange(false)}
+            aria-label="Закрыть панель"
+            className="grid size-8 shrink-0 place-items-center rounded-lg text-[#525866] transition-colors hover:bg-[#F2F4F7] hover:text-[#111318]"
+          >
+            <X className="size-4" />
+          </button>
+        </div>
+
+        <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-6 py-5">
+          <div className="grid gap-3.5 sm:grid-cols-2">
+            <div className="sm:col-span-2">
+              <Field label="ФИО владельца *">
+                <Input
+                  value={form.fullName}
+                  onChange={(e) => update("fullName", e.target.value)}
+                  placeholder="Иванова Мария Сергеевна"
+                  required
+                />
+              </Field>
+            </div>
+            <Field label="Телефон">
               <Input
-                value={form.fullName}
-                onChange={(e) => update("fullName", e.target.value)}
-                required
+                value={form.phone}
+                onChange={(e) => update("phone", e.target.value)}
+                placeholder="+7 (999) 000-00-00"
               />
             </Field>
-            <Field label="Фамилия"><Input value={form.lastName} onChange={(e) => update("lastName", e.target.value)} /></Field>
-            <Field label="Имя"><Input value={form.firstName} onChange={(e) => update("firstName", e.target.value)} /></Field>
-            <Field label="Отчество"><Input value={form.middleName} onChange={(e) => update("middleName", e.target.value)} /></Field>
-            <Field label="Дата рождения"><DatePicker value={form.birthDate} onChange={(value) => update("birthDate", value)} /></Field>
-            <Field label="Пол"><Select value={form.gender} onValueChange={(value) => value && update("gender", value as ClientFormState["gender"])}><SelectTrigger className="w-full"><SelectValue>{{unknown:"Не указан",male:"Мужской",female:"Женский"}[form.gender]}</SelectValue></SelectTrigger><SelectContent><SelectItem value="unknown">Не указан</SelectItem><SelectItem value="male">Мужской</SelectItem><SelectItem value="female">Женский</SelectItem></SelectContent></Select></Field>
+            <Field label="Email">
+              <Input
+                type="email"
+                value={form.email}
+                onChange={(e) => update("email", e.target.value)}
+                placeholder="name@example.ru"
+              />
+            </Field>
             <Field label="Филиал">
               <Select
                 value={form.primaryBranchId || "none"}
@@ -1129,226 +1271,278 @@ function ClientFormDialog({
                 </SelectContent>
               </Select>
             </Field>
-            <Field label="Телефон">
-              <Input
-                value={form.phone}
-                onChange={(e) => update("phone", e.target.value)}
-              />
-            </Field>
-            <Field label="Домашний телефон">
-              <Input
-                value={form.homePhone}
-                onChange={(e) => update("homePhone", e.target.value)}
-              />
-            </Field>
-            <Field label="Рабочий телефон">
-              <Input
-                value={form.workPhone}
-                onChange={(e) => update("workPhone", e.target.value)}
-              />
-            </Field>
-            <Field label="Email">
-              <Input
-                type="email"
-                value={form.email}
-                onChange={(e) => update("email", e.target.value)}
-              />
-            </Field>
-            <Field label="Дополнительный email"><Input type="email" value={form.secondaryEmail} onChange={(e) => update("secondaryEmail", e.target.value)} /></Field>
-            <Field label="Предпочтительный канал"><Select value={form.preferredContact} onValueChange={(value) => value && update("preferredContact", value as ClientFormState["preferredContact"])}><SelectTrigger className="w-full"><SelectValue>{{phone:"Телефон",email:"Email",messenger:"Мессенджер",any:"Любой"}[form.preferredContact]}</SelectValue></SelectTrigger><SelectContent><SelectItem value="phone">Телефон</SelectItem><SelectItem value="email">Email</SelectItem><SelectItem value="messenger">Мессенджер</SelectItem><SelectItem value="any">Любой</SelectItem></SelectContent></Select></Field>
-            <Field label="Удобное время связи"><Input value={form.preferredContactTime} onChange={(e) => update("preferredContactTime", e.target.value)} placeholder="Например, после 18:00" /></Field>
-            <Field label="Тип клиента">
-              <Select
-                value={form.clientType}
-                onValueChange={(value) =>
-                  update("clientType", value as ClientFormState["clientType"])
-                }
-              >
-                <SelectTrigger className="w-full">
-                  <SelectValue>
-                    {form.clientType === "temporary"
-                      ? "Временный"
-                      : "Постоянный"}
-                  </SelectValue>
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="permanent">Постоянный</SelectItem>
-                  <SelectItem value="temporary">Временный</SelectItem>
-                </SelectContent>
-              </Select>
-            </Field>
-            <Field label="Город">
-              <Input
-                value={form.city}
-                onChange={(e) => update("city", e.target.value)}
-              />
-            </Field>
-            <Field label="Страна"><Input value={form.country} onChange={(e) => update("country", e.target.value)} /></Field>
-            <Field label="Регион"><Input value={form.region} onChange={(e) => update("region", e.target.value)} /></Field>
-            <Field label="Район"><Input value={form.district} onChange={(e) => update("district", e.target.value)} /></Field>
-            <Field label="Адрес">
-              <Input
-                value={form.address}
-                onChange={(e) => update("address", e.target.value)}
-              />
-            </Field>
-            <Field label="Индекс">
-              <Input
-                value={form.zip}
-                onChange={(e) => update("zip", e.target.value)}
-              />
-            </Field>
-            <Field label="Квартира">
-              <Input
-                value={form.apartment}
-                onChange={(e) => update("apartment", e.target.value)}
-              />
-            </Field>
-            <Field label="Корпус / строение"><Input value={form.building} onChange={(e) => update("building", e.target.value)} /></Field>
-            <Field label="Подъезд"><Input value={form.entrance} onChange={(e) => update("entrance", e.target.value)} /></Field>
-            <Field label="Этаж"><Input value={form.floor} onChange={(e) => update("floor", e.target.value)} /></Field>
-            <Field label="Серия паспорта">
-              <Input
-                value={form.passportSeries}
-                onChange={(e) => update("passportSeries", e.target.value)}
-              />
-            </Field>
-            <Field label="Номер паспорта">
-              <Input
-                value={form.passportNumber}
-                onChange={(e) => update("passportNumber", e.target.value)}
-              />
-            </Field>
-            <div className="sm:col-span-2">
-              <Field label="Кем выдан">
-                <Input
-                  value={form.passportIssuedBy}
-                  onChange={(e) => update("passportIssuedBy", e.target.value)}
-                />
-              </Field>
-            </div>
-            <Field label="Дата выдачи">
-              <DatePicker
-                value={form.passportIssuedAt}
-                onChange={(value) => update("passportIssuedAt", value)}
-              />
-            </Field>
-            <Field label="Источник">
+            <Field label="Источник обращения">
               <Input
                 value={form.source}
                 onChange={(e) => update("source", e.target.value)}
-                placeholder="Рекомендация, интернет…"
+                placeholder="Рекомендация, поиск, соцсети…"
               />
             </Field>
-            <Field label="Номер журнала"><Input value={form.journalNumber} onChange={(e) => update("journalNumber", e.target.value)} /></Field>
-            <Field label="Лабораторный номер"><Input value={form.labNumber} onChange={(e) => update("labNumber", e.target.value)} /></Field>
-            <Field label="Карта лояльности"><Input value={form.loyaltyCardNumber} onChange={(e) => update("loyaltyCardNumber", e.target.value)} /></Field>
-            <Field label="Род занятий"><Input value={form.occupation} onChange={(e) => update("occupation", e.target.value)} /></Field>
-            <Field label="Экстренный контакт"><Input value={form.emergencyContactName} onChange={(e) => update("emergencyContactName", e.target.value)} /></Field>
-            <Field label="Телефон экстренного контакта"><Input value={form.emergencyContactPhone} onChange={(e) => update("emergencyContactPhone", e.target.value)} /></Field>
-            <Field label="Кем приходится"><Input value={form.emergencyContactRelation} onChange={(e) => update("emergencyContactRelation", e.target.value)} /></Field>
-            <Field label="Организация"><Input value={form.organizationName} onChange={(e) => update("organizationName", e.target.value)} /></Field>
-            <Field label="ИНН организации"><Input value={form.organizationInn} onChange={(e) => update("organizationInn", e.target.value)} /></Field>
-            <Field label="Скидка, %">
-              <Input
-                type="number"
-                min="0"
-                max="100"
-                value={form.discount}
-                onChange={(e) => update("discount", e.target.value)}
-              />
-            </Field>
-            <div className="sm:col-span-2">
-              <Field label="Заметка">
-                <Textarea
-                  value={form.note}
-                  onChange={(e) => update("note", e.target.value)}
+            <div className="sm:col-span-2 flex flex-wrap gap-5 pt-1">
+              <label className="flex cursor-pointer items-center gap-2 text-[13px] text-[#111318]">
+                <Switch
+                  checked={form.vip}
+                  onCheckedChange={(checked) => update("vip", checked)}
                 />
-              </Field>
+                VIP-клиент
+              </label>
+              <label className="flex cursor-pointer items-center gap-2 text-[13px] text-[#111318]">
+                <Switch
+                  checked={form.inBlacklist}
+                  onCheckedChange={(checked) => update("inBlacklist", checked)}
+                />
+                Чёрный список
+              </label>
             </div>
-            {customFields.length > 0 && (
-              <div className="sm:col-span-2 mt-2 border-t pt-5">
-                <h3 className="text-sm font-semibold">Поля клиники</h3>
-                <p className="mt-1 text-xs text-muted-foreground">
-                  Дополнительные данные, настроенные для карточек клиентов.
-                </p>
+          </div>
+
+          {!initial && (
+            <div className="border-t border-[#EEF0F3] pt-4">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-[13px] font-semibold text-[#111318]">
+                    Первый питомец
+                  </h3>
+                  <p className="text-xs text-[#525866]">
+                    Можно добавить сразу вместе с владельцем
+                  </p>
+                </div>
+                <Switch
+                  checked={addFirstPet}
+                  onCheckedChange={setAddFirstPet}
+                  aria-label="Добавить первого питомца"
+                />
               </div>
-            )}
-            {customFields.map((field) => {
-              const value = form.customValues[String(field.id)] || "";
-              const setValue = (next: string) =>
-                update("customValues", {
-                  ...form.customValues,
-                  [String(field.id)]: next,
-                });
-              return (
-                <Field key={field.id} label={field.name}>
-                  {field.fieldType === "boolean" ? (
-                    <div className="flex h-10 items-center justify-between rounded-md border px-3">
-                      <span className="text-sm text-muted-foreground">
-                        {value === "1" ? "Да" : "Нет"}
-                      </span>
-                      <Switch checked={value === "1"} onCheckedChange={(checked) => setValue(checked ? "1" : "0")} />
-                    </div>
-                  ) : field.fieldType === "date" ? (
-                    <DatePicker value={value} onChange={setValue} />
-                  ) : field.fieldType === "select" ? (
-                    <Select value={value || "none"} onValueChange={(next) => next && setValue(next === "none" ? "" : next)}>
-                      <SelectTrigger className="w-full"><SelectValue>{value || "Не выбрано"}</SelectValue></SelectTrigger>
+              {addFirstPet && (
+                <div className="mt-3.5 grid gap-3.5 sm:grid-cols-2">
+                  <Field label="Кличка *">
+                    <Input
+                      value={firstPet.alias}
+                      onChange={(e) =>
+                        setFirstPet((prev) => ({ ...prev, alias: e.target.value }))
+                      }
+                      placeholder="Барсик"
+                      required={addFirstPet}
+                    />
+                  </Field>
+                  <Field label="Вид">
+                    <Select
+                      value={normalizeAnimalType(firstPet.type)}
+                      onValueChange={(value) =>
+                        setFirstPet((prev) => ({
+                          ...prev,
+                          type:
+                            animalTypeOptions.find((o) => o.value === value)
+                              ?.label || "Другое",
+                        }))
+                      }
+                    >
+                      <SelectTrigger className="w-full">
+                        <SelectValue>{animalTypeLabel(firstPet.type)}</SelectValue>
+                      </SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="none">Не выбрано</SelectItem>
-                        {field.options.map((option) => <SelectItem key={option} value={option}>{option}</SelectItem>)}
+                        {animalTypeOptions.map((option) => (
+                          <SelectItem key={option.value} value={option.value}>
+                            {option.label}
+                          </SelectItem>
+                        ))}
                       </SelectContent>
                     </Select>
-                  ) : (
+                  </Field>
+                  <Field label="Порода">
                     <Input
-                      type={field.fieldType === "number" ? "number" : "text"}
-                      value={value}
-                      onChange={(event) => setValue(event.target.value)}
+                      value={firstPet.breed}
+                      onChange={(e) =>
+                        setFirstPet((prev) => ({ ...prev, breed: e.target.value }))
+                      }
+                      placeholder="Британская, корги…"
                     />
-                  )}
-                </Field>
-              );
-            })}
-            <label className="flex items-center gap-2 text-sm">
-              <Switch
-                checked={form.vip}
-                onCheckedChange={(checked) => update("vip", checked)}
-              />{" "}
-              VIP-клиент
-            </label>
-            <label className="flex items-center gap-2 text-sm">
-              <Switch
-                checked={form.inBlacklist}
-                onCheckedChange={(checked) => update("inBlacklist", checked)}
-              />{" "}
-              Черный список
-            </label>
-            <label className="flex items-center gap-2 text-sm">
-              <Switch
-                checked={form.unsubscribe}
-                onCheckedChange={(checked) => update("unsubscribe", checked)}
-              />{" "}
-              Не получать рассылку
-            </label>
-            <label className="flex items-center gap-2 text-sm"><Switch checked={form.consentPersonalData} onCheckedChange={(checked) => update("consentPersonalData", checked)} /> Согласие на обработку персональных данных</label>
-            <label className="flex items-center gap-2 text-sm"><Switch checked={form.consentMarketing} onCheckedChange={(checked) => update("consentMarketing", checked)} /> Согласие на информационные сообщения</label>
-          </div>
-          <DialogFooter>
-            <Button
+                  </Field>
+                  <Field label="Пол">
+                    <Select
+                      value={firstPet.sex}
+                      onValueChange={(value) =>
+                        setFirstPet((prev) => ({
+                          ...prev,
+                          sex: value as "male" | "female" | "unknown",
+                        }))
+                      }
+                    >
+                      <SelectTrigger className="w-full">
+                        <SelectValue>
+                          {{ unknown: "Не указан", male: "Самец", female: "Самка" }[firstPet.sex]}
+                        </SelectValue>
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="unknown">Не указан</SelectItem>
+                        <SelectItem value="male">Самец</SelectItem>
+                        <SelectItem value="female">Самка</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </Field>
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="border-t border-[#EEF0F3] pt-4">
+            <button
               type="button"
-              variant="outline"
-              onClick={() => onOpenChange(false)}
+              onClick={() => setShowExtended((prev) => !prev)}
+              className="flex w-full items-center justify-between py-1 text-left text-[13px] font-semibold text-[#111318] transition-colors hover:text-[#0F766E]"
             >
-              Отмена
-            </Button>
-            <Button type="submit" disabled={saving}>
-              {saving ? "Сохраняем…" : "Сохранить"}
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
+              <span>Подробные реквизиты, адрес и паспорт</span>
+              {showExtended ? (
+                <ChevronDown className="size-4 text-[#525866]" />
+              ) : (
+                <ChevronRight className="size-4 text-[#525866]" />
+              )}
+            </button>
+
+            {showExtended && (
+              <div className="mt-4 grid gap-3.5 sm:grid-cols-2">
+                <Field label="Фамилия"><Input value={form.lastName} onChange={(e) => update("lastName", e.target.value)} /></Field>
+                <Field label="Имя"><Input value={form.firstName} onChange={(e) => update("firstName", e.target.value)} /></Field>
+                <Field label="Отчество"><Input value={form.middleName} onChange={(e) => update("middleName", e.target.value)} /></Field>
+                <Field label="Дата рождения"><DatePicker value={form.birthDate} onChange={(value) => update("birthDate", value)} /></Field>
+                <Field label="Пол"><Select value={form.gender} onValueChange={(value) => value && update("gender", value as ClientFormState["gender"])}><SelectTrigger className="w-full"><SelectValue>{{unknown:"Не указан",male:"Мужской",female:"Женский"}[form.gender]}</SelectValue></SelectTrigger><SelectContent><SelectItem value="unknown">Не указан</SelectItem><SelectItem value="male">Мужской</SelectItem><SelectItem value="female">Женский</SelectItem></SelectContent></Select></Field>
+                <Field label="Тип клиента">
+                  <Select
+                    value={form.clientType}
+                    onValueChange={(value) =>
+                      update("clientType", value as ClientFormState["clientType"])
+                    }
+                  >
+                    <SelectTrigger className="w-full">
+                      <SelectValue>
+                        {form.clientType === "temporary" ? "Временный" : "Постоянный"}
+                      </SelectValue>
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="permanent">Постоянный</SelectItem>
+                      <SelectItem value="temporary">Временный</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </Field>
+                <Field label="Домашний телефон"><Input value={form.homePhone} onChange={(e) => update("homePhone", e.target.value)} /></Field>
+                <Field label="Рабочий телефон"><Input value={form.workPhone} onChange={(e) => update("workPhone", e.target.value)} /></Field>
+                <Field label="Дополнительный email"><Input type="email" value={form.secondaryEmail} onChange={(e) => update("secondaryEmail", e.target.value)} /></Field>
+                <Field label="Предпочтительный канал"><Select value={form.preferredContact} onValueChange={(value) => value && update("preferredContact", value as ClientFormState["preferredContact"])}><SelectTrigger className="w-full"><SelectValue>{{phone:"Телефон",email:"Email",messenger:"Мессенджер",any:"Любой"}[form.preferredContact]}</SelectValue></SelectTrigger><SelectContent><SelectItem value="phone">Телефон</SelectItem><SelectItem value="email">Email</SelectItem><SelectItem value="messenger">Мессенджер</SelectItem><SelectItem value="any">Любой</SelectItem></SelectContent></Select></Field>
+                <Field label="Удобное время связи"><Input value={form.preferredContactTime} onChange={(e) => update("preferredContactTime", e.target.value)} placeholder="Например, после 18:00" /></Field>
+                <Field label="Скидка, %">
+                  <Input
+                    type="number"
+                    min="0"
+                    max="100"
+                    value={form.discount}
+                    onChange={(e) => update("discount", e.target.value)}
+                  />
+                </Field>
+                <Field label="Город"><Input value={form.city} onChange={(e) => update("city", e.target.value)} /></Field>
+                <Field label="Адрес"><Input value={form.address} onChange={(e) => update("address", e.target.value)} /></Field>
+                <Field label="Индекс"><Input value={form.zip} onChange={(e) => update("zip", e.target.value)} /></Field>
+                <Field label="Квартира"><Input value={form.apartment} onChange={(e) => update("apartment", e.target.value)} /></Field>
+                <Field label="Корпус / строение"><Input value={form.building} onChange={(e) => update("building", e.target.value)} /></Field>
+                <Field label="Подъезд / этаж"><Input value={form.entrance} onChange={(e) => update("entrance", e.target.value)} /></Field>
+                <Field label="Серия паспорта"><Input value={form.passportSeries} onChange={(e) => update("passportSeries", e.target.value)} /></Field>
+                <Field label="Номер паспорта"><Input value={form.passportNumber} onChange={(e) => update("passportNumber", e.target.value)} /></Field>
+                <div className="sm:col-span-2">
+                  <Field label="Кем выдан"><Input value={form.passportIssuedBy} onChange={(e) => update("passportIssuedBy", e.target.value)} /></Field>
+                </div>
+                <Field label="Дата выдачи"><DatePicker value={form.passportIssuedAt} onChange={(value) => update("passportIssuedAt", value)} /></Field>
+                <Field label="Карта лояльности"><Input value={form.loyaltyCardNumber} onChange={(e) => update("loyaltyCardNumber", e.target.value)} /></Field>
+                <Field label="Экстренный контакт"><Input value={form.emergencyContactName} onChange={(e) => update("emergencyContactName", e.target.value)} /></Field>
+                <Field label="Телефон экстренного контакта"><Input value={form.emergencyContactPhone} onChange={(e) => update("emergencyContactPhone", e.target.value)} /></Field>
+                <Field label="Организация"><Input value={form.organizationName} onChange={(e) => update("organizationName", e.target.value)} /></Field>
+                <Field label="ИНН организации"><Input value={form.organizationInn} onChange={(e) => update("organizationInn", e.target.value)} /></Field>
+                <div className="sm:col-span-2">
+                  <Field label="Заметка">
+                    <Textarea value={form.note} onChange={(e) => update("note", e.target.value)} />
+                  </Field>
+                </div>
+                <div className="sm:col-span-2 space-y-2.5 pt-1">
+                  <label className="flex items-center gap-2 text-[13px] text-[#111318]">
+                    <Switch checked={form.unsubscribe} onCheckedChange={(checked) => update("unsubscribe", checked)} />
+                    Не получать рассылку
+                  </label>
+                  <label className="flex items-center gap-2 text-[13px] text-[#111318]">
+                    <Switch checked={form.consentPersonalData} onCheckedChange={(checked) => update("consentPersonalData", checked)} />
+                    Согласие на обработку персональных данных
+                  </label>
+                  <label className="flex items-center gap-2 text-[13px] text-[#111318]">
+                    <Switch checked={form.consentMarketing} onCheckedChange={(checked) => update("consentMarketing", checked)} />
+                    Согласие на информационные сообщения
+                  </label>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {customFields.length > 0 && (
+            <div className="border-t border-[#EEF0F3] pt-4">
+              <h3 className="text-[13px] font-semibold text-[#111318]">Поля клиники</h3>
+              <div className="mt-3 grid gap-3.5 sm:grid-cols-2">
+                {customFields.map((field) => {
+                  const value = form.customValues[String(field.id)] || "";
+                  const setValue = (next: string) =>
+                    update("customValues", {
+                      ...form.customValues,
+                      [String(field.id)]: next,
+                    });
+                  return (
+                    <Field key={field.id} label={field.name}>
+                      {field.fieldType === "boolean" ? (
+                        <div className="flex h-9 items-center justify-between rounded-md border px-3">
+                          <span className="text-sm text-[#525866]">
+                            {value === "1" ? "Да" : "Нет"}
+                          </span>
+                          <Switch checked={value === "1"} onCheckedChange={(checked) => setValue(checked ? "1" : "0")} />
+                        </div>
+                      ) : field.fieldType === "date" ? (
+                        <DatePicker value={value} onChange={setValue} />
+                      ) : field.fieldType === "select" ? (
+                        <Select value={value || "none"} onValueChange={(next) => next && setValue(next === "none" ? "" : next)}>
+                          <SelectTrigger className="w-full"><SelectValue>{value || "Не выбрано"}</SelectValue></SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="none">Не выбрано</SelectItem>
+                            {field.options.map((option) => <SelectItem key={option} value={option}>{option}</SelectItem>)}
+                          </SelectContent>
+                        </Select>
+                      ) : (
+                        <Input
+                          type={field.fieldType === "number" ? "number" : "text"}
+                          value={value}
+                          onChange={(event) => setValue(event.target.value)}
+                        />
+                      )}
+                    </Field>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div className="flex shrink-0 items-center justify-end gap-2 border-t border-[#EEF0F3] bg-[#FAFBFB] px-6 py-3.5">
+          <Button
+            type="button"
+            variant="outline"
+            className="h-[34px] border-[#E4E7EC] bg-white text-[#111318]"
+            onClick={() => onOpenChange(false)}
+          >
+            Отмена
+          </Button>
+          <Button
+            type="submit"
+            disabled={saving}
+            className="h-[34px] bg-[#111318] text-white hover:bg-[#232732]"
+          >
+            {saving ? "Сохраняем…" : initial ? "Сохранить" : "Создать клиента"}
+          </Button>
+        </div>
+      </form>
+    </div>,
+    document.body,
   );
 }
 
@@ -1780,7 +1974,7 @@ function InlineClientFilters({
           <h3 className="mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
             Питомец и история
           </h3>
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7">
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <Field label="Кличка">
               <Input
                 value={value.petName}
@@ -1864,6 +2058,8 @@ function ClientQuickInspector({
   onClose,
   onOpen,
   onEdit,
+  onBookAppointment,
+  onOpenPet,
 }: {
   client: ClientListItem;
   canManage: boolean;
@@ -1871,65 +2067,275 @@ function ClientQuickInspector({
   onClose: () => void;
   onOpen: () => void;
   onEdit: () => void;
+  onBookAppointment: () => void;
+  onOpenPet: (id: number) => void;
 }) {
-  return (
-    <aside
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+
+  const initials = client.fullName
+    .split(/\s+/)
+    .map((part) => part[0])
+    .join("")
+    .slice(0, 2)
+    .toUpperCase();
+
+  return createPortal(
+    <div
+      className="fixed inset-0 z-50 flex justify-end bg-[#111318]/25"
+      role="dialog"
+      aria-modal="true"
       aria-label={`Краткая карточка ${client.fullName}`}
-      className="fixed inset-x-0 bottom-0 top-12 z-40 overflow-y-auto border-t bg-background p-4 shadow-2xl xl:sticky xl:top-16 xl:z-0 xl:max-h-[calc(100vh-5rem)] xl:rounded-xl xl:border xl:shadow-sm"
+      onClick={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
     >
-      <div className="flex items-start gap-3">
-        <span className="flex size-11 shrink-0 items-center justify-center rounded-full bg-zinc-900 text-sm font-semibold text-white">
-          {client.fullName.split(/\s+/).map((part) => part[0]).join("").slice(0, 2)}
-        </span>
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2">
-            <h2 className="truncate text-lg font-semibold">{client.fullName}</h2>
-            {client.status === "archived" && <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] text-muted-foreground">Архив</span>}
+      <aside className="flex h-dvh max-h-dvh w-full max-w-[420px] flex-col border-l border-[#E4E7EC] bg-white">
+        <div className="flex shrink-0 items-start gap-3 border-b border-[#EEF0F3] px-6 py-4">
+          <span className="flex size-10 shrink-0 items-center justify-center rounded-full bg-[#111318] text-xs font-semibold text-white">
+            {initials || "К"}
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <h2
+                className="truncate text-[17px] font-semibold tracking-[-0.02em] text-[#111318]"
+                style={{ fontFamily: "var(--font-heading)" }}
+              >
+                {client.fullName}
+              </h2>
+              {client.vip ? (
+                <span className="inline-flex items-center gap-1 rounded-full bg-[#E6F4F2] px-2 py-0.5 text-[11px] font-medium text-[#0F766E]">
+                  VIP
+                </span>
+              ) : null}
+              {client.inBlacklist ? (
+                <span className="inline-flex items-center gap-1 rounded-full bg-[#FEF3F2] px-2 py-0.5 text-[11px] font-medium text-[#B42318]">
+                  Чёрный список
+                </span>
+              ) : null}
+              {client.status === "archived" && (
+                <span className="rounded-full bg-[#F2F4F7] px-2 py-0.5 text-[11px] font-medium text-[#525866]">
+                  Архив
+                </span>
+              )}
+            </div>
+            <p className="mt-0.5 text-xs text-[#868C98] tabular-nums">
+              Клиент №{client.id}
+              {client.branchName ? ` · ${client.branchName}` : ""}
+            </p>
           </div>
-          <p className="text-xs text-muted-foreground">Клиент №{client.id}</p>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Закрыть краткую карточку"
+            className="grid size-8 shrink-0 place-items-center rounded-lg text-[#525866] transition-colors hover:bg-[#F2F4F7] hover:text-[#111318]"
+          >
+            <X className="size-4" />
+          </button>
         </div>
-        <Button size="icon-sm" variant="ghost" onClick={onClose} aria-label="Закрыть краткую карточку"><X /></Button>
-      </div>
 
-      <div className="mt-4 grid grid-cols-2 gap-2">
-        <Button className="col-span-2" onClick={onOpen}><Eye />Открыть карточку</Button>
-        <Button variant="outline" disabled={!client.phone} onClick={() => client.phone && (window.location.href = `tel:${client.phone}`)}><Phone />Позвонить</Button>
-        {canManage ? <Button variant="outline" onClick={onEdit}><Pencil />Изменить</Button> : <TaskCreateDialog context={{ clientId: client.id, clientName: client.fullName }} label="Поручение" />}
-      </div>
-      {canManage && <div className="mt-2 [&>button]:w-full"><TaskCreateDialog context={{ clientId: client.id, clientName: client.fullName }} label="Новое поручение" /></div>}
+        <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-6 py-5">
+          <div className="grid grid-cols-2 gap-2">
+            <Button
+              type="button"
+              onClick={onBookAppointment}
+              className="col-span-2 h-[36px] bg-[#111318] text-[13px] font-medium text-white hover:bg-[#232732]"
+            >
+              <CalendarPlus className="size-4" />
+              Записать на приём
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={onOpen}
+              className="h-[34px] border-[#E4E7EC] bg-white text-[13px] text-[#111318]"
+            >
+              <Eye className="size-4" />
+              Открыть карту
+            </Button>
+            {canManage ? (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={onEdit}
+                className="h-[34px] border-[#E4E7EC] bg-white text-[13px] text-[#111318]"
+              >
+                <Pencil className="size-4" />
+                Изменить
+              </Button>
+            ) : (
+              <TaskCreateDialog
+                context={{ clientId: client.id, clientName: client.fullName }}
+                label="Новая задача"
+              />
+            )}
+          </div>
 
-      <div className="mt-5 space-y-1 rounded-xl border bg-muted/15 p-3">
-        <InspectorRow label="Телефон" value={client.phone || "Не указан"} />
-        <InspectorRow label="Email" value={client.email || "Не указан"} />
-        <InspectorRow label="Питомцы" value={<ClientPets pets={client.pets} fallback={client.petNames || "Нет питомцев"} compact />} />
-        <InspectorRow label="Филиал" value={client.branchName || "Не назначен"} />
-        <InspectorRow label="Последний визит" value={formatDate(client.lastVisitAt)} />
-        {canViewFinance && <InspectorRow label={client.debt > 0 ? "Долг" : "Задолженность"} value={formatMoney(client.debt)} tone={client.debt > 0 ? "warning" : "default"} />}
-      </div>
+          <div className="border-t border-[#EEF0F3] pt-3">
+            <InspectorRow
+              label="Телефон"
+              value={
+                client.phone ? (
+                  <span className="inline-flex items-center justify-end gap-1.5 tabular-nums">
+                    <a
+                      href={`tel:${client.phone}`}
+                      className="text-[#0F766E] hover:underline"
+                    >
+                      {client.phone}
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(client.phone);
+                        toast.success("Телефон скопирован");
+                      }}
+                      aria-label="Скопировать телефон"
+                      className="text-[#868C98] hover:text-[#111318]"
+                    >
+                      <Copy className="size-3.5" />
+                    </button>
+                  </span>
+                ) : (
+                  "Не указан"
+                )
+              }
+            />
+            <InspectorRow label="Email" value={client.email || "Не указан"} />
+            <InspectorRow
+              label="Питомцы"
+              value={
+                <ClientPets
+                  pets={client.pets}
+                  fallback={client.petNames || "Нет питомцев"}
+                  compact
+                  onOpenPet={onOpenPet}
+                />
+              }
+            />
+            <InspectorRow
+              label="Филиал"
+              value={client.branchName || "Не назначен"}
+            />
+            <InspectorRow
+              label="Последний визит"
+              value={<span className="tabular-nums">{formatDate(client.lastVisitAt)}</span>}
+            />
+            {canViewFinance && (
+              <InspectorRow
+                label="Задолженность"
+                value={<span className="tabular-nums">{formatMoney(client.debt)}</span>}
+                tone={client.debt > 0 ? "warning" : "default"}
+              />
+            )}
+            <InspectorRow
+              label="Менеджер"
+              value={
+                client.manager
+                  ? `${client.manager.name} · ${client.manager.roleName}`
+                  : "Не назначен"
+              }
+            />
+          </div>
+        </div>
 
-      <div className="mt-4 rounded-xl border p-3">
-        <p className="text-xs text-muted-foreground">Менеджер клиента</p>
-        <p className="mt-1 text-sm font-medium">{client.manager?.name || "Не назначен"}</p>
-        {client.manager && <p className="text-xs text-muted-foreground">{client.manager.roleName}</p>}
-      </div>
-    </aside>
+        <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[#EEF0F3] bg-[#FAFBFB] px-6 py-3.5">
+          <div className="[&>button]:h-[34px]">
+            <TaskCreateDialog
+              context={{ clientId: client.id, clientName: client.fullName }}
+              label="Новая задача"
+            />
+          </div>
+          {client.phone && (
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                window.location.href = `tel:${client.phone}`;
+              }}
+              className="h-[34px] border-[#E4E7EC] bg-white text-[13px] text-[#111318]"
+            >
+              <Phone className="size-4" />
+              Позвонить
+            </Button>
+          )}
+        </div>
+      </aside>
+    </div>,
+    document.body,
   );
 }
 
-function ClientPets({ pets, fallback = "—", compact = false }: { pets?: ClientPetSummary[]; fallback?: string; compact?: boolean }) {
-  if (!pets?.length) return <span className="text-muted-foreground">{fallback}</span>;
-  return <span className={cn("flex min-w-0 flex-wrap", compact ? "justify-end gap-1.5" : "gap-2")}>
-    {pets.map((pet) => <span key={pet.id} className="inline-flex min-w-0 items-center gap-1.5 rounded-full bg-muted/60 py-1 pl-1 pr-2 text-xs font-medium">
-      <AnimalTypeIcon type={pet.type} className="size-6" iconClassName="size-3.5" />
-      <span className="truncate">{pet.alias} <span className="font-normal text-muted-foreground">({animalTypeLabel(pet.type)})</span></span>
-    </span>)}
-  </span>;
+function ClientPets({
+  pets,
+  fallback = "—",
+  compact = false,
+  onOpenPet,
+}: {
+  pets?: ClientPetSummary[];
+  fallback?: string;
+  compact?: boolean;
+  onOpenPet?: (id: number) => void;
+}) {
+  if (!pets?.length) return <span className="text-[#868C98]">{fallback}</span>;
+  return (
+    <span className={cn("flex min-w-0 flex-wrap", compact ? "justify-end gap-1.5" : "gap-1.5")}>
+      {pets.map((pet) => {
+        const content = (
+          <>
+            <AnimalTypeIcon type={pet.type} className="size-5 shrink-0" iconClassName="size-3" />
+            <span className="truncate text-[#111318]">
+              {pet.alias}
+              <span className="ml-1 font-normal text-[#868C98]">
+                ({animalTypeLabel(pet.type)})
+              </span>
+            </span>
+          </>
+        );
+        if (onOpenPet) {
+          return (
+            <span
+              key={pet.id}
+              role="link"
+              tabIndex={0}
+              onClick={(event) => {
+                event.stopPropagation();
+                onOpenPet(pet.id);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" || event.key === " ") {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  onOpenPet(pet.id);
+                }
+              }}
+              className="inline-flex min-w-0 cursor-pointer items-center gap-1.5 rounded-full border border-[#E4E7EC] bg-[#FAFBFB] py-0.5 pl-1 pr-2.5 text-xs font-medium transition-colors hover:border-[#0F766E]/40 hover:bg-[#E6F4F2]/50"
+            >
+              {content}
+            </span>
+          );
+        }
+        return (
+          <span
+            key={pet.id}
+            className="inline-flex min-w-0 items-center gap-1.5 rounded-full border border-[#EEF0F3] bg-[#FAFBFB] py-0.5 pl-1 pr-2.5 text-xs font-medium"
+          >
+            {content}
+          </span>
+        );
+      })}
+    </span>
+  );
 }
 
 function InspectorRow({ label, value, tone = "default" }: { label: string; value: React.ReactNode; tone?: "default" | "warning" }) {
-  return <div className="grid grid-cols-[110px_minmax(0,1fr)] gap-3 border-b py-2 text-sm last:border-0">
-    <span className="text-muted-foreground">{label}</span>
-    <span className={cn("min-w-0 break-words text-right font-medium", tone === "warning" && "text-amber-700")}>{value}</span>
+  return <div className="grid grid-cols-[minmax(140px,42%)_minmax(0,1fr)] items-baseline gap-x-4 border-b border-[#EEF0F3] py-2.5 text-[13px] last:border-0">
+    <span className="min-w-0 break-words text-[#868C98]">{label}</span>
+    <span className={cn("min-w-0 break-words text-right font-medium text-[#111318]", tone === "warning" && "text-[#B42318]")}>{value}</span>
   </div>;
 }
 
@@ -2088,6 +2494,13 @@ export const ClientsPage: React.FC<ClientsPageProps> = ({
   const [branches, setBranches] = useState<Branch[]>([]);
   const [items, setItems] = useState<ClientListItem[]>([]);
   const [total, setTotal] = useState(0);
+  const [summary, setSummary] = useState<ClientsSummary>({
+    activeCount: 0,
+    vipCount: 0,
+    recentCount: 0,
+    debtorCount: 0,
+    debtTotal: 0,
+  });
   const initialQuery = () => new URLSearchParams(window.location.search).get("search") || "";
   const [query, setQuery] = useState(initialQuery);
   const [filters, setFilters] = useState<ClientFilters>(defaultClientFilters);
@@ -2104,46 +2517,9 @@ export const ClientsPage: React.FC<ClientsPageProps> = ({
   const [archiveTarget, setArchiveTarget] = useState<ClientListItem | null>(null);
   const [archiveImpact, setArchiveImpact] = useState<ClientArchiveImpact | null>(null);
   const [archiving, setArchiving] = useState(false);
-  const [columnsOpen, setColumnsOpen] = useState(false);
   const [fieldsOpen, setFieldsOpen] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [customFields, setCustomFields] = useState<ClientCustomField[]>([]);
-  type ColumnId = string;
-  const columnOptions: Array<{ id: ColumnId; label: string; group: "Основные" | "Дополнительные" | "Поля клиники" }> = [
-    { id: "client", label: "Клиент", group: "Основные" },
-    { id: "phone", label: "Телефон", group: "Основные" },
-    { id: "email", label: "Email", group: "Основные" },
-    { id: "pets", label: "Питомцы", group: "Основные" },
-    { id: "branch", label: "Филиал", group: "Основные" },
-    { id: "lastVisit", label: "Последний визит", group: "Основные" },
-    { id: "city", label: "Город", group: "Дополнительные" },
-    { id: "clientType", label: "Тип клиента", group: "Дополнительные" },
-    { id: "source", label: "Источник", group: "Дополнительные" },
-    { id: "discount", label: "Скидка", group: "Дополнительные" },
-    { id: "status", label: "Статус", group: "Дополнительные" },
-    { id: "createdAt", label: "Дата создания", group: "Дополнительные" },
-    ...(canViewFinance ? [{ id: "debt", label: "Долг", group: "Основные" as const }] : []),
-    ...customFields.map((field) => ({ id: `custom:${field.id}`, label: field.name, group: "Поля клиники" as const })),
-  ];
-  const [visibleColumns, setVisibleColumns] = useState<ColumnId[]>(() => {
-    try {
-      const stored = JSON.parse(localStorage.getItem("heew_clients_columns") || "[]") as string[];
-      const migrated = stored.flatMap((id) => id === "contacts" ? ["phone", "email"] : [id]);
-      return migrated.length
-        ? [...new Set(migrated)]
-        : ["client", "phone", "email", "pets", "branch", "lastVisit", ...(canViewFinance ? ["debt"] : [])];
-    } catch {
-      return ["client", "phone", "email", "pets", "branch", "lastVisit", ...(canViewFinance ? ["debt"] : [])];
-    }
-  });
-  const toggleColumn = (id: ColumnId) =>
-    setVisibleColumns((current) => {
-      const next = current.includes(id)
-        ? current.filter((item) => item !== id)
-        : [...current, id];
-      if (!next.length) return current;
-      return next;
-    });
   const requestIdRef = useRef(0);
   const limit = 25;
 
@@ -2161,11 +2537,6 @@ export const ClientsPage: React.FC<ClientsPageProps> = ({
     try {
       const fields = (await api<{ items: ClientCustomField[] }>("/api/client-fields")).items;
       setCustomFields(fields);
-      const validCustomColumns = new Set(fields.map((field) => `custom:${field.id}`));
-      setVisibleColumns((current) => {
-        const next = current.filter((id) => !id.startsWith("custom:") || validCustomColumns.has(id));
-        return next;
-      });
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Не удалось загрузить поля клиентов");
     }
@@ -2184,15 +2555,26 @@ export const ClientsPage: React.FC<ClientsPageProps> = ({
         offset: String(offset),
       });
       Object.entries(debouncedFilters).forEach(([key, value]) => {
+        if (key === "vipOnly") {
+          if (value) params.set("vip", "true");
+          return;
+        }
+        if (key === "hasDebtOnly") {
+          if (value) params.set("hasDebt", "true");
+          return;
+        }
         if (key !== "status" && value && value !== "all")
-          params.set(key, value);
+          params.set(key, String(value));
       });
-      const payload = await api<{ items: ClientListItem[]; total: number }>(
-        `/api/clients?${params}`,
-      );
+      const payload = await api<{
+        items: ClientListItem[];
+        total: number;
+        summary?: ClientsSummary;
+      }>(`/api/clients?${params}`);
       if (requestId === requestIdRef.current) {
         setItems(payload.items);
         setTotal(payload.total);
+        if (payload.summary) setSummary(payload.summary);
         setSelectedClientId((current) =>
           current && payload.items.some((item) => item.id === current)
             ? current
@@ -2250,6 +2632,8 @@ export const ClientsPage: React.FC<ClientsPageProps> = ({
           : filters.blacklist === "false"
             ? "Не в черном списке"
             : undefined,
+      vipOnly: filters.vipOnly ? "VIP-клиенты" : undefined,
+      hasDebtOnly: filters.hasDebtOnly ? "С задолженностью" : undefined,
       phone: filters.phone && `Телефон: ${filters.phone}`,
       email: filters.email && `Email: ${filters.email}`,
       petName: filters.petName && `Кличка: ${filters.petName}`,
@@ -2284,7 +2668,13 @@ export const ClientsPage: React.FC<ClientsPageProps> = ({
         : {
             ...current,
             [key]:
-              key === "status" ? "active" : key === "blacklist" ? "all" : "",
+              key === "status"
+                ? "active"
+                : key === "blacklist"
+                  ? "all"
+                  : key === "vipOnly" || key === "hasDebtOnly"
+                    ? false
+                    : "",
           },
     );
 
@@ -2339,6 +2729,24 @@ export const ClientsPage: React.FC<ClientsPageProps> = ({
     }
   };
 
+  const activeSegment: "all" | "debt" | "vip" | "archived" =
+    filters.status === "archived"
+      ? "archived"
+      : filters.hasDebtOnly
+        ? "debt"
+        : filters.vipOnly
+          ? "vip"
+          : "all";
+
+  const applySegment = (segment: "all" | "debt" | "vip" | "archived") => {
+    setFilters((current) => ({
+      ...current,
+      status: segment === "archived" ? "archived" : "active",
+      hasDebtOnly: segment === "debt",
+      vipOnly: segment === "vip",
+    }));
+  };
+
   if (clientId)
     return (
       <ClientDetails
@@ -2352,37 +2760,172 @@ export const ClientsPage: React.FC<ClientsPageProps> = ({
     );
 
   return (
-    <div className="space-y-4">
+    <div className="w-full max-w-none space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-semibold">Клиенты</h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Владельцы питомцев и история работы клиники
-          </p>
+        <h1
+          className="text-[21px] font-semibold tracking-[-0.02em] text-[#111318]"
+          style={{ fontFamily: "var(--font-heading)" }}
+        >
+          Клиенты
+        </h1>
+        <div className="flex items-center gap-2">
+          {canManage && (
+            <RecordActionsMenu
+              label="Управление"
+              className="h-[34px] border-[#E4E7EC] bg-white px-3 text-[13px] font-medium text-[#111318] hover:bg-[#F9FAFB]"
+              actions={[
+                {
+                  id: "fields",
+                  label: "Поля клиентов",
+                  onSelect: () => setFieldsOpen(true),
+                },
+              ]}
+            />
+          )}
+          {canManage && (
+            <Button
+              className="h-[34px] bg-[#111318] px-3.5 text-[13px] font-medium text-white hover:bg-[#232732]"
+              onClick={() => {
+                setEditingClient(null);
+                setClientDialogOpen(true);
+              }}
+            >
+              <Plus className="size-4" />
+              Новый клиент
+            </Button>
+          )}
         </div>
-        {canManage && (
-          <Button
-            onClick={() => {
-              setEditingClient(null);
-              setClientDialogOpen(true);
-            }}
-          >
-            <Plus className="size-4" />
-            Добавить клиента
-          </Button>
-        )}
       </div>
 
-      <div className="flex min-w-0 flex-wrap gap-2 rounded-lg border border-border bg-card p-3">
-        <div className="relative min-w-44 flex-1">
-          <Search className="absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+      {/* Полноширинная KPI-лента в стиле ExecutiveDashboardView */}
+      <div className="grid grid-cols-2 divide-y divide-[#EEF0F3] overflow-hidden rounded-[10px] border border-[#E4E7EC] bg-white lg:grid-cols-4 lg:divide-x lg:divide-y-0">
+        <button
+          type="button"
+          onClick={() => applySegment("all")}
+          className={cn(
+            "px-4 py-3 text-left transition-colors hover:bg-[#FAFBFB]",
+            activeSegment === "all" && "bg-[#FAFBFB]",
+          )}
+        >
+          <div className="text-[12px] font-medium text-[#525866]">Активных клиентов</div>
+          <div
+            className="mt-1 text-[20px] font-semibold tracking-[-0.02em] text-[#111318] tabular-nums"
+            style={{ fontFamily: "var(--font-heading)" }}
+          >
+            {new Intl.NumberFormat("ru-RU").format(summary.activeCount)}
+          </div>
+          <div className="mt-0.5 text-[11px] text-[#868C98]">Вся активная база</div>
+        </button>
+
+        {canViewFinance ? (
+          <button
+            type="button"
+            onClick={() => applySegment(activeSegment === "debt" ? "all" : "debt")}
+            className={cn(
+              "px-4 py-3 text-left transition-colors hover:bg-[#FAFBFB]",
+              activeSegment === "debt" && "bg-[#FEF3F2]/50",
+            )}
+          >
+            <div className="text-[12px] font-medium text-[#525866]">С задолженностью</div>
+            <div
+              className={cn(
+                "mt-1 text-[20px] font-semibold tracking-[-0.02em] tabular-nums",
+                summary.debtTotal > 0 ? "text-[#B42318]" : "text-[#111318]",
+              )}
+              style={{ fontFamily: "var(--font-heading)" }}
+            >
+              {formatMoney(summary.debtTotal)}
+            </div>
+            <div className="mt-0.5 text-[11px] text-[#868C98] tabular-nums">
+              {pluralRu(summary.debtorCount, "клиент", "клиента", "клиентов")}
+            </div>
+          </button>
+        ) : (
+          <div className="px-4 py-3 text-left">
+            <div className="text-[12px] font-medium text-[#525866]">Филиалов</div>
+            <div
+              className="mt-1 text-[20px] font-semibold tracking-[-0.02em] text-[#111318] tabular-nums"
+              style={{ fontFamily: "var(--font-heading)" }}
+            >
+              {branches.length}
+            </div>
+            <div className="mt-0.5 text-[11px] text-[#868C98]">Доступные подразделения</div>
+          </div>
+        )}
+
+        <button
+          type="button"
+          onClick={() => applySegment(activeSegment === "vip" ? "all" : "vip")}
+          className={cn(
+            "px-4 py-3 text-left transition-colors hover:bg-[#FAFBFB]",
+            activeSegment === "vip" && "bg-[#E6F4F2]/50",
+          )}
+        >
+          <div className="text-[12px] font-medium text-[#525866]">VIP-клиенты</div>
+          <div
+            className="mt-1 text-[20px] font-semibold tracking-[-0.02em] text-[#0F766E] tabular-nums"
+            style={{ fontFamily: "var(--font-heading)" }}
+          >
+            {new Intl.NumberFormat("ru-RU").format(summary.vipCount)}
+          </div>
+          <div className="mt-0.5 text-[11px] text-[#868C98]">Приоритетный сервис</div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            applySegment("all");
+            setSort("createdAt");
+            setDirection("desc");
+          }}
+          className="px-4 py-3 text-left transition-colors hover:bg-[#FAFBFB]"
+        >
+          <div className="text-[12px] font-medium text-[#525866]">Новые за 30 дней</div>
+          <div
+            className="mt-1 text-[20px] font-semibold tracking-[-0.02em] text-[#111318] tabular-nums"
+            style={{ fontFamily: "var(--font-heading)" }}
+          >
+            {new Intl.NumberFormat("ru-RU").format(summary.recentCount)}
+          </div>
+          <div className="mt-0.5 text-[11px] text-[#868C98]">По дате регистрации</div>
+        </button>
+      </div>
+
+      {/* Единая компактная полоса поиска, сегментов и фильтров */}
+      <div className="flex min-w-0 flex-wrap items-center gap-2 rounded-[10px] border border-[#E4E7EC] bg-white p-2.5">
+        <div className="flex items-center rounded-lg bg-[#ECEEF2] p-0.5">
+          {([
+            ["all", "Все"],
+            ...(canViewFinance ? ([["debt", "С долгом"]] as const) : []),
+            ["vip", "VIP"],
+            ["archived", "Архив"],
+          ] as const).map(([segId, segLabel]) => (
+            <button
+              key={segId}
+              type="button"
+              onClick={() => applySegment(segId)}
+              className={cn(
+                "h-7 rounded-md px-2.5 text-[12px] font-medium transition-colors",
+                activeSegment === segId
+                  ? "bg-white text-[#111318]"
+                  : "text-[#525866] hover:text-[#111318]",
+              )}
+            >
+              {segLabel}
+            </button>
+          ))}
+        </div>
+
+        <div className="relative min-w-52 flex-1">
+          <Search className="absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-[#868C98]" />
           <Input
-            className="pl-8"
+            className="h-8 border-[#E4E7EC] pl-8 text-[13px]"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="ФИО, телефон, email или кличка"
+            placeholder="Поиск по ФИО, телефону, email или кличке"
           />
         </div>
+
         <Select
           value={`${sort}:${direction}`}
           onValueChange={(value) => {
@@ -2391,7 +2934,7 @@ export const ClientsPage: React.FC<ClientsPageProps> = ({
             setDirection(nextDirection);
           }}
         >
-          <SelectTrigger className="w-40">
+          <SelectTrigger className="h-8 w-44 border-[#E4E7EC] text-[13px]">
             <SelectValue>
               {
                 (
@@ -2408,98 +2951,139 @@ export const ClientsPage: React.FC<ClientsPageProps> = ({
           <SelectContent>
             <SelectItem value="name:asc">По имени</SelectItem>
             <SelectItem value="createdAt:desc">Сначала новые</SelectItem>
-            <SelectItem value="lastVisitAt:desc">
-              По последнему визиту
-            </SelectItem>
+            <SelectItem value="lastVisitAt:desc">По последнему визиту</SelectItem>
             {canViewFinance && (
               <SelectItem value="debt:desc">По задолженности</SelectItem>
             )}
           </SelectContent>
         </Select>
-        <Button className="hidden" variant="outline" onClick={() => setColumnsOpen(true)} aria-hidden="true" tabIndex={-1}>
-          <SlidersHorizontal className="size-4" />
-          Настроить таблицу
-        </Button>
-        <Button variant={filtersOpen ? "secondary" : "outline"} onClick={() => setFiltersOpen((open) => !open)}>
-          <SlidersHorizontal className="size-4" />
+
+        <Button
+          variant={filtersOpen ? "secondary" : "outline"}
+          className="h-8 border-[#E4E7EC] px-3 text-[13px]"
+          onClick={() => setFiltersOpen((open) => !open)}
+        >
+          <SlidersHorizontal className="size-3.5" />
           Фильтры{activeFilters.length ? ` · ${activeFilters.length}` : ""}
         </Button>
-        {canManage && <RecordActionsMenu label="Управление" actions={[{
-          id: "fields",
-          label: "Поля клиентов",
-          onSelect: () => setFieldsOpen(true),
-        }]} />}
-        <div className="hidden" aria-hidden="true"><SavedViews
-          pageKey="clients"
-          currentFilters={filters}
-          currentColumns={visibleColumns}
-          currentSortField={sort}
-          currentSortDirection={direction}
-          onApply={(view) => {
-            setFilters(view.filters as ClientFilters);
-            setVisibleColumns((view.columns_list as ColumnId[]).flatMap((id) => id === "contacts" ? ["phone", "email"] : [id]));
-            if (view.sort_field) setSort(view.sort_field);
-            if (view.sort_direction) setDirection(view.sort_direction);
-          }}
-        /></div>
+
         {activeFilters.length > 0 && (
-          <div className="flex basis-full flex-wrap items-center gap-1.5 border-t pt-3">
+          <div className="flex basis-full flex-wrap items-center gap-1.5 border-t border-[#EEF0F3] pt-2">
             {activeFilters.map(([key, label]) => (
               <button
                 key={key}
                 type="button"
                 onClick={() => removeFilter(key)}
-                className="flex h-7 items-center gap-1 rounded-full bg-muted px-2.5 text-xs text-foreground transition-colors hover:bg-muted/70"
+                className="flex h-6 items-center gap-1 rounded-full bg-[#F2F4F7] px-2.5 text-[12px] text-[#111318] transition-colors hover:bg-[#E4E7EC]"
               >
                 {label}
-                <X className="size-3" />
+                <X className="size-3 text-[#525866]" />
               </button>
             ))}
-            <Button
-              size="sm"
-              variant="ghost"
-              className="h-7 px-2 text-xs"
+            <button
+              type="button"
+              className="px-2 text-[12px] font-medium text-[#525866] hover:text-[#111318]"
               onClick={() => setFilters(defaultClientFilters)}
             >
-              Очистить все
-            </Button>
+              Сбросить все
+            </button>
           </div>
         )}
       </div>
 
-      {filtersOpen && <InlineClientFilters
+      {filtersOpen && (
+        <InlineClientFilters
           branches={branches}
           value={filters}
           onChange={setFilters}
           loading={filtersPending}
           canViewFinance={canViewFinance}
-        />}
+        />
+      )}
 
-      <div className={cn("grid min-w-0 gap-4", selectedClient && "xl:grid-cols-[minmax(0,1fr)_360px]")}>
-        <div className="min-w-0 space-y-4">
-          <UniversalRecordView
-            objectCode="client"
-            records={items}
-            loading={loading}
-            fixedType="table"
-            defaultColumnCodes={["full_name", "pet_names", "phone", "last_visit_at", ...(canViewFinance ? ["debt"] : []), "primary_branch_id"]}
-            primaryFieldCode="full_name"
-            valueMap={(client) => ({
-              id: client.id, full_name: client.fullName, phone: client.phone, email: client.email,
-              pet_names: client.petNames, primary_branch_id: client.branchName,
-              last_visit_at: client.lastVisitAt, debt: client.debt, city: client.city,
-              client_type: client.clientType, source: client.source, discount: client.discount,
-              status: client.status, created_at: client.createdAt,
-            })}
-            renderValue={(fieldCode, _value, client) => fieldCode === "pet_names"
-              ? <ClientPets pets={client.pets} fallback={client.petNames || "—"} />
-              : undefined}
-            onOpenRecord={(client) => setSelectedClientId(client.id)}
-            getRecordActions={(client) => [{
+      <div className="min-w-0 space-y-3">
+        <UniversalRecordView
+          objectCode="client"
+          records={items}
+          loading={loading}
+          fixedType="table"
+          defaultColumnCodes={["full_name", "pet_names", "phone", "last_visit_at", ...(canViewFinance ? ["debt"] : []), "primary_branch_id"]}
+          primaryFieldCode="full_name"
+          valueMap={(client) => ({
+            id: client.id, full_name: client.fullName, phone: client.phone, email: client.email,
+            pet_names: client.petNames, primary_branch_id: client.branchName,
+            last_visit_at: client.lastVisitAt, debt: client.debt, city: client.city,
+            client_type: client.clientType, source: client.source, discount: client.discount,
+            status: client.status, created_at: client.createdAt,
+          })}
+          renderValue={(fieldCode, _value, client) => {
+            if (fieldCode === "full_name") {
+              return (
+                <div className="flex min-w-0 items-center gap-2">
+                  <a
+                    href={`/clients/${client.id}`}
+                    onClick={(event) => {
+                      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                      event.preventDefault();
+                      event.stopPropagation();
+                      onOpenClient(client.id);
+                    }}
+                    className="truncate font-medium text-[#111318] hover:text-[#0F766E] hover:underline"
+                  >
+                    {client.fullName}
+                  </a>
+                  {client.vip ? (
+                    <span className="shrink-0 rounded-full bg-[#E6F4F2] px-1.5 py-0.5 text-[10px] font-medium text-[#0F766E]">
+                      VIP
+                    </span>
+                  ) : null}
+                  {client.inBlacklist ? (
+                    <span className="shrink-0 rounded-full bg-[#FEF3F2] px-1.5 py-0.5 text-[10px] font-medium text-[#B42318]">
+                      ЧС
+                    </span>
+                  ) : null}
+                  {client.status === "archived" && (
+                    <span className="shrink-0 rounded-full bg-[#F2F4F7] px-1.5 py-0.5 text-[10px] font-medium text-[#525866]">
+                      Архив
+                    </span>
+                  )}
+                </div>
+              );
+            }
+            if (fieldCode === "pet_names") {
+              return <ClientPets pets={client.pets} fallback={client.petNames || "—"} onOpenPet={onOpenPet} />;
+            }
+            if (fieldCode === "phone") {
+              return <span className="whitespace-nowrap text-[#111318] tabular-nums">{client.phone || "—"}</span>;
+            }
+            if (fieldCode === "last_visit_at") {
+              return <span className="whitespace-nowrap text-[#525866] tabular-nums">{formatDate(client.lastVisitAt)}</span>;
+            }
+            if (fieldCode === "debt") {
+              return (
+                <span className={cn("whitespace-nowrap font-medium tabular-nums", client.debt > 0 ? "text-[#B42318]" : "text-[#525866]")}>
+                  {formatMoney(client.debt)}
+                </span>
+              );
+            }
+            return undefined;
+          }}
+          onOpenRecord={(client) => {
+            window.dispatchEvent(new CustomEvent("heew:close-copilot"));
+            setSelectedClientId(client.id);
+          }}
+          getRecordActions={(client) => [
+            {
+              id: "book",
+              label: "Записать на приём",
+              onSelect: () => onNavigate(`/appointments?new=1&clientId=${client.id}`),
+            },
+            {
               id: "open",
               label: "Открыть карточку",
               onSelect: () => onOpenClient(client.id),
-            }, ...(client.status === "archived"
+            },
+            ...(client.status === "archived"
               ? canRestoreClients ? [{
                 id: "restore",
                 label: "Восстановить",
@@ -2510,276 +3094,35 @@ export const ClientsPage: React.FC<ClientsPageProps> = ({
                 label: "Переместить в архив",
                 destructive: true,
                 onSelect: () => void prepareClientArchive(client),
-              }] : [])]}
-            onQuickCreateField={canManage ? () => setFieldsOpen(true) : undefined}
-            legacyStorageKey="heew_clients_columns"
-            legacyColumnMap={{ client: "full_name", phone: "phone", email: "email", pets: "pet_names", branch: "primary_branch_id", lastVisit: "last_visit_at", debt: "debt", city: "city", clientType: "client_type", source: "source", discount: "discount", status: "status", createdAt: "created_at" }}
-          />
-          <div className="flex items-center justify-between rounded-lg border bg-card px-3 py-2 text-xs text-muted-foreground sm:px-4">
-            <span>Показано {items.length} из {total}</span>
-            <div className="flex gap-2">
-              <Button size="sm" variant="outline" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - limit))}>Назад</Button>
-              <Button size="sm" variant="outline" disabled={offset + limit >= total} onClick={() => setOffset(offset + limit)}>Далее</Button>
-            </div>
+              }] : []),
+          ]}
+          onQuickCreateField={canManage ? () => setFieldsOpen(true) : undefined}
+          legacyStorageKey="heew_clients_columns"
+          legacyColumnMap={{ client: "full_name", phone: "phone", email: "email", pets: "pet_names", branch: "primary_branch_id", lastVisit: "last_visit_at", debt: "debt", city: "city", clientType: "client_type", source: "source", discount: "discount", status: "status", createdAt: "created_at" }}
+        />
+
+        <div className="flex items-center justify-between rounded-[10px] border border-[#E4E7EC] bg-white px-4 py-2.5 text-xs text-[#525866] tabular-nums">
+          <span>Показано {items.length} из {total}</span>
+          <div className="flex gap-2">
+            <Button size="sm" variant="outline" className="h-7 border-[#E4E7EC]" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - limit))}>Назад</Button>
+            <Button size="sm" variant="outline" className="h-7 border-[#E4E7EC]" disabled={offset + limit >= total} onClick={() => setOffset(offset + limit)}>Далее</Button>
           </div>
         </div>
-        {selectedClient && <ClientQuickInspector
+      </div>
+
+      {selectedClient && (
+        <ClientQuickInspector
           client={selectedClient}
           canManage={canManage}
           canViewFinance={canViewFinance}
           onClose={() => setSelectedClientId(null)}
           onOpen={() => onOpenClient(selectedClient.id)}
           onEdit={() => void editSelectedClient()}
-        />}
-      </div>
-      <div className="hidden overflow-hidden rounded-lg border border-border bg-card" aria-hidden="true">
-        {selectedClient && (
-          <div className="flex flex-wrap items-center gap-2 border-b bg-muted/20 px-3 py-2">
-            <span className="mr-auto text-sm">
-              <span className="font-medium">{selectedClient.fullName}</span>
-              <span className="ml-2 text-muted-foreground">выбран</span>
-            </span>
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => onOpenClient(selectedClient.id)}
-            >
-              <Eye className="size-4" />
-              Открыть
-            </Button>
-            {canManage && (
-              <Button size="sm" variant="outline" onClick={editSelectedClient}>
-                <SquarePen className="size-4" />
-                Редактировать
-              </Button>
-            )}
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={!selectedClient.phone}
-              onClick={() => {
-                if (selectedClient.phone)
-                  window.location.href = `tel:${selectedClient.phone}`;
-              }}
-            >
-              <Phone className="size-4" />
-              Позвонить
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={!selectedClient.email}
-              onClick={() => {
-                if (selectedClient.email)
-                  window.location.href = `mailto:${selectedClient.email}`;
-              }}
-            >
-              <Mail className="size-4" />
-              Написать
-            </Button>
-            <Button
-              size="icon-sm"
-              variant="ghost"
-              aria-label="Снять выбор"
-              title="Снять выбор"
-              onClick={() => setSelectedClientId(null)}
-            >
-              <X className="size-4" />
-            </Button>
-          </div>
-        )}
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead className="border-b bg-muted/40 text-left text-xs text-muted-foreground">
-              <tr>
-                <th className="w-11 px-4 py-3">
-                  <span className="sr-only">Выбор</span>
-                </th>
-                {visibleColumns.includes("client") && (
-                  <th className="px-4 py-3">Клиент</th>
-                )}
-                {visibleColumns.includes("phone") && <th className="px-4 py-3">Телефон</th>}
-                {visibleColumns.includes("email") && <th className="hidden px-4 py-3 sm:table-cell">Email</th>}
-                {visibleColumns.includes("pets") && (
-                  <th className="hidden px-4 py-3 md:table-cell">Питомцы</th>
-                )}
-                {visibleColumns.includes("branch") && (
-                  <th className="hidden px-4 py-3 lg:table-cell">Филиал</th>
-                )}
-                {visibleColumns.includes("lastVisit") && (
-                  <th className="hidden px-4 py-3 lg:table-cell">Последний визит</th>
-                )}
-                {canViewFinance && visibleColumns.includes("debt") && (
-                  <th className="hidden px-4 py-3 text-right md:table-cell">Долг</th>
-                )}
-                {visibleColumns.includes("city") && <th className="px-4 py-3">Город</th>}
-                {visibleColumns.includes("clientType") && <th className="px-4 py-3">Тип</th>}
-                {visibleColumns.includes("source") && <th className="px-4 py-3">Источник</th>}
-                {visibleColumns.includes("discount") && <th className="px-4 py-3 text-right">Скидка</th>}
-                {visibleColumns.includes("status") && <th className="px-4 py-3">Статус</th>}
-                {visibleColumns.includes("createdAt") && <th className="px-4 py-3">Создан</th>}
-                {customFields.filter((field) => visibleColumns.includes(`custom:${field.id}`)).map((field) => <th key={field.id} className="px-4 py-3">{field.name}</th>)}
-              </tr>
-            </thead>
-            <tbody>
-              {loading ? (
-                <tr>
-                  <td
-                    colSpan={visibleColumns.length + 1}
-                    className="h-40 text-center text-muted-foreground"
-                  >
-                    Загрузка клиентов…
-                  </td>
-                </tr>
-              ) : items.length === 0 ? (
-                <tr>
-                  <td
-                    colSpan={visibleColumns.length + 1}
-                    className="h-40 text-center text-muted-foreground"
-                  >
-                    Клиенты не найдены
-                  </td>
-                </tr>
-              ) : (
-                items.map((client) => (
-                  <tr
-                    key={client.id}
-                    className={cn(
-                      "cursor-pointer border-b last:border-0 hover:bg-muted/40",
-                      selectedClientId === client.id && "bg-muted/50",
-                    )}
-                    onClick={() => onOpenClient(client.id)}
-                  >
-                    <td
-                      className="px-4 py-3"
-                      onClick={(event) => event.stopPropagation()}
-                    >
-                      <input
-                        type="checkbox"
-                        aria-label={`Выбрать ${client.fullName}`}
-                        className="size-4 rounded border-input accent-zinc-900"
-                        checked={selectedClientId === client.id}
-                        onChange={(event) =>
-                          setSelectedClientId(
-                            event.target.checked ? client.id : null,
-                          )
-                        }
-                      />
-                    </td>
-                    {visibleColumns.includes("client") && (
-                      <td className="px-4 py-3">
-                        <div className="flex items-center gap-2">
-                          <span className="flex size-8 items-center justify-center rounded-full bg-muted">
-                            <UserRound className="size-4" />
-                          </span>
-                          <span>
-                            <span className="font-medium">
-                              {client.fullName}
-                            </span>
-                            <span className="mt-0.5 flex gap-1">
-                              {client.vip ? (
-                                <span className="text-[10px] font-medium text-primary">
-                                  VIP
-                                </span>
-                              ) : null}
-                              {client.inBlacklist ? (
-                                <span className="text-[10px] font-medium text-destructive">
-                                  Черный список
-                                </span>
-                              ) : null}
-                            </span>
-                          </span>
-                        </div>
-                      </td>
-                    )}
-                    {visibleColumns.includes("phone") && <td className="px-4 py-3 whitespace-nowrap">{client.phone || "—"}</td>}
-                    {visibleColumns.includes("email") && <td className="hidden px-4 py-3 sm:table-cell">{client.email || "—"}</td>}
-                    {visibleColumns.includes("pets") && (
-                      <td className="hidden px-4 py-3 md:table-cell">{client.petNames || "—"}</td>
-                    )}
-                    {visibleColumns.includes("branch") && (
-                      <td className="hidden px-4 py-3 lg:table-cell">{client.branchName || "—"}</td>
-                    )}
-                    {visibleColumns.includes("lastVisit") && (
-                      <td className="hidden px-4 py-3 lg:table-cell">
-                        {formatDate(client.lastVisitAt)}
-                      </td>
-                    )}
-                    {canViewFinance && visibleColumns.includes("debt") && (
-                      <td
-                        className={cn(
-                          "hidden px-4 py-3 text-right font-medium md:table-cell",
-                          client.debt > 0 && "text-destructive",
-                        )}
-                      >
-                        {formatMoney(client.debt)}
-                      </td>
-                    )}
-                    {visibleColumns.includes("city") && <td className="px-4 py-3">{client.city || "—"}</td>}
-                    {visibleColumns.includes("clientType") && <td className="px-4 py-3">{client.clientType === "temporary" ? "Временный" : "Постоянный"}</td>}
-                    {visibleColumns.includes("source") && <td className="px-4 py-3">{client.source || "—"}</td>}
-                    {visibleColumns.includes("discount") && <td className="px-4 py-3 text-right">{client.discount ? `${client.discount}%` : "—"}</td>}
-                    {visibleColumns.includes("status") && <td className="px-4 py-3">{client.status === "archived" ? "Архив" : "Активен"}</td>}
-                    {visibleColumns.includes("createdAt") && <td className="px-4 py-3 whitespace-nowrap">{formatDate(client.createdAt)}</td>}
-                    {customFields.filter((field) => visibleColumns.includes(`custom:${field.id}`)).map((field) => {
-                      const value = client.customValues?.[String(field.id)] || "";
-                      return <td key={field.id} className="px-4 py-3">{field.fieldType === "boolean" ? (value === "1" ? "Да" : "Нет") : field.fieldType === "date" ? formatDate(value) : value || "—"}</td>;
-                    })}
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-        <div className="flex items-center justify-between border-t px-4 py-2 text-xs text-muted-foreground">
-          <span>
-            Показано {items.length} из {total}
-          </span>
-          <div className="flex gap-2">
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={offset === 0}
-              onClick={() => setOffset(Math.max(0, offset - limit))}
-            >
-              Назад
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={offset + limit >= total}
-              onClick={() => setOffset(offset + limit)}
-            >
-              Далее
-            </Button>
-          </div>
-        </div>
-      </div>
-      <Dialog open={columnsOpen} onOpenChange={setColumnsOpen}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>Настройка таблицы</DialogTitle>
-            <DialogDescription>
-              Выберите информацию, которую удобно видеть в списке клиентов.
-              Настройка сохранится на этом устройстве.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="max-h-[60vh] space-y-4 overflow-y-auto pr-1">
-            {(["Основные", "Дополнительные", "Поля клиники"] as const).map((group) => {
-              const options = columnOptions.filter((column) => column.group === group);
-              if (!options.length) return null;
-              return <section key={group} className="space-y-2"><h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{group}</h3>{options.map((column) => (
-                <div key={column.id} className="flex w-full items-center justify-between rounded-lg border p-3 text-left text-sm">
-                  <span>{column.label}</span><Switch aria-label={`Показывать колонку ${column.label}`} checked={visibleColumns.includes(column.id)} onCheckedChange={() => toggleColumn(column.id)} />
-                </div>
-              ))}</section>;
-            })}
-          </div>
-          <DialogFooter>
-            <Button onClick={() => setColumnsOpen(false)}>Готово</Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+          onBookAppointment={() => onNavigate(`/appointments?new=1&clientId=${selectedClient.id}`)}
+          onOpenPet={onOpenPet}
+        />
+      )}
+
       <ClientFieldsDialog open={fieldsOpen} onOpenChange={setFieldsOpen} fields={customFields} onChanged={async () => { await loadCustomFields(); await loadClients(); }} />
       <ClientFormDialog
         open={clientDialogOpen}
@@ -2857,7 +3200,11 @@ function ClientDetails({
   const [clientOptions, setClientOptions] = useState<ClientOption[]>([]);
   const [managerOptions, setManagerOptions] = useState<ClientManager[]>([]);
   const [managerSaving, setManagerSaving] = useState(false);
-  const [tab, setTab] = useState("summary");
+  const [tab, setTab] = useState("timeline");
+  const [timelineFilter, setTimelineFilter] = useState<"all" | "admissions" | "finance" | "medical" | "contacts">("all");
+  const [contactType, setContactType] = useState<"note" | "call" | "sms" | "email">("note");
+  const [contactComment, setContactComment] = useState("");
+  const [savingContact, setSavingContact] = useState(false);
   const [loading, setLoading] = useState(true);
   const [clientDialogOpen, setClientDialogOpen] = useState(false);
   const [petDialogOpen, setPetDialogOpen] = useState(false);
@@ -2866,7 +3213,7 @@ function ClientDetails({
   const [archiveImpact, setArchiveImpact] = useState<ClientArchiveImpact | null>(null);
   const [archiving, setArchiving] = useState(false);
   const [documentsOpen, setDocumentsOpen] = useState(false);
-  const { layout } = useEffectiveRecordLayout("client");
+  useEffectiveRecordLayout("client");
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -2976,261 +3323,862 @@ function ClientDetails({
   useEffect(() => {
     load();
   }, [load]);
+
+  const timelineEvents = useMemo(() => {
+    type TimelineItem = {
+      id: string;
+      kind: "admissions" | "finance" | "medical" | "contacts";
+      date: string;
+      title: string;
+      subtitle: string;
+      badge?: string;
+      tone?: "teal" | "danger" | "neutral";
+      onClick?: () => void;
+    };
+    const items: TimelineItem[] = [];
+
+    for (const a of admissions) {
+      items.push({
+        id: `adm-${a.id}`,
+        kind: "admissions",
+        date: a.appointmentAt,
+        title: `Приём · ${a.petName || "Питомец"}`,
+        subtitle: [a.doctorName, a.branchName].filter(Boolean).join(" · ") || "Без уточнения",
+        badge: domainLabel("appointmentStatus", a.status),
+        tone: a.status === "completed" || a.status === "confirmed" ? "teal" : a.status === "cancelled" || a.status === "no_show" ? "danger" : "neutral",
+        onClick: () => onNavigate(`/appointments/${a.id}`),
+      });
+    }
+    if (canViewInvoices) {
+      for (const inv of invoices) {
+        const debt = Math.max(0, Number(inv.amount) - Number(inv.paidAmount));
+        items.push({
+          id: `inv-${inv.id}`,
+          kind: "finance",
+          date: inv.invoiceDate,
+          title: `Счёт №${inv.id} на ${formatMoney(inv.amount)}`,
+          subtitle: [inv.petName, inv.branchName, debt > 0 ? `долг ${formatMoney(debt)}` : "оплачен"].filter(Boolean).join(" · "),
+          badge: domainLabel("invoiceStatus", inv.status),
+          tone: debt > 0 ? "danger" : "teal",
+          onClick: () => onNavigate("/billing"),
+        });
+      }
+    }
+    if (canViewPayments) {
+      for (const pay of payments) {
+        items.push({
+          id: `pay-${pay.id}`,
+          kind: "finance",
+          date: pay.paymentDate,
+          title: `Оплата ${formatMoney(pay.amount)}`,
+          subtitle: [`Счёт №${pay.invoiceId}`, domainLabel("paymentMethod", pay.method), pay.branchName].filter(Boolean).join(" · "),
+          tone: "teal",
+          onClick: () => onNavigate("/billing"),
+        });
+      }
+    }
+    for (const med of medical) {
+      items.push({
+        id: `med-${med.id}`,
+        kind: "medical",
+        date: med.created_at,
+        title: `Медзапись · ${med.petName || "Питомец"}`,
+        subtitle: clinicalPreview(med.diagnosis) || clinicalPreview(med.complaint) || med.doctor_name || "Осмотр",
+        badge: domainLabel("medicalStatus", med.status),
+        tone: "neutral",
+        onClick: () => onNavigate(`/medical-records/${med.id}`),
+      });
+    }
+    for (const c of contacts) {
+      items.push({
+        id: `cnt-${c.id}`,
+        kind: "contacts",
+        date: c.contactedAt,
+        title: `${domainLabel("contactType", c.type)}${c.petName ? ` · ${c.petName}` : ""}`,
+        subtitle: c.comment || domainLabel("contactResult", c.result) || c.responsibleName || "Контакт",
+        badge: c.responsibleName || undefined,
+        tone: "neutral",
+      });
+    }
+
+    return items
+      .filter((item) => timelineFilter === "all" || item.kind === timelineFilter)
+      .sort((a, b) => new Date(b.date || 0).getTime() - new Date(a.date || 0).getTime());
+  }, [admissions, canViewInvoices, canViewPayments, contacts, invoices, medical, onNavigate, payments, timelineFilter]);
+
+  const addContact = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!client || !contactComment.trim()) return;
+    setSavingContact(true);
+    try {
+      const result = await api<{ contact: ClientContact }>(`/api/clients/${client.id}/contacts`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ type: contactType, comment: contactComment.trim() }),
+      });
+      setContacts((current) => [result.contact, ...current]);
+      setContactComment("");
+      toast.success("Запись добавлена в ленту");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Не удалось сохранить запись");
+    } finally {
+      setSavingContact(false);
+    }
+  };
+
   if (loading || !client)
     return (
-      <div className="flex h-64 items-center justify-center text-sm text-muted-foreground">
+      <div className="flex h-64 items-center justify-center text-sm text-[#525866]">
         Загрузка карточки…
       </div>
     );
 
+  const initials = client.fullName
+    .split(/\s+/)
+    .map((part) => part[0])
+    .join("")
+    .slice(0, 2)
+    .toUpperCase();
+
+  const addressLine = [
+    client.zip,
+    client.country,
+    client.region,
+    client.city,
+    client.district,
+    client.address,
+    client.building && `д. ${client.building}`,
+    client.apartment && `кв. ${client.apartment}`,
+  ]
+    .filter(Boolean)
+    .join(", ");
+
   const tabs = [
-    { id: "summary", label: layout?.tabs[0]?.label || "Обзор" },
-    { id: "contacts", label: `История ${contacts.length}` },
+    { id: "timeline", label: `Лента ${admissions.length + contacts.length + medical.length + (canViewInvoices ? invoices.length : 0) + (canViewPayments ? payments.length : 0)}` },
     { id: "admissions", label: `Приёмы ${admissions.length}` },
     { id: "medical", label: `Медицина ${medical.length}` },
     ...((canViewInvoices || canViewPayments) ? [{ id: "finance", label: `Финансы ${invoices.length + payments.length}` }] : []),
+    { id: "profile", label: "Анкета" },
   ];
 
   return (
     <>
-      <RecordWorkspace
-        backLabel="К списку клиентов"
-        onBack={onBack}
-        activeTab={tab}
-        onTabChange={setTab}
-        tabs={tabs}
-        actions={<>
-          <TaskCreateDialog context={{ clientId: client.id, clientName: client.fullName }} />
-          {canManageDocuments && <Button variant="outline" onClick={() => setDocumentsOpen(true)}><Printer className="size-4" />Документы</Button>}
-          {canManage && <Button variant="outline" onClick={() => setClientDialogOpen(true)}><Pencil className="size-4" />Редактировать</Button>}
-          {((client.status === "archived" && canRestoreClients) || (client.status !== "archived" && canArchiveClients)) && <RecordActionsMenu actions={[client.status === "archived" ? {
-            id: "restore", label: "Восстановить", onSelect: () => void changeArchiveStatus("active"),
-          } : {
-            id: "archive", label: "Переместить в архив", destructive: true, onSelect: () => void prepareArchive(),
-          }]} />}
-          {canManage && <Button onClick={() => { setEditingPet(null); setPetDialogOpen(true); }}><Plus className="size-4" />Добавить питомца</Button>}
-        </>}
-        sidebar={<div className="space-y-4">
-          <div className="flex min-w-0 gap-3">
-            <span className="flex size-11 shrink-0 items-center justify-center rounded-full bg-zinc-900 text-white"><UserRound className="size-5" /></span>
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <h1 className="truncate text-xl font-semibold">{client.fullName}</h1>
-                {client.vip ? <span className="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-semibold text-primary">VIP</span> : null}
-                {client.inBlacklist ? <span className="rounded bg-destructive/10 px-1.5 py-0.5 text-[10px] font-semibold text-destructive">Чёрный список</span> : null}
-                {client.status === "archived" ? <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-semibold">Архив</span> : null}
-              </div>
-              <p className="mt-1 text-xs text-muted-foreground">Клиент №{client.id} · {client.branchName || "Филиал не выбран"}</p>
-            </div>
+      <div className="w-full max-w-none space-y-4">
+        {/* Верхняя полоса навигации и действий */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-2 text-sm">
+            <button
+              type="button"
+              onClick={onBack}
+              className="inline-flex h-[34px] items-center gap-1.5 rounded-lg border border-[#E4E7EC] bg-white px-3 text-[13px] font-medium text-[#111318] transition-colors hover:bg-[#F9FAFB]"
+            >
+              <ArrowLeft className="size-3.5 text-[#525866]" />
+              Клиенты
+            </button>
+            <span className="text-[#868C98]">/</span>
+            <span className="truncate text-[13px] font-medium text-[#525866]">
+              {client.fullName}
+            </span>
           </div>
 
-          <RecordContextSection title="Связь">
-            <RecordFact label="Телефон" value={client.phone || "Не указан"} />
-            <RecordFact label="Email" value={client.email || "Не указан"} />
-            <RecordFact label="Предпочтение" value={{ phone: "Телефон", email: "Email", messenger: "Мессенджер", any: "Любой" }[client.preferredContact]} />
-          </RecordContextSection>
+          <div className="flex flex-wrap items-center gap-2">
+            <TaskCreateDialog
+              context={{ clientId: client.id, clientName: client.fullName }}
+              label="Новая задача"
+            />
+            {canManageDocuments && (
+              <Button
+                variant="outline"
+                className="h-[34px] border-[#E4E7EC] bg-white px-3 text-[13px] font-medium text-[#111318] hover:bg-[#F9FAFB]"
+                onClick={() => setDocumentsOpen(true)}
+              >
+                <Printer className="size-4 text-[#525866]" />
+                Документы
+              </Button>
+            )}
+            {canManage && (
+              <Button
+                variant="outline"
+                className="h-[34px] border-[#E4E7EC] bg-white px-3 text-[13px] font-medium text-[#111318] hover:bg-[#F9FAFB]"
+                onClick={() => setClientDialogOpen(true)}
+              >
+                <Pencil className="size-4 text-[#525866]" />
+                Редактировать
+              </Button>
+            )}
+            {(canManage ||
+              (client.status === "archived" && canRestoreClients) ||
+              (client.status !== "archived" && canArchiveClients)) && (
+              <RecordActionsMenu
+                compact
+                label="Дополнительные действия"
+                className="size-[34px] border border-[#E4E7EC] bg-white text-[#111318] hover:bg-[#F9FAFB]"
+                actions={[
+                  ...(canManage
+                    ? [
+                        {
+                          id: "add-pet",
+                          label: "Добавить питомца",
+                          onSelect: () => {
+                            setEditingPet(null);
+                            setPetDialogOpen(true);
+                          },
+                        },
+                      ]
+                    : []),
+                  ...((client.status === "archived" && canRestoreClients) ||
+                  (client.status !== "archived" && canArchiveClients)
+                    ? [
+                        client.status === "archived"
+                          ? {
+                              id: "restore",
+                              label: "Восстановить из архива",
+                              onSelect: () => void changeArchiveStatus("active"),
+                            }
+                          : {
+                              id: "archive",
+                              label: "Переместить в архив",
+                              destructive: true,
+                              onSelect: () => void prepareArchive(),
+                            },
+                      ]
+                    : []),
+                ]}
+              />
+            )}
+            <Button
+              className="h-[34px] bg-[#111318] px-3.5 text-[13px] font-medium text-white hover:bg-[#232732]"
+              onClick={() => onNavigate(`/appointments?new=1&clientId=${client.id}`)}
+            >
+              <CalendarPlus className="size-4" />
+              Записать на приём
+            </Button>
+          </div>
+        </div>
 
-          <RecordContextSection title={`Питомцы · ${pets.length}`} action={canManage ? <Button size="sm" variant="ghost" onClick={() => { setEditingPet(null); setPetDialogOpen(true); }}><Plus />Добавить</Button> : undefined}>
-            <div className="space-y-2">
-              {pets.map((pet) => <button key={pet.id} type="button" className="flex w-full items-center gap-2.5 rounded-lg border p-2.5 text-left transition hover:bg-muted/40" onClick={() => onOpenPet(pet.id)}>
-                <AnimalTypeIcon type={pet.type} className="size-8" iconClassName="size-4.5" />
-                <span className="min-w-0 flex-1"><b className="block truncate text-sm">{pet.alias}</b><span className="block truncate text-xs text-muted-foreground">{animalTypeLabel(pet.type)}{pet.breed ? ` · ${pet.breed}` : ""}</span></span>
-                <span className="text-xs text-primary">Открыть</span>
-              </button>)}
-              {!pets.length && <p className="rounded-lg border border-dashed p-3 text-center text-xs text-muted-foreground">Питомцев пока нет</p>}
+        {/* Единый верхний профиль + KPI-лента клиента */}
+        <section className="overflow-hidden rounded-[10px] border border-[#E4E7EC] bg-white">
+          <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-4">
+            <div className="flex min-w-0 items-center gap-3.5">
+              <span className="flex size-12 shrink-0 items-center justify-center rounded-full bg-[#111318] text-sm font-semibold text-white">
+                {initials || <UserRound className="size-5" />}
+              </span>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h1
+                    className="truncate text-[21px] font-semibold tracking-[-0.02em] text-[#111318]"
+                    style={{ fontFamily: "var(--font-heading)" }}
+                  >
+                    {client.fullName}
+                  </h1>
+                  {client.vip ? (
+                    <span className="rounded-full bg-[#E6F4F2] px-2 py-0.5 text-[11px] font-medium text-[#0F766E]">
+                      VIP
+                    </span>
+                  ) : null}
+                  {client.inBlacklist ? (
+                    <span className="rounded-full bg-[#FEF3F2] px-2 py-0.5 text-[11px] font-medium text-[#B42318]">
+                      Чёрный список
+                    </span>
+                  ) : null}
+                  {client.status === "archived" ? (
+                    <span className="rounded-full bg-[#F2F4F7] px-2 py-0.5 text-[11px] font-medium text-[#525866]">
+                      Архив
+                    </span>
+                  ) : null}
+                </div>
+                <p className="mt-0.5 text-xs text-[#525866] tabular-nums">
+                  Клиент №{client.id} · {client.branchName || "Филиал не выбран"} ·{" "}
+                  {client.clientType === "temporary" ? "Временный" : "Постоянный"} ·{" "}
+                  с {formatDate(client.createdAt)}
+                </p>
+              </div>
             </div>
-          </RecordContextSection>
 
-          <RecordContextSection title="Рабочий контекст">
-            <RecordFact label="Последний визит" value={formatDate(client.lastVisitAt)} />
-            <RecordFact label="Ближайший визит" value={formatDate(client.nextVisitAt)} />
-            {canViewInvoices && <>
-              <RecordFact label="Счета" value={formatMoney(client.invoicedAmount)} />
-              <RecordFact label="Оплачено" value={formatMoney(client.paidAmount)} />
-              <RecordFact label={client.balance < 0 ? "Долг" : client.balance > 0 ? "Аванс" : "Баланс"} value={formatMoney(Math.abs(client.balance))} tone={client.balance < 0 ? "warning" : "default"} />
-            </>}
-          </RecordContextSection>
+            {client.phone && (
+              <div className="flex items-center gap-2">
+                <a
+                  href={`tel:${client.phone}`}
+                  className="inline-flex h-[34px] items-center gap-2 rounded-lg border border-[#E4E7EC] bg-[#FAFBFB] px-3 text-[13px] font-medium text-[#0F766E] tabular-nums transition-colors hover:bg-[#E6F4F2]/60"
+                >
+                  <Phone className="size-3.5" />
+                  {client.phone}
+                </a>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(client.phone);
+                    toast.success("Телефон скопирован");
+                  }}
+                  aria-label="Скопировать телефон"
+                  className="grid size-[34px] place-items-center rounded-lg border border-[#E4E7EC] bg-white text-[#525866] transition-colors hover:bg-[#F9FAFB] hover:text-[#111318]"
+                >
+                  <Copy className="size-3.5" />
+                </button>
+              </div>
+            )}
+          </div>
 
-          {canViewManager && <RecordContextSection title="Менеджер">
-            <div className="mb-2 flex min-w-0 items-center gap-2.5">
-              {client.manager?.avatarUrl ? <img src={client.manager.avatarUrl} alt="" className="size-8 rounded-full object-cover" /> : <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-semibold">{(client.manager?.name || "—").split(/\s+/).map((part) => part[0]).join("").slice(0, 2)}</span>}
-              <span className="min-w-0"><b className="block truncate text-sm">{client.manager?.name || "Не назначен"}</b>{client.manager && <span className="block text-xs text-muted-foreground">{client.manager.roleName}{client.manager.status === "deactivated" ? " · деактивирован" : ""}</span>}</span>
+          <div className="grid grid-cols-2 divide-y divide-[#EEF0F3] border-t border-[#EEF0F3] bg-[#FAFBFB] lg:grid-cols-4 lg:divide-x lg:divide-y-0">
+            <div className="px-5 py-3">
+              <div className="text-[11px] font-medium text-[#525866]">Питомцы</div>
+              <div
+                className="mt-0.5 text-[18px] font-semibold tracking-[-0.02em] text-[#111318] tabular-nums"
+                style={{ fontFamily: "var(--font-heading)" }}
+              >
+                {pets.length}
+              </div>
+              <div className="mt-0.5 truncate text-[11px] text-[#868C98]">
+                {pets.length ? pets.map((p) => p.alias).join(", ") : "Нет питомцев"}
+              </div>
             </div>
-            {canManageManager && <Select value={client.manager ? String(client.manager.id) : null} onValueChange={(value) => value && changeManager(value)} disabled={managerSaving || managerOptions.length === 0}>
-              <SelectTrigger id="client-manager-select" className="w-full"><SelectValue>{managerSaving ? "Сохранение…" : client.manager?.name || "Выберите сотрудника"}</SelectValue></SelectTrigger>
-              <SelectContent>{managerOptions.map((manager) => <SelectItem key={manager.id} value={String(manager.id)}>{manager.name} · {manager.roleName}</SelectItem>)}</SelectContent>
-            </Select>}
-          </RecordContextSection>}
-        </div>}
-      >
-      {tab === "summary" && (
-        <div className="grid gap-4 lg:grid-cols-2">
-          <Panel title="Контактные данные">
-            <Info label="Мобильный" value={client.phone} />
-            <Info label="Домашний" value={client.homePhone} />
-            <Info label="Рабочий" value={client.workPhone} />
-            <Info label="Email" value={client.email} />
-            <Info label="Доп. email" value={client.secondaryEmail} />
-            <Info label="Дата рождения" value={client.birthDate ? formatDate(client.birthDate) : ""} />
-            <Info label="Предпочтительная связь" value={{phone:"Телефон",email:"Email",messenger:"Мессенджер",any:"Любой"}[client.preferredContact]} />
-            <Info label="Удобное время" value={client.preferredContactTime} />
-            <Info
-              label="Адрес"
-              value={[
-                client.zip,
-                client.country,
-                client.region,
-                client.city,
-                client.district,
-                client.address,
-                client.building,
-                client.apartment && `кв. ${client.apartment}`,
-              ]
-                .filter(Boolean)
-                .join(", ")}
-            />
-            <Info label="Источник" value={client.source} />
-            <Info label="Экстренный контакт" value={[client.emergencyContactName,client.emergencyContactRelation,client.emergencyContactPhone].filter(Boolean).join(" · ")} />
-          </Panel>
-          <Panel title="Документы и статус">
-            <Info
-              label="Тип клиента"
-              value={
-                client.clientType === "temporary" ? "Временный" : "Постоянный"
+
+            <div className="px-5 py-3">
+              <div className="text-[11px] font-medium text-[#525866]">Визиты</div>
+              <div
+                className="mt-0.5 text-[18px] font-semibold tracking-[-0.02em] text-[#111318] tabular-nums"
+                style={{ fontFamily: "var(--font-heading)" }}
+              >
+                {admissions.length}
+              </div>
+              <div className="mt-0.5 text-[11px] text-[#868C98] tabular-nums">
+                {client.lastVisitAt
+                  ? `Последний: ${formatDate(client.lastVisitAt)}`
+                  : "Визитов не было"}
+              </div>
+            </div>
+
+            {canViewInvoices ? (
+              <>
+                <div className="px-5 py-3">
+                  <div className="text-[11px] font-medium text-[#525866]">
+                    Выставлено и оплачено
+                  </div>
+                  <div
+                    className="mt-0.5 text-[18px] font-semibold tracking-[-0.02em] text-[#111318] tabular-nums"
+                    style={{ fontFamily: "var(--font-heading)" }}
+                  >
+                    {formatMoney(client.invoicedAmount)}
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-[#0F766E] tabular-nums">
+                    Оплачено: {formatMoney(client.paidAmount)}
+                  </div>
+                </div>
+
+                <div className="px-5 py-3">
+                  <div className="text-[11px] font-medium text-[#525866]">
+                    {client.balance < 0
+                      ? "Задолженность"
+                      : client.balance > 0
+                        ? "Аванс"
+                        : "Баланс"}
+                  </div>
+                  <div
+                    className={cn(
+                      "mt-0.5 text-[18px] font-semibold tracking-[-0.02em] tabular-nums",
+                      client.balance < 0
+                        ? "text-[#B42318]"
+                        : client.balance > 0
+                          ? "text-[#0F766E]"
+                          : "text-[#111318]",
+                    )}
+                    style={{ fontFamily: "var(--font-heading)" }}
+                  >
+                    {formatMoney(Math.abs(client.balance))}
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-[#868C98] tabular-nums">
+                    {client.nextVisitAt
+                      ? `Следующий: ${formatDate(client.nextVisitAt)}`
+                      : "Ближайших записей нет"}
+                  </div>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="px-5 py-3">
+                  <div className="text-[11px] font-medium text-[#525866]">
+                    Ближайший визит
+                  </div>
+                  <div
+                    className="mt-0.5 text-[18px] font-semibold tracking-[-0.02em] text-[#111318] tabular-nums"
+                    style={{ fontFamily: "var(--font-heading)" }}
+                  >
+                    {formatDate(client.nextVisitAt)}
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-[#868C98]">
+                    По расписанию
+                  </div>
+                </div>
+                <div className="px-5 py-3">
+                  <div className="text-[11px] font-medium text-[#525866]">Канал связи</div>
+                  <div
+                    className="mt-0.5 text-[18px] font-semibold tracking-[-0.02em] text-[#111318]"
+                    style={{ fontFamily: "var(--font-heading)" }}
+                  >
+                    {{ phone: "Телефон", email: "Email", messenger: "Мессенджер", any: "Любой" }[client.preferredContact]}
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-[#868C98]">
+                    {client.preferredContactTime || "В любое время"}
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+        </section>
+
+        {/* 2-колоночное рабочее пространство */}
+        <div className="grid min-w-0 items-start gap-4 lg:grid-cols-[310px_minmax(0,1fr)]">
+          <aside className="min-w-0 space-y-4 rounded-[10px] border border-[#E4E7EC] bg-white p-4 lg:sticky lg:top-16">
+            <RecordContextSection
+              className="border-t-0 pt-0"
+              title={`Питомцы · ${pets.length}`}
+              action={
+                canManage ? (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 px-2 text-xs text-[#0F766E]"
+                    onClick={() => {
+                      setEditingPet(null);
+                      setPetDialogOpen(true);
+                    }}
+                  >
+                    <Plus className="size-3.5" />
+                    Добавить
+                  </Button>
+                ) : undefined
               }
-            />
-            <Info
-              label="Паспорт"
-              value={[client.passportSeries, client.passportNumber]
-                .filter(Boolean)
-                .join(" ")}
-            />
-            <Info label="Кем выдан" value={client.passportIssuedBy} />
-            <Info
-              label="Дата выдачи"
-              value={
-                client.passportIssuedAt
-                  ? formatPickerDate(parseISO(client.passportIssuedAt))
-                  : ""
-              }
-            />
-            <Info label="Скидка" value={`${client.discount || 0}%`} />
-            <Info label="Номер журнала" value={client.journalNumber} />
-            <Info label="Лабораторный №" value={client.labNumber} />
-            <Info label="Карта лояльности" value={client.loyaltyCardNumber} />
-            <Info label="Организация" value={[client.organizationName,client.organizationInn&&`ИНН ${client.organizationInn}`].filter(Boolean).join(" · ")} />
-            <Info label="Согласия" value={[client.consentPersonalData&&"Персональные данные",client.consentMarketing&&"Сообщения"].filter(Boolean).join(", ")} />
-            <Info label="Создан" value={formatDate(client.createdAt)} />
-            <Info label="Заметка" value={client.note} />
-          </Panel>
-          {customFields.length > 0 && (
-            <Panel title="Поля клиники">
-              {customFields.map((field) => {
-                const value = client.customValues?.[String(field.id)] || "";
-                return <Info key={field.id} label={field.name} value={field.fieldType === "boolean" ? (value === "1" ? "Да" : "Нет") : field.fieldType === "date" && value ? formatDate(value) : value} />;
+            >
+              <div className="divide-y divide-[#EEF0F3] border-t border-b border-[#EEF0F3]">
+                {pets.map((pet) => (
+                  <button
+                    key={pet.id}
+                    type="button"
+                    className="flex w-full items-center gap-2.5 py-2.5 text-left transition-colors hover:bg-[#FAFBFB]"
+                    onClick={() => onOpenPet(pet.id)}
+                  >
+                    <AnimalTypeIcon
+                      type={pet.type}
+                      className="size-8 shrink-0"
+                      iconClassName="size-4"
+                    />
+                    <span className="min-w-0 flex-1">
+                      <b className="block truncate text-[13px] font-medium text-[#111318]">
+                        {pet.alias}
+                      </b>
+                      <span className="block truncate text-xs text-[#868C98]">
+                        {animalTypeLabel(pet.type)}
+                        {pet.breed ? ` · ${pet.breed}` : ""}
+                      </span>
+                    </span>
+                    <ChevronRight className="size-4 shrink-0 text-[#868C98]" />
+                  </button>
+                ))}
+                {!pets.length && (
+                  <p className="py-3 text-center text-xs text-[#868C98]">
+                    Питомцев пока нет
+                  </p>
+                )}
+              </div>
+            </RecordContextSection>
+
+            <RecordContextSection title="Контакты">
+              <RecordFact label="Email" value={client.email || "Не указан"} />
+              <RecordFact
+                label="Канал связи"
+                value={
+                  {
+                    phone: "Телефон",
+                    email: "Email",
+                    messenger: "Мессенджер",
+                    any: "Любой",
+                  }[client.preferredContact]
+                }
+              />
+              {addressLine && <RecordFact label="Адрес" value={addressLine} />}
+              {client.source && (
+                <RecordFact
+                  label="Источник"
+                  value={formatClientSource(client.source)}
+                />
+              )}
+              {client.discount > 0 && (
+                <RecordFact label="Скидка" value={`${client.discount}%`} />
+              )}
+            </RecordContextSection>
+
+            {canViewManager && (
+              <RecordContextSection title="Менеджер">
+                <div className="mb-2 flex min-w-0 items-center gap-2.5">
+                  {client.manager?.avatarUrl ? (
+                    <img
+                      src={client.manager.avatarUrl}
+                      alt=""
+                      className="size-8 rounded-full object-cover"
+                    />
+                  ) : (
+                    <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-[#F2F4F7] text-xs font-semibold text-[#111318]">
+                      {(client.manager?.name || "—")
+                        .split(/\s+/)
+                        .map((part) => part[0])
+                        .join("")
+                        .slice(0, 2)}
+                    </span>
+                  )}
+                  <span className="min-w-0">
+                    <b className="block truncate text-[13px] font-medium text-[#111318]">
+                      {client.manager?.name || "Не назначен"}
+                    </b>
+                    {client.manager && (
+                      <span className="block text-xs text-[#868C98]">
+                        {client.manager.roleName}
+                        {client.manager.status === "deactivated"
+                          ? " · деактивирован"
+                          : ""}
+                      </span>
+                    )}
+                  </span>
+                </div>
+                {canManageManager && (
+                  <Select
+                    value={client.manager ? String(client.manager.id) : null}
+                    onValueChange={(value) => value && changeManager(value)}
+                    disabled={managerSaving || managerOptions.length === 0}
+                  >
+                    <SelectTrigger
+                      id="client-manager-select"
+                      className="w-full border-[#E4E7EC]"
+                    >
+                      <SelectValue>
+                        {managerSaving
+                          ? "Сохранение…"
+                          : client.manager?.name || "Выберите сотрудника"}
+                      </SelectValue>
+                    </SelectTrigger>
+                    <SelectContent>
+                      {managerOptions.map((manager) => (
+                        <SelectItem key={manager.id} value={String(manager.id)}>
+                          {manager.name} · {manager.roleName}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                )}
+              </RecordContextSection>
+            )}
+          </aside>
+
+          <section className="min-w-0 overflow-hidden rounded-[10px] border border-[#E4E7EC] bg-white">
+            <nav
+              className="overflow-x-auto overflow-y-hidden border-b border-[#EEF0F3]"
+              aria-label="Разделы карточки"
+            >
+              <div className="flex min-w-max px-3">
+                {tabs.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setTab(item.id)}
+                    className={cn(
+                      "border-b-2 px-3.5 py-2.5 text-[13px] transition-colors",
+                      tab === item.id
+                        ? "border-[#111318] font-semibold text-[#111318]"
+                        : "border-transparent font-medium text-[#525866] hover:text-[#111318]",
+                    )}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            </nav>
+            <div className="min-w-0 p-5">
+      {tab === "timeline" && (
+        <div className="space-y-4">
+          {canManage && (
+            <form onSubmit={addContact} className="flex flex-col gap-2 border-b border-[#EEF0F3] pb-4 sm:flex-row sm:items-center">
+              <Select value={contactType} onValueChange={(v) => setContactType(v as "note" | "call" | "sms" | "email")}>
+                <SelectTrigger className="h-8 w-full border-[#E4E7EC] text-[13px] sm:w-36">
+                  <SelectValue>
+                    {{ note: "Заметка", call: "Звонок", sms: "SMS", email: "Email" }[contactType]}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="note">Заметка</SelectItem>
+                  <SelectItem value="call">Звонок</SelectItem>
+                  <SelectItem value="sms">SMS</SelectItem>
+                  <SelectItem value="email">Email</SelectItem>
+                </SelectContent>
+              </Select>
+              <Input
+                value={contactComment}
+                onChange={(e) => setContactComment(e.target.value)}
+                placeholder="Зафиксировать результат звонка или заметку по клиенту…"
+                className="h-8 flex-1 border-[#E4E7EC] text-[13px]"
+              />
+              <Button
+                type="submit"
+                disabled={savingContact || !contactComment.trim()}
+                className="h-8 bg-[#111318] px-3 text-[13px] text-white hover:bg-[#232732]"
+              >
+                {savingContact ? "Сохраняем…" : "Добавить"}
+              </Button>
+            </form>
+          )}
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {([
+              ["all", "Все события"],
+              ["admissions", "Приёмы"],
+              ...((canViewInvoices || canViewPayments) ? ([["finance", "Финансы"]] as const) : []),
+              ["medical", "Медицина"],
+              ["contacts", "Контакты и заметки"],
+            ] as const).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setTimelineFilter(id)}
+                className={cn(
+                  "h-7 rounded-full px-3 text-xs font-medium transition-colors",
+                  timelineFilter === id
+                    ? "bg-[#111318] text-white"
+                    : "bg-[#F2F4F7] text-[#525866] hover:text-[#111318]",
+                )}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          {timelineEvents.length === 0 ? (
+            <Empty text="Событий по клиенту пока нет" />
+          ) : (
+            <div className="divide-y divide-[#EEF0F3]">
+              {timelineEvents.map((item) => {
+                const Icon =
+                  item.kind === "admissions"
+                    ? CalendarDays
+                    : item.kind === "finance"
+                      ? CreditCard
+                      : item.kind === "medical"
+                        ? Stethoscope
+                        : MessageSquare;
+                return (
+                  <div
+                    key={item.id}
+                    onClick={item.onClick}
+                    className={cn(
+                      "flex items-start gap-3 py-3 transition-colors",
+                      item.onClick && "cursor-pointer hover:bg-[#FAFBFB]",
+                    )}
+                  >
+                    <span className="mt-0.5 grid size-7 shrink-0 place-items-center rounded-lg bg-[#F2F4F7] text-[#525866]">
+                      <Icon className="size-3.5" />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-[13px] font-medium text-[#111318]">{item.title}</span>
+                        {item.badge && (
+                          <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#525866]">
+                            <span
+                              className={cn(
+                                "size-1.5 rounded-full",
+                                item.tone === "teal"
+                                  ? "bg-[#0F766E]"
+                                  : item.tone === "danger"
+                                    ? "bg-[#B42318]"
+                                    : "bg-[#98A2B3]",
+                              )}
+                            />
+                            {item.badge}
+                          </span>
+                        )}
+                      </div>
+                      <p className="mt-0.5 truncate text-xs text-[#525866]">{item.subtitle}</p>
+                    </div>
+                    <span className="shrink-0 text-xs text-[#868C98] tabular-nums">
+                      {formatDateTime(item.date)}
+                    </span>
+                  </div>
+                );
               })}
-            </Panel>
+            </div>
           )}
         </div>
       )}
+
       {tab === "admissions" && (
-        <Panel title="История приемов">
-          <TimelineTable
-            headers={["Дата", "Питомец", "Филиал", "Врач", "Статус", "Сумма"]}
-            rows={admissions.map((item) => [
-              formatDate(item.appointmentAt),
-              item.petName,
-              item.branchName,
-              item.doctorName,
-              domainLabel("appointmentStatus",item.status),
-              formatMoney(item.amount),
-            ])}
-            onRowClick={admissions.map(item=>()=>onNavigate(`/appointments/${item.id}`))}
-            empty="Приемов пока нет"
-          />
-        </Panel>
+        <TimelineTable
+          headers={["Дата", "Питомец", "Филиал", "Врач", "Статус", "Сумма"]}
+          rows={admissions.map((item) => [
+            formatDateTime(item.appointmentAt),
+            item.petName,
+            item.branchName,
+            item.doctorName,
+            domainLabel("appointmentStatus", item.status),
+            formatMoney(item.amount),
+          ])}
+          onRowClick={admissions.map((item) => () => onNavigate(`/appointments/${item.id}`))}
+          empty="Приёмов пока нет"
+        />
       )}
+
+      {tab === "medical" && (
+        <TimelineTable
+          headers={["Дата", "Питомец", "Жалобы", "Диагноз", "Врач", "Статус"]}
+          rows={medical.map((item) => [
+            formatDate(item.created_at),
+            item.petName,
+            clinicalPreview(item.complaint),
+            clinicalPreview(item.diagnosis),
+            item.doctor_name,
+            domainLabel("medicalStatus", item.status),
+          ])}
+          onRowClick={medical.map((item) => () => onNavigate(`/medical-records/${item.id}`))}
+          empty="Медицинских записей пока нет"
+        />
+      )}
+
       {tab === "finance" && (
-        <div className="space-y-4">
-        {canViewInvoices && <Panel title="Счета">
-          <TimelineTable
-            headers={[
-              "Дата",
-              "Питомец",
-              "Филиал",
-              "Сумма",
-              "Оплачено",
-              "Статус",
-            ]}
-            rows={invoices.map((item) => [
-              formatDate(item.invoiceDate),
-              item.petName,
-              item.branchName,
-              formatMoney(item.amount),
-              formatMoney(item.paidAmount),
-              domainLabel("invoiceStatus",item.status),
-            ])}
-            onRowClick={invoices.map(()=>()=>onNavigate("/billing"))}
-            empty="Счетов пока нет"
-          />
-        </Panel>}
-        {canViewPayments && <Panel title="Оплаты">
-          <TimelineTable
-            headers={["Дата", "Счет", "Филиал", "Способ", "Сумма"]}
-            rows={payments.map((item) => [
-              formatDate(item.paymentDate),
-              `№${item.invoiceId}`,
-              item.branchName,
-              domainLabel("paymentMethod",item.method),
-              formatMoney(item.amount),
-            ])}
-            onRowClick={payments.map(()=>()=>onNavigate("/billing"))}
-            empty="Оплат пока нет"
-          />
-        </Panel>}
+        <div className="space-y-6">
+          {canViewInvoices && (
+            <div className="grid grid-cols-3 divide-x divide-[#EEF0F3] overflow-hidden rounded-lg border border-[#E4E7EC] bg-[#FAFBFB]">
+              <div className="px-4 py-2.5">
+                <div className="text-[11px] font-medium text-[#525866]">Выставлено</div>
+                <div className="mt-0.5 text-[16px] font-semibold text-[#111318] tabular-nums" style={{ fontFamily: "var(--font-heading)" }}>
+                  {formatMoney(client.invoicedAmount)}
+                </div>
+              </div>
+              <div className="px-4 py-2.5">
+                <div className="text-[11px] font-medium text-[#525866]">Оплачено</div>
+                <div className="mt-0.5 text-[16px] font-semibold text-[#0F766E] tabular-nums" style={{ fontFamily: "var(--font-heading)" }}>
+                  {formatMoney(client.paidAmount)}
+                </div>
+              </div>
+              <div className="px-4 py-2.5">
+                <div className="text-[11px] font-medium text-[#525866]">
+                  {client.balance < 0 ? "Задолженность" : client.balance > 0 ? "Аванс" : "Баланс"}
+                </div>
+                <div
+                  className={cn(
+                    "mt-0.5 text-[16px] font-semibold tabular-nums",
+                    client.balance < 0 ? "text-[#B42318]" : client.balance > 0 ? "text-[#0F766E]" : "text-[#111318]",
+                  )}
+                  style={{ fontFamily: "var(--font-heading)" }}
+                >
+                  {formatMoney(Math.abs(client.balance))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {canViewInvoices && (
+            <section>
+              <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-[#868C98]">Счета</h2>
+              <TimelineTable
+                headers={["Дата", "Питомец", "Филиал", "Сумма", "Оплачено", "Статус"]}
+                rows={invoices.map((item) => [
+                  formatDate(item.invoiceDate),
+                  item.petName,
+                  item.branchName,
+                  formatMoney(item.amount),
+                  formatMoney(item.paidAmount),
+                  domainLabel("invoiceStatus", item.status),
+                ])}
+                onRowClick={invoices.map(() => () => onNavigate("/billing"))}
+                empty="Счетов пока нет"
+              />
+            </section>
+          )}
+
+          {canViewPayments && (
+            <section className="border-t border-[#EEF0F3] pt-4">
+              <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-[#868C98]">Оплаты</h2>
+              <TimelineTable
+                headers={["Дата", "Счёт", "Филиал", "Способ", "Сумма"]}
+                rows={payments.map((item) => [
+                  formatDate(item.paymentDate),
+                  `№${item.invoiceId}`,
+                  item.branchName,
+                  domainLabel("paymentMethod", item.method),
+                  formatMoney(item.amount),
+                ])}
+                onRowClick={payments.map(() => () => onNavigate("/billing"))}
+                empty="Оплат пока нет"
+              />
+            </section>
+          )}
         </div>
       )}
-      {tab === "medical" && (
-        <Panel title="Медицинская карта">
-          <TimelineTable
-            headers={["Дата", "Питомец", "Жалобы", "Диагноз", "Врач", "Статус"]}
-            rows={medical.map((item) => [
-              formatDate(item.created_at),
-              item.petName,
-              clinicalPreview(item.complaint),
-              clinicalPreview(item.diagnosis),
-              item.doctor_name,
-              domainLabel("medicalStatus",item.status),
-            ])}
-            onRowClick={medical.map(item=>()=>onNavigate(`/medical-records/${item.id}`))}
-            empty="Медицинских записей пока нет"
-          />
-        </Panel>
+
+      {tab === "profile" && (
+        <div className="space-y-6">
+          <div className="grid gap-6 lg:grid-cols-2">
+            <section>
+              <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-[#868C98]">Дополнительные контакты и адрес</h2>
+              <div className="border-t border-[#EEF0F3]">
+                <Info label="Домашний телефон" value={client.homePhone} />
+                <Info label="Рабочий телефон" value={client.workPhone} />
+                <Info label="Доп. email" value={client.secondaryEmail} />
+                <Info label="Удобное время" value={client.preferredContactTime} />
+                <Info label="Дата рождения" value={client.birthDate ? formatDate(client.birthDate) : ""} />
+                <Info label="Адрес" value={addressLine} />
+                <Info label="Источник" value={formatClientSource(client.source)} />
+                <Info label="Экстренный контакт" value={[client.emergencyContactName, client.emergencyContactRelation, client.emergencyContactPhone].filter(Boolean).join(" · ")} />
+              </div>
+            </section>
+
+            <section>
+              <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-[#868C98]">Документы и статус</h2>
+              <div className="border-t border-[#EEF0F3]">
+                <Info label="Тип клиента" value={client.clientType === "temporary" ? "Временный" : "Постоянный"} />
+                <Info label="Паспорт" value={[client.passportSeries, client.passportNumber].filter(Boolean).join(" ")} />
+                <Info label="Кем выдан" value={client.passportIssuedBy} />
+                <Info label="Дата выдачи" value={client.passportIssuedAt ? formatPickerDate(parseISO(client.passportIssuedAt)) : ""} />
+                <Info label="Скидка" value={client.discount ? `${client.discount}%` : ""} />
+                <Info label="Номер журнала" value={client.journalNumber} />
+                <Info label="Лабораторный №" value={client.labNumber} />
+                <Info label="Карта лояльности" value={client.loyaltyCardNumber} />
+                <Info label="Организация" value={[client.organizationName, client.organizationInn && `ИНН ${client.organizationInn}`].filter(Boolean).join(" · ")} />
+                <Info label="Согласия" value={[client.consentPersonalData && "Персональные данные", client.consentMarketing && "Сообщения"].filter(Boolean).join(", ")} />
+                <Info label="Создан" value={formatDate(client.createdAt)} />
+                <Info label="Заметка" value={client.note} />
+              </div>
+            </section>
+          </div>
+
+          {customFields.length > 0 && (
+            <section className="border-t border-[#EEF0F3] pt-4">
+              <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-[#868C98]">Поля клиники</h2>
+              <div className="grid gap-x-6 lg:grid-cols-2">
+                {customFields.map((field) => {
+                  const value = client.customValues?.[String(field.id)] || "";
+                  return (
+                    <Info
+                      key={field.id}
+                      label={field.name}
+                      value={
+                        field.fieldType === "boolean"
+                          ? value === "1"
+                            ? "Да"
+                            : value === "0"
+                              ? "Нет"
+                              : ""
+                          : field.fieldType === "date" && value
+                            ? formatDate(value)
+                            : value
+                      }
+                    />
+                  );
+                })}
+              </div>
+            </section>
+          )}
+        </div>
       )}
-      {tab === "contacts" && (
-        <Panel title="Контакты с клиентом">
-          <TimelineTable
-            headers={[
-              "Дата",
-              "Тип",
-              "Результат",
-              "Питомец",
-              "Ответственный",
-              "Комментарий",
-            ]}
-            rows={contacts.map((item) => [
-              formatDate(item.contactedAt),
-              domainLabel("contactType",item.type),
-              domainLabel("contactResult",item.result),
-              item.petName,
-              item.responsibleName,
-              item.comment,
-            ])}
-            empty="История контактов пока пуста"
-          />
-        </Panel>
-      )}
-      </RecordWorkspace>
+            </div>
+          </section>
+        </div>
+      </div>
       <ClientFormDialog
         open={clientDialogOpen}
         onOpenChange={setClientDialogOpen}
@@ -3268,25 +4216,6 @@ function ClientDetails({
   );
 }
 
-function Panel({
-  title,
-  action,
-  children,
-}: {
-  title: string;
-  action?: React.ReactNode;
-  children: React.ReactNode;
-}) {
-  return (
-    <section className="rounded-lg border border-border bg-card">
-      <header className="flex h-11 items-center justify-between border-b px-4">
-        <h2 className="text-sm font-semibold">{title}</h2>
-        {action}
-      </header>
-      <div className="p-4">{children}</div>
-    </section>
-  );
-}
 function Info({
   label,
   value,
@@ -3296,9 +4225,9 @@ function Info({
 }) {
   if (value === null || value === undefined || value === "") return null;
   return (
-    <div className="grid grid-cols-[120px_1fr] gap-3 border-b py-2 text-sm last:border-0">
-      <span className="text-muted-foreground">{label}</span>
-      <span>{value}</span>
+    <div className="grid grid-cols-[minmax(165px,44%)_minmax(0,1fr)] items-baseline gap-x-4 border-b border-[#EEF0F3] py-2.5 text-[13px] last:border-0">
+      <span className="min-w-0 break-words text-[#868C98]">{label}</span>
+      <span className="min-w-0 break-words font-medium text-[#111318]">{value}</span>
     </div>
   );
 }

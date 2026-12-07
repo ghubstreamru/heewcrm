@@ -8,10 +8,10 @@ const dbFile = path.join(root, "database.sqlite");
 
 const preset = (process.argv[2] || "demo").toLowerCase().trim();
 
-console.log(`\x1b[36m🗄️  Применение пресета базы данных: \x1b[1m${preset}\x1b[0m`);
+console.log(`\x1b[36m[INFO] Применение пресета базы данных: \x1b[1m${preset}\x1b[0m`);
 
 if (!existsSync(dbFile)) {
-  console.log("\x1b[33mБаза данных не найдена, инициализируйте ее через server.js\x1b[0m");
+  console.log("\x1b[33m[WARN] База данных не найдена, инициализируйте ее через server.js (npm run dev)\x1b[0m");
   process.exit(1);
 }
 
@@ -36,12 +36,22 @@ try {
     if (tables.includes("clients")) db.exec("DELETE FROM clients");
     if (tables.includes("clinic_appointments")) db.exec("DELETE FROM clinic_appointments");
     db.exec("COMMIT");
-    console.log("\x1b[32m✅ Пресет [EMPTY] готов: чистая база без записей\x1b[0m");
+    console.log("\x1b[32m[OK] Пресет [EMPTY] готов: чистая база без записей\x1b[0m");
   } else if (preset === "demo") {
+    const accountsCount = tables.includes("accounts")
+      ? Number(db.prepare("SELECT COUNT(*) as c FROM accounts").get()?.c || 0)
+      : 0;
+    if (accountsCount === 0) {
+      db.exec("ROLLBACK");
+      console.error("\x1b[31m[ERROR] В базе нет аккаунтов. Удалите database.sqlite и запустите сервер в dev-режиме (HEEW_DEMO_MODE=1 node server.js).\x1b[0m");
+      process.exit(1);
+    }
     db.exec("COMMIT");
-    console.log("\x1b[32m✅ Пресет [DEMO] готов: стандартная клиника 'myclinic' (4 клиента, 4 питомца)\x1b[0m");
+    const clientCount = tables.includes("clients") ? Number(db.prepare("SELECT COUNT(*) as c FROM clients").get()?.c || 0) : 0;
+    const petCount = tables.includes("pets") ? Number(db.prepare("SELECT COUNT(*) as c FROM pets").get()?.c || 0) : 0;
+    console.log(`\x1b[32m[OK] Пресет [DEMO] готов: клиника 'myclinic' (${clientCount} клиентов, ${petCount} питомцев)\x1b[0m`);
   } else if (preset === "stress") {
-    console.log("\x1b[33m⚡ Генерация 1000 клиентов и 2000 питомцев для стресс-тестирования...\x1b[0m");
+    console.log("\x1b[33m[INFO] Генерация 1000 клиентов и 2000 питомцев для стресс-тестирования...\x1b[0m");
     
     const names = ["Иван", "Алексей", "Мария", "Елена", "Дмитрий", "Ольга", "Сергей", "Анна", "Михаил", "Татьяна"];
     const surnames = ["Иванов", "Смирнов", "Кузнецов", "Попов", "Васильев", "Петров", "Соколов", "Михайлов", "Новиков", "Федоров"];
@@ -89,11 +99,11 @@ try {
 
     const clientCount = db.prepare("SELECT COUNT(*) as c FROM clients").get();
     const petCount = db.prepare("SELECT COUNT(*) as c FROM pets").get();
-    console.log(`\x1b[32m✅ Пресет [STRESS] готов: в базе ${clientCount.c} клиентов и ${petCount.c} питомцев!\x1b[0m`);
+    console.log(`\x1b[32m[OK] Пресет [STRESS] готов: в базе ${clientCount.c} клиентов и ${petCount.c} питомцев!\x1b[0m`);
   }
 } catch (err) {
   db.exec("ROLLBACK");
-  console.error(`\x1b[31m❌ Ошибка применения пресета: ${err.message}\x1b[0m`);
+  console.error(`\x1b[31m[ERROR] Ошибка применения пресета: ${err.message}\x1b[0m`);
   process.exit(1);
 } finally {
   db.exec("PRAGMA foreign_keys = ON");

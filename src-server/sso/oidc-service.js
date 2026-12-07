@@ -352,11 +352,7 @@ function isGrafanaAuthorized(user) {
   if (Array.isArray(user.crm_roles) && user.crm_roles.includes("super_admin")) return true;
   if (user.role === "tech_support" || user.role === "sre") return true;
   if (Array.isArray(user.crm_roles) && (user.crm_roles.includes("tech_support") || user.crm_roles.includes("sre"))) return true;
-  if (Array.isArray(user.permissions) && (
-    user.permissions.includes("telemetry.view") ||
-    user.permissions.includes("super_admin:all") ||
-    user.permissions.includes("system.health.view")
-  )) return true;
+  if (Array.isArray(user.permissions) && user.permissions.includes("super_admin:all")) return true;
   return false;
 }
 

@@ -5,49 +5,16 @@ import subprocess
 
 print("Starting deployment...")
 
-# First create the dist directory if it doesn't exist
-if not os.path.exists('dist'):
-    print("Creating dist directory...")
-    os.makedirs('dist', exist_ok=True)
+# Copy backend and frontend build artifacts to deploy directory
+print("Copying application files to deploy_bundle...")
+os.makedirs('deploy_bundle', exist_ok=True)
 
-# Copy the required files to dist
-print("Copying files to dist...")
+for d in ['dist', 'src-server', 'public']:
+    if os.path.isdir(d):
+        shutil.copytree(d, os.path.join('deploy_bundle', d), dirs_exist_ok=True)
 
-shutil.copytree('src', 'dist/src', dirs_exist_ok=True)
-shutil.copytree('public', 'dist/public', dirs_exist_ok=True)
-shutil.copytree('node_modules', 'dist/node_modules', dirs_exist_ok=True)
-shutil.copytree('package.json', 'dist/package.json', dirs_exist_ok=True)
-shutil.copytree('tsconfig.json', 'dist/tsconfig.json', dirs_exist_ok=True)
+for f in ['server.js', 'package.json', 'package-lock.json', 'README.md']:
+    if os.path.isfile(f):
+        shutil.copy2(f, os.path.join('deploy_bundle', f))
 
-# Copy critical files
-for f in ['bun.lockb', 'VADE.md', 'README.md', 'AGENTS.md', 'ROADMAP.md']:
-    if os.path.exists(f):
-        shutil.copy2(f, os.path.join('dist', f))
-
-# Create minimal server.js
-os.makedirs('dist/src-server', exist_ok=True)
-with open('dist/src-server/db', 'w') as f:
-    f.write("")
-
-with open('dist/src-server/db/connection.js', 'w') as f:
-    f.write("")
-
-with open('dist/src-server/db/transactions.js', 'w') as f:
-    f.write("")
-
-with open('dist/src-server/middleware/same-origin.js', 'w') as f:
-    f.write("")
-
-with open('dist/src-server/middleware/permissions.js', 'w') as f:
-    f.write("")
-
-with open('dist/src-server/middleware/errors.js', 'w') as f:
-    f.write("")
-
-# Create database.sqlite if it doesn't exist
-if not os.path.exists('dist/database.sqlite'):
-    print("Creating empty database.sqlite...")
-    with open('dist/database.sqlite', 'wb') as f:
-        pass
-
-print("Deployment complete!")
+print("Deployment bundle ready in ./deploy_bundle!")

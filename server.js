@@ -253,10 +253,18 @@ import {
 } from "./src-server/documents/signatures.js";
 import {
   DOCUMENT_VARIABLES,
+  RAW_HTML_DOCUMENT_VARIABLES,
+  amountToWordsRu,
+  buildStampSignatureHtml,
+  escapeHtml,
+  normalizePaperSize,
+  normalizeStylePreset,
   renderPrintDocument,
 } from "./src-server/documents/print-brand.js";
+import { DEFAULT_SYSTEM_TEMPLATES } from "./src-server/documents/default-templates.js";
 import { buildStarterDocx } from "./src-server/documents/docx-starter.js";
 import {
+  ensureClinicInventoryDefaults,
   initializeInventory,
   registerInventoryRoutes,
 } from "./src-server/inventory/inventory.js";
@@ -282,7 +290,9 @@ const PORT = Number(process.env.PORT || 5000);
 const HOST = process.env.HOST || "127.0.0.1";
 const IS_PRODUCTION = process.env.NODE_ENV === "production";
 const DEMO_MODE =
-  process.env.NODE_ENV === "test" || process.env.HEEW_DEMO_MODE === "1";
+  process.env.NODE_ENV === "test" ||
+  process.env.HEEW_DEMO_MODE === "1" ||
+  (!IS_PRODUCTION && process.env.HEEW_DEMO_MODE !== "0");
 const METADATA_FEATURES_KILL_SWITCH_ACTIVE =
   process.env.HEEW_METADATA_KILL_SWITCH === "1";
 const SESSION_COOKIE = "heew_session";
@@ -1524,34 +1534,18 @@ async function initializeClientSchema() {
   `);
 
 
-  const systemTemplates = await db.get(
-    "SELECT COUNT(*) AS count FROM document_templates WHERE is_system = 1",
-  );
-  if (systemTemplates.count === 0) {
-    const templates = [
-      [
-        "Карточка клиента",
-        "client",
-        "<h1>Карточка клиента №{{client.id}}</h1><p><strong>{{client.full_name}}</strong></p><p>Телефон: {{client.phone}}</p><p>Email: {{client.email}}</p><p>Адрес: {{client.address}}</p><h2>Питомец</h2><p>{{pet.alias}} · {{pet.type}} · {{pet.breed}}</p><p>Дата формирования: {{document.date}}</p>",
-      ],
-      [
-        "Договор оказания ветеринарных услуг — заготовка",
-        "client",
-        "<h1>Договор оказания ветеринарных услуг</h1><p>{{clinic.legal_name}}, далее «Исполнитель», и {{client.full_name}}, далее «Заказчик», заключили настоящий договор.</p><p><strong>Внимание:</strong> замените этот абзац утвержденным клиникой текстом договора перед использованием.</p><h2>Реквизиты сторон</h2><p>Исполнитель: {{clinic.requisites}}</p><p>Заказчик: {{client.passport}}</p>",
-      ],
-      [
-        "Согласие на обработку персональных данных — заготовка",
-        "client",
-        "<h1>Согласие на обработку персональных данных</h1><p>Я, {{client.full_name}}, паспорт {{client.passport}}, подтверждаю ознакомление с документом.</p><p><strong>Вставьте утвержденный клиникой текст согласия и перечень операций обработки.</strong></p><p>Дата: {{document.date}} __________________ / {{client.full_name}} /</p>",
-      ],
-    ];
-    for (const template of templates) {
-      await db.run(
-        "INSERT INTO document_templates (clinic_id, name, form_type, content_html, is_system) VALUES (NULL, ?, ?, ?, 1)",
-        template,
-      );
-    }
-  }
+  await ensureColumn("clinic_print_settings", "bank_name", "TEXT DEFAULT ''");
+  await ensureColumn("clinic_print_settings", "bik", "TEXT DEFAULT ''");
+  await ensureColumn("clinic_print_settings", "settlement_account", "TEXT DEFAULT ''");
+  await ensureColumn("clinic_print_settings", "correspondent_account", "TEXT DEFAULT ''");
+  await ensureColumn("clinic_print_settings", "director_name", "TEXT DEFAULT ''");
+  await ensureColumn("clinic_print_settings", "director_title", "TEXT DEFAULT 'Главный врач'");
+  await ensureColumn("clinic_print_settings", "stamp_data_url", "TEXT DEFAULT ''");
+  await ensureColumn("clinic_print_settings", "signature_data_url", "TEXT DEFAULT ''");
+  await ensureColumn("clinic_print_settings", "style_preset", "TEXT DEFAULT 'clinical'");
+  await ensureColumn("clinic_print_settings", "paper_size", "TEXT DEFAULT 'A4'");
+  await ensureColumn("clinic_print_settings", "show_stamp", "INTEGER DEFAULT 1");
+  await ensureColumn("clinic_print_settings", "show_footer_brand", "INTEGER DEFAULT 1");
 
   await db.run(
     "UPDATE document_templates SET form_type = 'agreement' WHERE is_system = 1 AND name LIKE 'Договор%'",
@@ -1559,33 +1553,35 @@ async function initializeClientSchema() {
   await db.run(
     "UPDATE document_templates SET form_type = 'consent' WHERE is_system = 1 AND name LIKE 'Согласие%'",
   );
-  const additionalSystemTemplates = [
-    [
-      "Счет на оплату — базовый",
-      "invoice",
-      "<h1>Счет на оплату</h1><p>Клиент: <strong>{{client.full_name}}</strong></p><p>Питомец: {{pet.alias}}</p><p>Дата формирования: {{document.date}}</p><p><strong>Добавьте таблицу услуг и реквизиты счета при подключении формы к модулю финансов.</strong></p>",
-    ],
-    [
-      "Медицинская карта — базовая",
-      "medical_record",
-      "<h1>Медицинская карта</h1><p>Владелец: {{client.full_name}}</p><p>Питомец: <strong>{{pet.alias}}</strong> · {{pet.type}} · {{pet.breed}}</p><p>Дата рождения: {{pet.birthday}}</p><h2>Анамнез и осмотр</h2><p>Заполняется из приема после подключения формы к медицинской карте.</p>",
-    ],
-    [
-      "Сведения о вакцинации — базовые",
-      "vaccination",
-      "<h1>Сведения о вакцинации</h1><p>Владелец: {{client.full_name}}</p><p>Питомец: <strong>{{pet.alias}}</strong> · {{pet.type}} · {{pet.breed}}</p><p>Дата формирования: {{document.date}}</p><p><strong>Препарат, серия, срок годности и врач будут заполнены из записи вакцинации.</strong></p>",
-    ],
-  ];
-  for (const template of additionalSystemTemplates) {
-    const exists = await db.get(
-      "SELECT id FROM document_templates WHERE is_system = 1 AND form_type = ? LIMIT 1",
-      [template[1]],
+
+  for (const tpl of DEFAULT_SYSTEM_TEMPLATES) {
+    if (tpl.key === "invoice_act") {
+      const existingAct = await db.get(
+        "SELECT id, LENGTH(content_html) AS len FROM document_templates WHERE is_system = 1 AND form_type = 'invoice' AND name LIKE 'Акт%' LIMIT 1",
+      );
+      if (!existingAct) {
+        await db.run(
+          "INSERT INTO document_templates (clinic_id, name, form_type, content_html, is_system) VALUES (NULL, ?, ?, ?, 1)",
+          [tpl.name, tpl.formType, tpl.contentHtml],
+        );
+      }
+      continue;
+    }
+    const existing = await db.get(
+      "SELECT id, LENGTH(content_html) AS len FROM document_templates WHERE is_system = 1 AND form_type = ? AND name NOT LIKE 'Акт%' LIMIT 1",
+      [tpl.formType],
     );
-    if (!exists)
+    if (!existing) {
       await db.run(
         "INSERT INTO document_templates (clinic_id, name, form_type, content_html, is_system) VALUES (NULL, ?, ?, ?, 1)",
-        template,
+        [tpl.name, tpl.formType, tpl.contentHtml],
       );
+    } else if (Number(existing.len || 0) < 500) {
+      await db.run(
+        "UPDATE document_templates SET name = ?, content_html = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+        [tpl.name, tpl.contentHtml, existing.id],
+      );
+    }
   }
 
   await ensureColumn("clients", "home_phone", "TEXT DEFAULT ''");
@@ -2633,48 +2629,47 @@ async function initDb() {
   await initializeSystemObjectDefinitions(db);
   await initializeSystemFieldDefinitions(db);
 
-  // Заполнение настроек платформы
-  const settingsCount = await db.get("SELECT COUNT(*) as count FROM settings");
-  if (settingsCount.count === 0) {
-    const defaultSettings = [
-      { key: "platform_name", value: "Heew" },
-      { key: "seo_title", value: "Heew — CRM для ветеринарных клиник" },
-      {
-        key: "seo_description",
-        value:
-          "Профессиональная облачная платформа для автоматизации учета, расписаний и медицинских карт в ветклиниках Heew.",
-      },
-      {
-        key: "seo_keywords",
-        value: "ветеринарная клиника, crm для ветклиники, Heew",
-      },
-      { key: "favicon_emoji", value: "" },
-      { key: "grafana_url", value: "https://grafana.heew.ru" },
-      { key: "allow_owner_registration", value: "true" },
-      { key: "maintenance_mode", value: "false" },
-      {
-        key: "maintenance_message",
-        value:
-          "Платформа Heew находится на техническом обслуживании. Мы скоро вернемся!",
-      },
-      { key: "smtp_host", value: "smtp.heew.com" },
-      { key: "smtp_port", value: "587" },
-      { key: "smtp_user", value: "noreply@heew.com" },
-    ];
+  // Заполнение настроек платформы (идемпотентно, не затирая существующие значения)
+  const defaultSettings = [
+    { key: "platform_name", value: "Heew" },
+    { key: "seo_title", value: "Heew — CRM для ветеринарных клиник" },
+    {
+      key: "seo_description",
+      value:
+        "Профессиональная облачная платформа для автоматизации учета, расписаний и медицинских карт в ветклиниках Heew.",
+    },
+    {
+      key: "seo_keywords",
+      value: "ветеринарная клиника, crm для ветклиники, Heew",
+    },
+    { key: "favicon_emoji", value: "" },
+    { key: "grafana_url", value: "https://grafana.heew.ru" },
+    { key: "allow_owner_registration", value: "true" },
+    { key: "maintenance_mode", value: "false" },
+    {
+      key: "maintenance_message",
+      value:
+        "Платформа Heew находится на техническом обслуживании. Мы скоро вернемся!",
+    },
+    { key: "smtp_host", value: "smtp.heew.com" },
+    { key: "smtp_port", value: "587" },
+    { key: "smtp_user", value: "noreply@heew.com" },
+  ];
 
-    for (const s of defaultSettings) {
-      await db.run("INSERT INTO settings (key, value) VALUES (?, ?)", [
-        s.key,
-        s.value,
-      ]);
-    }
-    console.log("Глобальные настройки платформы Heew инициализированы.");
+  for (const s of defaultSettings) {
+    await db.run("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", [
+      s.key,
+      s.value,
+    ]);
   }
 
   if (DEMO_MODE) {
     await seedOwnerDashboardData();
   }
   await initializeClientSchema();
+  if (DEMO_MODE) {
+    await seedDemoPetDetails();
+  }
   await initializeMetadataSecurityAudit(db);
   await initializeClientFieldMigration(db);
   await initializeRelationDefinitions(db);
@@ -2692,6 +2687,9 @@ async function initDb() {
   await initializeTreatmentPlans(db);
   await initializeLaboratory(db);
   await initializeInventory(db);
+  if (DEMO_MODE) {
+    await seedDemoInventoryData();
+  }
   await initializeEncounterOrders(db);
   await initializeSurgery(db);
   await initializeInpatient(db);
@@ -2720,6 +2718,7 @@ async function initDb() {
   workflowDefinitionService = createWorkflowDefinitionService(db);
   aiPlatform = createAiPlatform(db);
   copilot = createCopilot(db, {
+    complete: (input, actor) => aiPlatform.complete(input, actor),
     transcribeAudio: (input, actor) => aiPlatform.transcribeAudio(input, actor),
     businessCatalog: async (actor) => {
       const permissionByObject={client:"clients.view",pet:"pets.view",appointment:"appointments.view",medical_record:"medical_records.view",invoice:"billing.invoices.view",payment:"billing.payments.view",task:"tasks.view",vaccination:"vaccinations.view",inventory:"inventory.view"};
@@ -2730,7 +2729,41 @@ async function initDb() {
       return {scope:"business_only",excluded:["settings","roles","permissions","secrets","schema_administration"],system,custom};
     },
     searchBusinessEntities: async ({query,actor}) => {const items=[];for(const object of await customObjectService.listObjects(actor.clinicId,actor)){const result=await customObjectService.listRecords(actor.clinicId,object.code,actor,{search:query,limit:5});if(!result||result.forbidden)continue;const primary=result.fields.find(field=>["text","phone","email"].includes(field.dataType));for(const record of result.items)items.push({entity:"custom_record",id:record.id,label:String(record.values[primary?.code]||record.id),secondary:object.singularLabel,confidence:0.75,reason:`Совпадение в объекте «${object.singularLabel}»`,href:`/objects/${object.code}/${record.id}`});}return items.slice(0,10);},
-    extractIntent: async ({text,history,catalog,capabilities,actor}) => {const wiki=renderCopilotWiki({catalog,commands:capabilities});const conversation=JSON.stringify((history||[]).slice(-12));const clinic=await db.get("SELECT timezone FROM clinics WHERE id=?",[actor.clinicId]);const now=new Date().toISOString();const prompt=`${wiki}\n\n## Clock\nCurrent UTC: ${now}. Clinic timezone: ${clinic?.timezone||"Europe/Moscow"}. Resolve relative dates such as сегодня/завтра into ISO timestamps in that timezone.\n\n## Conversation history (redacted, oldest first)\n${conversation}\n\n## Current request\n${JSON.stringify(text)}\n\nReturn only JSON without markdown. Do not expose hidden chain-of-thought. Schema: {"reply":"short natural Russian response that never claims an unconfirmed write already happened","planSteps":["concise observable step"],"questions":["only blocking clarification"],"action":"search|create|update|archive|restore|task|question","entities":["client|pet|appointment|medical_record|task|invoice|payment|vaccination|inventory|custom_record"],"owner":{"fullName":"","phone":"","email":"","city":"","address":""}|null,"pet":{"alias":"","species":"cat|dog|other","breed":"","sex":"male|female|unknown","birthday":"exact YYYY-MM-DD or empty","weight":null,"color":"","chipNumber":"","note":"only facts with no dedicated safe field"}|null,"clinical":{"complaint":"symptoms, circumstances and relevant owner-reported history","findings":"existing examination and investigation results","plan":"explicit next diagnostics/procedures/treatment; keep conditional owner readiness conditional","diagnosis":"only an explicitly stated diagnosis","facts":{}}|null,"actions":[{"type":"an exact available command code","values":{"only fields listed for that command":"value"}}],"searchTerms":[]}. Parse the entire current message in light of conversation history. Preserve every business and clinical fact in an appropriate available field. For an existing animal, put profile fields into pet.update and housing, nutrition, parasite prevention, past diseases, medications and travel into pet_anamnesis.update. Convert explicitly written Russian calendar dates to exact YYYY-MM-DD; never derive a birth date from an age. For appointment.create use an exact ISO appointmentAt; for task.create use an exact ISO dueAt. A repeat appointment may omit branchId, doctorId, reasonId and durationMinutes when they should be inherited from the latest completed appointment, but never omit appointmentAt. Put a requested short patient report into appointment notes; the server replaces missing notes with a permission-filtered recent medical summary. Map кастрирован to reproductiveStatus=neutered, стерилизована to sterilized, otherwise do not invent status. Keep branded food details in nutritionComment when they are more specific than catalog selections. Put treatment instructions in currentMedications only when the user says they were prescribed. Use empty values instead of inventing facts or dates. Put every requested mutation into actions, using only command codes and fields from Available commands. Never invent settings/schema/permission commands or record IDs. Put owner and pet names needed to resolve target records into searchTerms. A complete new owner + animal + clinical intake should be action=create even without the word create. Ask a question only when missing data blocks a safe action.`;const run=await aiPlatform.run({prompt,purpose:"copilot_agent_plan",structuredOutput:true,dataClasses:["personal","medical"]},actor);const cleaned=String(run.answer||"").replace(/^```(?:json)?\s*/i,"").replace(/\s*```$/i,"").trim();return JSON.parse(cleaned);},
+    answerWithFacts: async ({text,facts,actor}) => {
+      const prompt=`Ответь сотруднику только по фактам CRM. Вопрос: ${JSON.stringify(String(text||"").slice(0,4000))}\n\nФакты, единственный источник цифр и клинических сведений:\n${String(facts||"").slice(0,12000)}\n\nВерни JSON {"reply":"краткий ответ по-русски"}. Не добавляй цифры, имена и диагнозы, которых нет в фактах. Если факта нет, так и скажи.`;
+      let run; let lastError;
+      for (const dataClasses of [["personal","medical"],["personal"],["general"]]) {
+        try { run=await aiPlatform.run({prompt,purpose:"copilot_grounded_answer",structuredOutput:true,dataClasses},actor); lastError=null; break; }
+        catch (err) { lastError=err; if (err?.code!=="compatible_model_unavailable") throw err; }
+      }
+      if (!run) throw lastError;
+      const cleaned=String(run.answer||"").replace(/^```(?:json)?\s*/i,"").replace(/\s*```$/i,"").trim();
+      const parsed=JSON.parse(cleaned);
+      return String(parsed?.reply||"").trim().slice(0,4000);
+    },
+    extractIntent: async ({text,history,context,catalog,capabilities,actor}) => {
+      const wiki=renderCopilotWiki({catalog,commands:capabilities});
+      const conversation=JSON.stringify((history||[]).slice(-12));
+      const clinic=await db.get("SELECT timezone FROM clinics WHERE id=?",[actor.clinicId]);
+      const now=new Date().toISOString();
+      const pageBlock=context?.recordMeta?`\n\n## Current open page context\nRoute: ${context.route}. Open record: ${context.recordMeta.entity} "${context.recordMeta.label}" (${context.recordMeta.secondary}). If the user refers to "его/её/этого питомца/клиента/приём" or omits the name, assume they mean this open record.`:context?.route?`\n\n## Current open page context\nRoute: ${context.route}`:"";
+      const prompt=`${wiki}\n\n## Clock\nCurrent UTC: ${now}. Clinic timezone: ${clinic?.timezone||"Europe/Moscow"}. Resolve relative dates such as сегодня/завтра into ISO timestamps in that timezone.${pageBlock}\n\n## Conversation history (redacted, oldest first)\n${conversation}\n\n## Current request\n${JSON.stringify(text)}\n\nReturn only JSON without markdown. Do not expose hidden chain-of-thought. If the user asks for any figures, status, results, statistics or a summary, do not invent numbers: set action to question, leave reply empty, put names into searchTerms, and list the data to load in reads. Allowed reads only: clinic_metrics, patient_summary, laboratory, invoices, appointments, tasks, vaccinations. clinic_metrics is the clinic-wide operational snapshot and contains no client names. patient_summary and laboratory need one pet, from searchTerms or the open record. Schema: {"reply":"short natural Russian response that never claims an unconfirmed write already happened","planSteps":["concise observable step"],"questions":["only blocking clarification"],"action":"search|create|update|archive|restore|task|question","reads":["only codes from the allowed list"],"entities":["client|pet|appointment|medical_record|task|invoice|payment|vaccination|inventory|custom_record"],"owner":{"fullName":"","phone":"","email":"","city":"","address":""}|null,"pet":{"alias":"","species":"cat|dog|other","breed":"","sex":"male|female|unknown","birthday":"exact YYYY-MM-DD or empty","weight":null,"color":"","chipNumber":"","note":"only facts with no dedicated safe field"}|null,"clinical":{"complaint":"symptoms, circumstances and relevant owner-reported history","findings":"existing examination and investigation results","plan":"explicit next diagnostics/procedures/treatment; keep conditional owner readiness conditional","diagnosis":"only an explicitly stated diagnosis","facts":{}}|null,"actions":[{"type":"an exact available command code","values":{"only fields listed for that command":"value"}}],"searchTerms":[]}. Parse the entire current message in light of conversation history. Preserve every business and clinical fact in an appropriate available field. For an existing animal, put profile fields into pet.update and housing, nutrition, parasite prevention, past diseases, medications and travel into pet_anamnesis.update. Convert explicitly written Russian calendar dates to exact YYYY-MM-DD; never derive a birth date from an age. For appointment.create use an exact ISO appointmentAt; for task.create use an exact ISO dueAt. A repeat appointment may omit branchId, doctorId, reasonId and durationMinutes when they should be inherited from the latest completed appointment, but never omit appointmentAt. Put a requested short patient report into appointment notes; the server replaces missing notes with a permission-filtered recent medical summary. Map кастрирован to reproductiveStatus=neutered, стерилизована to sterilized, otherwise do not invent status. Keep branded food details in nutritionComment when they are more specific than catalog selections. Put treatment instructions in currentMedications only when the user says they were prescribed. Use empty values instead of inventing facts or dates. Put every requested mutation into actions, using only command codes and fields from Available commands. Never invent settings/schema/permission commands or record IDs. Put owner and pet names needed to resolve target records into searchTerms. A complete new owner + animal + clinical intake should be action=create even without the word create. Ask a question only when missing data blocks a safe action.`;
+      let run;
+      let lastError;
+      for (const dataClasses of [["personal","medical"],["personal"],["general"]]) {
+        try {
+          run=await aiPlatform.run({prompt,purpose:"copilot_agent_plan",structuredOutput:true,dataClasses},actor);
+          lastError=null;
+          break;
+        } catch (err) {
+          lastError=err;
+          if (err?.code !== "compatible_model_unavailable") throw err;
+        }
+      }
+      if (!run) throw lastError;
+      const cleaned=String(run.answer||"").replace(/^```(?:json)?\s*/i,"").replace(/\s*```$/i,"").trim();
+      return JSON.parse(cleaned);
+    },
   });
   workflowEngine = createWorkflowEngine(db, {
     resolveActor: resolveWorkflowActor,
@@ -2798,6 +2831,7 @@ async function initDb() {
   });
   registerOidcRoutes({
     app,
+    db,
     oidcService,
     requireSuperAdmin: [requireSession, requireSuperAdmin],
   });
@@ -3181,6 +3215,91 @@ async function seedOwnerDashboardData() {
   }
 }
 
+async function seedDemoPetDetails() {
+  const clinic = await db.get("SELECT id FROM clinics WHERE subdomain = 'myclinic'");
+  if (!clinic) return;
+  const demoPets = [
+    ["Барсик", "cat", "Британская короткошерстная", "male"],
+    ["Ричи", "dog", "Корги", "male"],
+    ["Мотя", "cat", "Шотландская вислоухая", "female"],
+    ["Лаки", "dog", "Лабрадор", "male"],
+    ["Ника", "dog", "Немецкая овчарка", "female"],
+    ["Буся", "cat", "Мейн-кун", "female"],
+    ["Чарли", "dog", "Бигль", "male"],
+  ];
+  for (const [alias, type, breed, sex] of demoPets) {
+    await db.run(
+      `UPDATE pets
+       SET type = ?, breed = CASE WHEN breed = '' THEN ? ELSE breed END, sex = CASE WHEN sex = 'unknown' THEN ? ELSE sex END
+       WHERE clinic_id = ? AND alias = ? AND (type IS NULL OR type = '')`,
+      [type, breed, sex, clinic.id, alias],
+    );
+  }
+}
+
+async function seedDemoInventoryData() {
+  const clinic = await db.get("SELECT id FROM clinics WHERE subdomain = 'myclinic'");
+  if (!clinic) return;
+  const existing = await db.get(
+    "SELECT COUNT(*) AS count FROM inventory_items WHERE clinic_id = ?",
+    [clinic.id],
+  );
+  if (Number(existing?.count || 0) > 0) return;
+
+  const category = await db.get(
+    "SELECT id FROM inventory_categories WHERE clinic_id = ? AND code = 'general'",
+    [clinic.id],
+  );
+  const units = await db.all(
+    "SELECT id, code FROM inventory_units WHERE clinic_id = ?",
+    [clinic.id],
+  );
+  const warehouses = await db.all(
+    "SELECT id, branch_id FROM inventory_warehouses WHERE clinic_id = ? AND status = 'active' ORDER BY branch_id, id",
+    [clinic.id],
+  );
+  if (!category || !units.length || !warehouses.length) return;
+
+  const unitByCode = new Map(units.map((u) => [u.code, u.id]));
+  const pieceUnit = unitByCode.get("piece") || units[0].id;
+  const doseUnit = unitByCode.get("dose") || pieceUnit;
+  const packageUnit = unitByCode.get("package") || pieceUnit;
+
+  const demoStock = [
+    { code: "nobivac_dhppi", name: "Вакцина Nobivac DHPPI", batch: "NV-2026-041", unitId: doseUnit, warehouseIdx: 0, qty: 4, minStock: 8, cost: 450, salePrice: 950 },
+    { code: "syringe_5ml", name: "Шприцы 5 мл", batch: "SH-2026-108", unitId: pieceUnit, warehouseIdx: 0, qty: 240, minStock: 120, cost: 8, salePrice: 25 },
+    { code: "catheter_22g", name: "Катетер внутривенный 22G", batch: "KT-2026-022", unitId: pieceUnit, warehouseIdx: 1, qty: 11, minStock: 20, cost: 45, salePrice: 120 },
+    { code: "recovery_food", name: "Корм Recovery", batch: "RC-2026-089", unitId: pieceUnit, warehouseIdx: 1, qty: 17, minStock: 10, cost: 280, salePrice: 460 },
+    { code: "gloves_m", name: "Перчатки нитриловые M", batch: "GL-2026-310", unitId: pieceUnit, warehouseIdx: 2, qty: 45, minStock: 80, cost: 12, salePrice: 30 },
+    { code: "glucose_strips", name: "Тест-полоски глюкоза", batch: "GS-2026-014", unitId: packageUnit, warehouseIdx: 2, qty: 9, minStock: 12, cost: 620, salePrice: 980 },
+  ];
+
+  for (const entry of demoStock) {
+    const warehouse = warehouses[entry.warehouseIdx] || warehouses[0];
+    const itemId = crypto.randomUUID();
+    const batchId = crypto.randomUUID();
+    const movementId = crypto.randomUUID();
+    await db.run(
+      `INSERT INTO inventory_items
+       (id, clinic_id, code, name, category_id, storage_unit_id, sale_unit_id, sale_to_storage_factor, sale_price, tax_rate, track_batches, min_stock, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, 0, 1, ?, 'active')`,
+      [itemId, clinic.id, entry.code, entry.name, category.id, entry.unitId, entry.unitId, entry.salePrice, entry.minStock],
+    );
+    await db.run(
+      `INSERT INTO inventory_batches
+       (id, clinic_id, item_id, warehouse_id, batch_number, expires_at, purchase_price)
+       VALUES (?, ?, ?, ?, ?, '2028-12-31', ?)`,
+      [batchId, clinic.id, itemId, warehouse.id, entry.batch, entry.cost],
+    );
+    await db.run(
+      `INSERT INTO inventory_stock_movements
+       (id, clinic_id, item_id, warehouse_id, batch_id, movement_type, quantity_delta, unit_cost, source_type, source_id, note)
+       VALUES (?, ?, ?, ?, ?, 'opening', ?, ?, 'opening_balance', ?, 'Начальный остаток')`,
+      [movementId, clinic.id, itemId, warehouse.id, batchId, entry.qty, entry.cost, itemId],
+    );
+  }
+}
+
 const loginAttempts = new Map();
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const LOGIN_MAX_ATTEMPTS = 10;
@@ -3336,21 +3455,27 @@ app.post("/api/auth/login", async (req, res) => {
     const maintenanceMode = await db.get(
       'SELECT value FROM settings WHERE key = "maintenance_mode"',
     );
-    if (maintenanceMode?.value === "true") {
+    const isMaintenance = maintenanceMode?.value === "true";
+    if (isMaintenance) {
       memberships = memberships.filter(
         (membership) => membership.role === "super_admin",
       );
     }
 
     if (memberships.length === 0) {
-      const maintenanceMessage = await db.get(
-        'SELECT value FROM settings WHERE key = "maintenance_message"',
-      );
-      return res.status(503).json({
-        error:
-          maintenanceMessage?.value ||
-          "Платформа временно находится на обслуживании.",
-        is_maintenance: true,
+      if (isMaintenance) {
+        const maintenanceMessage = await db.get(
+          'SELECT value FROM settings WHERE key = "maintenance_message"',
+        );
+        return res.status(503).json({
+          error:
+            maintenanceMessage?.value ||
+            "Платформа временно находится на обслуживании.",
+          is_maintenance: true,
+        });
+      }
+      return res.status(403).json({
+        error: "Учетная запись заблокирована или не имеет активных кабинетов",
       });
     }
 
@@ -3444,6 +3569,20 @@ app.get("/api/auth/session", async (req, res) => {
   }
 });
 
+function safeRelativeRedirect(rawTarget, fallback = "/login") {
+  const target = String(rawTarget || "").trim();
+  if (
+    !target ||
+    !target.startsWith("/") ||
+    target.startsWith("//") ||
+    target.includes("\\") ||
+    /[\r\n]/.test(target)
+  ) {
+    return fallback;
+  }
+  return target;
+}
+
 app.all(["/api/auth/logout", "/logout"], async (req, res) => {
   const token = readCookie(req, SESSION_COOKIE);
   if (token)
@@ -3452,7 +3591,7 @@ app.all(["/api/auth/logout", "/logout"], async (req, res) => {
     ]);
   clearSessionCookie(res);
   if (req.method === "GET") {
-    return res.redirect(req.query.return_to || "/login");
+    return res.redirect(safeRelativeRedirect(req.query.return_to, "/login"));
   }
   res.json({ success: true });
 });
@@ -3583,16 +3722,22 @@ async function requireEditableView(req, res) {
 
 app.get(
   "/api/metadata/schema/:objectCode",
-  requireSession,
+  requireClinicUser,
   async (req, res) => {
     const objectCode = String(req.params.objectCode || "").trim().toLowerCase();
+    const permission = VIEW_OBJECT_PERMISSIONS[objectCode];
+    const hasSystemPermission = Boolean(
+      permission && req.currentUser.permissions.includes(permission),
+    );
     const customSchema = await customObjectService.schema(
       req.currentUser.clinic_id,
       objectCode,
       customObjectActor(req),
     );
-    if (customSchema?.forbidden) return res.status(403).json({ error: "Недостаточно прав для просмотра объекта" });
-    if (customSchema) {
+    if (customSchema?.forbidden && !hasSystemPermission) {
+      return res.status(403).json({ error: "Недостаточно прав для просмотра объекта" });
+    }
+    if (customSchema && !customSchema.forbidden) {
       const views = await viewDefinitionRegistry.list(req.currentUser.clinic_id, {
         objectId: customSchema.object.id,
         membershipId: req.currentUser.id,
@@ -3600,9 +3745,11 @@ app.get(
       });
       return res.json({ ...customSchema, views });
     }
-    const permission = VIEW_OBJECT_PERMISSIONS[objectCode];
     if (permission && !req.currentUser.permissions.includes(permission)) {
       return res.status(403).json({ error: "Недостаточно прав для этого действия", permission });
+    }
+    if (!permission && !req.currentUser.permissions.includes("metadata.manage")) {
+      return res.status(403).json({ error: "Недостаточно прав для просмотра объекта" });
     }
     const object = await db.get(
       `SELECT id, code, singular_label AS singularLabel, plural_label AS pluralLabel,
@@ -3835,10 +3982,11 @@ function aiActor(req) {
 app.get("/api/admin/ai/catalog", ...requireSuperAdmin, async (_req, res, next) => { try { res.json(await aiPlatform.adminCatalog()); } catch (error) { next(error); } });
 app.post("/api/admin/ai/providers", ...requireSuperAdmin, async (req, res, next) => { try { res.status(201).json({ provider: await aiPlatform.saveProvider(req.body, aiActor(req)) }); } catch (error) { next(error); } });
 app.patch("/api/admin/ai/providers/:id", ...requireSuperAdmin, async (req, res, next) => { try { res.json({ provider: await aiPlatform.saveProvider({ ...req.body, id: req.params.id }, aiActor(req)) }); } catch (error) { next(error); } });
+app.post("/api/admin/ai/providers/:id/sync-models", ...requireSuperAdmin, async (req, res, next) => { try { res.json(await aiPlatform.syncModels(req.params.id, req.body || {}, aiActor(req))); } catch (error) { next(error); } });
 app.post("/api/admin/ai/models", ...requireSuperAdmin, async (req, res, next) => { try { res.status(201).json({ model: await aiPlatform.saveModel(req.body, aiActor(req)) }); } catch (error) { next(error); } });
 app.patch("/api/admin/ai/models/:id", ...requireSuperAdmin, async (req, res, next) => { try { res.json({ model: await aiPlatform.saveModel({ ...req.body, id: req.params.id }, aiActor(req)) }); } catch (error) { next(error); } });
 
-app.get("/api/ai/catalog", ...requireAnyPermission("ai.use", "ai.manage"), async (req, res, next) => { try { res.json(await aiPlatform.tenantCatalog(req.currentUser.clinic_id)); } catch (error) { next(error); } });
+app.get("/api/ai/catalog", ...requireAnyPermission("ai.use", "ai.builder", "ai.manage"), async (req, res, next) => { try { res.json(await aiPlatform.tenantCatalog(req.currentUser.clinic_id)); } catch (error) { next(error); } });
 app.put("/api/ai/settings", ...requirePermission("ai.manage"), async (req, res, next) => { try { res.json(await aiPlatform.saveTenantSettings(req.currentUser.clinic_id, req.body, aiActor(req))); } catch (error) { next(error); } });
 app.post("/api/ai/agents", ...requirePermission("ai.manage"), async (req, res, next) => { try { res.status(201).json({ agent: await aiPlatform.saveAgent(req.currentUser.clinic_id, req.body, aiActor(req)) }); } catch (error) { next(error); } });
 app.post("/api/ai/chat", ...requirePermission("ai.use"), async (req, res, next) => { try { res.json(await aiPlatform.run(req.body, aiActor(req))); } catch (error) { next(error); } });
@@ -3849,13 +3997,16 @@ app.post("/api/ai/clinical/drafts/:id/confirm", ...requirePermission("ai.clinica
 app.post("/api/ai/evaluations", ...requirePermission("ai.manage"), async (req, res, next) => { try { res.status(201).json(await aiPlatform.evaluation(req.currentUser.clinic_id, req.body.modelId)); } catch (error) { next(error); } });
 
 app.get("/api/ai/copilot/catalog", ...requirePermission("ai.use"), async (req,res,next)=>{try{res.json(copilot.catalog(aiActor(req)));}catch(error){next(error);}});
+app.get("/api/ai/copilot/context", ...requirePermission("ai.use"), async (req,res,next)=>{try{res.json(await copilot.resolveContext(req.query.route,aiActor(req)));}catch(error){next(error);}});
 app.get("/api/ai/copilot/conversations", ...requirePermission("ai.use"), async (req,res,next)=>{try{res.json(await copilot.list(aiActor(req)));}catch(error){next(error);}});
 app.post("/api/ai/copilot/conversations", ...requirePermission("ai.use"), async (req,res,next)=>{try{res.status(201).json({conversation:await copilot.create(req.body,aiActor(req))});}catch(error){next(error);}});
 app.get("/api/ai/copilot/conversations/:id", ...requirePermission("ai.use"), async (req,res,next)=>{try{res.json({conversation:await copilot.get(req.params.id,aiActor(req))});}catch(error){next(error);}});
+app.delete("/api/ai/copilot/conversations/:id", ...requirePermission("ai.use"), async (req,res,next)=>{try{res.json(await copilot.archive(req.params.id,aiActor(req)));}catch(error){next(error);}});
 app.post("/api/ai/copilot/conversations/:id/messages", ...requirePermission("ai.use"), async (req,res,next)=>{try{res.status(201).json(await copilot.message(req.params.id,req.body,aiActor(req)));}catch(error){next(error);}});
 app.post("/api/ai/copilot/feedback", ...requirePermission("ai.use"), async (req,res,next)=>{try{res.status(201).json(await copilot.feedback(req.body,aiActor(req)));}catch(error){next(error);}});
 app.post("/api/ai/copilot/proposals/:id/confirm", ...requirePermission("ai.use"), async (req,res,next)=>{try{res.json(await copilot.confirm(req.params.id,{...req.body,idempotencyKey:req.get("Idempotency-Key")||req.body.idempotencyKey},aiActor(req)));}catch(error){next(error);}});
-app.post("/api/ai/copilot/transcriptions", ...requirePermission("ai.use"), express.json({limit:"1mb"}), async (req,res,next)=>{try{res.status(201).json(await copilot.transcribe(req.body,aiActor(req)));}catch(error){next(error);}});
+app.post("/api/ai/copilot/proposals/:id/reject", ...requirePermission("ai.use"), async (req,res,next)=>{try{res.json(await copilot.reject(req.params.id,req.body,aiActor(req)));}catch(error){next(error);}});
+app.post("/api/ai/copilot/transcriptions", ...requirePermission("ai.use"), express.json({limit:"15mb"}), async (req,res,next)=>{try{res.status(201).json(await copilot.transcribe(req.body,aiActor(req)));}catch(error){next(error);}});
 
 app.all(["/api/ai/registry", "/api/ai/providers", "/api/ai/providers/:id", "/api/ai/providers/:id/lifecycle/:action", "/api/ai/models", "/api/ai/models/:id", "/api/ai/models/:id/lifecycle/:action"], requireSession, (_req, res) => res.status(410).json({ error: "Tenant credentials отключены. Модели публикует супер-администратор платформы." }));
 
@@ -4430,12 +4581,26 @@ async function currentClinicRoleId(req) {
 
 app.get(
   "/api/metadata/layouts/effective/:objectCode",
-  requireSession,
+  requireClinicUser,
   async (req, res) => {
     const objectCode = String(req.params.objectCode || "").trim().toLowerCase();
     const permission = VIEW_OBJECT_PERMISSIONS[objectCode];
-    if (permission && !req.currentUser.permissions.includes(permission)) {
-      return res.status(403).json({ error: "Недостаточно прав для этого действия", permission });
+    if (permission) {
+      if (!req.currentUser.permissions.includes(permission)) {
+        return res.status(403).json({ error: "Недостаточно прав для этого действия", permission });
+      }
+    } else {
+      const customSchema = await customObjectService.schema(
+        req.currentUser.clinic_id,
+        objectCode,
+        customObjectActor(req),
+      );
+      if (
+        customSchema?.forbidden ||
+        (!customSchema && !req.currentUser.permissions.includes("layouts.manage"))
+      ) {
+        return res.status(403).json({ error: "Недостаточно прав для просмотра макета" });
+      }
     }
     const branchId = req.query.branchId ? Number(req.query.branchId) : null;
     const layout = await layoutDefinitionRegistry.effective(
@@ -4879,6 +5044,8 @@ app.get(
          COALESCE(a.duration_minutes, 30) AS durationMinutes, a.status,
          COALESCE(c.full_name, a.client_name) AS clientName,
          COALESCE(p.alias, a.pet_name) AS petName, p.type AS petType,
+         COALESCE(p.breed, '') AS petBreed, p.birthday AS petBirthday,
+         (SELECT mr.weight FROM medical_records mr WHERE mr.pet_id = p.id AND mr.weight IS NOT NULL ORDER BY mr.id DESC LIMIT 1) AS petWeight,
          a.canonical_client_id AS clientId, a.pet_id AS petId,
          a.reason, b.name AS branchName, COALESCE(r.name, a.room, '') AS resourceName
        FROM clinic_appointments a
@@ -4937,11 +5104,16 @@ app.get(
         )
       : [];
     const activeStatuses = new Set(["planned", "confirmed", "arrived"]);
-    const nextAppointment = appointments.find(
-      (item) =>
-        activeStatuses.has(item.status) &&
-        new Date(item.appointmentAt).getTime() >= now.getTime(),
-    );
+    const currentAppointment =
+      appointments.find((item) => item.status === "in_progress") || null;
+    const nextAppointment =
+      appointments.find(
+        (item) =>
+          activeStatuses.has(item.status) &&
+          new Date(item.appointmentAt).getTime() >= now.getTime(),
+      ) ||
+      appointments.find((item) => activeStatuses.has(item.status)) ||
+      null;
     const lateCount = appointments.filter(
       (item) =>
         ["planned", "confirmed"].includes(item.status) &&
@@ -4965,6 +5137,7 @@ app.get(
           (item) => new Date(item.due_at).getTime() < now.getTime(),
         ).length,
       },
+      currentAppointment,
       nextAppointment: nextAppointment || null,
       appointments,
       unfinishedRecords,
@@ -5660,19 +5833,27 @@ app.put(
     const parsed = await validateResourceInput(req, req.body, existing);
     if (parsed.error) return res.status(400).json({ error: parsed.error });
     const value = parsed.value;
-    await db.run(
-      `UPDATE clinic_resources SET branch_id=?, name=?, resource_type=?, description=?, capacity=?, operational_status=?, sort_order=?, updated_at=CURRENT_TIMESTAMP WHERE id=?`,
-      [
-        value.branchId,
-        value.name,
-        value.resourceType,
-        value.description,
-        value.capacity,
-        value.operationalStatus,
-        value.sortOrder,
-        existing.id,
-      ],
-    );
+    try {
+      await db.run(
+        `UPDATE clinic_resources SET branch_id=?, name=?, resource_type=?, description=?, capacity=?, operational_status=?, sort_order=?, updated_at=CURRENT_TIMESTAMP WHERE id=?`,
+        [
+          value.branchId,
+          value.name,
+          value.resourceType,
+          value.description,
+          value.capacity,
+          value.operationalStatus,
+          value.sortOrder,
+          existing.id,
+        ],
+      );
+    } catch (error) {
+      if (String(error.message).includes("UNIQUE"))
+        return res
+          .status(409)
+          .json({ error: "Ресурс с таким названием уже существует в филиале" });
+      throw error;
+    }
     await writeAudit(req, "update", "resource", existing.id, {
       before: resourceDto(existing),
       after: value,
@@ -5705,6 +5886,31 @@ app.delete(
     res.json({ success: true });
   },
 );
+app.post(
+  "/api/resources/:id/restore",
+  requirePermission("resources.manage"),
+  async (req, res) => {
+    const existing = await db.get(
+      "SELECT * FROM clinic_resources WHERE id=? AND clinic_id=?",
+      [Number(req.params.id), req.currentUser.clinic_id],
+    );
+    if (!existing) return res.status(404).json({ error: "Ресурс не найден" });
+    await db.run(
+      "UPDATE clinic_resources SET status='active', updated_at=CURRENT_TIMESTAMP WHERE id=?",
+      [existing.id],
+    );
+    await writeAudit(req, "restore", "resource", existing.id, {
+      name: existing.name,
+    });
+    res.json({
+      item: resourceDto(
+        await db.get("SELECT * FROM clinic_resources WHERE id = ?", [
+          existing.id,
+        ]),
+      ),
+    });
+  },
+);
 app.get(
   "/api/resource-schedules",
   requirePermission("resources.view"),
@@ -5712,11 +5918,13 @@ app.get(
     const from = appointmentDate(req.query.from);
     const to = appointmentDate(req.query.to);
     const resourceId = Number(req.query.resourceId);
+    if (!from || !to || !Number.isInteger(resourceId) || resourceId <= 0 || to <= from)
+      return res.status(400).json({ error: "Некорректный ресурс или период" });
     const resource = await db.get(
       "SELECT id FROM clinic_resources WHERE id=? AND clinic_id=?",
       [resourceId, req.currentUser.clinic_id],
     );
-    if (!from || !to || !resource || to <= from)
+    if (!resource)
       return res.status(400).json({ error: "Некорректный ресурс или период" });
     const items = await db.all(
       "SELECT id, resource_id AS resourceId, starts_at AS startsAt, ends_at AS endsAt, interval_type AS intervalType, note FROM resource_schedule_intervals WHERE clinic_id=? AND resource_id=? AND datetime(starts_at)<datetime(?) AND datetime(ends_at)>datetime(?) ORDER BY starts_at",
@@ -5828,7 +6036,12 @@ function sanitizeDocumentTemplate(html) {
 function renderDocumentTemplate(html, variables) {
   return sanitizeDocumentTemplate(html).replace(
     /\{\{\s*([a-z0-9_.]+)\s*\}\}/gi,
-    (_match, key) => escapeDocumentValue(variables[key] ?? ""),
+    (_match, key) => {
+      const value = variables[key] ?? "";
+      return RAW_HTML_DOCUMENT_VARIABLES.has(key)
+        ? String(value)
+        : escapeDocumentValue(value);
+    },
   );
 }
 
@@ -6247,12 +6460,12 @@ const DASHBOARD_METRIC_EXPLANATIONS = Object.freeze({
       { object: "clinic_appointments", fields: ["appointment_at", "status"] },
     ],
     metrics: [
-      { label: "Выставлено", formula: "Сумма amount счетов за выбранный период" },
-      { label: "Оплачено", formula: "Сумма paid_amount счетов за выбранный период" },
-      { label: "Долг", formula: "Сумма amount − paid_amount по счетам периода" },
-      { label: "Средний чек", formula: "Среднее amount по счетам периода" },
-      { label: "Приёмы", formula: "Количество записей с appointment_at в периоде" },
-      { label: "Неявки", formula: "Количество записей периода со status = no_show" },
+      { label: "Выручка", formula: "Общая сумма выставленных счетов (кроме отменённых) за выбранный период" },
+      { label: "Оплачено", formula: "Общая сумма поступивших оплат по счетам за выбранный период" },
+      { label: "Дебиторская задолженность", formula: "Текущий неоплаченный остаток по всем открытым счетам клиники на текущий момент" },
+      { label: "Средний чек", formula: "Средняя сумма одного счёта за выбранный период" },
+      { label: "Приёмы", formula: "Общее количество записей на приём за выбранный период" },
+      { label: "Неявки", formula: "Количество записей периода со статусом «Неявка»" },
     ],
   },
   clinics: {
@@ -6263,13 +6476,13 @@ const DASHBOARD_METRIC_EXPLANATIONS = Object.freeze({
       { object: "doctor_schedule_intervals", fields: ["branch_id", "doctor_membership_id", "starts_at", "ends_at", "interval_type"] },
     ],
     metrics: [
-      { label: "Финансы филиала", formula: "Суммы счетов и оплат, сгруппированные по clinic_id" },
-      { label: "Загрузка", formula: "Занятые слоты ÷ доступные рабочие слоты × 100%" },
+      { label: "Финансы филиала", formula: "Суммы выставленных счетов и оплат в разрезе каждого филиала" },
+      { label: "Загрузка", formula: "Доля занятых слотов от всех доступных рабочих слотов филиала (%)" },
     ],
   },
   finance: {
     sources: [{ object: "clinic_invoices", fields: ["amount", "paid_amount", "invoice_date"] }],
-    metrics: [{ label: "Динамика денег", formula: "Суммы amount и paid_amount по календарным дням выбранного периода" }],
+    metrics: [{ label: "Динамика выручки и оплат", formula: "Суммы выставленных счетов и фактически поступивших оплат по календарным дням выбранного периода" }],
   },
   problems: {
     sources: [
@@ -6280,40 +6493,40 @@ const DASHBOARD_METRIC_EXPLANATIONS = Object.freeze({
       { object: "doctor_schedule_intervals", fields: ["starts_at", "ends_at", "interval_type"] },
     ],
     metrics: [
-      { label: "Очередь руководителя", formula: "Количество просроченных долгов и задач, неподтверждённых записей и остатков не выше минимума" },
-      { label: "Свободные слоты", formula: "Доступные рабочие слоты сегодня − занятые слоты" },
+      { label: "Очередь руководителя", formula: "Количество просроченных счетов и задач, неподтверждённых записей и складских остатков на уровне минимума или ниже" },
+      { label: "Свободные слоты", formula: "Доступные рабочие слоты сегодня за вычетом уже занятых" },
     ],
   },
   schedule: {
     sources: [{ object: "clinic_appointments", fields: ["appointment_at", "status", "confirmation_status", "clinic_id", "doctor_membership_id"] }],
-    metrics: [{ label: "Ближайшие приёмы", formula: "Первые 8 незавершённых записей от текущего момента по appointment_at" }],
+    metrics: [{ label: "Ближайшие приёмы", formula: "Первые 8 предстоящих незавершённых записей от текущего времени" }],
   },
   stock: {
     sources: [{ object: "clinic_stock_items", fields: ["quantity", "min_quantity", "unit", "clinic_id"] }],
-    metrics: [{ label: "Критичные остатки", formula: "Позиции, где quantity ≤ min_quantity; максимум 8" }],
+    metrics: [{ label: "Низкий остаток", formula: "Позиции склада, текущий остаток которых не превышает минимальный порог (до 8 позиций)" }],
   },
   paid_number: {
     sources: [{ object: "clinic_invoices", fields: ["paid_amount", "invoice_date"] }],
-    metrics: [{ label: "Оплачено за период", formula: "Сумма paid_amount текущего периода; сравнение с предыдущим периодом той же длины" }],
+    metrics: [{ label: "Оплачено за период", formula: "Сумма оплат за выбранный период в сравнении с предыдущим периодом такой же длительности" }],
   },
   status_table: {
     sources: [{ object: "clinic_appointments", fields: ["appointment_at", "status"] }],
-    metrics: [{ label: "Статусы приёмов", formula: "Количество записей по status; доля = количество статуса ÷ все записи периода × 100%" }],
+    metrics: [{ label: "Статусы приёмов", formula: "Количество записей по каждому статусу и их доля в процентах от всех приёмов периода" }],
   },
   revenue_line: {
     sources: [{ object: "clinic_invoices", fields: ["amount", "invoice_date"] }],
-    metrics: [{ label: "Тренд выставленных счетов", formula: "Сумма amount по календарным дням выбранного периода" }],
+    metrics: [{ label: "Тренд выставленных счетов", formula: "Сумма выставленных счетов по календарным дням выбранного периода" }],
   },
   branch_bar: {
     sources: [
       { object: "clinic_branches", fields: ["id", "name"] },
       { object: "clinic_invoices", fields: ["clinic_id", "paid_amount", "invoice_date"] },
     ],
-    metrics: [{ label: "Оплата по филиалам", formula: "Сумма paid_amount счетов периода, сгруппированная по clinic_id" }],
+    metrics: [{ label: "Оплата по филиалам", formula: "Сумма поступивших оплат за период в разрезе филиалов" }],
   },
   status_pie: {
     sources: [{ object: "clinic_appointments", fields: ["appointment_at", "status"] }],
-    metrics: [{ label: "Структура приёмов", formula: "Доля статуса = количество записей статуса ÷ все записи периода × 100%" }],
+    metrics: [{ label: "Структура приёмов", formula: "Доля каждого статуса в общем количестве приёмов за выбранный период (%)" }],
   },
   period_text: {
     sources: [
@@ -6322,9 +6535,59 @@ const DASHBOARD_METRIC_EXPLANATIONS = Object.freeze({
       { object: "clinic_tasks", fields: ["due_at", "status"] },
       { object: "clinic_stock_items", fields: ["quantity", "min_quantity"] },
     ],
-    metrics: [{ label: "Комментарий по периоду", formula: "Детерминированное текстовое резюме текущих показателей, их сравнения и очереди внимания" }],
+    metrics: [{ label: "Комментарий по периоду", formula: "Краткое текстовое резюме ключевых показателей, динамики к прошлому периоду и оперативных рисков" }],
   },
 });
+
+const DASHBOARD_STATUS_LABELS = Object.freeze({
+  paid: "Оплачен",
+  partial: "Частично оплачен",
+  partially_paid: "Частично оплачен",
+  unpaid: "Не оплачен",
+  overdue: "Просрочен",
+  draft: "Черновик",
+  open: "Открыт",
+  refunded: "Возвращён",
+  planned: "Запланирован",
+  confirmed: "Подтверждён",
+  arrived: "Пациент на месте",
+  in_progress: "В работе",
+  completed: "Завершён",
+  cancelled: "Отменён",
+  no_show: "Неявка",
+  pending: "Ожидает",
+  active: "Активен",
+});
+
+const DASHBOARD_CONFIRMATION_LABELS = Object.freeze({
+  not_sent: "Не отправлено",
+  pending: "Ожидает ответа",
+  confirmed: "Подтверждён",
+  unconfirmed: "Не подтверждён",
+  failed: "Ошибка отправки",
+});
+
+const DASHBOARD_PRIORITY_LABELS = Object.freeze({
+  low: "Низкий",
+  normal: "Обычный",
+  medium: "Средний",
+  high: "Высокий",
+  urgent: "Срочный",
+});
+
+const DASHBOARD_INTERVAL_LABELS = Object.freeze({
+  work: "Рабочая смена",
+  break: "Перерыв",
+  vacation: "Отпуск",
+  sick: "Больничный",
+  blocked: "Заблокировано",
+});
+
+const localizeDashboardValue = (dict, value, fallback = "—") => {
+  if (value === null || value === undefined || value === "") return fallback;
+  const key = String(value).trim().toLowerCase();
+  return dict[key] || String(value);
+};
 
 const DASHBOARD_SOURCE_RECORDS = Object.freeze({
   clinic_invoices: { label: "Счета", permission: "billing.invoices.view" },
@@ -6477,9 +6740,10 @@ async function dashboardSourceRecordList(req, widgetId, objectCode, appliedFilte
       LEFT JOIN clients c ON c.id=i.canonical_client_id LEFT JOIN pets p ON p.id=i.pet_id
       WHERE ${filters.join(" AND ")} ORDER BY datetime(COALESCE(i.due_date,i.invoice_date)) DESC,i.id DESC LIMIT ?`, [...params, limit]);
     return rows.map((row) => dashboardRecord(row.id, `Счёт №${row.id}`, [row.clientName, row.petName, row.branchName].filter(Boolean).join(" · "), row.invoiceDate, "/billing", [
-      ["Выставлено", Number(row.amount || 0).toLocaleString("ru-RU")],
-      ["Оплачено", Number(row.paidAmount || 0).toLocaleString("ru-RU")],
-      ["Статус", row.status],
+      ["Дата счёта", row.invoiceDate ? String(row.invoiceDate).slice(0, 10).split("-").reverse().join(".") : "—"],
+      ["Выставлено", `${Number(row.amount || 0).toLocaleString("ru-RU")} ₽`],
+      ["Оплачено", `${Number(row.paidAmount || 0).toLocaleString("ru-RU")} ₽`],
+      ["Статус", localizeDashboardValue(DASHBOARD_STATUS_LABELS, row.status)],
     ]));
   }
   if (objectCode === "clinic_appointments") {
@@ -6503,7 +6767,8 @@ async function dashboardSourceRecordList(req, widgetId, objectCode, appliedFilte
       LEFT JOIN clients c ON c.id=a.canonical_client_id LEFT JOIN pets p ON p.id=a.pet_id
       WHERE ${filters.join(" AND ")} ORDER BY datetime(a.appointment_at) DESC,a.id DESC LIMIT ?`, [...params, limit]);
     return rows.map((row) => dashboardRecord(row.id, [row.clientName, row.petName].filter(Boolean).join(" · "), [row.branchName, row.doctorName].filter(Boolean).join(" · "), row.appointmentAt, `/appointments/${row.id}`, [
-      ["Статус", row.status], ["Подтверждение", row.confirmationStatus || "not_sent"],
+      ["Статус", localizeDashboardValue(DASHBOARD_STATUS_LABELS, row.status)],
+      ["Подтверждение", localizeDashboardValue(DASHBOARD_CONFIRMATION_LABELS, row.confirmationStatus || "not_sent")],
     ]));
   }
   if (objectCode === "clinic_tasks") {
@@ -6520,7 +6785,8 @@ async function dashboardSourceRecordList(req, widgetId, objectCode, appliedFilte
       FROM clinic_tasks t LEFT JOIN memberships m ON m.id=t.assignee_membership_id LEFT JOIN accounts a ON a.id=m.account_id
       WHERE ${filters.join(" AND ")} ORDER BY datetime(t.due_at) DESC,t.id DESC LIMIT ?`, [...params, limit]);
     return rows.map((row) => dashboardRecord(row.id, row.title, row.assigneeName, row.dueAt, `/tasks/${row.id}`, [
-      ["Приоритет", row.priority], ["Статус", row.status],
+      ["Приоритет", localizeDashboardValue(DASHBOARD_PRIORITY_LABELS, row.priority)],
+      ["Статус", localizeDashboardValue(DASHBOARD_STATUS_LABELS, row.status)],
     ]));
   }
   if (objectCode === "clinic_stock_items") {
@@ -6543,7 +6809,8 @@ async function dashboardSourceRecordList(req, widgetId, objectCode, appliedFilte
       WHERE s.clinic_id=? AND datetime(s.starts_at)<datetime(?) AND datetime(s.ends_at)>datetime(?)
       ORDER BY datetime(s.starts_at) DESC,s.id DESC LIMIT ?`, [tenantId, range[1], range[0], limit]);
     return rows.map((row) => dashboardRecord(row.id, row.doctorName, row.branchName, row.startsAt, "/appointments", [
-      ["Тип", row.intervalType], ["Окончание", row.endsAt],
+      ["Тип", localizeDashboardValue(DASHBOARD_INTERVAL_LABELS, row.intervalType)],
+      ["Окончание", row.endsAt ? new Date(row.endsAt).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "—"],
     ]));
   }
   return [];
@@ -8505,8 +8772,11 @@ app.patch(
       return res.status(400).json({ error: "Некорректный статус подтверждения" });
     }
 
-    // Auto cancel logic if declined
+    // Auto cancel logic if declined, auto confirm planned visits when confirmed
     let newStatus = appointment.status;
+    if (confirmationStatus === "confirmed" && newStatus === "planned") {
+      newStatus = "confirmed";
+    }
     if (confirmationStatus === "declined" && req.body.autoCancel) {
       if (!req.currentUser.permissions?.includes("appointments.cancel")) {
         return res.status(403).json({ error: "Нет прав на отмену приема" });
@@ -8737,7 +9007,7 @@ async function getPetClinicalSummary(clinicId, petId, permissions = []) {
            v.scheme, v.reactions
          FROM vaccination_records v
          JOIN vaccine_catalog vc ON vc.id = v.vaccine_id AND vc.clinic_id = v.clinic_id
-         WHERE v.clinic_id = ? AND v.pet_id = ?
+         WHERE v.clinic_id = ? AND v.pet_id = ? AND COALESCE(v.status, 'active') != 'cancelled'
          ORDER BY datetime(v.administered_at) DESC, v.id DESC
          LIMIT 12`,
         [clinicId, pet.id],
@@ -9167,12 +9437,18 @@ async function validateTaskPayload(req, input, existing = null) {
     input.assigneeId ?? existing?.assignee_membership_id,
   );
   const dueDate = new Date(String(input.dueAt ?? existing?.due_at ?? ""));
-  let clientId = Number(input.clientId ?? existing?.client_id) || null;
-  let petId = Number(input.petId ?? existing?.pet_id) || null;
-  const appointmentId =
-    Number(input.appointmentId ?? existing?.appointment_id) || null;
-  const medicalRecordId =
-    Number(input.medicalRecordId ?? existing?.medical_record_id) || null;
+  let clientId = Object.prototype.hasOwnProperty.call(input, "clientId")
+    ? Number(input.clientId) || null
+    : existing?.client_id || null;
+  let petId = Object.prototype.hasOwnProperty.call(input, "petId")
+    ? Number(input.petId) || null
+    : existing?.pet_id || null;
+  const appointmentId = Object.prototype.hasOwnProperty.call(input, "appointmentId")
+    ? Number(input.appointmentId) || null
+    : existing?.appointment_id || null;
+  const medicalRecordId = Object.prototype.hasOwnProperty.call(input, "medicalRecordId")
+    ? Number(input.medicalRecordId) || null
+    : existing?.medical_record_id || null;
 
   if (!TASK_TYPES.has(taskType) || !TASK_PRIORITIES.has(priority))
     return { error: "Некорректный тип или приоритет задачи" };
@@ -9298,6 +9574,70 @@ app.get(
 );
 
 app.get(
+  "/api/tasks/context-options",
+  requirePermission("tasks.view"),
+  async (req, res) => {
+    const permissions = req.currentUser.permissions || [];
+    const canViewClients = permissions.includes("clients.view");
+    const canViewPets = permissions.includes("pets.view");
+    const canViewAppointments = permissions.includes("appointments.view");
+    const query = String(req.query.query || "").trim();
+    const clientId = Number(req.query.clientId) || null;
+
+    let clients = [];
+    if (canViewClients) {
+      if (query) {
+        const smart = buildSmartCondition(["c.full_name", "COALESCE(c.phone, '')"], query);
+        clients = await db.all(
+          `SELECT c.id, c.full_name AS name, COALESCE(c.phone, '') AS phone
+           FROM clients c
+           WHERE c.clinic_id = ? AND (${smart.sql})
+           ORDER BY c.full_name
+           LIMIT 20`,
+          [req.currentUser.clinic_id, ...smart.params],
+        );
+      } else {
+        clients = await db.all(
+          `SELECT c.id, c.full_name AS name, COALESCE(c.phone, '') AS phone
+           FROM clients c
+           WHERE c.clinic_id = ?
+           ORDER BY c.id DESC
+           LIMIT 20`,
+          [req.currentUser.clinic_id],
+        );
+      }
+    }
+
+    let pets = [];
+    if (canViewPets && clientId) {
+      pets = await db.all(
+        `SELECT p.id, p.alias AS name, COALESCE(p.type, '') AS species, p.client_id AS clientId
+         FROM pets p
+         WHERE p.clinic_id = ? AND p.client_id = ?
+         ORDER BY p.alias`,
+        [req.currentUser.clinic_id, clientId],
+      );
+    }
+
+    let appointments = [];
+    if (canViewAppointments && clientId) {
+      appointments = await db.all(
+        `SELECT ap.id, ap.appointment_at AS appointmentAt, COALESCE(ap.reason, '') AS reason,
+                ap.pet_id AS petId, COALESCE(p.alias, '') AS petName, ap.status
+         FROM clinic_appointments ap
+         LEFT JOIN pets p ON p.id = ap.pet_id
+         WHERE ap.subdomain = ? AND ap.canonical_client_id = ?
+         ORDER BY datetime(ap.appointment_at) DESC
+         LIMIT 15`,
+        [req.currentUser.subdomain, clientId],
+      );
+    }
+
+    res.json({ clients, pets, appointments });
+  },
+);
+
+app.get(
   "/api/tasks",
   requirePermission("tasks.view"),
   async (req, res) => {
@@ -9316,6 +9656,10 @@ app.get(
     if (req.query.taskType && TASK_TYPES.has(String(req.query.taskType))) {
       baseWhere.push("t.task_type = ?");
       baseParams.push(String(req.query.taskType));
+    }
+    if (req.query.priority && TASK_PRIORITIES.has(String(req.query.priority))) {
+      baseWhere.push("t.priority = ?");
+      baseParams.push(String(req.query.priority));
     }
     if (req.query.assigneeId) {
       baseWhere.push("t.assignee_membership_id = ?");
@@ -9403,6 +9747,7 @@ app.get(
       db.get(
         `SELECT
            SUM(CASE WHEN t.status IN ('new','in_progress') THEN 1 ELSE 0 END) AS active,
+           SUM(CASE WHEN t.status = 'in_progress' THEN 1 ELSE 0 END) AS inProgress,
            SUM(CASE WHEN t.status IN ('new','in_progress') AND datetime(t.due_at) < datetime(?) THEN 1 ELSE 0 END) AS overdue,
            SUM(CASE WHEN t.status IN ('new','in_progress') AND datetime(t.due_at) >= datetime(?) AND datetime(t.due_at) < datetime(?) THEN 1 ELSE 0 END) AS today
          ${joins} WHERE ${baseWhere.join(" AND ")}`,
@@ -9416,6 +9761,7 @@ app.get(
       limit,
       summary: {
         active: Number(summary?.active || 0),
+        inProgress: Number(summary?.inProgress || 0),
         overdue: Number(summary?.overdue || 0),
         today: Number(summary?.today || 0),
       },
@@ -9539,7 +9885,7 @@ app.post(
       return res.status(400).json({ error: "Некорректный статус задачи" });
     const allowedTransitions = {
       new: new Set(["in_progress", "completed", "cancelled"]),
-      in_progress: new Set(["completed", "cancelled"]),
+      in_progress: new Set(["new", "completed", "cancelled"]),
       completed: new Set(),
       cancelled: new Set(),
     };
@@ -9661,6 +10007,24 @@ app.get(
       `SELECT COUNT(*) AS total FROM medical_records m JOIN pets p ON p.id = m.pet_id JOIN clients c ON c.id = m.client_id WHERE ${where.join(" AND ")}`,
       params,
     );
+    const [summaryRow] = await db.all(
+      `SELECT
+        SUM(CASE WHEN m.status != 'archived' THEN 1 ELSE 0 END) AS totalActive,
+        SUM(CASE WHEN m.status = 'draft' THEN 1 ELSE 0 END) AS drafts,
+        SUM(CASE WHEN m.status = 'draft' AND m.author_account_id = ? THEN 1 ELSE 0 END) AS myDrafts,
+        SUM(CASE WHEN m.status = 'completed' AND datetime(COALESCE(m.completed_at, m.created_at)) >= datetime('now', '-7 days') THEN 1 ELSE 0 END) AS completed7d,
+        SUM(CASE WHEN m.status = 'archived' THEN 1 ELSE 0 END) AS archived
+      FROM medical_records m
+      WHERE m.clinic_id = ?`,
+      [req.currentUser.account_id, req.currentUser.clinic_id],
+    );
+    const summary = {
+      totalActive: Number(summaryRow?.totalActive) || 0,
+      drafts: Number(summaryRow?.drafts) || 0,
+      myDrafts: Number(summaryRow?.myDrafts) || 0,
+      completed7d: Number(summaryRow?.completed7d) || 0,
+      archived: Number(summaryRow?.archived) || 0,
+    };
     const items = await db.all(
       `SELECT m.id, m.client_id AS clientId, m.pet_id AS petId, m.admission_id AS appointmentId, m.episode_id AS episodeId, m.record_type AS recordType,
        m.doctor_name AS doctorName, m.complaint, m.diagnosis, m.status, m.created_at AS createdAt,
@@ -9672,7 +10036,7 @@ app.get(
      LEFT JOIN accounts a ON a.id = m.author_account_id WHERE ${where.join(" AND ")} ORDER BY datetime(m.created_at) DESC LIMIT ? OFFSET ?`,
       [...params, limit, offset],
     );
-    res.json({ items, total, limit, offset });
+    res.json({ items, total, limit, offset, summary });
   },
 );
 
@@ -9730,8 +10094,8 @@ app.get(
         req.currentUser.permissions?.includes("billing.invoices.view") &&
           record.invoiceId
           ? db.get(
-              "SELECT id, status, amount, paid_amount AS paidAmount FROM clinic_invoices WHERE id=? AND clinic_id=?",
-              [record.invoiceId, req.currentUser.clinic_id],
+              "SELECT id, status, amount, paid_amount AS paidAmount FROM clinic_invoices WHERE id=? AND subdomain=?",
+              [record.invoiceId, req.currentUser.subdomain],
             )
           : null,
       ]);
@@ -10235,33 +10599,63 @@ app.put(
     const parsed = await validateServiceInput(req, req.body);
     if (parsed.error) return res.status(400).json({ error: parsed.error });
     const v = parsed.value;
-    await withTransaction(db, async (tx) => {
-      await tx.run(
-        "UPDATE clinic_services SET name=?,service_group=?,base_price=?,duration_minutes=?,specialization=?,allowed_doctor_ids=?,required_resource_ids=?,appointment_reason_ids=?,updated_at=CURRENT_TIMESTAMP WHERE id=?",
-        [
-          v.name,
-          v.group,
-          v.basePrice,
-          v.durationMinutes,
-          v.specialization,
-          JSON.stringify(v.allowedDoctorIds),
-          JSON.stringify(v.requiredResourceIds),
-          JSON.stringify(v.appointmentReasonIds),
-          existing.id,
-        ],
-      );
-      await tx.run(
-        "DELETE FROM clinic_service_branch_prices WHERE service_id=?",
-        [existing.id],
-      );
-      for (const price of v.branchPrices)
+    const canEditPrices = req.currentUser.permissions.includes(
+      "billing.services.prices",
+    );
+    const existingBranchPrices = await db.all(
+      "SELECT branch_id AS branchId, price FROM clinic_service_branch_prices WHERE service_id=?",
+      [existing.id],
+    );
+    const nextBasePrice = canEditPrices
+      ? v.basePrice
+      : Number(existing.base_price || 0);
+    const nextBranchPrices = canEditPrices
+      ? v.branchPrices
+      : existingBranchPrices.map((row) => ({
+          branchId: Number(row.branchId),
+          price: Number(row.price),
+        }));
+    try {
+      await withTransaction(db, async (tx) => {
         await tx.run(
-          "INSERT INTO clinic_service_branch_prices (service_id,branch_id,price) VALUES (?,?,?)",
-          [existing.id, price.branchId, price.price],
+          "UPDATE clinic_services SET name=?,service_group=?,base_price=?,duration_minutes=?,specialization=?,allowed_doctor_ids=?,required_resource_ids=?,appointment_reason_ids=?,updated_at=CURRENT_TIMESTAMP WHERE id=?",
+          [
+            v.name,
+            v.group,
+            nextBasePrice,
+            v.durationMinutes,
+            v.specialization,
+            JSON.stringify(v.allowedDoctorIds),
+            JSON.stringify(v.requiredResourceIds),
+            JSON.stringify(v.appointmentReasonIds),
+            existing.id,
+          ],
         );
-    });
-    await writeAudit(req, "update", "service", existing.id, v);
-    res.json({ success: true });
+        if (canEditPrices) {
+          await tx.run(
+            "DELETE FROM clinic_service_branch_prices WHERE service_id=?",
+            [existing.id],
+          );
+          for (const price of nextBranchPrices)
+            await tx.run(
+              "INSERT INTO clinic_service_branch_prices (service_id,branch_id,price) VALUES (?,?,?)",
+              [existing.id, price.branchId, price.price],
+            );
+        }
+      });
+      await writeAudit(req, "update", "service", existing.id, {
+        ...v,
+        basePrice: nextBasePrice,
+        branchPrices: nextBranchPrices,
+      });
+      res.json({ success: true });
+    } catch (error) {
+      if (String(error.message).includes("UNIQUE"))
+        return res
+          .status(409)
+          .json({ error: "Услуга с таким названием уже существует" });
+      throw error;
+    }
   },
 );
 app.delete(
@@ -10275,6 +10669,20 @@ app.delete(
     if (!result.changes)
       return res.status(404).json({ error: "Услуга не найдена" });
     await writeAudit(req, "archive", "service", Number(req.params.id), {});
+    res.json({ success: true });
+  },
+);
+app.post(
+  "/api/services/:id/restore",
+  requirePermission("billing.services.archive"),
+  async (req, res) => {
+    const result = await db.run(
+      "UPDATE clinic_services SET status='active',updated_at=CURRENT_TIMESTAMP WHERE id=? AND clinic_id=? AND status='archived'",
+      [Number(req.params.id), req.currentUser.clinic_id],
+    );
+    if (!result.changes)
+      return res.status(404).json({ error: "Архивная услуга не найдена" });
+    await writeAudit(req, "restore", "service", Number(req.params.id), {});
     res.json({ success: true });
   },
 );
@@ -10346,10 +10754,23 @@ async function validateInvoiceItemPermissions(req, items, branchId) {
   return null;
 }
 async function getInvoice(req, id) {
-  return db.get("SELECT * FROM clinic_invoices WHERE id=? AND subdomain=?", [
-    Number(id),
-    req.currentUser.subdomain,
-  ]);
+  return db.get(
+    `SELECT i.*,
+       b.name AS branchName,
+       c.full_name AS clientName,
+       p.alias AS petName,
+       a.name AS doctorName,
+       i.invoice_date AS invoiceDate,
+       i.due_date AS dueDate
+     FROM clinic_invoices i
+     LEFT JOIN clinic_branches b ON b.id = i.clinic_id
+     LEFT JOIN clients c ON c.id = i.canonical_client_id
+     LEFT JOIN pets p ON p.id = i.pet_id
+     LEFT JOIN memberships m ON m.id = i.doctor_membership_id
+     LEFT JOIN accounts a ON a.id = m.account_id
+     WHERE i.id=? AND i.subdomain=?`,
+    [Number(id), req.currentUser.subdomain],
+  );
 }
 app.get(
   "/api/billing/invoices",
@@ -10399,9 +10820,9 @@ app.get(
       ),
       db.all(
         `SELECT o.id,o.payment_id AS paymentId,o.operation_type AS operationType,o.amount,o.method,o.note,o.created_at AS createdAt,
-          CASE WHEN o.operation_type='payment' AND o.payment_id IS NOT NULL THEN MAX(0,ROUND(o.amount-COALESCE((SELECT SUM(r.amount_minor)/100.0 FROM billing_refunds r WHERE r.clinic_id=? AND r.original_payment_id=o.payment_id),0),2)) ELSE 0 END AS refundableAmount
+          CASE WHEN o.operation_type='payment' AND o.payment_id IS NOT NULL THEN CASE WHEN ROUND(o.amount-COALESCE((SELECT SUM(r.amount_minor)/100.0 FROM billing_refunds r WHERE r.clinic_id=? AND r.original_payment_id=o.payment_id),0),2) > 0 THEN ROUND(o.amount-COALESCE((SELECT SUM(r.amount_minor)/100.0 FROM billing_refunds r WHERE r.clinic_id=? AND r.original_payment_id=o.payment_id),0),2) ELSE 0 END ELSE 0 END AS refundableAmount
          FROM clinic_finance_operations o WHERE o.invoice_id=? ORDER BY o.id`,
-        [req.currentUser.clinic_id, invoice.id],
+        [req.currentUser.clinic_id, req.currentUser.clinic_id, invoice.id],
       ),
       canViewInventoryConsumption
         ? db.all(
@@ -10417,7 +10838,7 @@ app.get(
                (c.source_type='invoice' AND c.source_id=CAST(? AS TEXT))
                OR ii.invoice_id=?
              )
-             ORDER BY datetime(c.created_at),c.id`,
+             ORDER BY c.created_at,c.id`,
             [req.currentUser.clinic_id, invoice.id, invoice.id],
           )
         : Promise.resolve([]),
@@ -10442,11 +10863,350 @@ app.get(
         }
       : null;
     res.json({
-      invoice: { ...invoice, branchId: invoice.clinic_id },
+      invoice: {
+        ...invoice,
+        branchId: invoice.clinic_id,
+        clientId: invoice.canonical_client_id,
+        petId: invoice.pet_id,
+        appointmentId: invoice.appointment_id,
+        doctorId: invoice.doctor_membership_id,
+        paidAmount: Number(invoice.paid_amount || 0),
+      },
       items,
       operations,
       inventoryConsumption,
     });
+  },
+);
+
+async function prepareInvoicePrintDocument(req) {
+  const invoice = await getInvoice(req, req.params.id);
+  if (!invoice) {
+    throw Object.assign(new Error("Счёт не найден"), { status: 404 });
+  }
+  const requestedTemplateId = Number(req.body?.templateId) || 0;
+  const template = requestedTemplateId
+    ? await db.get(
+        "SELECT * FROM document_templates WHERE id = ? AND is_active = 1 AND deleted_at IS NULL AND (is_system = 1 OR clinic_id = ?)",
+        [requestedTemplateId, req.currentUser.clinic_id],
+      )
+    : await db.get(
+        "SELECT * FROM document_templates WHERE form_type = 'invoice' AND is_active = 1 AND deleted_at IS NULL AND (clinic_id = ? OR is_system = 1) ORDER BY is_system ASC, id ASC LIMIT 1",
+        [req.currentUser.clinic_id],
+      );
+  if (!template) {
+    throw Object.assign(new Error("Печатная форма для счёта не найдена"), {
+      status: 404,
+    });
+  }
+  const [items, operations, client, pet, clinic] = await Promise.all([
+    db.all(
+      "SELECT id, item_type AS itemType, name, quantity, unit_price AS unitPrice, total FROM clinic_invoice_items WHERE invoice_id = ? ORDER BY id",
+      [invoice.id],
+    ),
+    db.all(
+      "SELECT id, operation_type AS operationType, amount, method, note, created_at AS createdAt FROM clinic_finance_operations WHERE invoice_id = ? AND operation_type IN ('payment','refund') ORDER BY id",
+      [invoice.id],
+    ),
+    invoice.canonical_client_id
+      ? getClientRecord(req.currentUser.clinic_id, invoice.canonical_client_id)
+      : Promise.resolve(null),
+    invoice.pet_id
+      ? db.get("SELECT * FROM pets WHERE id = ? AND clinic_id = ?", [
+          invoice.pet_id,
+          req.currentUser.clinic_id,
+        ])
+      : Promise.resolve(null),
+    db.get(
+      `SELECT c.name, c.city, c.address, ps.legal_name, ps.inn, ps.kpp, ps.ogrn, ps.legal_address,
+         ps.phone, ps.email, ps.website, ps.accent_color, ps.logo_data_url, ps.header_text, ps.footer_text,
+         ps.bank_name, ps.bik, ps.settlement_account, ps.correspondent_account,
+         ps.director_name, ps.director_title, ps.stamp_data_url, ps.signature_data_url,
+         ps.style_preset, ps.paper_size, ps.show_stamp, ps.show_footer_brand
+       FROM clinics c LEFT JOIN clinic_print_settings ps ON ps.clinic_id = c.id WHERE c.id = ?`,
+      [req.currentUser.clinic_id],
+    ),
+  ]);
+  const fmtMoney = (v) =>
+    new Intl.NumberFormat("ru-RU", {
+      style: "currency",
+      currency: "RUB",
+      maximumFractionDigits: Number.isInteger(Number(v) || 0) ? 0 : 2,
+    }).format(Number(v) || 0);
+  const fmtDate = (iso) =>
+    iso ? new Intl.DateTimeFormat("ru-RU").format(new Date(iso)) : "—";
+  const fmtDateTime = (iso) =>
+    iso
+      ? new Intl.DateTimeFormat("ru-RU", {
+          day: "2-digit",
+          month: "2-digit",
+          year: "numeric",
+          hour: "2-digit",
+          minute: "2-digit",
+        }).format(new Date(iso))
+      : "—";
+  const statusLabels = {
+    draft: "Черновик",
+    open: "Выставлен",
+    partial: "Частично оплачен",
+    paid: "Оплачен",
+    overdue: "Просрочен",
+    cancelled: "Отменён",
+  };
+  const methodNames = {
+    cash: "Наличные",
+    card: "Карта",
+    sbp: "СБП",
+    bank: "Банк",
+    advance: "Аванс",
+    other: "Другое",
+  };
+  const amount = Number(invoice.amount || 0);
+  const paid = Number(invoice.paid_amount || 0);
+  const debt = Math.max(0, Math.round((amount - paid) * 100) / 100);
+  const legalName = clinic.legal_name || clinic.name;
+  const legalAddress =
+    clinic.legal_address ||
+    [clinic.city, clinic.address].filter(Boolean).join(", ");
+  const bankRequisites = [
+    clinic.bank_name && `Банк: ${clinic.bank_name}`,
+    clinic.bik && `БИК ${clinic.bik}`,
+    clinic.settlement_account && `р/с ${clinic.settlement_account}`,
+    clinic.correspondent_account && `к/с ${clinic.correspondent_account}`,
+  ]
+    .filter(Boolean)
+    .join(", ");
+  const showStamp =
+    req.body?.showStamp !== undefined
+      ? Boolean(req.body.showStamp)
+      : clinic.show_stamp !== 0;
+
+  const itemsTableHtml = items.length
+    ? `<table><thead><tr><th style="width:36px">№</th><th>Наименование услуги / позиции</th><th class="num" style="width:70px">Кол-во</th><th class="num" style="width:105px">Цена</th><th class="num" style="width:110px">Сумма</th></tr></thead><tbody>${items
+        .map(
+          (item, index) =>
+            `<tr><td>${index + 1}</td><td>${escapeHtml(item.name)}</td><td class="num">${escapeHtml(item.quantity)}</td><td class="num">${escapeHtml(fmtMoney(item.unitPrice))}</td><td class="num">${escapeHtml(fmtMoney(item.total))}</td></tr>`,
+        )
+        .join("")}<tr class="heew-total"><td colspan="4" class="num">Итого</td><td class="num">${escapeHtml(fmtMoney(amount))}</td></tr></tbody></table>`
+    : `<p>Позиции счёта не детализированы.</p>`;
+
+  const paymentsTableHtml = operations.length
+    ? `<h3>История оплат</h3><table><thead><tr><th>Дата</th><th>Операция</th><th>Способ</th><th class="num">Сумма</th></tr></thead><tbody>${operations
+        .map(
+          (op) =>
+            `<tr><td>${escapeHtml(fmtDateTime(op.createdAt))}</td><td>${op.operationType === "refund" ? "Возврат" : "Оплата"}</td><td>${escapeHtml(methodNames[op.method] || op.method)}</td><td class="num">${escapeHtml(fmtMoney(op.amount))}</td></tr>`,
+        )
+        .join("")}</tbody></table>`
+    : "";
+
+  const cleanDoctor = String(invoice.doctorName || "")
+    .replace(/^Д-р\s+/i, "")
+    .replace(/\s*\([^)]*\)\s*$/, "")
+    .trim();
+
+  const variables = {
+    "document.date": fmtDate(new Date().toISOString()),
+    "clinic.name": clinic.name,
+    "clinic.legal_name": legalName,
+    "clinic.inn": clinic.inn || "",
+    "clinic.kpp": clinic.kpp || "",
+    "clinic.ogrn": clinic.ogrn || "",
+    "clinic.address": legalAddress,
+    "clinic.phone": clinic.phone || "",
+    "clinic.email": clinic.email || "",
+    "clinic.website": clinic.website || "",
+    "clinic.director_title": clinic.director_title || "Главный врач",
+    "clinic.director_name": clinic.director_name || "",
+    "clinic.bank_requisites": bankRequisites,
+    "clinic.requisites": [
+      legalName,
+      clinic.inn && `ИНН ${clinic.inn}`,
+      clinic.kpp && `КПП ${clinic.kpp}`,
+      clinic.ogrn && `ОГРН ${clinic.ogrn}`,
+      legalAddress,
+    ]
+      .filter(Boolean)
+      .join(", "),
+    "clinic.stamp_signature": buildStampSignatureHtml({
+      stampDataUrl: clinic.stamp_data_url,
+      signatureDataUrl: clinic.signature_data_url,
+      showStamp,
+    }),
+    "client.id": client?.id || invoice.canonical_client_id || "",
+    "client.full_name": client?.fullName || invoice.clientName || "—",
+    "client.phone": client?.phone || "—",
+    "client.email": client?.email || "",
+    "client.address": client
+      ? [client.zip, client.city, client.address, client.apartment && `кв. ${client.apartment}`]
+          .filter(Boolean)
+          .join(", ")
+      : "",
+    "client.passport": client
+      ? [[client.passportSeries, client.passportNumber].filter(Boolean).join(" "), client.passportIssuedBy, client.passportIssuedAt]
+          .filter(Boolean)
+          .join(", ")
+      : "",
+    "pet.alias": pet?.alias || invoice.petName || "—",
+    "pet.type":
+      ({ dog: "Собака", cat: "Кошка", bird: "Птица", rodent: "Грызун", reptile: "Рептилия", other: "Другое" })[
+        pet?.type
+      ] || "—",
+    "pet.breed": pet?.breed || "—",
+    "pet.sex":
+      ({ male: "Самец", female: "Самка", unknown: "Не указан" })[pet?.sex] || "—",
+    "pet.birthday": pet?.birthday ? fmtDate(pet.birthday) : "—",
+    "invoice.id": String(invoice.id),
+    "invoice.date": fmtDate(invoice.invoiceDate || invoice.invoice_date),
+    "invoice.due_date": fmtDate(invoice.dueDate || invoice.due_date),
+    "invoice.status": statusLabels[invoice.status] || invoice.status,
+    "invoice.branch": invoice.branchName || "Основной филиал",
+    "invoice.doctor": cleanDoctor || "—",
+    "invoice.amount": fmtMoney(amount),
+    "invoice.paid": fmtMoney(paid),
+    "invoice.debt": fmtMoney(debt),
+    "invoice.amount_words": amountToWordsRu(amount),
+    "invoice.notes": invoice.notes || "",
+    "invoice.items_table": itemsTableHtml,
+    "invoice.payments_table": paymentsTableHtml,
+  };
+
+  const title = `${template.name} №${invoice.id}`;
+  const body = renderDocumentTemplate(template.content_html, variables);
+  const html = renderPrintDocument({
+    title,
+    content: body,
+    branding: {
+      accentColor: clinic.accent_color,
+      logoDataUrl: clinic.logo_data_url,
+      legalName,
+      inn: clinic.inn,
+      legalAddress,
+      headerText: clinic.header_text,
+      footerText: clinic.footer_text,
+      phone: clinic.phone,
+      email: clinic.email,
+      website: clinic.website,
+      stylePreset: clinic.style_preset,
+      paperSize: clinic.paper_size,
+      showFooterBrand: clinic.show_footer_brand !== 0,
+    },
+  });
+  return {
+    invoice,
+    template,
+    variables,
+    title,
+    html,
+    fileName: safeDocumentFilename(`${template.name}_${invoice.id}`, "html"),
+  };
+}
+
+app.get(
+  "/api/billing/invoices/:id/print-templates",
+  requirePermission("billing.invoices.view"),
+  async (req, res) => {
+    const invoice = await getInvoice(req, req.params.id);
+    if (!invoice) return res.status(404).json({ error: "Счёт не найден" });
+    const items = await db.all(
+      `SELECT id, name, form_type AS formType, format, is_system AS isSystem, approval_status AS approvalStatus, version
+       FROM document_templates
+       WHERE form_type = 'invoice' AND format = 'html' AND is_active = 1 AND deleted_at IS NULL AND (is_system = 1 OR clinic_id = ?)
+       ORDER BY is_system ASC, id ASC`,
+      [req.currentUser.clinic_id],
+    );
+    const settings = await db.get(
+      "SELECT show_stamp AS showStamp, style_preset AS stylePreset, paper_size AS paperSize FROM clinic_print_settings WHERE clinic_id = ?",
+      [req.currentUser.clinic_id],
+    );
+    res.json({
+      items,
+      defaults: {
+        showStamp: settings ? settings.showStamp !== 0 : true,
+        stylePreset: normalizeStylePreset(settings?.stylePreset),
+        paperSize: normalizePaperSize(settings?.paperSize),
+      },
+    });
+  },
+);
+
+app.post(
+  "/api/billing/invoices/:id/print-preview",
+  requirePermission("billing.invoices.view"),
+  async (req, res) => {
+    try {
+      const doc = await prepareInvoicePrintDocument(req);
+      res.json({
+        title: doc.title,
+        html: doc.html,
+        fileName: doc.fileName,
+        template: {
+          id: doc.template.id,
+          name: doc.template.name,
+          version: doc.template.version,
+        },
+      });
+    } catch (error) {
+      res
+        .status(error.status || 400)
+        .json({ error: error.message || "Не удалось сформировать печатную форму" });
+    }
+  },
+);
+
+app.post(
+  "/api/billing/invoices/:id/print-issue",
+  requirePermission("billing.invoices.view"),
+  async (req, res) => {
+    try {
+      const doc = await prepareInvoicePrintDocument(req);
+      const contentHash = crypto
+        .createHash("sha256")
+        .update(Buffer.from(doc.html, "utf8"))
+        .digest("hex");
+      const result = await db.run(
+        `INSERT INTO issued_documents
+         (clinic_id, template_id, template_version, client_id, pet_id, form_type, title, format,
+          rendered_html, rendered_docx_base64, variables_json, content_hash, issued_by_account_id)
+         VALUES (?, ?, ?, ?, ?, 'invoice', ?, 'html', ?, '', ?, ?, ?)`,
+        [
+          req.currentUser.clinic_id,
+          doc.template.id,
+          doc.template.version || 1,
+          doc.invoice.canonical_client_id || null,
+          doc.invoice.pet_id || null,
+          doc.title,
+          doc.html,
+          JSON.stringify(doc.variables),
+          contentHash,
+          req.currentUser.account_id,
+        ],
+      );
+      const legalVersion = await documentSignatureService.createVersion({
+        clinicId: req.currentUser.clinic_id,
+        sourceType: "issued_document",
+        sourceId: result.lastID,
+        accountId: req.currentUser.account_id,
+      });
+      await writeAudit(req, "issue", "issued_document", result.lastID, {
+        invoiceId: doc.invoice.id,
+        templateId: doc.template.id,
+        contentHash,
+        legalVersionId: legalVersion.id,
+      });
+      res.status(201).json({
+        document: {
+          id: result.lastID,
+          title: doc.title,
+          contentHash,
+        },
+        html: doc.html,
+        fileName: doc.fileName,
+      });
+    } catch (error) {
+      res
+        .status(error.status || 400)
+        .json({ error: error.message || "Не удалось сохранить документ" });
+    }
   },
 );
 app.post(
@@ -10456,8 +11216,9 @@ app.post(
     const branchId = Number(req.body.branchId),
       clientId = Number(req.body.clientId),
       petId = Number(req.body.petId) || null,
+      doctorId = Number(req.body.doctorId) || null,
       items = normalizeInvoiceItems(req.body.items);
-    const [branch, client, pet] = await Promise.all([
+    const [branch, client, pet, doctor] = await Promise.all([
       validateBranchAccess(req, branchId),
       db.get("SELECT id FROM clients WHERE id=? AND clinic_id=?", [
         clientId,
@@ -10469,8 +11230,14 @@ app.post(
             [petId, clientId, req.currentUser.clinic_id],
           )
         : Promise.resolve(null),
+      doctorId
+        ? db.get(
+            "SELECT id FROM memberships WHERE id=? AND clinic_id=? AND is_banned=0",
+            [doctorId, req.currentUser.clinic_id],
+          )
+        : Promise.resolve(null),
     ]);
-    if (!branch || !client || (petId && !pet) || !items.length)
+    if (!branch || !client || (petId && !pet) || (doctorId && !doctor) || !items.length)
       return res
         .status(400)
         .json({ error: "Укажите филиал, клиента, питомца и позиции счёта" });
@@ -10576,6 +11343,10 @@ app.put(
       return res.status(403).json({ error: permissionError });
     const amount =
       Math.round(items.reduce((sum, item) => sum + item.total, 0) * 100) / 100;
+    if (amount < 0)
+      return res
+        .status(400)
+        .json({ error: "Итог счёта не может быть отрицательным" });
     await withTransaction(db, async (tx) => {
       await tx.run(
         "UPDATE clinic_invoices SET amount=?,notes=?,due_date=?,updated_at=CURRENT_TIMESTAMP WHERE id=?",
@@ -10729,8 +11500,22 @@ app.get(
       where.push("o.method=?");
       params.push(String(req.query.method));
     }
+    if (req.query.operationType) {
+      where.push("o.operation_type=?");
+      params.push(String(req.query.operationType));
+    }
     const items = await db.all(
-      `SELECT o.id,o.invoice_id AS invoiceId,o.operation_type AS operationType,o.amount,o.method,o.note,o.created_at AS createdAt,b.name AS branchName,c.full_name AS clientName,p.alias AS petName,a.name AS cashierName FROM clinic_finance_operations o JOIN clinic_branches b ON b.id=o.branch_id LEFT JOIN clinic_invoices i ON i.id=o.invoice_id LEFT JOIN clients c ON c.id=i.canonical_client_id LEFT JOIN pets p ON p.id=i.pet_id LEFT JOIN accounts a ON a.id=o.account_id WHERE ${where.join(" AND ")} ORDER BY o.id DESC LIMIT 500`,
+      `SELECT o.id,o.invoice_id AS invoiceId,o.operation_type AS operationType,o.amount,o.method,o.note,o.created_at AS createdAt,b.name AS branchName,COALESCE(c.full_name, ac.full_name, '') AS clientName,COALESCE(p.alias, '') AS petName,a.name AS cashierName
+       FROM clinic_finance_operations o
+       JOIN clinic_branches b ON b.id=o.branch_id
+       LEFT JOIN clinic_invoices i ON i.id=o.invoice_id
+       LEFT JOIN clients c ON c.id=i.canonical_client_id
+       LEFT JOIN pets p ON p.id=i.pet_id
+       LEFT JOIN client_advance_entries ae ON ae.finance_operation_id=o.id AND ae.clinic_id=o.clinic_id
+       LEFT JOIN clients ac ON ac.id=ae.client_id
+       LEFT JOIN accounts a ON a.id=o.account_id
+       WHERE ${where.join(" AND ")}
+       ORDER BY o.id DESC LIMIT 500`,
       params,
     );
     res.json({ items });
@@ -10745,19 +11530,90 @@ app.get(
           new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10),
       ),
       to = String(req.query.to || new Date().toISOString().slice(0, 10));
+    const branchId = Number(req.query.branchId) || null;
+    if (branchId && !(await validateBranchAccess(req, branchId))) {
+      return res.status(404).json({ error: "Филиал не найден" });
+    }
+    const opsWhere = [
+      "clinic_id=?",
+      "date(created_at) BETWEEN date(?) AND date(?)",
+    ];
+    const opsParams = [req.currentUser.clinic_id, from, to];
+    if (branchId) {
+      opsWhere.push("branch_id=?");
+      opsParams.push(branchId);
+    }
     const summary = await db.get(
-      `SELECT COALESCE(SUM(CASE WHEN operation_type IN ('payment','advance') THEN amount ELSE 0 END),0) AS revenue,COALESCE(SUM(CASE WHEN operation_type='refund' THEN -amount ELSE 0 END),0) AS refunds,COUNT(DISTINCT invoice_id) AS paidInvoices FROM clinic_finance_operations WHERE clinic_id=? AND date(created_at) BETWEEN date(?) AND date(?)`,
-      [req.currentUser.clinic_id, from, to],
+      `SELECT
+         COALESCE(SUM(CASE WHEN (operation_type='payment' AND method!='advance') OR operation_type='advance' THEN amount ELSE 0 END),0) AS revenue,
+         COALESCE(SUM(CASE WHEN operation_type='payment' AND method='advance' THEN amount ELSE 0 END),0) AS advanceApplied,
+         COALESCE(SUM(CASE WHEN operation_type='refund' THEN -amount ELSE 0 END),0) AS refunds,
+         COUNT(DISTINCT CASE WHEN operation_type='payment' THEN invoice_id END) AS paidInvoices
+       FROM clinic_finance_operations
+       WHERE ${opsWhere.join(" AND ")}`,
+      opsParams,
     );
     const methods = await db.all(
-      `SELECT method,SUM(amount) AS amount FROM clinic_finance_operations WHERE clinic_id=? AND operation_type IN ('payment','advance','refund') AND date(created_at) BETWEEN date(?) AND date(?) GROUP BY method ORDER BY amount DESC`,
-      [req.currentUser.clinic_id, from, to],
+      `SELECT method, ROUND(SUM(amount), 2) AS amount
+       FROM clinic_finance_operations
+       WHERE ${opsWhere.join(" AND ")}
+         AND operation_type IN ('payment','advance','refund')
+         AND NOT (operation_type='payment' AND method='advance')
+       GROUP BY method
+       HAVING ABS(SUM(amount)) > 0.001
+       ORDER BY amount DESC`,
+      opsParams,
     );
+    const debtWhere = [
+      "subdomain=?",
+      "status IN ('open','partial','overdue')",
+    ];
+    const debtParams = [req.currentUser.subdomain];
+    if (branchId) {
+      debtWhere.push("clinic_id=?");
+      debtParams.push(branchId);
+    }
     const debt = await db.get(
-      "SELECT COALESCE(SUM(amount-paid_amount),0) AS debt,COUNT(*) AS debtInvoices FROM clinic_invoices WHERE subdomain=? AND status NOT IN ('paid','cancelled')",
-      [req.currentUser.subdomain],
+      `SELECT COALESCE(SUM(CASE WHEN amount-paid_amount > 0 THEN amount-paid_amount ELSE 0 END),0) AS debt, COUNT(*) AS debtInvoices
+       FROM clinic_invoices
+       WHERE ${debtWhere.join(" AND ")}`,
+      debtParams,
     );
-    res.json({ from, to, summary: { ...summary, ...debt }, methods });
+    const billedWhere = [
+      "subdomain=?",
+      "status NOT IN ('draft','cancelled')",
+      "date(invoice_date) BETWEEN date(?) AND date(?)",
+    ];
+    const billedParams = [req.currentUser.subdomain, from, to];
+    if (branchId) {
+      billedWhere.push("clinic_id=?");
+      billedParams.push(branchId);
+    }
+    const billed = await db.get(
+      `SELECT COALESCE(SUM(amount),0) AS billedTotal, COUNT(*) AS billedInvoices
+       FROM clinic_invoices
+       WHERE ${billedWhere.join(" AND ")}`,
+      billedParams,
+    );
+    const revenue = Number(summary?.revenue || 0);
+    const refunds = Number(summary?.refunds || 0);
+    res.json({
+      from,
+      to,
+      branchId,
+      summary: {
+        revenue,
+        refunds,
+        netRevenue: Math.round((revenue - refunds) * 100) / 100,
+        advanceApplied: Number(summary?.advanceApplied || 0),
+        paidInvoices: Number(summary?.paidInvoices || 0),
+        billedTotal: Number(billed?.billedTotal || 0),
+        billedInvoices: Number(billed?.billedInvoices || 0),
+        debt: Number(debt?.debt || 0),
+        debtInvoices: Number(debt?.debtInvoices || 0),
+      },
+      methods: methods.map((m) => ({ method: m.method, amount: Number(m.amount || 0) })),
+    });
   },
 );
 app.get(
@@ -10787,9 +11643,14 @@ app.get(
   "/api/billing/cash-shifts/:id/operations",
   requirePermission("billing.cash.view"),
   async (req, res) => {
+    const ownOnly = !req.currentUser.permissions.includes(
+      "billing.cash.view_all_shifts",
+    );
     const shift = await db.get(
-      "SELECT id FROM clinic_cash_shifts WHERE id=? AND clinic_id=?",
-      [Number(req.params.id), req.currentUser.clinic_id],
+      `SELECT id FROM clinic_cash_shifts WHERE id=? AND clinic_id=? ${ownOnly ? "AND opened_by_account_id=?" : ""}`,
+      ownOnly
+        ? [Number(req.params.id), req.currentUser.clinic_id, req.currentUser.account_id]
+        : [Number(req.params.id), req.currentUser.clinic_id],
     );
     if (!shift)
       return res.status(404).json({ error: "Кассовая смена не найдена" });
@@ -10896,9 +11757,29 @@ app.get(
   "/api/vaccines",
   requirePermission("vaccinations.view"),
   async (req, res) => {
+    const where = ["vc.clinic_id=?"];
+    const params = [req.currentUser.clinic_id];
+    const statusFilter = String(req.query.status || "").trim();
+    if (statusFilter === "active" || statusFilter === "archived") {
+      where.push("vc.status=?");
+      params.push(statusFilter);
+    }
+    const q = String(req.query.q || "").trim().toLowerCase();
+    if (q) {
+      where.push("(lower(vc.name) LIKE ? OR lower(vc.manufacturer) LIKE ? OR lower(vc.disease) LIKE ? OR lower(vc.species) LIKE ?)");
+      const like = `%${q}%`;
+      params.push(like, like, like, like);
+    }
     const items = await db.all(
-      "SELECT id,name,manufacturer,species,disease,default_scheme AS defaultScheme,default_interval_days AS defaultIntervalDays,service_id AS serviceId,status FROM vaccine_catalog WHERE clinic_id=? ORDER BY status,name",
-      [req.currentUser.clinic_id],
+      `SELECT vc.id,vc.name,vc.manufacturer,vc.species,vc.disease,
+         vc.default_scheme AS defaultScheme,vc.default_interval_days AS defaultIntervalDays,
+         vc.service_id AS serviceId,COALESCE(s.name,'') AS serviceName,vc.status,
+         (SELECT COUNT(*) FROM vaccination_records vr WHERE vr.clinic_id=vc.clinic_id AND vr.vaccine_id=vc.id AND COALESCE(vr.status,'active')!='cancelled') AS usageCount
+       FROM vaccine_catalog vc
+       LEFT JOIN clinic_services s ON s.id=vc.service_id AND s.clinic_id=vc.clinic_id
+       WHERE ${where.join(" AND ")}
+       ORDER BY vc.status,vc.name`,
+      params,
     );
     res.json({ items });
   },
@@ -10912,6 +11793,16 @@ app.post(
       .slice(0, 200);
     if (!name)
       return res.status(400).json({ error: "Укажите название вакцины" });
+    const manufacturer = String(req.body.manufacturer || "").trim().slice(0, 200);
+    const intervalRaw = req.body.defaultIntervalDays;
+    let defaultIntervalDays = null;
+    if (intervalRaw !== undefined && intervalRaw !== null && String(intervalRaw).trim() !== "") {
+      const parsed = Number(intervalRaw);
+      if (!Number.isInteger(parsed) || parsed < 1 || parsed > 3650) {
+        return res.status(400).json({ error: "Интервал ревакцинации должен быть целым числом от 1 до 3650 дней" });
+      }
+      defaultIntervalDays = parsed;
+    }
     const serviceId = Number(req.body.serviceId) || null;
     if (
       serviceId &&
@@ -10921,22 +11812,101 @@ app.post(
       ))
     )
       return res.status(400).json({ error: "Выберите активную услугу текущей клиники" });
+    const duplicate = await db.get(
+      "SELECT id FROM vaccine_catalog WHERE clinic_id=? AND lower(name)=lower(?) AND lower(manufacturer)=lower(?)",
+      [req.currentUser.clinic_id, name, manufacturer],
+    );
+    if (duplicate) {
+      return res.status(409).json({ error: "Вакцина с таким названием и производителем уже есть в справочнике" });
+    }
     const result = await db.run(
       "INSERT INTO vaccine_catalog (clinic_id,name,manufacturer,species,disease,default_scheme,default_interval_days,service_id,created_by_account_id) VALUES (?,?,?,?,?,?,?,?,?)",
       [
         req.currentUser.clinic_id,
         name,
-        String(req.body.manufacturer || "").trim(),
-        String(req.body.species || "").trim(),
-        String(req.body.disease || "").trim(),
-        String(req.body.defaultScheme || "").trim(),
-        Number(req.body.defaultIntervalDays) || null,
+        manufacturer,
+        String(req.body.species || "").trim().slice(0, 120),
+        String(req.body.disease || "").trim().slice(0, 300),
+        String(req.body.defaultScheme || "").trim().slice(0, 300),
+        defaultIntervalDays,
         serviceId,
         req.currentUser.account_id,
       ],
     );
     await writeAudit(req, "create", "vaccine", result.lastID, { name });
     res.status(201).json({ id: result.lastID });
+  },
+);
+app.patch(
+  "/api/vaccines/:id",
+  requirePermission("vaccinations.manage"),
+  async (req, res) => {
+    const id = Number(req.params.id);
+    const existing = await db.get(
+      "SELECT * FROM vaccine_catalog WHERE id=? AND clinic_id=?",
+      [id, req.currentUser.clinic_id],
+    );
+    if (!existing) return res.status(404).json({ error: "Вакцина не найдена" });
+    const name = req.body.name !== undefined
+      ? String(req.body.name || "").trim().slice(0, 200)
+      : existing.name;
+    if (!name) return res.status(400).json({ error: "Укажите название вакцины" });
+    const manufacturer = req.body.manufacturer !== undefined
+      ? String(req.body.manufacturer || "").trim().slice(0, 200)
+      : existing.manufacturer;
+    const species = req.body.species !== undefined
+      ? String(req.body.species || "").trim().slice(0, 120)
+      : existing.species;
+    const disease = req.body.disease !== undefined
+      ? String(req.body.disease || "").trim().slice(0, 300)
+      : existing.disease;
+    const defaultScheme = req.body.defaultScheme !== undefined
+      ? String(req.body.defaultScheme || "").trim().slice(0, 300)
+      : existing.default_scheme;
+    let defaultIntervalDays = existing.default_interval_days;
+    if (req.body.defaultIntervalDays !== undefined) {
+      if (req.body.defaultIntervalDays === null || String(req.body.defaultIntervalDays).trim() === "") {
+        defaultIntervalDays = null;
+      } else {
+        const parsed = Number(req.body.defaultIntervalDays);
+        if (!Number.isInteger(parsed) || parsed < 1 || parsed > 3650) {
+          return res.status(400).json({ error: "Интервал ревакцинации должен быть целым числом от 1 до 3650 дней" });
+        }
+        defaultIntervalDays = parsed;
+      }
+    }
+    let serviceId = existing.service_id;
+    if (req.body.serviceId !== undefined) {
+      serviceId = Number(req.body.serviceId) || null;
+      if (
+        serviceId &&
+        !(await db.get(
+          "SELECT id FROM clinic_services WHERE id=? AND clinic_id=? AND status='active'",
+          [serviceId, req.currentUser.clinic_id],
+        ))
+      ) {
+        return res.status(400).json({ error: "Выберите активную услугу текущей клиники" });
+      }
+    }
+    const status = req.body.status !== undefined ? String(req.body.status) : existing.status;
+    if (status !== "active" && status !== "archived") {
+      return res.status(400).json({ error: "Некорректный статус вакцины" });
+    }
+    const duplicate = await db.get(
+      "SELECT id FROM vaccine_catalog WHERE clinic_id=? AND id<>? AND lower(name)=lower(?) AND lower(manufacturer)=lower(?)",
+      [req.currentUser.clinic_id, id, name, manufacturer],
+    );
+    if (duplicate) {
+      return res.status(409).json({ error: "Вакцина с таким названием и производителем уже есть в справочнике" });
+    }
+    await db.run(
+      `UPDATE vaccine_catalog
+       SET name=?,manufacturer=?,species=?,disease=?,default_scheme=?,default_interval_days=?,service_id=?,status=?,updated_at=CURRENT_TIMESTAMP
+       WHERE id=? AND clinic_id=?`,
+      [name, manufacturer, species, disease, defaultScheme, defaultIntervalDays, serviceId, status, id, req.currentUser.clinic_id],
+    );
+    await writeAudit(req, "update", "vaccine", id, { name, status });
+    res.json({ id, status });
   },
 );
 
@@ -11250,98 +12220,255 @@ app.post(
   },
 );
 
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+function parseOptionalIsoDate(raw, label) {
+  const text = String(raw || "").trim();
+  if (!text) return null;
+  if (!ISO_DATE_RE.test(text)) {
+    const err = new Error(`${label}: укажите дату в формате ГГГГ-ММ-ДД`);
+    err.status = 400;
+    throw err;
+  }
+  const d = new Date(`${text}T00:00:00Z`);
+  if (Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== text) {
+    const err = new Error(`${label}: некорректная дата`);
+    err.status = 400;
+    throw err;
+  }
+  return text;
+}
+
 app.get(
   "/api/vaccinations",
   requirePermission("vaccinations.view"),
   async (req, res) => {
+    const clinicId = req.currentUser.clinic_id;
     const where = ["v.clinic_id=?"];
-    const params = [req.currentUser.clinic_id];
+    const params = [clinicId];
+    const summaryWhere = ["v.clinic_id=?"];
+    const summaryParams = [clinicId];
     if (req.query.petId) {
+      const petId = Number(req.query.petId);
       where.push("v.pet_id=?");
-      params.push(Number(req.query.petId));
+      params.push(petId);
+      summaryWhere.push("v.pet_id=?");
+      summaryParams.push(petId);
     }
-    const items = await db.all(
-      `SELECT v.id,v.pet_id AS petId,p.alias AS petName,c.full_name AS clientName,vc.name AS vaccineName,vc.manufacturer,v.administered_at AS administeredAt,v.batch_number AS batchNumber,v.expires_at AS expiresAt,v.dose,v.administration_route AS administrationRoute,v.scheme,v.next_due_at AS nextDueAt,v.contraindications,v.reactions,v.notes,COALESCE(v.status,'active') AS status,v.cancellation_reason AS cancellationReason,v.cancelled_at AS cancelledAt,a.name AS doctorName FROM vaccination_records v JOIN vaccine_catalog vc ON vc.id=v.vaccine_id JOIN pets p ON p.id=v.pet_id JOIN clients c ON c.id=v.client_id LEFT JOIN memberships m ON m.id=v.doctor_membership_id LEFT JOIN accounts a ON a.id=m.account_id WHERE ${where.join(" AND ")} ORDER BY datetime(v.administered_at) DESC`,
-      params,
-    );
-    res.json({ items });
+    const status = String(req.query.status || "all").trim();
+    if (status === "active") {
+      where.push("COALESCE(v.status,'active')!='cancelled'");
+    } else if (status === "cancelled") {
+      where.push("COALESCE(v.status,'active')='cancelled'");
+    } else if (status === "overdue") {
+      where.push("COALESCE(v.status,'active')!='cancelled' AND v.next_due_at IS NOT NULL AND date(v.next_due_at) < date('now','localtime')");
+    } else if (status === "due_soon") {
+      where.push("COALESCE(v.status,'active')!='cancelled' AND v.next_due_at IS NOT NULL AND date(v.next_due_at) >= date('now','localtime') AND date(v.next_due_at) <= date('now','localtime','+30 days')");
+    }
+    if (req.query.vaccineId) {
+      where.push("v.vaccine_id=?");
+      params.push(Number(req.query.vaccineId));
+    }
+    if (req.query.doctorId) {
+      where.push("v.doctor_membership_id=?");
+      params.push(Number(req.query.doctorId));
+    }
+    const fromDate = String(req.query.from || "").trim();
+    if (fromDate && ISO_DATE_RE.test(fromDate)) {
+      where.push("date(v.administered_at) >= date(?)");
+      params.push(fromDate);
+    }
+    const toDate = String(req.query.to || "").trim();
+    if (toDate && ISO_DATE_RE.test(toDate)) {
+      where.push("date(v.administered_at) <= date(?)");
+      params.push(toDate);
+    }
+    const q = String(req.query.q || "").trim().toLowerCase();
+    if (q) {
+      where.push("(lower(p.alias) LIKE ? OR lower(c.full_name) LIKE ? OR lower(vc.name) LIKE ? OR lower(vc.manufacturer) LIKE ? OR lower(v.batch_number) LIKE ? OR lower(COALESCE(a.name,'')) LIKE ?)");
+      const like = `%${q}%`;
+      params.push(like, like, like, like, like, like);
+    }
+    const page = Math.max(1, Math.min(10000, Number.parseInt(String(req.query.page || "1"), 10) || 1));
+    const limit = Math.max(1, Math.min(200, Number.parseInt(String(req.query.limit || "100"), 10) || 100));
+    const offset = (page - 1) * limit;
+    const fromClause = `FROM vaccination_records v
+      JOIN vaccine_catalog vc ON vc.id=v.vaccine_id
+      JOIN pets p ON p.id=v.pet_id
+      JOIN clients c ON c.id=v.client_id
+      LEFT JOIN memberships m ON m.id=v.doctor_membership_id
+      LEFT JOIN accounts a ON a.id=m.account_id`;
+    const [items, totalRow, summaryRow, remindersRow] = await Promise.all([
+      db.all(
+        `SELECT v.id,v.pet_id AS petId,v.client_id AS clientId,v.vaccine_id AS vaccineId,
+           v.doctor_membership_id AS doctorId,v.appointment_id AS appointmentId,
+           v.medical_record_id AS medicalRecordId,v.stock_batch_id AS stockBatchId,
+           p.alias AS petName,p.type AS petSpecies,c.full_name AS clientName,c.phone AS clientPhone,
+           vc.name AS vaccineName,vc.manufacturer,vc.disease AS vaccineDisease,vc.species AS vaccineSpecies,
+           v.administered_at AS administeredAt,v.batch_number AS batchNumber,v.expires_at AS expiresAt,
+           v.dose,v.administration_route AS administrationRoute,v.scheme,v.next_due_at AS nextDueAt,
+           v.contraindications,v.reactions,v.notes,COALESCE(v.status,'active') AS status,
+           v.cancellation_reason AS cancellationReason,v.cancelled_at AS cancelledAt,a.name AS doctorName
+         ${fromClause}
+         WHERE ${where.join(" AND ")}
+         ORDER BY datetime(v.administered_at) DESC, v.id DESC
+         LIMIT ? OFFSET ?`,
+        [...params, limit, offset],
+      ),
+      db.get(
+        `SELECT COUNT(*) AS total ${fromClause} WHERE ${where.join(" AND ")}`,
+        params,
+      ),
+      db.get(
+        `SELECT
+           COUNT(*) AS total,
+           SUM(CASE WHEN COALESCE(v.status,'active')!='cancelled' THEN 1 ELSE 0 END) AS active,
+           SUM(CASE WHEN COALESCE(v.status,'active')='cancelled' THEN 1 ELSE 0 END) AS cancelled,
+           SUM(CASE WHEN COALESCE(v.status,'active')!='cancelled' AND v.next_due_at IS NOT NULL AND date(v.next_due_at) < date('now','localtime') THEN 1 ELSE 0 END) AS overdue,
+           SUM(CASE WHEN COALESCE(v.status,'active')!='cancelled' AND v.next_due_at IS NOT NULL AND date(v.next_due_at) >= date('now','localtime') AND date(v.next_due_at) <= date('now','localtime','+30 days') THEN 1 ELSE 0 END) AS dueSoon
+         FROM vaccination_records v
+         WHERE ${summaryWhere.join(" AND ")}`,
+        summaryParams,
+      ),
+      db.get(
+        `SELECT COUNT(*) AS planned
+         FROM vaccination_reminders r
+         JOIN vaccination_records v ON v.id=r.vaccination_id
+         WHERE r.clinic_id=? AND r.status='planned' AND COALESCE(v.status,'active')!='cancelled'`,
+        [clinicId],
+      ),
+    ]);
+    res.json({
+      items,
+      total: Number(totalRow?.total || 0),
+      page,
+      limit,
+      summary: {
+        total: Number(summaryRow?.total || 0),
+        active: Number(summaryRow?.active || 0),
+        cancelled: Number(summaryRow?.cancelled || 0),
+        overdue: Number(summaryRow?.overdue || 0),
+        dueSoon: Number(summaryRow?.dueSoon || 0),
+        plannedReminders: Number(remindersRow?.planned || 0),
+      },
+    });
   },
 );
 app.post(
   "/api/vaccinations",
   requirePermission("vaccinations.manage"),
-  async (req, res) => {
-    const vaccineId = Number(req.body.vaccineId),
-      petId = Number(req.body.petId),
-      doctorId = Number(req.body.doctorId);
-    const administeredAt = appointmentDate(req.body.administeredAt);
-    const [vaccine, pet, doctor] = await Promise.all([
-      db.get(
-        "SELECT * FROM vaccine_catalog WHERE id=? AND clinic_id=? AND status='active'",
-        [vaccineId, req.currentUser.clinic_id],
-      ),
-      db.get("SELECT * FROM pets WHERE id=? AND clinic_id=?", [
-        petId,
-        req.currentUser.clinic_id,
-      ]),
-      db.get("SELECT id FROM memberships WHERE id=? AND clinic_id=?", [
-        doctorId,
-        req.currentUser.clinic_id,
-      ]),
-    ]);
-    if (!vaccine || !pet || !doctor || !administeredAt)
-      return res
-        .status(400)
-        .json({ error: "Выберите вакцину, питомца, врача и дату" });
-    const nextDueAt = String(req.body.nextDueAt || "") || null;
-    const created = await withTransaction(db, async (tx) => {
-      const result = await tx.run(
-        "INSERT INTO vaccination_records (clinic_id,vaccine_id,pet_id,client_id,appointment_id,medical_record_id,doctor_membership_id,administered_at,batch_number,expires_at,dose,administration_route,scheme,next_due_at,contraindications,reactions,stock_batch_id,notes,created_by_account_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        [
-          req.currentUser.clinic_id,
-          vaccineId,
+  async (req, res, next) => {
+    try {
+      const clinicId = req.currentUser.clinic_id;
+      const vaccineId = Number(req.body.vaccineId),
+        petId = Number(req.body.petId),
+        doctorId = Number(req.body.doctorId);
+      const administeredAt = appointmentDate(req.body.administeredAt);
+      const appointmentId = Number(req.body.appointmentId) || null;
+      const medicalRecordId = Number(req.body.medicalRecordId) || null;
+      const stockBatchId = String(req.body.stockBatchId || "").trim() || null;
+
+      const [vaccine, pet, doctor, appointment, medicalRecord, stockBatch] = await Promise.all([
+        db.get(
+          "SELECT * FROM vaccine_catalog WHERE id=? AND clinic_id=? AND status='active'",
+          [vaccineId, clinicId],
+        ),
+        db.get("SELECT * FROM pets WHERE id=? AND clinic_id=?", [
           petId,
-          pet.client_id,
-          Number(req.body.appointmentId) || null,
-          Number(req.body.medicalRecordId) || null,
+          clinicId,
+        ]),
+        db.get("SELECT id FROM memberships WHERE id=? AND clinic_id=? AND is_banned=0", [
           doctorId,
-          administeredAt.toISOString(),
-          String(req.body.batchNumber || "").trim(),
-          req.body.expiresAt || null,
-          String(req.body.dose || "").trim(),
-          String(req.body.administrationRoute || "").trim(),
-          String(req.body.scheme || vaccine.default_scheme || "").trim(),
-          nextDueAt,
-          String(req.body.contraindications || "").trim(),
-          String(req.body.reactions || "").trim(),
-          Number(req.body.stockBatchId) || null,
-          String(req.body.notes || "").trim(),
-          req.currentUser.account_id,
-        ],
-      );
-      if (nextDueAt)
-        await tx.run(
-          "INSERT INTO vaccination_reminders (clinic_id,vaccination_id,pet_id,remind_at) VALUES (?,?,?,?)",
-          [req.currentUser.clinic_id, result.lastID, petId, nextDueAt],
+          clinicId,
+        ]),
+        appointmentId
+          ? db.get("SELECT id FROM clinic_appointments WHERE id=? AND subdomain=?", [
+              appointmentId,
+              req.currentUser.subdomain,
+            ])
+          : Promise.resolve(null),
+        medicalRecordId
+          ? db.get("SELECT id FROM medical_records WHERE id=? AND clinic_id=?", [
+              medicalRecordId,
+              clinicId,
+            ])
+          : Promise.resolve(null),
+        stockBatchId
+          ? db.get("SELECT id,batch_number,expires_at FROM inventory_batches WHERE id=? AND clinic_id=?", [
+              stockBatchId,
+              clinicId,
+            ])
+          : Promise.resolve(null),
+      ]);
+      if (!vaccine || !pet || !doctor || !administeredAt)
+        return res
+          .status(400)
+          .json({ error: "Выберите вакцину, питомца, врача и дату" });
+      if (appointmentId && !appointment) {
+        return res.status(400).json({ error: "Указанный приём не найден в текущей клинике" });
+      }
+      if (medicalRecordId && !medicalRecord) {
+        return res.status(400).json({ error: "Указанная медкарта не найдена в текущей клинике" });
+      }
+      if (stockBatchId && !stockBatch) {
+        return res.status(400).json({ error: "Выбранная складская партия не найдена в текущей клинике" });
+      }
+      const expiresAt = parseOptionalIsoDate(req.body.expiresAt || stockBatch?.expires_at || "", "Срок годности");
+      const nextDueAt = parseOptionalIsoDate(req.body.nextDueAt || "", "Следующая дата");
+      const batchNumber = String(req.body.batchNumber || stockBatch?.batch_number || "").trim().slice(0, 120);
+
+      const created = await withTransaction(db, async (tx) => {
+        const result = await tx.run(
+          "INSERT INTO vaccination_records (clinic_id,vaccine_id,pet_id,client_id,appointment_id,medical_record_id,doctor_membership_id,administered_at,batch_number,expires_at,dose,administration_route,scheme,next_due_at,contraindications,reactions,stock_batch_id,notes,created_by_account_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+          [
+            clinicId,
+            vaccineId,
+            petId,
+            pet.client_id,
+            appointmentId,
+            medicalRecordId,
+            doctorId,
+            administeredAt.toISOString(),
+            batchNumber,
+            expiresAt,
+            String(req.body.dose || "").trim().slice(0, 120),
+            String(req.body.administrationRoute || "").trim().slice(0, 120),
+            String(req.body.scheme || vaccine.default_scheme || "").trim().slice(0, 300),
+            nextDueAt,
+            String(req.body.contraindications || "").trim().slice(0, 1000),
+            String(req.body.reactions || "").trim().slice(0, 1000),
+            stockBatchId,
+            String(req.body.notes || "").trim().slice(0, 1000),
+            req.currentUser.account_id,
+          ],
         );
-      const consumption = await postServiceConsumptionInTransaction(tx, req, {
-        sourceType: "vaccination",
-        sourceId: result.lastID,
-        warehouseId: req.body.warehouseId,
-        substitutions: req.body.substitutions,
-        idempotencyKey: req.get("Idempotency-Key")
-          ? `${req.get("Idempotency-Key")}:inventory`
-          : `vaccination:${result.lastID}:create`,
+        if (nextDueAt)
+          await tx.run(
+            "INSERT INTO vaccination_reminders (clinic_id,vaccination_id,pet_id,remind_at) VALUES (?,?,?,?)",
+            [clinicId, result.lastID, petId, nextDueAt],
+          );
+        const consumption = await postServiceConsumptionInTransaction(tx, req, {
+          sourceType: "vaccination",
+          sourceId: result.lastID,
+          warehouseId: req.body.warehouseId,
+          substitutions: req.body.substitutions,
+          idempotencyKey: req.get("Idempotency-Key")
+            ? `${req.get("Idempotency-Key")}:inventory`
+            : `vaccination:${result.lastID}:create`,
+        });
+        return { id: result.lastID, consumption };
       });
-      return { id: result.lastID, consumption };
-    });
-    await writeAudit(req, "create", "vaccination", created.id, {
-      vaccineId,
-      petId,
-      nextDueAt,
-      consumptionId: created.consumption.id,
-    });
-    res.status(201).json(created);
+      await writeAudit(req, "create", "vaccination", created.id, {
+        vaccineId,
+        petId,
+        nextDueAt,
+        stockBatchId,
+        consumptionId: created.consumption.id,
+      });
+      res.status(201).json(created);
+    } catch (error) {
+      if (error?.status) return res.status(error.status).json({ error: error.message });
+      next(error);
+    }
   },
 );
 app.post(
@@ -11349,7 +12476,7 @@ app.post(
   requirePermission("vaccinations.manage"),
   async (req, res) => {
     const vaccination = await db.get(
-      "SELECT id,status FROM vaccination_records WHERE id=? AND clinic_id=?",
+      "SELECT id,COALESCE(status,'active') AS status FROM vaccination_records WHERE id=? AND clinic_id=?",
       [Number(req.params.id), req.currentUser.clinic_id],
     );
     if (!vaccination) return res.status(404).json({ error: "Вакцинация не найдена" });
@@ -11368,7 +12495,7 @@ app.post(
       await tx.run(
         `UPDATE vaccination_records
          SET status='cancelled',cancellation_reason=?,cancelled_at=CURRENT_TIMESTAMP
-         WHERE id=? AND clinic_id=? AND status='active'`,
+         WHERE id=? AND clinic_id=? AND COALESCE(status,'active')='active'`,
         [reason, vaccination.id, req.currentUser.clinic_id],
       );
       await tx.run(
@@ -11389,11 +12516,63 @@ app.get(
   "/api/vaccination-reminders",
   requirePermission("vaccinations.view"),
   async (req, res) => {
+    const where = ["r.clinic_id=?"];
+    const params = [req.currentUser.clinic_id];
+    const status = String(req.query.status || "all").trim();
+    if (status === "planned" || status === "sent" || status === "cancelled") {
+      where.push("r.status=?");
+      params.push(status);
+      if (status === "planned") {
+        where.push("COALESCE(v.status,'active')!='cancelled'");
+      }
+    }
+    const limit = Math.max(1, Math.min(200, Number.parseInt(String(req.query.limit || "100"), 10) || 100));
     const items = await db.all(
-      "SELECT r.id,r.remind_at AS remindAt,r.status,p.alias AS petName,vc.name AS vaccineName FROM vaccination_reminders r JOIN vaccination_records v ON v.id=r.vaccination_id JOIN vaccine_catalog vc ON vc.id=v.vaccine_id JOIN pets p ON p.id=r.pet_id WHERE r.clinic_id=? ORDER BY date(r.remind_at)",
-      [req.currentUser.clinic_id],
+      `SELECT r.id,r.vaccination_id AS vaccinationId,r.pet_id AS petId,r.remind_at AS remindAt,r.status,
+         p.alias AS petName,c.id AS clientId,c.full_name AS clientName,c.phone AS clientPhone,
+         vc.id AS vaccineId,vc.name AS vaccineName,v.next_due_at AS nextDueAt
+       FROM vaccination_reminders r
+       JOIN vaccination_records v ON v.id=r.vaccination_id
+       JOIN vaccine_catalog vc ON vc.id=v.vaccine_id
+       JOIN pets p ON p.id=r.pet_id
+       JOIN clients c ON c.id=p.client_id
+       WHERE ${where.join(" AND ")}
+       ORDER BY date(r.remind_at) ASC, r.id ASC
+       LIMIT ?`,
+      [...params, limit],
     );
     res.json({ items });
+  },
+);
+app.patch(
+  "/api/vaccination-reminders/:id",
+  requirePermission("vaccinations.manage"),
+  async (req, res, next) => {
+    try {
+      const id = Number(req.params.id);
+      const existing = await db.get(
+        "SELECT id,status,remind_at AS remindAt FROM vaccination_reminders WHERE id=? AND clinic_id=?",
+        [id, req.currentUser.clinic_id],
+      );
+      if (!existing) return res.status(404).json({ error: "Напоминание не найдено" });
+      const status = req.body.status !== undefined ? String(req.body.status) : existing.status;
+      if (!["planned", "sent", "cancelled"].includes(status)) {
+        return res.status(400).json({ error: "Некорректный статус напоминания" });
+      }
+      const remindAt = req.body.remindAt !== undefined
+        ? parseOptionalIsoDate(req.body.remindAt, "Дата напоминания")
+        : existing.remindAt;
+      if (!remindAt) return res.status(400).json({ error: "Укажите дату напоминания" });
+      await db.run(
+        "UPDATE vaccination_reminders SET status=?,remind_at=? WHERE id=? AND clinic_id=?",
+        [status, remindAt, id, req.currentUser.clinic_id],
+      );
+      await writeAudit(req, "update", "vaccination_reminder", id, { status, remindAt });
+      res.json({ id, status, remindAt });
+    } catch (error) {
+      if (error?.status) return res.status(error.status).json({ error: error.message });
+      next(error);
+    }
   },
 );
 
@@ -11401,29 +12580,50 @@ app.get(
   "/api/vaccinations/options",
   requirePermission("vaccinations.view"),
   async (req, res) => {
+    const clinicId = req.currentUser.clinic_id;
     const [vaccines, pets, doctors, warehouses, services] = await Promise.all([
       db.all(
-        "SELECT id,name,manufacturer,default_interval_days AS defaultIntervalDays FROM vaccine_catalog WHERE clinic_id=? AND status='active' ORDER BY name",
-        [req.currentUser.clinic_id],
+        `SELECT id,name,manufacturer,species,disease,
+           default_scheme AS defaultScheme,default_interval_days AS defaultIntervalDays,
+           service_id AS serviceId
+         FROM vaccine_catalog
+         WHERE clinic_id=? AND status='active'
+         ORDER BY name`,
+        [clinicId],
       ),
       db.all(
-        "SELECT p.id,p.alias,c.full_name AS clientName FROM pets p JOIN clients c ON c.id=p.client_id WHERE p.clinic_id=? AND p.status='active' ORDER BY p.alias",
-        [req.currentUser.clinic_id],
+        "SELECT p.id,p.alias,p.type AS species,c.full_name AS clientName FROM pets p JOIN clients c ON c.id=p.client_id WHERE p.clinic_id=? AND p.status='active' ORDER BY p.alias",
+        [clinicId],
       ),
       db.all(
-        "SELECT m.id,a.name FROM memberships m JOIN accounts a ON a.id=m.account_id WHERE m.clinic_id=? AND m.role='doctor' AND m.is_banned=0",
-        [req.currentUser.clinic_id],
+        `SELECT m.id,a.name
+         FROM memberships m
+         JOIN accounts a ON a.id=m.account_id
+         WHERE m.clinic_id=? AND m.is_banned=0
+           AND (
+             EXISTS (
+               SELECT 1 FROM membership_role_assignments mra
+               JOIN clinic_roles r ON r.id=mra.role_id
+               WHERE mra.membership_id=m.id AND r.code IN ('doctor','assistant')
+             )
+             OR (
+               m.role='doctor'
+               AND NOT EXISTS (SELECT 1 FROM membership_role_assignments mra WHERE mra.membership_id=m.id)
+             )
+           )
+         ORDER BY a.name`,
+        [clinicId],
       ),
       req.currentUser.permissions.includes("inventory.view")
         ? db.all(
             "SELECT id,name,branch_id AS branchId FROM inventory_warehouses WHERE clinic_id=? AND status='active' ORDER BY name",
-            [req.currentUser.clinic_id],
+            [clinicId],
           )
         : Promise.resolve([]),
       req.currentUser.permissions.includes("billing.services.view")
         ? db.all(
             "SELECT id,name FROM clinic_services WHERE clinic_id=? AND status='active' ORDER BY name",
-            [req.currentUser.clinic_id],
+            [clinicId],
           )
         : Promise.resolve([]),
     ]);
@@ -11432,8 +12632,87 @@ app.get(
 );
 
 app.get(
+  "/api/vaccinations/warehouse-batches",
+  requirePermission("vaccinations.view"),
+  async (req, res) => {
+    if (!req.currentUser.permissions.includes("inventory.view")) {
+      return res.json({ items: [] });
+    }
+    const clinicId = req.currentUser.clinic_id;
+    const warehouseId = String(req.query.warehouseId || "").trim();
+    if (!warehouseId) return res.json({ items: [] });
+    const vaccineId = Number(req.query.vaccineId) || null;
+    let vaccine = null;
+    let recipeItemIds = new Set();
+    if (vaccineId) {
+      vaccine = await db.get(
+        "SELECT id,name,service_id AS serviceId FROM vaccine_catalog WHERE id=? AND clinic_id=?",
+        [vaccineId, clinicId],
+      );
+      if (vaccine?.serviceId) {
+        const recipeLines = await db.all(
+          `SELECT l.item_id AS itemId
+           FROM inventory_service_recipes r
+           JOIN inventory_service_recipe_lines l ON l.recipe_id=r.id AND l.clinic_id=r.clinic_id
+           WHERE r.clinic_id=? AND r.service_id=? AND r.status='published'`,
+          [clinicId, vaccine.serviceId],
+        );
+        recipeItemIds = new Set(recipeLines.map((row) => String(row.itemId)));
+      }
+    }
+    const rows = await db.all(
+      `WITH ledger AS (
+         SELECT batch_id, SUM(quantity_delta) AS on_hand
+         FROM inventory_stock_movements
+         WHERE clinic_id=? AND warehouse_id=?
+         GROUP BY batch_id
+       ), reserved AS (
+         SELECT a.batch_id, SUM(a.quantity) AS reserved_qty
+         FROM inventory_reservation_allocations a
+         JOIN inventory_reservations r ON r.id=a.reservation_id AND r.clinic_id=a.clinic_id
+         WHERE a.clinic_id=? AND r.warehouse_id=? AND r.status='active'
+         GROUP BY a.batch_id
+       )
+       SELECT b.id, b.item_id AS itemId, i.name AS itemName,
+         COALESCE(c.name,'') AS categoryName,
+         b.batch_number AS batchNumber, b.serial_number AS serialNumber,
+         b.expires_at AS expiresAt,
+         COALESCE(u.symbol,'шт') AS unit,
+         ROUND(l.on_hand - COALESCE(res.reserved_qty,0), 4) AS availableQuantity
+       FROM inventory_batches b
+       JOIN ledger l ON l.batch_id=b.id
+       LEFT JOIN reserved res ON res.batch_id=b.id
+       JOIN inventory_items i ON i.id=b.item_id AND i.clinic_id=b.clinic_id
+       LEFT JOIN inventory_categories c ON c.id=i.category_id AND c.clinic_id=i.clinic_id
+       LEFT JOIN inventory_units u ON u.id=i.storage_unit_id AND u.clinic_id=i.clinic_id
+       WHERE b.clinic_id=? AND i.status='active'
+         AND (b.expires_at IS NULL OR date(b.expires_at) >= date('now','localtime'))
+         AND (l.on_hand - COALESCE(res.reserved_qty,0)) > 0.0001
+       ORDER BY CASE WHEN b.expires_at IS NULL THEN 1 ELSE 0 END, b.expires_at ASC, i.name ASC`,
+      [clinicId, warehouseId, clinicId, warehouseId, clinicId],
+    );
+    const vacWords = vaccine?.name
+      ? vaccine.name.toLowerCase().split(/[\s+/,-]+/).filter((w) => w.length >= 3)
+      : [];
+    const items = rows.map((row) => {
+      const lowerName = `${row.itemName} ${row.categoryName}`.toLowerCase();
+      const byRecipe = recipeItemIds.has(String(row.itemId));
+      const byName = vacWords.length > 0 && vacWords.some((word) => lowerName.includes(word));
+      const isVaccineItem = lowerName.includes("вакцин") || lowerName.includes("nobivac") || lowerName.includes("eurican") || lowerName.includes("tricat") || lowerName.includes("пуревакс");
+      return {
+        ...row,
+        availableQuantity: Number(row.availableQuantity || 0),
+        recommended: Boolean(byRecipe || byName || isVaccineItem),
+      };
+    });
+    items.sort((a, b) => Number(b.recommended) - Number(a.recommended));
+    res.json({ items });
+  },
+);
+
+app.get(
   "/api/print-settings",
-  requirePermission("documents.manage"),
+  ...requireAnyPermission("documents.manage", "clinic_settings.manage"),
   async (req, res) => {
     const clinic = await db.get(
       "SELECT id, name, city, address FROM clinics WHERE id = ?",
@@ -11441,16 +12720,32 @@ app.get(
     );
     const settings = await db.get(
       `SELECT legal_name AS legalName, inn, kpp, ogrn, legal_address AS legalAddress, phone, email,
-       website, accent_color AS accentColor, logo_data_url AS logoDataUrl, header_text AS headerText, footer_text AS footerText
+       website, accent_color AS accentColor, logo_data_url AS logoDataUrl, header_text AS headerText, footer_text AS footerText,
+       bank_name AS bankName, bik, settlement_account AS settlementAccount, correspondent_account AS correspondentAccount,
+       director_name AS directorName, director_title AS directorTitle, stamp_data_url AS stampDataUrl, signature_data_url AS signatureDataUrl,
+       style_preset AS stylePreset, paper_size AS paperSize, show_stamp AS showStamp, show_footer_brand AS showFooterBrand
      FROM clinic_print_settings WHERE clinic_id = ?`,
       [req.currentUser.clinic_id],
     );
     res.json({
-      settings: settings || {
-        legalName: clinic.name,
-        legalAddress: [clinic.city, clinic.address].filter(Boolean).join(", "),
-        accentColor: "#18181b",
-      },
+      settings: settings
+        ? {
+            ...settings,
+            stylePreset: normalizeStylePreset(settings.stylePreset),
+            paperSize: normalizePaperSize(settings.paperSize),
+            showStamp: settings.showStamp !== 0,
+            showFooterBrand: settings.showFooterBrand !== 0,
+          }
+        : {
+            legalName: clinic.name,
+            legalAddress: [clinic.city, clinic.address].filter(Boolean).join(", "),
+            accentColor: "#111318",
+            directorTitle: "Главный врач",
+            stylePreset: "clinical",
+            paperSize: "A4",
+            showStamp: true,
+            showFooterBrand: true,
+          },
     });
   },
 );
@@ -11468,10 +12763,11 @@ const RUSSIAN_TIMEZONES = new Set([
   "Asia/Kamchatka",
 ]);
 app.get("/api/clinic/preferences", requireClinicUser, async (req, res) => {
-  const clinic = await db.get("SELECT timezone, auto_cancel_on_decline, show_confirmation_indicators, color_by_reason FROM clinics WHERE id=?", [
+  const clinic = await db.get("SELECT name, timezone, auto_cancel_on_decline, show_confirmation_indicators, color_by_reason FROM clinics WHERE id=?", [
     req.currentUser.clinic_id,
   ]);
-  res.json({ 
+  res.json({
+    clinic_name: clinic?.name || "",
     timezone: clinic?.timezone || "Europe/Moscow",
     auto_cancel_on_decline: Boolean(clinic?.auto_cancel_on_decline),
     show_confirmation_indicators: clinic?.show_confirmation_indicators !== 0,
@@ -11486,36 +12782,72 @@ app.put(
     const auto_cancel_on_decline = req.body.auto_cancel_on_decline ? 1 : 0;
     const show_confirmation_indicators = req.body.show_confirmation_indicators === false ? 0 : 1;
     const color_by_reason = req.body.color_by_reason ? 1 : 0;
+    const hasClinicName = Object.hasOwn(req.body, "clinic_name");
+    const clinic_name = hasClinicName
+      ? String(req.body.clinic_name || "").trim().slice(0, 120)
+      : null;
 
     if (!RUSSIAN_TIMEZONES.has(timezone))
       return res.status(400).json({ error: "Выберите часовой пояс России" });
-    
-    await db.run("UPDATE clinics SET timezone=?, auto_cancel_on_decline=?, show_confirmation_indicators=?, color_by_reason=? WHERE id=?", [
-      timezone,
-      auto_cancel_on_decline,
-      show_confirmation_indicators,
-      color_by_reason,
+    if (hasClinicName && !clinic_name)
+      return res.status(400).json({ error: "Укажите название клиники" });
+
+    if (hasClinicName) {
+      await db.run(
+        "UPDATE clinics SET name=?, timezone=?, auto_cancel_on_decline=?, show_confirmation_indicators=?, color_by_reason=? WHERE id=?",
+        [
+          clinic_name,
+          timezone,
+          auto_cancel_on_decline,
+          show_confirmation_indicators,
+          color_by_reason,
+          req.currentUser.clinic_id,
+        ],
+      );
+    } else {
+      await db.run(
+        "UPDATE clinics SET timezone=?, auto_cancel_on_decline=?, show_confirmation_indicators=?, color_by_reason=? WHERE id=?",
+        [
+          timezone,
+          auto_cancel_on_decline,
+          show_confirmation_indicators,
+          color_by_reason,
+          req.currentUser.clinic_id,
+        ],
+      );
+    }
+    const updated = await db.get("SELECT name FROM clinics WHERE id=?", [
       req.currentUser.clinic_id,
     ]);
-    
+
     await writeAudit(
       req,
       "update",
       "clinic_preferences",
       req.currentUser.clinic_id,
-      { timezone, auto_cancel_on_decline, show_confirmation_indicators, color_by_reason },
+      { clinic_name: updated?.name || "", timezone, auto_cancel_on_decline, show_confirmation_indicators, color_by_reason },
     );
-    res.json({ timezone, auto_cancel_on_decline: Boolean(auto_cancel_on_decline), show_confirmation_indicators: Boolean(show_confirmation_indicators), color_by_reason: Boolean(color_by_reason) });
+    res.json({
+      clinic_name: updated?.name || "",
+      timezone,
+      auto_cancel_on_decline: Boolean(auto_cancel_on_decline),
+      show_confirmation_indicators: Boolean(show_confirmation_indicators),
+      color_by_reason: Boolean(color_by_reason),
+    });
   },
 );
 
 app.put(
   "/api/print-settings",
-  requirePermission("clinic_settings.manage"),
+  ...requireAnyPermission("documents.manage", "clinic_settings.manage"),
   async (req, res) => {
     const color = /^#[0-9a-f]{6}$/i.test(String(req.body.accentColor || ""))
       ? req.body.accentColor
-      : "#18181b";
+      : "#111318";
+    const stylePreset = normalizeStylePreset(req.body.stylePreset);
+    const paperSize = normalizePaperSize(req.body.paperSize);
+    const showStamp = req.body.showStamp === false ? 0 : 1;
+    const showFooterBrand = req.body.showFooterBrand === false ? 0 : 1;
     const values = [
       "legalName",
       "inn",
@@ -11528,18 +12860,34 @@ app.put(
       "logoDataUrl",
       "headerText",
       "footerText",
+      "bankName",
+      "bik",
+      "settlementAccount",
+      "correspondentAccount",
+      "directorName",
+      "directorTitle",
+      "stampDataUrl",
+      "signatureDataUrl",
     ];
     const data = Object.fromEntries(
       values.map((key) => [key, String(req.body[key] || "").trim()]),
     );
     await db.run(
       `INSERT INTO clinic_print_settings
-     (clinic_id, legal_name, inn, kpp, ogrn, legal_address, phone, email, website, accent_color, logo_data_url, header_text, footer_text)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     (clinic_id, legal_name, inn, kpp, ogrn, legal_address, phone, email, website, accent_color, logo_data_url, header_text, footer_text,
+      bank_name, bik, settlement_account, correspondent_account, director_name, director_title, stamp_data_url, signature_data_url,
+      style_preset, paper_size, show_stamp, show_footer_brand)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(clinic_id) DO UPDATE SET legal_name=excluded.legal_name, inn=excluded.inn, kpp=excluded.kpp,
        ogrn=excluded.ogrn, legal_address=excluded.legal_address, phone=excluded.phone, email=excluded.email,
        website=excluded.website, accent_color=excluded.accent_color, logo_data_url=excluded.logo_data_url,
-       header_text=excluded.header_text, footer_text=excluded.footer_text, updated_at=CURRENT_TIMESTAMP`,
+       header_text=excluded.header_text, footer_text=excluded.footer_text,
+       bank_name=excluded.bank_name, bik=excluded.bik, settlement_account=excluded.settlement_account,
+       correspondent_account=excluded.correspondent_account, director_name=excluded.director_name,
+       director_title=excluded.director_title, stamp_data_url=excluded.stamp_data_url,
+       signature_data_url=excluded.signature_data_url, style_preset=excluded.style_preset,
+       paper_size=excluded.paper_size, show_stamp=excluded.show_stamp, show_footer_brand=excluded.show_footer_brand,
+       updated_at=CURRENT_TIMESTAMP`,
       [
         req.currentUser.clinic_id,
         data.legalName,
@@ -11554,6 +12902,18 @@ app.put(
         data.logoDataUrl,
         data.headerText,
         data.footerText,
+        data.bankName,
+        data.bik,
+        data.settlementAccount,
+        data.correspondentAccount,
+        data.directorName,
+        data.directorTitle || "Главный врач",
+        data.stampDataUrl,
+        data.signatureDataUrl,
+        stylePreset,
+        paperSize,
+        showStamp,
+        showFooterBrand,
       ],
     );
     await writeAudit(
@@ -12118,6 +13478,8 @@ app.get("/api/clients", requirePermission("clients.view"), async (req, res) => {
   const sex = ["male", "female", "unknown"].includes(String(req.query.sex))
     ? String(req.query.sex)
     : "";
+  const vipOnly = req.query.vip === "true";
+  const hasDebtOnly = req.query.hasDebt === "true";
   const doctor = String(req.query.doctor || "").trim();
   const diagnosis = String(req.query.diagnosis || "").trim();
   const invoiceDateFrom = String(req.query.invoiceDateFrom || "").trim();
@@ -12131,7 +13493,7 @@ app.get("/api/clients", requirePermission("clients.view"), async (req, res) => {
     String(req.query.direction).toLowerCase() === "desc" ? "DESC" : "ASC";
   if (
     !canViewFinance &&
-    (String(req.query.sort) === "debt" || invoiceDateFrom || invoiceDateTo)
+    (String(req.query.sort) === "debt" || hasDebtOnly || invoiceDateFrom || invoiceDateTo)
   )
     return res.status(403).json({
       error: "Недостаточно прав для финансовых фильтров клиентов",
@@ -12157,6 +13519,14 @@ app.get("/api/clients", requirePermission("clients.view"), async (req, res) => {
   if (blacklist !== null) {
     where.push("c.in_blacklist = ?");
     params.push(blacklist);
+  }
+  if (vipOnly) {
+    where.push("c.vip = 1");
+  }
+  if (hasDebtOnly && canViewFinance) {
+    where.push(
+      "COALESCE((SELECT SUM(i.amount - i.paid_amount) FROM clinic_invoices i WHERE i.canonical_client_id = c.id), 0) > 0",
+    );
   }
   if (phone) {
     where.push("c.phone_normalized LIKE ?");
@@ -12288,7 +13658,43 @@ app.get("/api/clients", requirePermission("clients.view"), async (req, res) => {
     }
   }
 
-  res.json({ items, total: Number(total.count), limit, offset });
+  const summaryRow = await db.get(
+    `SELECT
+       COUNT(*) AS activeCount,
+       SUM(CASE WHEN c.vip = 1 THEN 1 ELSE 0 END) AS vipCount,
+       SUM(CASE WHEN datetime(c.created_at) >= datetime('now', '-30 days') THEN 1 ELSE 0 END) AS recentCount
+     FROM clients c
+     WHERE c.clinic_id = ? AND c.status = 'active'`,
+    [req.currentUser.clinic_id],
+  );
+  const debtSummary = canViewFinance
+    ? await db.get(
+        `SELECT
+           COUNT(*) AS debtorCount,
+           COALESCE(SUM(client_debt), 0) AS debtTotal
+         FROM (
+           SELECT c.id, COALESCE((SELECT SUM(i.amount - i.paid_amount) FROM clinic_invoices i WHERE i.canonical_client_id = c.id), 0) AS client_debt
+           FROM clients c
+           WHERE c.clinic_id = ? AND c.status = 'active'
+         ) t
+         WHERE t.client_debt > 0`,
+        [req.currentUser.clinic_id],
+      )
+    : { debtorCount: 0, debtTotal: 0 };
+
+  res.json({
+    items,
+    total: Number(total.count),
+    limit,
+    offset,
+    summary: {
+      activeCount: Number(summaryRow?.activeCount || 0),
+      vipCount: Number(summaryRow?.vipCount || 0),
+      recentCount: Number(summaryRow?.recentCount || 0),
+      debtorCount: Number(debtSummary?.debtorCount || 0),
+      debtTotal: Number(debtSummary?.debtTotal || 0),
+    },
+  });
 });
 
 app.get(
@@ -12438,17 +13844,18 @@ app.get("/api/pets", requirePermission("pets.view"), async (req, res) => {
       WHERE pc.pet_id=p.id AND pc.clinic_id=p.clinic_id AND pc.status='active')`);
   if (risk === "vaccine_due")
     where.push(`EXISTS (SELECT 1 FROM vaccination_records vr
-      WHERE vr.pet_id=p.id AND vr.clinic_id=p.clinic_id AND vr.next_due_at IS NOT NULL
+      WHERE vr.pet_id=p.id AND vr.clinic_id=p.clinic_id AND COALESCE(vr.status,'active')!='cancelled'
+      AND vr.next_due_at IS NOT NULL
       AND date(vr.next_due_at) <= date('now','+30 days'))`);
   const items = await db.all(
     `SELECT p.id,p.alias,p.type,p.breed,p.sex,p.birthday,p.weight,p.color,
        p.chip_number AS chipNumber,p.lab_number AS labNumber,p.status,
        p.photo_data_url AS photoDataUrl,p.reproductive_status AS reproductiveStatus,
        c.id AS clientId,c.full_name AS clientName,c.phone AS clientPhone,
-       (SELECT MAX(a.appointment_at) FROM clinic_appointments a WHERE a.pet_id=p.id AND a.status='completed') AS lastVisitAt,
+       (SELECT MAX(a.appointment_at) FROM clinic_appointments a WHERE a.pet_id=p.id AND a.status IN ('completed','done')) AS lastVisitAt,
        (SELECT MIN(a.appointment_at) FROM clinic_appointments a WHERE a.pet_id=p.id AND a.status IN ('planned','confirmed','arrived') AND datetime(a.appointment_at)>=datetime('now')) AS nextVisitAt,
        (SELECT COUNT(*) FROM pet_medical_conditions pc WHERE pc.pet_id=p.id AND pc.clinic_id=p.clinic_id AND pc.status='active') AS alertsCount,
-       (SELECT MIN(vr.next_due_at) FROM vaccination_records vr WHERE vr.pet_id=p.id AND vr.clinic_id=p.clinic_id AND vr.next_due_at IS NOT NULL AND date(vr.next_due_at)>=date('now','-90 days')) AS nextVaccineAt,
+       (SELECT MIN(vr.next_due_at) FROM vaccination_records vr WHERE vr.pet_id=p.id AND vr.clinic_id=p.clinic_id AND COALESCE(vr.status,'active')!='cancelled' AND vr.next_due_at IS NOT NULL AND date(vr.next_due_at)>=date('now','-90 days')) AS nextVaccineAt,
        (SELECT mr.weight FROM medical_records mr WHERE mr.pet_id=p.id AND mr.clinic_id=p.clinic_id AND mr.weight>0 ORDER BY datetime(mr.created_at) DESC,mr.id DESC LIMIT 1) AS latestWeight
      FROM pets p JOIN clients c ON c.id=p.client_id AND c.clinic_id=p.clinic_id
      WHERE ${where.join(" AND ")} ORDER BY p.alias COLLATE NOCASE LIMIT ?`,
@@ -12483,6 +13890,7 @@ app.get("/api/pets/:id", requirePermission("pets.view"), async (req, res) => {
        p.temperament,p.acquired_at AS acquiredAt,p.acquisition_source AS acquisitionSource,
        p.birth_date_estimated AS birthDateEstimated,
        p.created_at AS createdAt,p.updated_at AS updatedAt,
+       (SELECT MAX(a.appointment_at) FROM clinic_appointments a WHERE a.pet_id=p.id AND a.status IN ('completed','done')) AS lastVisitAt,
        c.id AS clientId,c.full_name AS clientName,c.phone AS clientPhone,c.email AS clientEmail
      FROM pets p JOIN clients c ON c.id=p.client_id AND c.clinic_id=p.clinic_id
      WHERE p.id=? AND p.clinic_id=?`,
@@ -12510,7 +13918,8 @@ app.get("/api/pets/:id", requirePermission("pets.view"), async (req, res) => {
       FROM clinic_appointments a LEFT JOIN clinic_branches b ON b.id=a.clinic_id AND b.subdomain=a.subdomain
       WHERE a.pet_id=? AND a.subdomain=? ORDER BY datetime(a.appointment_at) DESC LIMIT 100`, [petId, req.currentUser.subdomain]),
     db.all(`SELECT v.id,vc.name AS vaccineName,vc.disease,v.administered_at AS administeredAt,
-      v.next_due_at AS nextDueAt,v.batch_number AS batchNumber,v.scheme,v.reactions,v.notes
+      v.next_due_at AS nextDueAt,v.batch_number AS batchNumber,v.scheme,v.reactions,v.notes,
+      COALESCE(v.status,'active') AS status
       FROM vaccination_records v JOIN vaccine_catalog vc ON vc.id=v.vaccine_id AND vc.clinic_id=v.clinic_id
       WHERE v.clinic_id=? AND v.pet_id=? ORDER BY datetime(v.administered_at) DESC LIMIT 100`, [clinicId, petId]),
     db.all(`SELECT id,task_type AS taskType,title,description,priority,status,due_at AS dueAt,
@@ -12896,7 +14305,10 @@ async function prepareClientDocument(req, { requireApproved = false } = {}) {
       );
   const clinic = await db.get(
     `SELECT c.name, c.city, c.address, ps.legal_name, ps.inn, ps.kpp, ps.ogrn, ps.legal_address,
-       ps.phone, ps.email, ps.website, ps.accent_color, ps.logo_data_url, ps.header_text, ps.footer_text
+       ps.phone, ps.email, ps.website, ps.accent_color, ps.logo_data_url, ps.header_text, ps.footer_text,
+       ps.bank_name, ps.bik, ps.settlement_account, ps.correspondent_account,
+       ps.director_name, ps.director_title, ps.stamp_data_url, ps.signature_data_url,
+       ps.style_preset, ps.paper_size, ps.show_stamp, ps.show_footer_brand
      FROM clinics c LEFT JOIN clinic_print_settings ps ON ps.clinic_id = c.id WHERE c.id = ?`,
     [req.currentUser.clinic_id],
   );
@@ -12904,14 +14316,37 @@ async function prepareClientDocument(req, { requireApproved = false } = {}) {
   const legalAddress =
     clinic.legal_address ||
     [clinic.city, clinic.address].filter(Boolean).join(", ");
+  const bankRequisites = [
+    clinic.bank_name && `Банк: ${clinic.bank_name}`,
+    clinic.bik && `БИК ${clinic.bik}`,
+    clinic.settlement_account && `р/с ${clinic.settlement_account}`,
+    clinic.correspondent_account && `к/с ${clinic.correspondent_account}`,
+  ]
+    .filter(Boolean)
+    .join(", ");
+  const showStamp =
+    req.body.showStamp !== undefined
+      ? Boolean(req.body.showStamp)
+      : clinic.show_stamp !== 0;
   const variables = {
     "document.date": new Intl.DateTimeFormat("ru-RU").format(new Date()),
     "clinic.name": clinic.name,
     "clinic.legal_name": legalName,
+    "clinic.inn": clinic.inn || "",
+    "clinic.kpp": clinic.kpp || "",
+    "clinic.ogrn": clinic.ogrn || "",
     "clinic.address": legalAddress,
     "clinic.phone": clinic.phone,
     "clinic.email": clinic.email,
     "clinic.website": clinic.website,
+    "clinic.director_title": clinic.director_title || "Главный врач",
+    "clinic.director_name": clinic.director_name || "",
+    "clinic.bank_requisites": bankRequisites,
+    "clinic.stamp_signature": buildStampSignatureHtml({
+      stampDataUrl: clinic.stamp_data_url,
+      signatureDataUrl: clinic.signature_data_url,
+      showStamp,
+    }),
     "clinic.requisites": [
       legalName,
       clinic.inn && `ИНН ${clinic.inn}`,
@@ -12967,12 +14402,16 @@ async function prepareClientDocument(req, { requireApproved = false } = {}) {
       accentColor: clinic.accent_color,
       logoDataUrl: clinic.logo_data_url,
       legalName,
+      inn: clinic.inn,
       legalAddress,
       headerText: clinic.header_text,
       footerText: clinic.footer_text,
       phone: clinic.phone,
       email: clinic.email,
       website: clinic.website,
+      stylePreset: clinic.style_preset,
+      paperSize: clinic.paper_size,
+      showFooterBrand: clinic.show_footer_brand !== 0,
     },
   });
   return {
@@ -13760,6 +15199,250 @@ app.get(
   },
 );
 
+app.post(
+  "/api/clients/:id/contacts",
+  requirePermission("clients.manage"),
+  async (req, res) => {
+    const client = await getClientRecord(
+      req.currentUser.clinic_id,
+      req.params.id,
+    );
+    if (!client) return res.status(404).json({ error: "Клиент не найден" });
+    const allowedTypes = new Set(["call", "sms", "email", "messenger", "note"]);
+    const type = allowedTypes.has(String(req.body?.type || ""))
+      ? String(req.body.type)
+      : "note";
+    const result = String(req.body?.result || "").trim();
+    const comment = String(req.body?.comment || "").trim();
+    if (!comment && !result) {
+      return res.status(400).json({ error: "Введите комментарий или результат контакта" });
+    }
+    let petId = null;
+    if (req.body?.petId) {
+      const pet = await db.get(
+        "SELECT id FROM pets WHERE id = ? AND client_id = ? AND clinic_id = ?",
+        [Number(req.body.petId), client.id, req.currentUser.clinic_id],
+      );
+      if (!pet) return res.status(404).json({ error: "Питомец клиента не найден" });
+      petId = pet.id;
+    }
+    const inserted = await db.run(
+      `INSERT INTO client_contacts
+       (clinic_id, client_id, pet_id, type, result, comment, responsible_name, contacted_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
+      [
+        req.currentUser.clinic_id,
+        client.id,
+        petId,
+        type,
+        result,
+        comment,
+        req.currentUser.name || "",
+      ],
+    );
+    const created = await db.get(
+      `SELECT cc.id, cc.type, cc.result, cc.comment, cc.responsible_name AS responsibleName,
+              cc.contacted_at AS contactedAt, p.alias AS petName
+       FROM client_contacts cc LEFT JOIN pets p ON p.id = cc.pet_id
+       WHERE cc.id = ? AND cc.clinic_id = ?`,
+      [inserted.lastID, req.currentUser.clinic_id],
+    );
+    await writeAudit(req, "create", "client_contact", inserted.lastID, {
+      clientId: client.id,
+      type,
+    });
+    res.status(201).json({ contact: created });
+  },
+);
+
+// Онбординг новой клиники: реальный прогресс по БД и быстрые стартовые пресеты
+const STARTER_VET_SERVICES = [
+  ["Первичный приём терапевта", "Приёмы", 1800, 30],
+  ["Повторный приём терапевта", "Приёмы", 1200, 30],
+  ["Вакцинация комплексная", "Вакцинация", 2400, 20],
+  ["Чипирование с регистрацией", "Процедуры", 1500, 20],
+  ["УЗИ брюшной полости", "Диагностика", 2600, 30],
+  ["Общий анализ крови (ОАК)", "Лаборатория", 950, 15],
+  ["Биохимический анализ крови", "Лаборатория", 1900, 15],
+  ["Инъекция подкожная / внутримышечная", "Процедуры", 350, 10],
+  ["Обработка от паразитов", "Профилактика", 700, 15],
+  ["Снятие послеоперационных швов", "Хирургия", 800, 15],
+];
+
+async function buildOnboardingStatus(req) {
+  const clinicId = req.currentUser.clinic_id;
+  const subdomain = req.currentUser.subdomain;
+  const perms = req.currentUser.permissions || [];
+  const [clinic, scheduleRow, servicesRow, clientsRow, petsRow, apptsRow, medRow, invRow] =
+    await Promise.all([
+      db.get("SELECT name, staff_size, timezone FROM clinics WHERE id = ?", [clinicId]),
+      db.get("SELECT COUNT(*) AS count FROM doctor_schedule_intervals WHERE clinic_id = ?", [clinicId]),
+      db.get("SELECT COUNT(*) AS count FROM clinic_services WHERE clinic_id = ? AND status = 'active'", [clinicId]),
+      db.get("SELECT COUNT(*) AS count FROM clients WHERE clinic_id = ? AND status = 'active'", [clinicId]),
+      db.get("SELECT COUNT(*) AS count FROM pets WHERE clinic_id = ? AND status = 'active'", [clinicId]),
+      db.get("SELECT COUNT(*) AS count FROM clinic_appointments WHERE subdomain = ? AND status NOT IN ('cancelled','no_show')", [subdomain]),
+      db.get("SELECT COUNT(*) AS count FROM medical_records WHERE clinic_id = ?", [clinicId]),
+      db.get("SELECT COUNT(*) AS count FROM clinic_invoices WHERE subdomain = ?", [subdomain]),
+    ]);
+
+  const counts = {
+    schedules: Number(scheduleRow?.count || 0),
+    services: Number(servicesRow?.count || 0),
+    clients: Number(clientsRow?.count || 0),
+    pets: Number(petsRow?.count || 0),
+    appointments: Number(apptsRow?.count || 0),
+    medicalRecords: Number(medRow?.count || 0),
+    invoices: Number(invRow?.count || 0),
+  };
+
+  const steps = [
+    {
+      id: "schedule",
+      title: "Врачи и график смен",
+      description: "Добавьте смены врача или включите график 5/2 для себя, чтобы в расписании появились свободные окна.",
+      done: counts.schedules > 0,
+      href: "/appointments",
+      actionLabel: "Открыть расписание",
+      quickAction:
+        counts.schedules === 0 &&
+        (perms.includes("appointments.update") || perms.includes("clinic_settings.manage"))
+          ? { code: "owner_schedule", label: "Включить мой график 5/2" }
+          : null,
+    },
+    {
+      id: "services",
+      title: "Прайс-лист услуг",
+      description: "Нужен, чтобы добавлять услуги в состав приёма и сразу выставлять счета.",
+      done: counts.services > 0,
+      href: "/billing",
+      actionLabel: "Открыть услуги",
+      quickAction:
+        counts.services === 0 && perms.includes("billing.services.manage")
+          ? { code: "starter_services", label: "Загрузить 10 базовых услуг" }
+          : null,
+    },
+    {
+      id: "client_pet",
+      title: "Первый клиент и питомец",
+      description: "Создайте карточку вручную, импортируйте базу или продиктуйте данные в Heew AI.",
+      done: counts.clients > 0 && counts.pets > 0,
+      href: "/clients",
+      actionLabel: "Открыть клиентов",
+      quickAction: null,
+    },
+    {
+      id: "appointment",
+      title: "Первая запись на приём",
+      description: "Запишите пациента на свободный слот — из приёма открывается рабочее место врача.",
+      done: counts.appointments > 0,
+      href: "/appointments/new",
+      actionLabel: "Новая запись",
+      quickAction: null,
+    },
+    {
+      id: "clinical_billing",
+      title: "Медкарта и первый счёт",
+      description: "Заполните осмотр и оформите счёт, чтобы связать медицину, финансы и дашборд.",
+      done: counts.medicalRecords > 0 || counts.invoices > 0,
+      href: counts.appointments > 0 ? "/appointments" : "/medical-records",
+      actionLabel: counts.appointments > 0 ? "Перейти к приёмам" : "Открыть медкарты",
+      quickAction: null,
+    },
+  ];
+
+  const completedCount = steps.filter((s) => s.done).length;
+  return {
+    clinicName: clinic?.name || "",
+    staffSize: clinic?.staff_size || "1-5",
+    completedCount,
+    totalCount: steps.length,
+    allDone: completedCount === steps.length,
+    counts,
+    steps,
+  };
+}
+
+app.get("/api/onboarding/status", requireSession, async (req, res, next) => {
+  try {
+    res.json(await buildOnboardingStatus(req));
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post("/api/onboarding/quick-setup", requireSession, async (req, res, next) => {
+  try {
+    const action = String(req.body?.action || "");
+    const clinicId = req.currentUser.clinic_id;
+    const subdomain = req.currentUser.subdomain;
+    const perms = req.currentUser.permissions || [];
+
+    if (action === "starter_services") {
+      if (!perms.includes("billing.services.manage")) {
+        return res.status(403).json({ error: "Недостаточно прав для добавления услуг" });
+      }
+      let created = 0;
+      for (const [name, group, price, duration] of STARTER_VET_SERVICES) {
+        const result = await db.run(
+          `INSERT OR IGNORE INTO clinic_services
+           (clinic_id, name, service_group, base_price, duration_minutes, status, created_by_account_id)
+           VALUES (?, ?, ?, ?, ?, 'active', ?)`,
+          [clinicId, name, group, price, duration, req.currentUser.account_id],
+        );
+        if (result.changes > 0) created += 1;
+      }
+      await writeAudit(req, "onboarding.starter_services", "clinic", clinicId, { created });
+      return res.status(201).json({ created, onboarding: await buildOnboardingStatus(req) });
+    }
+
+    if (action === "owner_schedule") {
+      if (!perms.includes("appointments.update") && !perms.includes("clinic_settings.manage")) {
+        return res.status(403).json({ error: "Недостаточно прав для настройки графика смен" });
+      }
+      const branch = await db.get(
+        "SELECT id FROM clinic_branches WHERE subdomain = ? AND status = 'active' ORDER BY id ASC LIMIT 1",
+        [subdomain],
+      );
+      if (!branch) {
+        return res.status(400).json({ error: "Активный филиал клиники не найден" });
+      }
+      let created = 0;
+      const now = new Date();
+      for (let offset = 0; offset < 14; offset += 1) {
+        const day = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + offset));
+        const dow = day.getUTCDay();
+        if (dow === 0 || dow === 6) continue;
+        const startIso = new Date(Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate(), 6, 0, 0)).toISOString();
+        const endIso = new Date(Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate(), 15, 0, 0)).toISOString();
+        const exists = await db.get(
+          `SELECT id FROM doctor_schedule_intervals
+           WHERE clinic_id = ? AND doctor_membership_id = ? AND datetime(starts_at) < datetime(?) AND datetime(ends_at) > datetime(?)
+           LIMIT 1`,
+          [clinicId, req.currentUser.id, endIso, startIso],
+        );
+        if (exists) continue;
+        await db.run(
+          `INSERT INTO doctor_schedule_intervals
+           (clinic_id, branch_id, doctor_membership_id, starts_at, ends_at, interval_type, note, created_by_account_id)
+           VALUES (?, ?, ?, ?, ?, 'work', 'Стартовый график 5/2', ?)`,
+          [clinicId, branch.id, req.currentUser.id, startIso, endIso, req.currentUser.account_id],
+        );
+        created += 1;
+      }
+      await writeAudit(req, "onboarding.owner_schedule", "clinic", clinicId, {
+        branchId: branch.id,
+        doctorMembershipId: req.currentUser.id,
+        created,
+      });
+      return res.status(201).json({ created, onboarding: await buildOnboardingStatus(req) });
+    }
+
+    return res.status(400).json({ error: "Неизвестное действие быстрого старта" });
+  } catch (error) {
+    next(error);
+  }
+});
+
 // 2. Регистрация владельца клиники
 app.post("/api/auth/register-owner", async (req, res) => {
   const {
@@ -13771,6 +15454,7 @@ app.post("/api/auth/register-owner", async (req, res) => {
     address,
     staffSize,
     subdomain,
+    password: requestedPassword,
   } = req.body;
 
   // Базовая валидация обязательных полей
@@ -13822,8 +15506,14 @@ app.post("/api/auth/register-owner", async (req, res) => {
       });
     }
 
-    // Генерация случайного пароля
-    const plainPassword = generatePassword();
+    // Используем заданный пользователем пароль или генерируем случайный
+    const customPassword = typeof requestedPassword === "string" ? requestedPassword.trim() : "";
+    if (customPassword && customPassword.length < 8) {
+      return res.status(400).json({
+        error: "Пароль должен содержать минимум 8 символов",
+      });
+    }
+    const plainPassword = customPassword || generatePassword();
     const hashedPassword = await hashPassword(plainPassword);
 
     const ownerEmail = email.trim().toLowerCase();
@@ -13853,6 +15543,30 @@ app.post("/api/auth/register-owner", async (req, res) => {
         "INSERT INTO memberships (account_id, clinic_id, username, role) VALUES (?, ?, ?, ?)",
         [accountResult.lastID, clinicResult.lastID, ownerEmail, "clinic_owner"],
       );
+      await db.run(
+        `INSERT INTO clinic_branches (subdomain, name, name_normalized, city, address, status)
+         VALUES (?, ?, ?, ?, ?, 'active')`,
+        [
+          cleanSubdomain,
+          clinicName.trim(),
+          clinicName.trim().toLocaleLowerCase("ru"),
+          city.trim(),
+          address.trim(),
+        ],
+      );
+      for (const reason of [
+        ["Первичный прием", "primary", 30, "#0f766e", 10],
+        ["Повторный прием", "follow_up", 30, "#2563eb", 20],
+        ["Вакцинация", "vaccination", 20, "#7c3aed", 30],
+        ["Экстренный прием", "emergency", 60, "#dc2626", 40],
+      ]) {
+        await db.run(
+          `INSERT OR IGNORE INTO appointment_reasons
+           (clinic_id, name, code, default_duration_minutes, color, sort_order)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+          [registeredClinicId, ...reason],
+        );
+      }
       await db.exec("COMMIT");
     } catch (error) {
       await db.exec("ROLLBACK");
@@ -13860,6 +15574,7 @@ app.post("/api/auth/register-owner", async (req, res) => {
     }
     await ensureClinicAccessRoles(registeredClinicId);
     await installSystemLayouts(db, registeredClinicId);
+    await ensureClinicInventoryDefaults(db, registeredClinicId, cleanSubdomain);
 
     // Имитация отправки email (вывод логов в консоль бэкенда)
     console.log(
@@ -13909,29 +15624,30 @@ app.get(
       const previousRange = [period.previousStart.toISOString(), period.previousEnd.toISOString()];
       const metricQuery = `SELECT COALESCE(SUM(amount),0) revenueTotal, COALESCE(SUM(paid_amount),0) paidTotal,
         COALESCE(SUM(amount-paid_amount),0) debtTotal, COALESCE(AVG(amount),0) avgCheck, COUNT(*) invoicesCount
-        FROM clinic_invoices WHERE subdomain=? AND datetime(invoice_date)>=datetime(?) AND datetime(invoice_date)<datetime(?)`;
+        FROM clinic_invoices WHERE subdomain=? AND status!='cancelled' AND datetime(invoice_date)>=datetime(?) AND datetime(invoice_date)<datetime(?)`;
       const activityQuery = `SELECT COUNT(*) appointments, COALESCE(SUM(CASE WHEN status='no_show' THEN 1 ELSE 0 END),0) noShows
         FROM clinic_appointments WHERE subdomain=? AND datetime(appointment_at)>=datetime(?) AND datetime(appointment_at)<datetime(?)`;
-      const [summary, previousSummary, activity, previousActivity, capacity, statuses, clinics, financeByDay, attentionCounts, debtors, unconfirmedAppointments, overdueTasks, lowStock, qualityCounts] = await Promise.all([
+      const [summary, previousSummary, openDebt, activity, previousActivity, capacity, statuses, clinics, financeByDay, attentionCounts, debtors, unconfirmedAppointments, overdueTasks, lowStock, qualityCounts] = await Promise.all([
         db.get(metricQuery, [subdomain, ...range]), db.get(metricQuery, [subdomain, ...previousRange]),
+        db.get(`SELECT COALESCE(SUM(amount-paid_amount),0) openDebtTotal, COUNT(*) openDebtCount FROM clinic_invoices WHERE subdomain=? AND status NOT IN ('paid','cancelled') AND amount>paid_amount`, [subdomain]),
         db.get(activityQuery, [subdomain, ...range]), db.get(activityQuery, [subdomain, ...previousRange]),
         calculateTodayDoctorCapacity(req.currentUser.clinic_id, subdomain, asOf),
         db.all(`SELECT status,COUNT(*) count FROM clinic_appointments WHERE subdomain=? AND datetime(appointment_at)>=datetime(?) AND datetime(appointment_at)<datetime(?) GROUP BY status ORDER BY count DESC,status`, [subdomain, ...range]),
         db.all(`SELECT b.id,b.name,b.city,b.address,
-          COALESCE((SELECT SUM(i.amount) FROM clinic_invoices i WHERE i.clinic_id=b.id AND datetime(i.invoice_date)>=datetime(?) AND datetime(i.invoice_date)<datetime(?)),0) revenue,
-          COALESCE((SELECT SUM(i.paid_amount) FROM clinic_invoices i WHERE i.clinic_id=b.id AND datetime(i.invoice_date)>=datetime(?) AND datetime(i.invoice_date)<datetime(?)),0) paid,
-          COALESCE((SELECT SUM(i.amount-i.paid_amount) FROM clinic_invoices i WHERE i.clinic_id=b.id AND datetime(i.invoice_date)>=datetime(?) AND datetime(i.invoice_date)<datetime(?)),0) debt,
+          COALESCE((SELECT SUM(i.amount) FROM clinic_invoices i WHERE i.clinic_id=b.id AND i.status!='cancelled' AND datetime(i.invoice_date)>=datetime(?) AND datetime(i.invoice_date)<datetime(?)),0) revenue,
+          COALESCE((SELECT SUM(i.paid_amount) FROM clinic_invoices i WHERE i.clinic_id=b.id AND i.status!='cancelled' AND datetime(i.invoice_date)>=datetime(?) AND datetime(i.invoice_date)<datetime(?)),0) paid,
+          COALESCE((SELECT SUM(i.amount-i.paid_amount) FROM clinic_invoices i WHERE i.clinic_id=b.id AND i.status!='cancelled' AND datetime(i.invoice_date)>=datetime(?) AND datetime(i.invoice_date)<datetime(?)),0) debt,
           COALESCE((SELECT COUNT(*) FROM clinic_appointments a WHERE a.clinic_id=b.id AND datetime(a.appointment_at)>=datetime(?) AND datetime(a.appointment_at)<datetime(?)),0) appointments,
           COALESCE((SELECT SUM(CASE WHEN a.status='no_show' THEN 1 ELSE 0 END) FROM clinic_appointments a WHERE a.clinic_id=b.id AND datetime(a.appointment_at)>=datetime(?) AND datetime(a.appointment_at)<datetime(?)),0) noShows,
           COALESCE((SELECT COUNT(DISTINCT a.doctor_membership_id) FROM clinic_appointments a WHERE a.clinic_id=b.id AND datetime(a.appointment_at)>=datetime(?) AND datetime(a.appointment_at)<datetime(?)),0) activeDoctors
           FROM clinic_branches b WHERE b.subdomain=? ORDER BY b.name`, [...range, ...range, ...range, ...range, ...range, ...range, subdomain]),
-        db.all(`SELECT date(invoice_date) date,COALESCE(SUM(amount),0) revenue,COALESCE(SUM(paid_amount),0) paid FROM clinic_invoices WHERE subdomain=? AND datetime(invoice_date)>=datetime(?) AND datetime(invoice_date)<datetime(?) GROUP BY date(invoice_date) ORDER BY date(invoice_date)`, [subdomain, ...range]),
+        db.all(`SELECT date(invoice_date) date,COALESCE(SUM(amount),0) revenue,COALESCE(SUM(paid_amount),0) paid FROM clinic_invoices WHERE subdomain=? AND status!='cancelled' AND datetime(invoice_date)>=datetime(?) AND datetime(invoice_date)<datetime(?) GROUP BY date(invoice_date) ORDER BY date(invoice_date)`, [subdomain, ...range]),
         db.get(`SELECT
-          (SELECT COUNT(*) FROM clinic_invoices WHERE subdomain=? AND amount>paid_amount AND due_date IS NOT NULL AND datetime(due_date)<datetime(?)) overdueInvoices,
+          (SELECT COUNT(*) FROM clinic_invoices WHERE subdomain=? AND status NOT IN ('paid','cancelled') AND amount>paid_amount AND due_date IS NOT NULL AND datetime(due_date)<datetime(?)) overdueInvoices,
           (SELECT COUNT(*) FROM clinic_stock_items WHERE subdomain=? AND quantity<=min_quantity) lowStockItems,
-          (SELECT COUNT(*) FROM clinic_appointments WHERE subdomain=? AND status IN ('planned','confirmed') AND datetime(appointment_at)>=datetime(?) AND datetime(appointment_at)<datetime(?) AND COALESCE(confirmation_status,'not_sent') IN ('not_sent','unconfirmed','failed')) unconfirmedAppointments,
-          (SELECT COUNT(*) FROM clinic_tasks WHERE clinic_id=? AND status NOT IN ('completed','cancelled') AND due_at IS NOT NULL AND datetime(due_at)<datetime(?)) overdueTasks`, [subdomain, asOfIso, subdomain, subdomain, ...range, req.currentUser.clinic_id, asOfIso]),
-        db.all(`SELECT i.id,b.name clinicName,COALESCE(c.full_name,'Клиент не указан') clientName,COALESCE(p.alias,'') petName,i.amount,i.paid_amount paidAmount,i.due_date dueDate,i.status FROM clinic_invoices i JOIN clinic_branches b ON b.id=i.clinic_id LEFT JOIN clients c ON c.id=i.canonical_client_id LEFT JOIN pets p ON p.id=i.pet_id WHERE i.subdomain=? AND i.amount>i.paid_amount AND i.due_date IS NOT NULL AND datetime(i.due_date)<datetime(?) ORDER BY datetime(i.due_date),i.id LIMIT 5`, [subdomain, asOfIso]),
+          (SELECT COUNT(*) FROM clinic_appointments WHERE subdomain=? AND status IN ('planned','confirmed') AND datetime(appointment_at)>=datetime(?) AND COALESCE(confirmation_status,'not_sent') IN ('not_sent','unconfirmed','failed')) unconfirmedAppointments,
+          (SELECT COUNT(*) FROM clinic_tasks WHERE clinic_id=? AND status NOT IN ('completed','cancelled') AND due_at IS NOT NULL AND datetime(due_at)<datetime(?)) overdueTasks`, [subdomain, asOfIso, subdomain, subdomain, asOfIso, req.currentUser.clinic_id, asOfIso]),
+        db.all(`SELECT i.id,b.name clinicName,COALESCE(c.full_name,'Клиент не указан') clientName,COALESCE(p.alias,'') petName,i.amount,i.paid_amount paidAmount,i.due_date dueDate,i.status FROM clinic_invoices i JOIN clinic_branches b ON b.id=i.clinic_id LEFT JOIN clients c ON c.id=i.canonical_client_id LEFT JOIN pets p ON p.id=i.pet_id WHERE i.subdomain=? AND i.status NOT IN ('paid','cancelled') AND i.amount>i.paid_amount ORDER BY CASE WHEN i.due_date IS NOT NULL AND datetime(i.due_date)<datetime(?) THEN 0 ELSE 1 END, datetime(COALESCE(i.due_date,i.invoice_date)), i.id LIMIT 10`, [subdomain, asOfIso]),
         db.all(`SELECT a.id,b.name clinicName,a.doctor_name doctorName,COALESCE(c.full_name,a.client_name) clientName,COALESCE(p.alias,a.pet_name) petName,a.appointment_at appointmentAt,a.status,a.confirmation_status confirmationStatus,a.amount FROM clinic_appointments a JOIN clinic_branches b ON b.id=a.clinic_id LEFT JOIN clients c ON c.id=a.canonical_client_id LEFT JOIN pets p ON p.id=a.pet_id WHERE a.subdomain=? AND a.status IN ('planned','confirmed','arrived') AND datetime(a.appointment_at)>=datetime(?) ORDER BY datetime(a.appointment_at) LIMIT 8`, [subdomain, asOfIso]),
         db.all(`SELECT t.id,t.title,t.priority,t.due_at dueAt,COALESCE(a.name,'Не назначена') assigneeName FROM clinic_tasks t LEFT JOIN memberships m ON m.id=t.assignee_membership_id LEFT JOIN accounts a ON a.id=m.account_id WHERE t.clinic_id=? AND t.status NOT IN ('completed','cancelled') AND t.due_at IS NOT NULL AND datetime(t.due_at)<datetime(?) ORDER BY CASE t.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 ELSE 2 END,datetime(t.due_at) LIMIT 5`, [req.currentUser.clinic_id, asOfIso]),
         db.all(`SELECT s.id,b.name clinicName,s.title,s.quantity,s.min_quantity minQuantity,s.unit FROM clinic_stock_items s JOIN clinic_branches b ON b.id=s.clinic_id WHERE s.subdomain=? AND s.quantity<=s.min_quantity ORDER BY CASE WHEN s.min_quantity>0 THEN s.quantity*1.0/s.min_quantity ELSE 0 END,s.id LIMIT 8`, [subdomain]),
@@ -13956,20 +15672,60 @@ app.get(
         const branchCapacity = capacity.byBranch.get(branch.id);
         branch.occupancyPercent = branchCapacity?.totalSlots ? Math.round(branchCapacity.occupiedSlots * 100 / branchCapacity.totalSlots) : 0;
       }
+      const modernInventoryCountRow = await db.get(
+        "SELECT COUNT(*) AS count FROM inventory_items WHERE clinic_id = ? AND status = 'active'",
+        [req.currentUser.clinic_id],
+      );
+      const useModernInventory = Number(modernInventoryCountRow?.count || 0) > 0;
+      let resolvedLowStock = lowStock;
+      let resolvedLowStockCount = Number(attentionCounts?.lowStockItems || 0);
+      if (useModernInventory) {
+        const modernLowStock = await db.all(
+          `SELECT i.id,
+                  COALESCE(
+                    (SELECT b.name FROM inventory_stock_movements m
+                     JOIN inventory_warehouses w ON w.id = m.warehouse_id
+                     LEFT JOIN clinic_branches b ON b.id = w.branch_id
+                     WHERE m.clinic_id = i.clinic_id AND m.item_id = i.id
+                     ORDER BY m.created_at DESC LIMIT 1),
+                    'Основной склад'
+                  ) AS clinicName,
+                  i.name AS title,
+                  COALESCE((SELECT SUM(m.quantity_delta) FROM inventory_stock_movements m WHERE m.clinic_id = i.clinic_id AND m.item_id = i.id), 0) AS quantity,
+                  i.min_stock AS minQuantity,
+                  u.symbol AS unit
+           FROM inventory_items i
+           JOIN inventory_units u ON u.id = i.storage_unit_id AND u.clinic_id = i.clinic_id
+           WHERE i.clinic_id = ? AND i.status = 'active' AND i.min_stock > 0
+             AND COALESCE((SELECT SUM(m.quantity_delta) FROM inventory_stock_movements m WHERE m.clinic_id = i.clinic_id AND m.item_id = i.id), 0) <= i.min_stock
+           ORDER BY CASE WHEN i.min_stock > 0 THEN COALESCE((SELECT SUM(m.quantity_delta) FROM inventory_stock_movements m WHERE m.clinic_id = i.clinic_id AND m.item_id = i.id), 0) * 1.0 / i.min_stock ELSE 0 END, i.name
+           LIMIT 8`,
+          [req.currentUser.clinic_id],
+        );
+        const modernLowStockCount = await db.get(
+          `SELECT COUNT(*) AS count
+           FROM inventory_items i
+           WHERE i.clinic_id = ? AND i.status = 'active' AND i.min_stock > 0
+             AND COALESCE((SELECT SUM(m.quantity_delta) FROM inventory_stock_movements m WHERE m.clinic_id = i.clinic_id AND m.item_id = i.id), 0) <= i.min_stock`,
+          [req.currentUser.clinic_id],
+        );
+        resolvedLowStock = modernLowStock;
+        resolvedLowStockCount = Number(modernLowStockCount?.count || 0);
+      }
       const value = (row, key) => Number(row?.[key] || 0);
-      qualityCounts.attentionSources = value(qualityCounts, "outstandingInvoices") + value(qualityCounts, "activeTasks") + value(qualityCounts, "stockItems") + value(qualityCounts, "periodAppointments");
+      qualityCounts.attentionSources = value(qualityCounts, "outstandingInvoices") + value(qualityCounts, "activeTasks") + (useModernInventory ? Number(modernInventoryCountRow.count) : value(qualityCounts, "stockItems")) + value(qualityCounts, "periodAppointments");
       res.json({
         generatedAt: asOfIso,
         metricExplanations: dashboardMetricExplanationsFor(req),
         dataQuality: dashboardDataQualitySnapshot(qualityCounts),
         period: dashboardPeriodDto(period, timeZone, asOf),
-        summary: { revenueTotal:value(summary,'revenueTotal'), paidTotal:value(summary,'paidTotal'), debtTotal:value(summary,'debtTotal'), avgCheck:value(summary,'avgCheck'), appointments:value(activity,'appointments'), noShows:value(activity,'noShows') },
+        summary: { revenueTotal:value(summary,'revenueTotal'), paidTotal:value(summary,'paidTotal'), debtTotal:value(summary,'debtTotal'), openDebtTotal:value(openDebt,'openDebtTotal'), openDebtCount:value(openDebt,'openDebtCount'), invoicesCount:value(summary,'invoicesCount'), avgCheck:value(summary,'avgCheck'), appointments:value(activity,'appointments'), noShows:value(activity,'noShows') },
         comparison: { revenueTotal:value(previousSummary,'revenueTotal'), paidTotal:value(previousSummary,'paidTotal'), debtTotal:value(previousSummary,'debtTotal'), avgCheck:value(previousSummary,'avgCheck'), appointments:value(previousActivity,'appointments'), noShows:value(previousActivity,'noShows') },
         clinics: clinics.map((item) => ({ ...item, revenue:value(item,'revenue'), paid:value(item,'paid'), debt:value(item,'debt'), appointments:value(item,'appointments'), noShows:value(item,'noShows'), activeDoctors:value(item,'activeDoctors') })),
         financeByDay: financeByDay.map((item) => ({ ...item, revenue:value(item,'revenue'), paid:value(item,'paid') })),
         appointmentStatuses: statuses.map((item) => ({ status:item.status, count:value(item,'count') })),
-        problems: { overdueInvoices:value(attentionCounts,'overdueInvoices'), lowStockItems:value(attentionCounts,'lowStockItems'), unconfirmedAppointments:value(attentionCounts,'unconfirmedAppointments'), overdueTasks:value(attentionCounts,'overdueTasks'), emptySlotsToday:capacity.emptySlotsToday, slotDurationMinutes:capacity.slotDurationMinutes },
-        debtors, upcomingAppointments:unconfirmedAppointments, overdueTasks, lowStock,
+        problems: { overdueInvoices:value(attentionCounts,'overdueInvoices'), lowStockItems:resolvedLowStockCount, unconfirmedAppointments:value(attentionCounts,'unconfirmedAppointments'), overdueTasks:value(attentionCounts,'overdueTasks'), emptySlotsToday:capacity.emptySlotsToday, slotDurationMinutes:capacity.slotDurationMinutes },
+        debtors, upcomingAppointments:unconfirmedAppointments, overdueTasks, lowStock: resolvedLowStock,
       });
     } catch (err) { res.status(500).json({ error: err.message }); }
   },
@@ -14011,16 +15767,44 @@ app.get(
   },
 );
 
-app.get("/api/settings", async (req, res) => {
+const PUBLIC_SETTING_KEYS = new Set([
+  "platform_name",
+  "seo_title",
+  "seo_description",
+  "seo_keywords",
+  "favicon_emoji",
+  "allow_owner_registration",
+  "maintenance_mode",
+  "maintenance_message",
+]);
+
+const SUPER_ADMIN_SETTING_KEYS = new Set([
+  ...PUBLIC_SETTING_KEYS,
+  "smtp_host",
+  "smtp_port",
+  "smtp_user",
+]);
+
+app.get("/api/settings", async (req, res, next) => {
   try {
-    const settingsList = await db.all("SELECT * FROM settings");
+    const session = await getSessionFromRequest(req);
+    const isSuperAdmin = Boolean(
+      session &&
+        session.role === "super_admin" &&
+        !session.is_banned &&
+        !session.account_is_banned,
+    );
+    const allowedKeys = isSuperAdmin ? SUPER_ADMIN_SETTING_KEYS : PUBLIC_SETTING_KEYS;
+    const settingsList = await db.all("SELECT key, value FROM settings");
     const settingsObj = {};
     settingsList.forEach((s) => {
-      settingsObj[s.key] = s.value;
+      if (allowedKeys.has(s.key)) {
+        settingsObj[s.key] = s.value;
+      }
     });
     res.json(settingsObj);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 });
 
@@ -14030,7 +15814,7 @@ app.put("/api/settings", requireSuperAdmin, async (req, res) => {
   try {
     for (const [key, value] of Object.entries(settingsData)) {
       await db.run(
-        "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
+        "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         [key, String(value)],
       );
     }
@@ -14146,100 +15930,144 @@ async function getFuzzyIndex(clinicId) {
   return fuzzyCache[clinicId];
 }
 
-app.get("/api/search", requireSession, async (req, res) => {
+app.get("/api/search", requireClinicUser, async (req, res, next) => {
   try {
     const q = String(req.query.q || "").trim();
     if (q.length < 2) return res.json({ items: [] });
     const clinicId = req.currentUser.clinic_id;
+    const subdomain = req.currentUser.subdomain;
+    const perms = new Set(req.currentUser.permissions || []);
+    const canClients = perms.has("clients.view");
+    const canPets = perms.has("pets.view");
+    const canAppointments = perms.has("appointments.view");
+    const canTasks = perms.has("tasks.view");
+    const canMedical = perms.has("medical_records.view");
+    const canInvoices = perms.has("billing.invoices.view");
     const limit = 8;
-    
-    const apptCond = buildSmartCondition(["c.full_name","p.alias","a.reason","CAST(a.id AS TEXT)"], q);
-    const taskCond = buildSmartCondition(["t.title","t.description","c.full_name","CAST(t.id AS TEXT)"], q);
-    const medCond = buildSmartCondition(["p.alias","c.full_name","mr.diagnosis","mr.complaint","CAST(mr.id AS TEXT)"], q);
-    const invCond = buildSmartCondition(["c.full_name","CAST(inv.id AS TEXT)"], q);
+
+    const apptCond = buildSmartCondition(["c.full_name", "p.alias", "a.reason", "CAST(a.id AS TEXT)"], q);
+    const taskCond = buildSmartCondition(["t.title", "t.description", "c.full_name", "CAST(t.id AS TEXT)"], q);
+    const medCond = buildSmartCondition(["p.alias", "c.full_name", "mr.diagnosis", "mr.complaint", "CAST(mr.id AS TEXT)"], q);
+    const invCond = buildSmartCondition(["c.full_name", "CAST(inv.id AS TEXT)"], q);
 
     const exactMatch = q.replace(/\D/g, "") === q && q.length > 0 ? q : "-1";
     const phoneFull = normalizePhonePattern(q) || "NO_MATCH";
     const phoneFullClean = phoneFull.replace(/%/g, "");
 
-    const { fuseClients, fusePets, rawClients, rawPets } = await getFuzzyIndex(clinicId);
-    const variants = buildSearchVariants(q);
-    
-    const clientResultSet = new Map();
-    const petResultSet = new Map();
-    
-    for (const variant of variants) {
-      fuseClients.search(variant).forEach(res => {
-        if (!clientResultSet.has(res.item.id) || res.score < clientResultSet.get(res.item.id).score) {
-          clientResultSet.set(res.item.id, { ...res.item, score: res.score || 0 });
-        }
-      });
-      fusePets.search(variant).forEach(res => {
-        if (!petResultSet.has(res.item.id) || res.score < petResultSet.get(res.item.id).score) {
-          petResultSet.set(res.item.id, { ...res.item, score: res.score || 0 });
-        }
-      });
-    }
+    let clients = [];
+    let pets = [];
+    if (canClients || canPets) {
+      const { fuseClients, fusePets, rawClients, rawPets } = await getFuzzyIndex(clinicId);
+      const variants = buildSearchVariants(q);
 
-    if (exactMatch !== "-1" || phoneFullClean !== "NO_MATCH") {
-      const cMatch = rawClients.find(d => String(d.id) === exactMatch || (phoneFullClean !== "NO_MATCH" && d.phone_normalized && d.phone_normalized.includes(phoneFullClean)));
-      if (cMatch) clientResultSet.set(cMatch.id, { ...cMatch, score: -1 });
-    }
-    if (exactMatch !== "-1" || q.length > 0) {
-      const pMatch = rawPets.find(d => String(d.id) === exactMatch || d.chip === q);
-      if (pMatch) petResultSet.set(pMatch.id, { ...pMatch, score: -1 });
-    }
+      const clientResultSet = new Map();
+      const petResultSet = new Map();
 
-    const clients = Array.from(clientResultSet.values()).sort((a, b) => a.score - b.score).slice(0, limit);
-    const pets = Array.from(petResultSet.values()).sort((a, b) => a.score - b.score).slice(0, limit);
+      for (const variant of variants) {
+        if (canClients) {
+          fuseClients.search(variant).forEach((r) => {
+            if (!clientResultSet.has(r.item.id) || r.score < clientResultSet.get(r.item.id).score) {
+              clientResultSet.set(r.item.id, { ...r.item, score: r.score || 0 });
+            }
+          });
+        }
+        if (canPets) {
+          fusePets.search(variant).forEach((r) => {
+            if (!petResultSet.has(r.item.id) || r.score < petResultSet.get(r.item.id).score) {
+              petResultSet.set(r.item.id, { ...r.item, score: r.score || 0 });
+            }
+          });
+        }
+      }
+
+      if (canClients && (exactMatch !== "-1" || phoneFullClean !== "NO_MATCH")) {
+        const cMatch = rawClients.find(
+          (d) =>
+            String(d.id) === exactMatch ||
+            (phoneFullClean !== "NO_MATCH" && d.phone_normalized && d.phone_normalized.includes(phoneFullClean)),
+        );
+        if (cMatch) clientResultSet.set(cMatch.id, { ...cMatch, score: -1 });
+      }
+      if (canPets && (exactMatch !== "-1" || q.length > 0)) {
+        const pMatch = rawPets.find((d) => String(d.id) === exactMatch || d.chip === q);
+        if (pMatch) petResultSet.set(pMatch.id, { ...pMatch, score: -1 });
+      }
+
+      clients = canClients
+        ? Array.from(clientResultSet.values()).sort((a, b) => a.score - b.score).slice(0, limit)
+        : [];
+      pets = canPets
+        ? Array.from(petResultSet.values()).sort((a, b) => a.score - b.score).slice(0, limit)
+        : [];
+    }
 
     const [appointments, tasks, medicalRecords, invoices] = await Promise.all([
-      db.all(`SELECT a.id, COALESCE(c.full_name,'') || ' · ' || COALESCE(p.alias,'') AS name, a.status, a.appointment_at, 'appointment' AS kind
-              FROM clinic_appointments a
-              LEFT JOIN clients c ON c.id = a.client_id
-              LEFT JOIN pets p ON p.id = a.pet_id
-              WHERE a.clinic_id = ?
-              AND ${apptCond.sql}
-              ORDER BY CASE WHEN CAST(a.id AS TEXT) = ? THEN 1 ELSE 0 END DESC
-              LIMIT ?`, [clinicId, ...apptCond.params, exactMatch, limit]),
-      db.all(`SELECT t.id, t.title AS name, t.task_type AS type, t.status, 'task' AS kind,
-              COALESCE(c.full_name,'') AS client_name
-              FROM clinic_tasks t
-              LEFT JOIN clients c ON c.id = t.client_id
-              WHERE t.clinic_id = ?
-              AND ${taskCond.sql}
-              ORDER BY CASE WHEN CAST(t.id AS TEXT) = ? THEN 1 ELSE 0 END DESC
-              LIMIT ?`, [clinicId, ...taskCond.params, exactMatch, limit]),
-      db.all(`SELECT mr.id, COALESCE(p.alias,'') || ' · ' || COALESCE(c.full_name,'') AS name, mr.status, mr.created_at, 'medical' AS kind
-              FROM medical_records mr
-              LEFT JOIN pets p ON p.id = mr.pet_id
-              LEFT JOIN clients c ON c.id = mr.client_id
-              WHERE mr.clinic_id = ?
-              AND ${medCond.sql}
-              ORDER BY CASE WHEN CAST(mr.id AS TEXT) = ? THEN 1 ELSE 0 END DESC
-              LIMIT ?`, [clinicId, ...medCond.params, exactMatch, limit]),
-      db.all(`SELECT inv.id, COALESCE(c.full_name,'') || ' · #' || inv.id AS name, inv.status, inv.amount, 'invoice' AS kind
-              FROM clinic_invoices inv
-              LEFT JOIN clients c ON c.id = inv.client_id
-              WHERE inv.clinic_id = ?
-              AND ${invCond.sql}
-              ORDER BY CASE WHEN CAST(inv.id AS TEXT) = ? THEN 1 ELSE 0 END DESC
-              LIMIT ?`, [clinicId, ...invCond.params, exactMatch, limit]),
+      canAppointments
+        ? db.all(
+            `SELECT a.id, COALESCE(c.full_name, a.client_name, '') || ' · ' || COALESCE(p.alias, a.pet_name, '') AS name, a.status, a.appointment_at, 'appointment' AS kind
+             FROM clinic_appointments a
+             LEFT JOIN clients c ON c.id = a.canonical_client_id AND c.clinic_id = ?
+             LEFT JOIN pets p ON p.id = a.pet_id AND p.clinic_id = ?
+             WHERE a.subdomain = ?
+             AND ${apptCond.sql}
+             ORDER BY CASE WHEN CAST(a.id AS TEXT) = ? THEN 1 ELSE 0 END DESC
+             LIMIT ?`,
+            [clinicId, clinicId, subdomain, ...apptCond.params, exactMatch, limit],
+          )
+        : [],
+      canTasks
+        ? db.all(
+            `SELECT t.id, t.title AS name, t.task_type AS type, t.status, 'task' AS kind,
+             ${canClients ? "COALESCE(c.full_name,'')" : "''"} AS client_name
+             FROM clinic_tasks t
+             LEFT JOIN clients c ON c.id = t.client_id AND c.clinic_id = ?
+             WHERE t.clinic_id = ?
+             AND ${taskCond.sql}
+             ORDER BY CASE WHEN CAST(t.id AS TEXT) = ? THEN 1 ELSE 0 END DESC
+             LIMIT ?`,
+            [clinicId, clinicId, ...taskCond.params, exactMatch, limit],
+          )
+        : [],
+      canMedical
+        ? db.all(
+            `SELECT mr.id, COALESCE(p.alias,'') || ' · ' || COALESCE(c.full_name,'') AS name, mr.status, mr.created_at, 'medical' AS kind
+             FROM medical_records mr
+             LEFT JOIN pets p ON p.id = mr.pet_id AND p.clinic_id = ?
+             LEFT JOIN clients c ON c.id = mr.client_id AND c.clinic_id = ?
+             WHERE mr.clinic_id = ?
+             AND ${medCond.sql}
+             ORDER BY CASE WHEN CAST(mr.id AS TEXT) = ? THEN 1 ELSE 0 END DESC
+             LIMIT ?`,
+            [clinicId, clinicId, clinicId, ...medCond.params, exactMatch, limit],
+          )
+        : [],
+      canInvoices
+        ? db.all(
+            `SELECT inv.id, COALESCE(c.full_name,'') || ' · #' || inv.id AS name, inv.status, inv.amount, 'invoice' AS kind
+             FROM clinic_invoices inv
+             LEFT JOIN clients c ON c.id = inv.canonical_client_id AND c.clinic_id = ?
+             WHERE inv.subdomain = ?
+             AND ${invCond.sql}
+             ORDER BY CASE WHEN CAST(inv.id AS TEXT) = ? THEN 1 ELSE 0 END DESC
+             LIMIT ?`,
+            [clinicId, subdomain, ...invCond.params, exactMatch, limit],
+          )
+        : [],
     ]);
 
     const items = [
-      ...clients.map(c => ({ ...c, route: `/clients/${c.id}` })),
-      ...pets.map(p => ({ ...p, route: `/pets/${p.id}` })),
-      ...appointments.map(a => ({ ...a, route: `/appointments/${a.id}` })),
-      ...tasks.map(t => ({ ...t, route: `/tasks/${t.id}` })),
-      ...medicalRecords.map(m => ({ ...m, route: `/medical-records/${m.id}` })),
-      ...invoices.map(i => ({ ...i, route: `/billing` })),
+      ...clients.map((c) => ({ ...c, route: `/clients/${c.id}` })),
+      ...pets.map((p) => ({ ...p, route: `/pets/${p.id}` })),
+      ...appointments.map((a) => ({ ...a, route: `/appointments/${a.id}` })),
+      ...tasks.map((t) => ({ ...t, route: `/tasks/${t.id}` })),
+      ...medicalRecords.map((m) => ({ ...m, route: `/medical-records/${m.id}` })),
+      ...invoices.map((i) => ({ ...i, route: `/billing?invoiceId=${i.id}` })),
     ];
 
     res.json({ items });
   } catch (err) {
     console.error("SEARCH ERROR:", err);
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 });
 
@@ -14334,6 +16162,30 @@ app.post("/api/admin/clinics", requireSuperAdmin, async (req, res, next) => {
         "INSERT INTO memberships (account_id, clinic_id, username, role) VALUES (?, ?, ?, 'clinic_owner')",
         [accountResult.lastID, createdClinicId, cleanOwnerEmail]
       );
+      await db.run(
+        `INSERT INTO clinic_branches (subdomain, name, name_normalized, city, address, status)
+         VALUES (?, ?, ?, ?, ?, 'active')`,
+        [
+          targetSubdomain,
+          cleanName,
+          cleanName.toLocaleLowerCase("ru"),
+          String(city || "").trim(),
+          String(address || "").trim(),
+        ],
+      );
+      for (const reason of [
+        ["Первичный прием", "primary", 30, "#0f766e", 10],
+        ["Повторный прием", "follow_up", 30, "#2563eb", 20],
+        ["Вакцинация", "vaccination", 20, "#7c3aed", 30],
+        ["Экстренный прием", "emergency", 60, "#dc2626", 40],
+      ]) {
+        await db.run(
+          `INSERT OR IGNORE INTO appointment_reasons
+           (clinic_id, name, code, default_duration_minutes, color, sort_order)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+          [createdClinicId, ...reason],
+        );
+      }
       await db.exec("COMMIT");
     } catch (err) {
       await db.exec("ROLLBACK");
@@ -14342,6 +16194,7 @@ app.post("/api/admin/clinics", requireSuperAdmin, async (req, res, next) => {
 
     await ensureClinicAccessRoles(createdClinicId);
     await installSystemLayouts(db, createdClinicId);
+    await ensureClinicInventoryDefaults(db, createdClinicId, targetSubdomain);
 
     const clinic = await getClinicDetails(db, createdClinicId);
     res.status(201).json(clinic);
@@ -14430,6 +16283,9 @@ app.get("/api/admin/workers/history", requireSuperAdmin, async (req, res, next) 
 // --- Prometheus Scrape Endpoint (/metrics) ---
 app.get("/metrics", async (req, res) => {
   const token = process.env.HEEW_METRICS_TOKEN;
+  if (IS_PRODUCTION && !token) {
+    return res.status(503).send("Metrics endpoint is not configured");
+  }
   if (token) {
     const auth = req.headers.authorization || "";
     const expected = `Bearer ${token}`;
@@ -14560,60 +16416,63 @@ app.get("/api/admin/incidents", requireSuperAdmin, async (req, res) => {
   }
 });
 
-app.get("/api/admin/incidents/:id", requireSuperAdmin, async (req, res) => {
+app.get("/api/admin/incidents/:id", requireSuperAdmin, async (req, res, next) => {
   try {
     const data = await getIncidentDetails(db, req.params.id);
     if (!data) return res.status(404).json({ error: "Инцидент не найден" });
     res.json(data);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 });
 
-app.post("/api/admin/incidents/:id/acknowledge", requireSuperAdmin, async (req, res) => {
+app.post("/api/admin/incidents/:id/acknowledge", requireSuperAdmin, async (req, res, next) => {
   try {
+    const actorEmail = req.currentUser?.email || req.currentUser?.username || "super_admin";
     const result = await acknowledgeIncident(db, {
       incidentId: req.params.id,
-      userEmail: req.user?.email || "admin@heew.com",
+      userEmail: actorEmail,
     });
     res.json(result);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 });
 
-app.post("/api/admin/incidents/:id/remediate", requireSuperAdmin, async (req, res) => {
+app.post("/api/admin/incidents/:id/remediate", requireSuperAdmin, async (req, res, next) => {
   try {
+    const actorEmail = req.currentUser?.email || req.currentUser?.username || "super_admin";
     const result = await remediateIncident(db, {
       incidentId: req.params.id,
       action: req.body?.action,
-      resolvedBy: req.user?.email || "admin@heew.com",
+      resolvedBy: actorEmail,
     });
     res.json(result);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 });
 
-app.post("/api/admin/incidents/:id/resolve-root-cause", requireSuperAdmin, async (req, res) => {
+app.post("/api/admin/incidents/:id/resolve-root-cause", requireSuperAdmin, async (req, res, next) => {
   try {
+    const actorEmail = req.currentUser?.email || req.currentUser?.username || "super_admin";
     const result = await resolveRootCause(db, {
       incidentId: req.params.id,
-      resolvedBy: req.user?.email || "admin@heew.com",
+      resolvedBy: actorEmail,
       postMortemNotes: req.body?.postMortemNotes,
     });
     res.json(result);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 });
 
-app.post("/api/admin/incidents/simulate", requireSuperAdmin, async (req, res) => {
+app.post("/api/admin/incidents/simulate", requireSuperAdmin, async (req, res, next) => {
   try {
     const result = await registerIncident(db, req.body || {});
     res.json(result);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 });
 
@@ -14736,8 +16595,10 @@ app.post("/api/admin/clinics/:id/ai/credits/topup", requireSuperAdmin, async (re
 });
 
 // 5. Получение списка пользователей (Только Супер Админ)
-app.get(["/api/users", "/api/admin/users"], requireSuperAdmin, async (req, res) => {
+app.get(["/api/users", "/api/admin/users"], requireSuperAdmin, async (req, res, next) => {
   try {
+    const limit = Math.max(1, Math.min(500, Number(req.query.limit) || 500));
+    const offset = Math.max(0, Number(req.query.offset) || 0);
     const users = await db.all(
       `SELECT
          m.id, m.username, m.role, m.is_banned, m.created_at,
@@ -14747,16 +16608,18 @@ app.get(["/api/users", "/api/admin/users"], requireSuperAdmin, async (req, res) 
        FROM memberships m
        JOIN accounts a ON a.id = m.account_id
        LEFT JOIN clinics c ON c.id = m.clinic_id
-       ORDER BY m.id`,
+       ORDER BY m.id
+       LIMIT ? OFFSET ?`,
+      [limit, offset],
     );
     res.json(users);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 });
 
 // 6. Создание пользователя администратором (Только Супер Админ)
-app.post(["/api/users", "/api/admin/users"], requireSuperAdmin, async (req, res) => {
+app.post(["/api/users", "/api/admin/users"], requireSuperAdmin, async (req, res, next) => {
   const { username, subdomain, password, role, name, email } = req.body;
   const targetSubdomain = (subdomain || "").trim().toLowerCase();
 
@@ -14838,12 +16701,12 @@ app.post(["/api/users", "/api/admin/users"], requireSuperAdmin, async (req, res)
       is_banned: 0,
     });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 });
 
 // 7. Редактирование пользователя (Только Супер Админ)
-app.put(["/api/users/:id", "/api/admin/users/:id"], requireSuperAdmin, async (req, res) => {
+app.put(["/api/users/:id", "/api/admin/users/:id"], requireSuperAdmin, async (req, res, next) => {
   const { username, subdomain, password, role, name, email } = req.body;
   const { id } = req.params;
   const targetSubdomain = (subdomain || "").trim().toLowerCase();
@@ -14900,31 +16763,31 @@ app.put(["/api/users/:id", "/api/admin/users/:id"], requireSuperAdmin, async (re
         error: `Логин "${username}" уже занят в поддомене "${targetSubdomain}"`,
       });
 
-    await db.run(
-      "UPDATE memberships SET username = ?, clinic_id = ?, role = ? WHERE id = ?",
-      [username, clinicId, role, id],
+    const nextEmail = normalizeIdentifier(
+      email || (username.includes("@") ? username : user.email),
     );
-    await db.run(
-      "UPDATE accounts SET username = ?, email = ?, name = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-      [
-        username,
-        normalizeIdentifier(
-          email || (username.includes("@") ? username : user.email),
-        ),
-        name,
-        user.account_id,
-      ],
-    );
-    if (password) {
-      await db.run(
-        "UPDATE accounts SET password_hash = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-        [await hashPassword(password), user.account_id],
+    const nextPasswordHash = password ? await hashPassword(password) : null;
+
+    await withTransaction(db, async (tx) => {
+      await tx.run(
+        "UPDATE memberships SET username = ?, clinic_id = ?, role = ? WHERE id = ?",
+        [username, clinicId, role, id],
       );
-      await db.run("DELETE FROM sessions WHERE account_id = ? AND id != ?", [
-        user.account_id,
-        req.session.session_id,
-      ]);
-    }
+      await tx.run(
+        "UPDATE accounts SET username = ?, email = ?, name = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+        [username, nextEmail, name, user.account_id],
+      );
+      if (nextPasswordHash) {
+        await tx.run(
+          "UPDATE accounts SET password_hash = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+          [nextPasswordHash, user.account_id],
+        );
+        await tx.run("DELETE FROM sessions WHERE account_id = ? AND id != ?", [
+          user.account_id,
+          req.session.session_id,
+        ]);
+      }
+    });
 
     res.json({
       id: Number(id),
@@ -14934,12 +16797,12 @@ app.put(["/api/users/:id", "/api/admin/users/:id"], requireSuperAdmin, async (re
       name,
     });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 });
 
 // 8. Удаление пользователя (Только Супер Админ)
-app.delete(["/api/users/:id", "/api/admin/users/:id"], requireSuperAdmin, async (req, res) => {
+app.delete(["/api/users/:id", "/api/admin/users/:id"], requireSuperAdmin, async (req, res, next) => {
   const { id } = req.params;
 
   try {
@@ -14954,25 +16817,28 @@ app.delete(["/api/users/:id", "/api/admin/users/:id"], requireSuperAdmin, async 
         .json({ error: "Вы не можете удалить самого себя" });
     }
 
-    await db.run(
-      "DELETE FROM sessions WHERE membership_id = ? OR impersonator_membership_id = ?",
-      [id, id],
-    );
-    await db.run("DELETE FROM memberships WHERE id = ?", [id]);
-    const membershipsLeft = await db.get(
-      "SELECT COUNT(*) AS count FROM memberships WHERE account_id = ?",
-      [user.account_id],
-    );
-    if (membershipsLeft.count === 0)
-      await db.run("DELETE FROM accounts WHERE id = ?", [user.account_id]);
+    await withTransaction(db, async (tx) => {
+      await tx.run(
+        "DELETE FROM sessions WHERE membership_id = ? OR impersonator_membership_id = ?",
+        [id, id],
+      );
+      await tx.run("DELETE FROM memberships WHERE id = ?", [id]);
+      const membershipsLeft = await tx.get(
+        "SELECT COUNT(*) AS count FROM memberships WHERE account_id = ?",
+        [user.account_id],
+      );
+      if (membershipsLeft.count === 0) {
+        await tx.run("DELETE FROM accounts WHERE id = ?", [user.account_id]);
+      }
+    });
     res.json({ success: true, message: "Пользователь удален" });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 });
 
 // 9. Бан пользователя (Только Супер Админ)
-app.post(["/api/users/:id/ban", "/api/admin/users/:id/ban"], requireSuperAdmin, async (req, res) => {
+app.post(["/api/users/:id/ban", "/api/admin/users/:id/ban"], requireSuperAdmin, async (req, res, next) => {
   const { id } = req.params;
 
   try {
@@ -15004,12 +16870,12 @@ app.post(["/api/users/:id/ban", "/api/admin/users/:id/ban"], requireSuperAdmin, 
           : "Пользователь разблокирован",
     });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 });
 
 // 10. Имперсонация
-app.post("/api/auth/impersonate/:id", requireSuperAdmin, async (req, res) => {
+app.post("/api/auth/impersonate/:id", requireSuperAdmin, async (req, res, next) => {
   const { id } = req.params;
 
   try {
@@ -15038,11 +16904,11 @@ app.post("/api/auth/impersonate/:id", requireSuperAdmin, async (req, res) => {
       user: toPublicUser(targetUser),
     });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 });
 
-app.post("/api/auth/impersonate-clinic/:clinicId", requireSuperAdmin, async (req, res) => {
+app.post("/api/auth/impersonate-clinic/:clinicId", requireSuperAdmin, async (req, res, next) => {
   const { clinicId } = req.params;
   try {
     let ownerMembership = await db.get(
@@ -15053,9 +16919,9 @@ app.post("/api/auth/impersonate-clinic/:clinicId", requireSuperAdmin, async (req
     );
 
     if (!ownerMembership) {
-      // Fallback: любой активный сотрудник клиники
+      // Fallback: любой активный сотрудник клиники (не клиент портала)
       const anyStaff = await db.get(
-        `SELECT id as membership_id FROM memberships WHERE clinic_id = ? AND is_banned = 0 LIMIT 1`,
+        `SELECT id as membership_id FROM memberships WHERE clinic_id = ? AND is_banned = 0 AND role != 'client' LIMIT 1`,
         [clinicId]
       );
       if (!anyStaff) {
@@ -15081,7 +16947,7 @@ app.post("/api/auth/impersonate-clinic/:clinicId", requireSuperAdmin, async (req
       user: toPublicUser(targetUser),
     });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 });
 
@@ -15111,6 +16977,91 @@ app.post("/api/auth/stop-impersonation", requireSession, async (req, res) => {
     [req.session.session_id],
   );
   res.json({ user: toPublicUser(originalAdmin) });
+});
+
+app.get("/api/client-portal/overview", requireSession, async (req, res, next) => {
+  try {
+    if (req.currentUser.role !== "client") {
+      return res.status(403).json({ error: "Доступно только клиентам клиники" });
+    }
+    const clinicId = req.currentUser.clinic_id;
+    const subdomain = req.currentUser.subdomain;
+    const account = await db.get("SELECT email, phone, name FROM accounts WHERE id = ?", [
+      req.currentUser.account_id,
+    ]);
+    const email = String(account?.email || "").trim().toLowerCase();
+    const phoneNorm = normalizePhone(account?.phone || "");
+
+    let clientRow = null;
+    if (email) {
+      clientRow = await db.get(
+        "SELECT id, full_name AS fullName, phone, email FROM clients WHERE clinic_id = ? AND lower(email) = ? AND status = 'active' LIMIT 1",
+        [clinicId, email],
+      );
+    }
+    if (!clientRow && phoneNorm) {
+      clientRow = await db.get(
+        "SELECT id, full_name AS fullName, phone, email FROM clients WHERE clinic_id = ? AND phone_normalized = ? AND status = 'active' LIMIT 1",
+        [clinicId, phoneNorm],
+      );
+    }
+
+    const clinic = await db.get(
+      "SELECT id, name, city, address, subdomain FROM clinics WHERE id = ?",
+      [clinicId],
+    );
+    if (!clientRow) {
+      return res.json({
+        clinic,
+        client: null,
+        pets: [],
+        appointments: [],
+        vaccinations: [],
+        invoices: [],
+      });
+    }
+
+    const [pets, appointments, vaccinations, invoices] = await Promise.all([
+      db.all(
+        `SELECT id, alias, type, breed, sex, birthday, weight, color, chip_number AS chipNumber
+         FROM pets WHERE clinic_id = ? AND client_id = ? AND status = 'active' ORDER BY alias`,
+        [clinicId, clientRow.id],
+      ),
+      db.all(
+        `SELECT a.id, a.appointment_at AS appointmentAt, a.status, a.reason, a.doctor_name AS doctorName,
+                COALESCE(p.alias, a.pet_name) AS petName, COALESCE(b.name, '') AS branchName
+         FROM clinic_appointments a
+         LEFT JOIN pets p ON p.id = a.pet_id
+         LEFT JOIN clinic_branches b ON b.id = a.clinic_id
+         WHERE a.subdomain = ? AND a.canonical_client_id = ?
+         ORDER BY datetime(a.appointment_at) DESC LIMIT 30`,
+        [subdomain, clientRow.id],
+      ),
+      db.all(
+        `SELECT vr.id, p.alias AS petName, COALESCE(vc.name, 'Вакцинация') AS vaccineName,
+                vr.administered_at AS administeredAt, vr.next_due_at AS nextDueAt, 'completed' AS status
+         FROM vaccination_records vr
+         JOIN pets p ON p.id = vr.pet_id
+         LEFT JOIN vaccine_catalog vc ON vc.id = vr.vaccine_id
+         WHERE vr.clinic_id = ? AND p.client_id = ? AND COALESCE(vr.status, 'active') != 'cancelled'
+         ORDER BY datetime(vr.administered_at) DESC LIMIT 30`,
+        [clinicId, clientRow.id],
+      ),
+      db.all(
+        `SELECT i.id, i.invoice_date AS invoiceDate, i.amount, i.paid_amount AS paidAmount, i.status,
+                COALESCE(p.alias, '') AS petName
+         FROM clinic_invoices i
+         LEFT JOIN pets p ON p.id = i.pet_id
+         WHERE i.subdomain = ? AND i.canonical_client_id = ?
+         ORDER BY datetime(i.invoice_date) DESC LIMIT 30`,
+        [subdomain, clientRow.id],
+      ),
+    ]);
+
+    res.json({ clinic, client: clientRow, pets, appointments, vaccinations, invoices });
+  } catch (err) {
+    next(err);
+  }
 });
 
 registerMangoRoutes({ app, getDb: () => db, requirePermission, clinicDayRange });

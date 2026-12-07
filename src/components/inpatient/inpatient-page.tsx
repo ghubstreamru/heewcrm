@@ -1,174 +1,1389 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  Activity, ArrowLeft, BadgeCheck, Bed, Box, Building2, CalendarClock, Check, CheckCheck, CheckCircle2, ClipboardList, Clock,
-  ClockAlert, Coins, DoorOpen, Droplets, Fence, FileCheck, Flame, Gauge, Grid3x3, HeartPulse, Inbox, Loader2,
-  Monitor, NotebookPen, PawPrint, Pill, Plus, RefreshCw, Scissors, Settings2, ShieldAlert, Stethoscope, Syringe,
-  TriangleAlert, UserRound, Utensils, Weight, Wind, X,
+  Building2,
+  CalendarClock,
+  Check,
+  Clock,
+  ClockAlert,
+  Flame,
+  HeartPulse,
+  Loader2,
+  Play,
+  Plus,
+  Search,
+  ShieldAlert,
+  Stethoscope,
+  TriangleAlert,
+  Wind,
+  Wrench,
+  X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/context/auth-context";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Textarea } from "@/components/ui/textarea";
-import { cn } from "@/lib/utils";
-import { formatClinicDate, formatClinicDateTime } from "@/lib/clinic-time";
 import { AnimalTypeIcon } from "@/components/clients/animal-type-icon";
 import { animalTypeLabel } from "@/components/clients/animal-type-data";
+import { formatClinicDateTime } from "@/lib/clinic-time";
+import { cn } from "@/lib/utils";
+import { AdmissionWorkspace } from "./admission-workspace";
+import { RegistryDrawers } from "./inpatient-drawers";
+import {
+  EmptyPanel,
+  OrderTypeIcon,
+  Pick,
+  PlaceIcon,
+  SlideOverDrawer,
+  StatusDot,
+  api,
+  careLabels,
+  formatClinicTimeOnly,
+  formatStayDuration,
+  labelOf,
+  operationalLabels,
+  orderLabels,
+  patch,
+  placeLabels,
+  pluralizeRu,
+  post,
+  statusLabels,
+  toLocalDateTimeInput,
+  wardLabels,
+  type AdmissionList,
+  type Navigate,
+  type Place,
+  type PrnOrder,
+  type References,
+  type ShiftOccurrence,
+  type Ward,
+} from "./inpatient-shared";
 
-type Navigate = (path:string)=>void;
-type Option = { id:string|number; name:string; [key:string]:unknown };
-type Place = { id:string;wardId:string;wardName:string;branchId:number;name:string;placeType:string;status:string;operationalStatus:string;hasOxygen:boolean;hasHeating:boolean;isIsolation:boolean;admissionId:string|null;admissionNumber:number|null;petId:number|null;petName:string;petType:string;petBreed:string;clientName:string;careLevel:string|null;doctorName:string;admittedAt:string|null;reservationId:string|null };
-type Ward = {id:string;branchId:number;branchName:string;name:string;wardType:string;status:string;operationalStatus:string;capacity:number;occupied:number;reserved:number};
-type AdmissionList = {id:string;displayNumber:number;status:string;admittedAt:string;expectedDischargeAt:string|null;careLevel:string;petName:string;petType:string;petBreed:string;clientName:string;branchName:string;doctorName:string;placeName:string;wardName:string};
-type References = {branches:Option[];staff:Option[];patients:Array<{id:number;alias:string;petType:string;petBreed:string;clientId:number;clientName:string}>;services:Array<{id:number;name:string;basePrice:number}>;warehouses:Array<{id:string;name:string;branchId:number}>;tariffs:Array<{id:string;branchId:number;name:string;careLevel:string;billingMode:string;unitPrice:number}>;places:Array<{id:string;name:string;wardName:string;branchId:number}>;invoices:Array<{id:number;petId:number;amount:number}>};
-type Detail = { admission:Record<string,any>;placements:Array<Record<string,any>>;responsibleHistory:Array<Record<string,any>>;handovers:Array<Record<string,any>>;orders:Array<Record<string,any>>;occurrences:Array<Record<string,any>>;observations:Array<Record<string,any>>;charges:Array<Record<string,any>>;discharges:Array<Record<string,any>> };
+type RegistryTab = "board" | "shift" | "patients" | "settings";
+type PlaceFilter = "all" | "occupied" | "free" | "reserved" | "maintenance";
+type ShiftScope = "today" | "overdue" | "scheduled";
+type PatientStatusFilter = "active" | "discharge_ready" | "discharged" | "all";
 
-const statusLabels:Record<string,string>={admitted:"В стационаре",discharge_ready:"Готов к выписке",discharged:"Выписан",transferred_out:"Переведён",scheduled:"Запланировано",completed:"Выполнено",skipped:"Пропущено",cancelled:"Отменено",active:"Активно",stopped:"Остановлено"};
-const careLabels:Record<string,string>={standard:"Стандартный уход",enhanced:"Усиленное наблюдение",intensive:"Интенсивная терапия"};
-const orderLabels:Record<string,string>={medication:"Препарат",procedure:"Процедура",nutrition:"Питание",monitoring:"Контроль показателей"};
-const observationLabels:Record<string,string>={vitals:"Жизненные показатели",nutrition:"Питание",output:"Диурез и выделения",nursing_note:"Сестринская запись"};
-const wardLabels:Record<string,string>={general:"Общая палата",intensive:"Интенсивная терапия",infectious:"Инфекционная палата",quarantine:"Карантин"};
-const placeLabels:Record<string,string>={cage:"Клетка",box:"Бокс",pen:"Вольер",oxygen_box:"Кислородный бокс"};
-const eventLabels:Record<string,string>={admission:"Поступление",transfer:"Перевод"};
-const severityLabels:Record<string,string>={normal:"Обычное",important:"Важное",critical:"Критическое"};
-const label=(labels:Record<string,string>,value:unknown,fallback="Не указано")=>labels[String(value||"")]||fallback;
-
-const placeIcons:Record<string,typeof Box>={cage:Grid3x3,box:Box,pen:Fence,oxygen_box:Wind};
-const orderIcons:Record<string,typeof Pill>={medication:Pill,procedure:Scissors,nutrition:Utensils,monitoring:Monitor};
-const observationIcons:Record<string,typeof Activity>={vitals:Activity,nutrition:Utensils,output:Droplets,nursing_note:NotebookPen};
-
-async function api<T>(url:string,options?:RequestInit):Promise<T>{const response=await fetch(url,{...options,headers:{"Content-Type":"application/json",...(options?.headers||{})}});const body=await response.json().catch(()=>({}));if(!response.ok)throw new Error(body.error?.message||body.message||"Не удалось выполнить действие");return body;}
-const post=(url:string,body:unknown)=>api(url,{method:"POST",body:JSON.stringify(body)});
-function Badge({children,tone="neutral"}:{children:any;tone?:"neutral"|"green"|"amber"|"red"|"blue"}){return <span className={cn("inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium",tone==="green"&&"bg-emerald-100 text-emerald-800",tone==="amber"&&"bg-amber-100 text-amber-800",tone==="red"&&"bg-rose-100 text-rose-800",tone==="blue"&&"bg-sky-100 text-sky-800",tone==="neutral"&&"bg-muted text-muted-foreground")}>{children}</span>}
-function Empty({text}:{text:string}){return <div className="grid min-h-40 place-items-center rounded-xl border border-dashed p-8 text-center text-sm text-muted-foreground">{text}</div>}
-function Field({label,children}:{label:string;children:any}){return <div className="space-y-1.5"><Label>{label}</Label>{children}</div>}
-function Pick({value,onChange,placeholder,items}:{value:string;onChange:(value:string)=>void;placeholder:string;items:Array<{value:string;label:string}>}){const selected=items.find(item=>item.value===value);return <Select value={value} onValueChange={(next)=>onChange(String(next||""))}><SelectTrigger><SelectValue placeholder={placeholder}>{selected?.label||placeholder}</SelectValue></SelectTrigger><SelectContent>{items.map(item=><SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>)}</SelectContent></Select>}
-function FormDialog({open,onOpenChange,title,description,children,onSubmit,submit="Сохранить",busy=false}:{open:boolean;onOpenChange:(v:boolean)=>void;title:string;description:string;children:any;onSubmit:()=>void;submit?:string;busy?:boolean}){return <Dialog open={open} onOpenChange={onOpenChange}><DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-xl"><DialogHeader><DialogTitle>{title}</DialogTitle><DialogDescription>{description}</DialogDescription></DialogHeader><div className="grid gap-4 py-1">{children}</div><DialogFooter><Button variant="outline" onClick={()=>onOpenChange(false)}>Отмена</Button><Button disabled={busy} onClick={onSubmit}>{busy&&<Loader2 className="animate-spin"/>}{submit}</Button></DialogFooter></DialogContent></Dialog>}
-
-function SpeciesAvatar({type,className,iconClassName}:{type?:string;className?:string;iconClassName?:string}){return <AnimalTypeIcon type={type} className={className} iconClassName={iconClassName}/>;}
-function PlaceIcon({type,className}:{type?:string;className?:string}){const Icon=placeIcons[String(type||"")]||Box;return <Icon className={className||"size-4"}/>;}
-function OrderTypeIcon({type,className}:{type?:string;className?:string}){const Icon=orderIcons[String(type||"")]||Pill;return <Icon className={className||"size-4"}/>;}
-function ObservationTypeIcon({type,className}:{type?:string;className?:string}){const Icon=observationIcons[String(type||"")]||Activity;return <Icon className={className||"size-4"}/>;}
-function relativeDay(value:string){
-  const today=formatClinicDate(new Date());
-  const date=formatClinicDate(value);
-  if(date===today)return "Сегодня";
-  const yesterday=new Date(Date.now()-86400000);
-  if(date===formatClinicDate(yesterday))return "Вчера";
-  return date;
+export function InpatientPage({ admissionId, navigate }: { admissionId?: string | null; navigate: Navigate }) {
+  if (admissionId) return <AdmissionWorkspace id={admissionId} navigate={navigate} />;
+  return <InpatientRegistry navigate={navigate} />;
 }
-function groupByDay<T>(items:T[],getDate:(item:T)=>string|null):Array<{key:string;label:string;items:T[]}>{
-  const groups:Array<{key:string;label:string;items:T[]}>=[];
-  const map=new Map<string,{key:string;label:string;items:T[]}>();
-  for(const item of items){
-    const at=getDate(item);
-    const key=at?formatClinicDate(at):"__fallback__";
-    const lkey=at?relativeDay(at):"Без даты";
-    let group=map.get(key);
-    if(!group){group={key,label:lkey,items:[]};map.set(key,group);groups.push(group);}
-    group.items.push(item);
+
+function KpiCell({
+  label,
+  value,
+  sub,
+  danger,
+  accent,
+  active,
+  onClick,
+}: {
+  label: string;
+  value: number | string;
+  sub?: string;
+  danger?: boolean;
+  accent?: boolean;
+  active?: boolean;
+  onClick?: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={cn(
+        "flex flex-col items-start justify-between px-4 py-3.5 text-left transition-colors hover:bg-[#FAFBFB]",
+        active && "bg-[#FAFBFB]",
+      )}
+    >
+      <span className="text-xs font-medium text-[#525866]">{label}</span>
+      <div className="mt-1.5 flex items-baseline gap-2">
+        <span
+          className={cn(
+            "font-heading text-2xl font-semibold tracking-[-0.025em] tabular-nums",
+            danger ? "text-[#B42318]" : accent ? "text-[#0F766E]" : "text-[#111318]",
+          )}
+        >
+          {value}
+        </span>
+        {sub ? <span className="text-xs text-[#868C98] tabular-nums">{sub}</span> : null}
+      </div>
+    </button>
+  );
+}
+
+function InpatientRegistry({ navigate }: { navigate: Navigate }) {
+  const { user } = useAuth();
+  const permissions = useMemo(() => new Set(user?.permissions || []), [user?.permissions]);
+  const canAdmit = permissions.has("hospital.admissions.manage");
+  const canSettings = permissions.has("hospital.settings.manage");
+  const canExecute = permissions.has("hospital.execute");
+
+  const [board, setBoard] = useState<{ wards: Ward[]; places: Place[] }>({ wards: [], places: [] });
+  const [list, setList] = useState<AdmissionList[]>([]);
+  const [shiftItems, setShiftItems] = useState<ShiftOccurrence[]>([]);
+  const [prnOrders, setPrnOrders] = useState<PrnOrder[]>([]);
+  const [refs, setRefs] = useState<References | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+
+  const [tab, setTab] = useState<RegistryTab>("board");
+  const [branchFilter, setBranchFilter] = useState("all");
+  const [placeFilter, setPlaceFilter] = useState<PlaceFilter>("all");
+  const [search, setSearch] = useState("");
+  const [shiftScope, setShiftScope] = useState<ShiftScope>("today");
+  const [shiftOrderType, setShiftOrderType] = useState("all");
+  const [patientFilter, setPatientFilter] = useState<PatientStatusFilter>("active");
+
+  const [dialog, setDialog] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [form, setForm] = useState<Record<string, string>>({});
+  const [skipTarget, setSkipTarget] = useState<string | null>(null);
+  const [skipReason, setSkipReason] = useState("");
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const [b, l, r, s] = await Promise.all([
+        api<{ wards: Ward[]; places: Place[] }>("/api/inpatient/board"),
+        api<{ items: AdmissionList[] }>("/api/inpatient/admissions?status=all&limit=100"),
+        api<References>("/api/inpatient/references"),
+        api<{ items: ShiftOccurrence[]; prnOrders: PrnOrder[] }>("/api/inpatient/occurrences?scope=today"),
+      ]);
+      setBoard(b);
+      setList(l.items);
+      setRefs(r);
+      setShiftItems(s.items || []);
+      setPrnOrders(s.prnOrders || []);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Ошибка загрузки стационара");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const freePlaces = useMemo(
+    () =>
+      board.places.filter(
+        (item) =>
+          item.status === "active" &&
+          item.operationalStatus === "available" &&
+          !item.admissionId &&
+          !item.reservationId,
+      ),
+    [board.places],
+  );
+
+  const activeAdmissions = useMemo(
+    () => list.filter((item) => ["admitted", "discharge_ready"].includes(item.status)),
+    [list],
+  );
+
+  const totalCapacity = useMemo(
+    () => board.places.filter((p) => p.status === "active").length,
+    [board.places],
+  );
+  const occupiedCount = useMemo(
+    () => board.places.filter((p) => Boolean(p.admissionId)).length,
+    [board.places],
+  );
+  const occupancyPct = totalCapacity > 0 ? Math.round((occupiedCount / totalCapacity) * 100) : 0;
+
+  const totalOverdue = useMemo(
+    () => board.places.reduce((sum, p) => sum + Number(p.overdueCount || 0), 0),
+    [board.places],
+  );
+  const readyForDischargeCount = useMemo(
+    () => activeAdmissions.filter((x) => x.status === "discharge_ready").length,
+    [activeAdmissions],
+  );
+
+  const open = (kind: string, defaults: Record<string, string> = {}) => {
+    setForm(defaults);
+    setDialog(kind);
+  };
+
+  const submit = async (kind: string) => {
+    if (!refs) return;
+    setBusy(true);
+    try {
+      if (kind === "ward") {
+        await post("/api/inpatient/wards", {
+          branchId: Number(form.branchId),
+          name: form.name,
+          wardType: form.wardType || "general",
+          description: form.description,
+        });
+      }
+      if (kind === "place") {
+        await post("/api/inpatient/places", {
+          wardId: form.wardId,
+          name: form.name,
+          placeType: form.placeType || "cage",
+          hasOxygen: form.hasOxygen === "yes",
+          hasHeating: form.hasHeating === "yes",
+          isIsolation: form.isIsolation === "yes",
+          maxWeight: form.maxWeight || null,
+          note: form.note,
+        });
+      }
+      if (kind === "place_status") {
+        await patch(`/api/inpatient/places/${form.placeId}/status`, {
+          operationalStatus: form.operationalStatus || "available",
+          note: form.note || "",
+        });
+      }
+      if (kind === "reservation") {
+        const patient = refs.patients.find((item) => String(item.id) === form.petId);
+        const selected = freePlaces.find((item) => item.id === form.placeId);
+        await post("/api/inpatient/reservations", {
+          branchId: selected?.branchId,
+          placeId: form.placeId,
+          petId: Number(form.petId),
+          clientId: patient?.clientId,
+          startsAt: form.startsAt ? new Date(form.startsAt).toISOString() : new Date().toISOString(),
+          endsAt: form.endsAt ? new Date(form.endsAt).toISOString() : null,
+          priority: form.priority || "normal",
+          reason: form.reason,
+        });
+      }
+      if (kind === "cancel_reservation") {
+        await post(`/api/inpatient/reservations/${form.reservationId}/cancel`, {
+          reason: form.reason,
+        });
+      }
+      if (kind === "tariff") {
+        await post("/api/inpatient/tariffs", {
+          branchId: Number(form.branchId),
+          name: form.name,
+          careLevel: form.careLevel || "standard",
+          serviceId: Number(form.serviceId),
+          billingMode: form.billingMode || "rolling_24h",
+          unitPrice: Number(form.unitPrice),
+          minimumUnits: 1,
+          graceMinutes: 0,
+        });
+      }
+      if (kind === "admission") {
+        const patient = refs.patients.find((item) => String(item.id) === form.petId);
+        await post("/api/inpatient/admissions", {
+          petId: Number(form.petId),
+          clientId: patient?.clientId,
+          branchId: Number(form.branchId),
+          placeId: form.placeId,
+          reservationId: form.reservationId || null,
+          responsibleId: Number(form.responsibleId),
+          admittedAt: form.admittedAt ? new Date(form.admittedAt).toISOString() : new Date().toISOString(),
+          expectedDischargeAt: form.expectedDischargeAt ? new Date(form.expectedDischargeAt).toISOString() : null,
+          reason: form.reason,
+          diagnosisSummary: form.diagnosisSummary,
+          careLevel: form.careLevel || "standard",
+          isolationMode: form.isolationMode || "none",
+          admissionWeight: form.admissionWeight || null,
+          tariffId: form.tariffId || null,
+          invoiceId: form.invoiceId ? Number(form.invoiceId) : null,
+        });
+      }
+      toast.success("Стационар обновлён");
+      setDialog(null);
+      await load();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Не удалось сохранить");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const completeShiftOccurrence = async (occurrenceId: string, status: "complete" | "skip", reasonOverride?: string) => {
+    if (status === "skip" && reasonOverride === undefined) {
+      setSkipTarget(occurrenceId);
+      setSkipReason("");
+      return;
+    }
+    setBusy(true);
+    try {
+      await post(
+        `/api/inpatient/occurrences/${occurrenceId}/${status}`,
+        status === "skip"
+          ? { reason: (reasonOverride || "Пропущено по решению врача").trim() }
+          : { note: "Выполнено по листу смены" },
+      );
+      toast.success(status === "skip" ? "Пропуск отмечен" : "Назначение выполнено");
+      setSkipTarget(null);
+      setSkipReason("");
+      await load();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Ошибка выполнения");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const triggerShiftPrn = async (orderId: string) => {
+    setBusy(true);
+    try {
+      const created = await post<{ id: string }>(`/api/inpatient/orders/${orderId}/prn`, {});
+      await post(`/api/inpatient/occurrences/${created.id}/complete`, { note: "Выполнено по необходимости" });
+      toast.success("Назначение по необходимости выполнено");
+      await load();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Не удалось выполнить");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const queryNorm = search.trim().toLowerCase();
+
+  const filteredWards = useMemo(() => {
+    return board.wards
+      .filter((w) => branchFilter === "all" || String(w.branchId) === branchFilter)
+      .map((ward) => {
+        const places = board.places.filter((p) => {
+          if (p.wardId !== ward.id) return false;
+          if (placeFilter === "occupied" && !p.admissionId) return false;
+          if (placeFilter === "free" && (p.admissionId || p.reservationId || p.operationalStatus !== "available"))
+            return false;
+          if (placeFilter === "reserved" && (!p.reservationId || p.admissionId)) return false;
+          if (placeFilter === "maintenance" && p.operationalStatus === "available") return false;
+          if (queryNorm) {
+            const hay = `${p.name} ${p.petName} ${p.clientName} ${p.doctorName} ${p.diagnosisSummary} ${ward.name}`.toLowerCase();
+            if (!hay.includes(queryNorm)) return false;
+          }
+          return true;
+        });
+        return { ward, places };
+      })
+      .filter(({ places }) => places.length > 0 || (placeFilter === "all" && !queryNorm));
+  }, [board.wards, board.places, branchFilter, placeFilter, queryNorm]);
+
+  const filteredShiftItems = useMemo(() => {
+    const now = Date.now();
+    return shiftItems.filter((item) => {
+      if (branchFilter !== "all" && String(item.branchId) !== branchFilter) return false;
+      if (shiftOrderType !== "all" && item.orderType !== shiftOrderType) return false;
+      const isOverdue = item.status === "scheduled" && item.scheduledAt && new Date(item.scheduledAt).getTime() < now;
+      if (shiftScope === "overdue" && !isOverdue) return false;
+      if (shiftScope === "scheduled" && item.status !== "scheduled") return false;
+      if (queryNorm) {
+        const hay = `${item.petName} ${item.clientName} ${item.title} ${item.wardName || ""} ${item.placeName || ""}`.toLowerCase();
+        if (!hay.includes(queryNorm)) return false;
+      }
+      return true;
+    });
+  }, [shiftItems, branchFilter, shiftOrderType, shiftScope, queryNorm]);
+
+  const filteredPatients = useMemo(() => {
+    return list.filter((item) => {
+      if (patientFilter === "active" && !["admitted", "discharge_ready"].includes(item.status)) return false;
+      if (patientFilter === "discharge_ready" && item.status !== "discharge_ready") return false;
+      if (patientFilter === "discharged" && !["discharged", "transferred_out"].includes(item.status)) return false;
+      if (queryNorm) {
+        const hay = `${item.petName} ${item.clientName} ${item.doctorName} ${item.wardName || ""} ${item.placeName || ""}`.toLowerCase();
+        if (!hay.includes(queryNorm)) return false;
+      }
+      return true;
+    });
+  }, [list, patientFilter, queryNorm]);
+
+  if (loading) {
+    return (
+      <div className="flex min-h-72 items-center justify-center gap-2 text-sm text-[#525866]">
+        <Loader2 className="size-4 animate-spin" />
+        Загружаем стационар...
+      </div>
+    );
   }
-  return groups;
-}
-function VitalTile({name,value,unit,icon}:{name:string;value:string|number|null;unit?:string;icon?:ReactNode}){if(value===null||value===undefined||value==="")return null;return <div className="rounded-lg border bg-background/60 px-2.5 py-2"><div className="flex items-center gap-1 text-[0.7rem] text-muted-foreground">{icon}{name}</div><div className="mt-0.5 text-sm font-semibold tabular-nums">{String(value).replace(".",",")}{unit}</div></div>;}
-function Metric({label,value,icon}:{label:string;value:number;icon?:ReactNode}){return <Card><CardContent className="flex items-center justify-between gap-3 p-4"><div><p className="text-xs text-muted-foreground">{label}</p><p className="mt-1 text-2xl font-semibold tabular-nums">{value}</p></div>{icon&&<span className="text-muted-foreground">{icon}</span>}</CardContent></Card>}
-export function InpatientPage({admissionId,navigate}:{admissionId?:string|null;navigate:Navigate}){
-  if(admissionId)return <AdmissionWorkspace id={admissionId} navigate={navigate}/>;
-  return <InpatientRegistry navigate={navigate}/>;
-}
 
-function InpatientRegistry({navigate}:{navigate:Navigate}){
-  const {user}=useAuth();
-  const permissions=useMemo(()=>new Set(user?.permissions||[]),[user?.permissions]),canAdmit=permissions.has("hospital.admissions.manage"),canSettings=permissions.has("hospital.settings.manage");
-  const [board,setBoard]=useState<{wards:Ward[];places:Place[]}>({wards:[],places:[]}),[list,setList]=useState<AdmissionList[]>([]),[refs,setRefs]=useState<References|null>(null),[loading,setLoading]=useState(true),[error,setError]=useState(""),[tab,setTab]=useState("board"),[dialog,setDialog]=useState<string|null>(null),[busy,setBusy]=useState(false),[form,setForm]=useState<Record<string,string>>({});
-  const load=useCallback(async()=>{setLoading(true);setError("");try{const [b,l,r]=await Promise.all([api<{wards:Ward[];places:Place[]}>("/api/inpatient/board"),api<{items:AdmissionList[]}>("/api/inpatient/admissions?status=all&limit=100"),api<References>("/api/inpatient/references")]);setBoard(b);setList(l.items);setRefs(r);}catch(e){setError(e instanceof Error?e.message:"Ошибка загрузки");}finally{setLoading(false);}},[]);
-  useEffect(()=>{void load();},[load]);
-  const freePlaces=board.places.filter(item=>item.status==="active"&&item.operationalStatus==="available"&&!item.admissionId&&!item.reservationId);
-  const scheduled=useMemo(()=>list.filter(item=>["admitted","discharge_ready"].includes(item.status)).sort((a,b)=>a.admittedAt.localeCompare(b.admittedAt)),[list]);
-  const change=(key:string)=>(event:any)=>setForm(v=>({...v,[key]:event.target.value}));
-  const open=(kind:string,defaults:Record<string,string>={})=>{setForm(defaults);setDialog(kind)};
-  const submit=async(kind:string)=>{if(!refs)return;setBusy(true);try{
-    if(kind==="ward")await post("/api/inpatient/wards",{branchId:Number(form.branchId),name:form.name,wardType:form.wardType||"general",description:form.description});
-    if(kind==="place")await post("/api/inpatient/places",{wardId:form.wardId,name:form.name,placeType:form.placeType||"cage",hasOxygen:form.hasOxygen==="yes",isIsolation:form.isIsolation==="yes",maxWeight:form.maxWeight||null,note:form.note});
-    if(kind==="reservation"){const patient=refs.patients.find(item=>String(item.id)===form.petId),selected=freePlaces.find(item=>item.id===form.placeId);await post("/api/inpatient/reservations",{branchId:selected?.branchId,placeId:form.placeId,petId:Number(form.petId),clientId:patient?.clientId,startsAt:form.startsAt,endsAt:form.endsAt||null,priority:form.priority||"normal",reason:form.reason});}
-    if(kind==="tariff")await post("/api/inpatient/tariffs",{branchId:Number(form.branchId),name:form.name,careLevel:form.careLevel||"standard",serviceId:Number(form.serviceId),billingMode:form.billingMode||"hourly",unitPrice:Number(form.unitPrice),minimumUnits:1,graceMinutes:0});
-    if(kind==="admission"){const patient=refs.patients.find(item=>String(item.id)===form.petId);await post("/api/inpatient/admissions",{petId:Number(form.petId),clientId:patient?.clientId,branchId:Number(form.branchId),placeId:form.placeId,responsibleId:Number(form.responsibleId),admittedAt:form.admittedAt||new Date().toISOString(),expectedDischargeAt:form.expectedDischargeAt||null,reason:form.reason,diagnosisSummary:form.diagnosisSummary,careLevel:form.careLevel||"standard",isolationMode:form.isolationMode||"none",admissionWeight:form.admissionWeight||null,tariffId:form.tariffId||null,invoiceId:form.invoiceId||null});}
-    toast.success("Стационар обновлён");setDialog(null);await load();
-  }catch(e){toast.error(e instanceof Error?e.message:"Не удалось сохранить");}finally{setBusy(false)}};
-  if(loading)return <div className="grid min-h-72 place-items-center text-sm text-muted-foreground"><Loader2 className="mr-2 animate-spin"/>Загружаем стационар…</div>;
-  if(error)return <Empty text={error}/>;
-  return <div className="space-y-5">
-    <div className="flex flex-wrap items-start justify-between gap-3"><div><h1 className="flex items-center gap-2 text-2xl font-semibold"><PawPrint className="size-6 text-muted-foreground"/>Стационар</h1><p className="text-sm text-muted-foreground">Размещение, назначения, наблюдения и выписка</p></div><div className="flex flex-wrap gap-2"><Button variant="outline" onClick={()=>void load()}><RefreshCw/>Обновить</Button>{canAdmit&&<Button variant="outline" disabled={!freePlaces.length} onClick={()=>open("reservation",{startsAt:new Date().toISOString().slice(0,16)})}><CalendarClock/>Зарезервировать</Button>}{canAdmit&&<Button disabled={!freePlaces.length} onClick={()=>open("admission",{admittedAt:new Date().toISOString().slice(0,16)})}><Plus/>Принять пациента</Button>}</div></div>
-    <div className="grid gap-3 sm:grid-cols-3"><Metric label="Пациентов сейчас" value={scheduled.length} icon={<PawPrint className="size-5"/>}/><Metric label="Свободных мест" value={freePlaces.length} icon={<Bed className="size-5"/>}/><Metric label="К выписке" value={scheduled.filter(x=>x.status==="discharge_ready").length} icon={<FileCheck className="size-5"/>}/></div>
-    <Tabs value={tab} onValueChange={(value)=>setTab(String(value))}><TabsList className="max-w-full overflow-x-auto"><TabsTrigger value="board"><Bed/>Размещение</TabsTrigger><TabsTrigger value="patients"><UserRound/>Пациенты</TabsTrigger>{canSettings&&<TabsTrigger value="settings"><Settings2/>Настройки</TabsTrigger>}</TabsList>
-      <TabsContent value="board" className="space-y-4">{board.wards.length===0?<Empty text="Палаты ещё не настроены. Создайте палату и физические места."/>:board.wards.map(ward=><section key={ward.id} className="space-y-2"><div className="flex items-center justify-between gap-3"><div className="flex min-w-0 items-center gap-2"><h2 className="font-semibold">{ward.name}</h2><PlaceIcon type={ward.wardType} className="size-4 text-muted-foreground"/></div><div className="flex items-center gap-2"><p className="text-xs text-muted-foreground">{ward.branchName} · {label(wardLabels,ward.wardType,"Палата")} · {ward.occupied} из {ward.capacity} занято</p><Badge tone={ward.operationalStatus==="available"?"green":"amber"}>{ward.operationalStatus==="available"?"Доступна":"Недоступна"}</Badge></div></div><div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">{board.places.filter(p=>p.wardId===ward.id).map(item=><button key={item.id} disabled={!item.admissionId} onClick={()=>item.admissionId&&navigate(`/hospital/${item.admissionId}`)} className={cn("min-h-32 rounded-xl border p-4 text-left transition",item.admissionId?"border-sky-200 bg-sky-50 hover:border-sky-400":"bg-card",item.reservationId&&!item.admissionId&&"border-amber-200 bg-amber-50",item.operationalStatus!=="available"&&"opacity-60")}><div className="flex justify-between gap-2"><div className="flex min-w-0 items-center gap-2"><PlaceIcon type={item.placeType} className="size-4 shrink-0 text-muted-foreground"/><div className="min-w-0"><b className="block truncate">{item.name}</b><p className="truncate text-[0.7rem] text-muted-foreground">{label(placeLabels,item.placeType,"Место")}</p></div></div><Badge tone={item.admissionId?"blue":item.reservationId?"amber":item.operationalStatus==="available"?"green":"neutral"}>{item.admissionId?"Занято":item.reservationId?"Резерв":item.operationalStatus==="available"?"Свободно":"Недоступно"}</Badge></div>{item.admissionId?<div className="mt-4 flex items-start gap-3"><SpeciesAvatar type={item.petType} className="size-10" iconClassName="size-6"/><div className="min-w-0"><p className="flex items-center gap-1 truncate font-medium">{item.petName}{item.careLevel==="intensive"&&<HeartPulse className="size-3.5 shrink-0 text-rose-600"/>}</p><p className="truncate text-xs text-muted-foreground">{animalTypeLabel(item.petType)}{item.petBreed?` · ${item.petBreed}`:""}</p><p className="mt-1.5 flex items-center gap-1 truncate text-xs text-muted-foreground"><Stethoscope className="size-3.5 shrink-0"/>{item.doctorName}</p></div></div>:<div className="mt-5 flex flex-wrap gap-1.5 text-xs text-muted-foreground">{item.hasOxygen?<span className="inline-flex items-center gap-1"><Wind className="size-3.5"/>Кислород</span>:null}{item.hasHeating?<span className="inline-flex items-center gap-1"><Flame className="size-3.5"/>Обогрев</span>:null}{item.isIsolation?<span className="inline-flex items-center gap-1"><ShieldAlert className="size-3.5"/>Изоляция</span>:!item.hasOxygen&&!item.hasHeating?"Готово к размещению":null}</div>}</button>)}</div></section>)}</TabsContent>
-      <TabsContent value="patients">{list.length===0?<Empty text="Госпитализаций пока нет"/>:<div className="overflow-hidden rounded-xl border bg-card"><div className="divide-y">{list.map(item=><button key={item.id} onClick={()=>navigate(`/hospital/${item.id}`)} className="grid w-full items-center gap-3 p-3 text-left hover:bg-muted/40 md:grid-cols-[220px_1fr_180px_170px_auto]"><div className="flex items-center gap-3"><SpeciesAvatar type={item.petType} className="size-10" iconClassName="size-6"/><div className="min-w-0"><b className="block truncate">{item.petName}</b><p className="truncate text-xs text-muted-foreground">{animalTypeLabel(item.petType)}{item.petBreed?` · ${item.petBreed}`:""} · {item.clientName}</p></div></div><div className="min-w-0"><p className="truncate text-sm">№{item.displayNumber} · {item.wardName||"—"} · {item.placeName||"—"}</p><p className="flex items-center gap-1 text-xs text-muted-foreground"><Building2 className="size-3.5 shrink-0"/>{item.branchName}</p></div><div className="min-w-0"><p className="flex items-center gap-1 truncate text-sm"><Stethoscope className="size-3.5 shrink-0 text-muted-foreground"/>{item.doctorName}</p><p className="text-xs text-muted-foreground">{formatClinicDateTime(item.admittedAt)}</p></div><Badge tone={item.status==="admitted"?"blue":item.status==="discharge_ready"?"amber":"neutral"}>{label(statusLabels,item.status,"Статус не указан")}</Badge></button>)}</div></div>}</TabsContent>
-      <TabsContent value="settings" className="space-y-4"><div className="flex flex-wrap gap-2"><Button onClick={()=>open("ward")}><Plus/>Добавить палату</Button><Button variant="outline" disabled={!board.wards.length} onClick={()=>open("place")}><Plus/>Добавить место</Button>{permissions.has("hospital.billing")&&<Button variant="outline" onClick={()=>open("tariff")}><Plus/>Добавить тариф</Button>}</div><div className="grid gap-3 md:grid-cols-2">{board.wards.map(ward=><Card key={ward.id}><CardHeader><CardTitle className="flex items-center gap-2 text-base"><PlaceIcon type={ward.wardType} className="size-4 text-muted-foreground"/>{ward.name}</CardTitle></CardHeader><CardContent className="text-sm text-muted-foreground">{ward.branchName} · {label(wardLabels,ward.wardType,"Палата")} · мест: {ward.capacity} · занято: {ward.occupied}</CardContent></Card>)}</div>{refs?.tariffs.length?<div><h3 className="mb-2 font-semibold">Тарифы</h3><div className="grid gap-2 md:grid-cols-2">{refs.tariffs.map(item=><div key={item.id} className="rounded-lg border p-3 text-sm"><b>{item.name}</b><p className="text-muted-foreground">{label(careLabels,item.careLevel,"Уровень ухода не указан")} · {item.unitPrice} ₽ / {item.billingMode==="hourly"?"час":"24 часа"}</p></div>)}</div></div>:null}</TabsContent>
-    </Tabs>
-    <FormDialog open={dialog==="ward"} onOpenChange={v=>!v&&setDialog(null)} title="Новая палата" description="Внутренний идентификатор создастся автоматически." busy={busy} onSubmit={()=>void submit("ward")}><Field label="Филиал"><Pick value={form.branchId||""} onChange={v=>setForm(f=>({...f,branchId:v}))} placeholder="Выберите филиал" items={(refs?.branches||[]).map(x=>({value:String(x.id),label:x.name}))}/></Field><Field label="Название"><Input value={form.name||""} onChange={change("name")} placeholder="Интенсивная терапия"/></Field><Field label="Тип"><Pick value={form.wardType||"general"} onChange={v=>setForm(f=>({...f,wardType:v}))} placeholder="Тип" items={[{value:"general",label:"Общая"},{value:"intensive",label:"Интенсивная терапия"},{value:"infectious",label:"Инфекционная"},{value:"quarantine",label:"Карантин"}]}/></Field><Field label="Описание"><Textarea value={form.description||""} onChange={change("description")}/></Field></FormDialog>
-    <FormDialog open={dialog==="place"} onOpenChange={v=>!v&&setDialog(null)} title="Новое место" description="Одно физическое место рассчитано на одного пациента; внутренний идентификатор создастся автоматически." busy={busy} onSubmit={()=>void submit("place")}><Field label="Палата"><Pick value={form.wardId||""} onChange={v=>setForm(f=>({...f,wardId:v}))} placeholder="Выберите палату" items={board.wards.map(x=>({value:x.id,label:`${x.branchName} · ${x.name}`}))}/></Field><Field label="Название"><Input value={form.name||""} onChange={change("name")} placeholder="Место 1"/></Field><Field label="Тип"><Pick value={form.placeType||"cage"} onChange={v=>setForm(f=>({...f,placeType:v}))} placeholder="Тип" items={[{value:"cage",label:"Клетка"},{value:"box",label:"Бокс"},{value:"pen",label:"Вольер"},{value:"oxygen_box",label:"Кислородный бокс"}]}/></Field><div className="grid grid-cols-2 gap-3"><Field label="Кислород"><Pick value={form.hasOxygen||"no"} onChange={v=>setForm(f=>({...f,hasOxygen:v}))} placeholder="Нет" items={[{value:"no",label:"Нет"},{value:"yes",label:"Есть"}]}/></Field><Field label="Изоляция"><Pick value={form.isIsolation||"no"} onChange={v=>setForm(f=>({...f,isIsolation:v}))} placeholder="Нет" items={[{value:"no",label:"Нет"},{value:"yes",label:"Да"}]}/></Field></div></FormDialog>
-    <FormDialog open={dialog==="admission"} onOpenChange={v=>!v&&setDialog(null)} title="Принять в стационар" description="Размещение и ответственный врач фиксируются в истории." submit="Принять" busy={busy} onSubmit={()=>void submit("admission")}><Field label="Пациент"><Pick value={form.petId||""} onChange={v=>setForm(f=>({...f,petId:v}))} placeholder="Выберите пациента" items={(refs?.patients||[]).map(x=>({value:String(x.id),label:`${x.alias} · ${x.clientName}`}))}/></Field><Field label="Филиал"><Pick value={form.branchId||""} onChange={v=>setForm(f=>({...f,branchId:v,placeId:""}))} placeholder="Выберите филиал" items={(refs?.branches||[]).map(x=>({value:String(x.id),label:x.name}))}/></Field><Field label="Место"><Pick value={form.placeId||""} onChange={v=>setForm(f=>({...f,placeId:v}))} placeholder="Свободное место" items={freePlaces.filter(x=>!form.branchId||String(x.branchId)===form.branchId).map(x=>({value:x.id,label:`${x.wardName} · ${x.name}`}))}/></Field><Field label="Ответственный врач"><Pick value={form.responsibleId||""} onChange={v=>setForm(f=>({...f,responsibleId:v}))} placeholder="Выберите сотрудника" items={(refs?.staff||[]).map(x=>({value:String(x.id),label:x.name}))}/></Field><div className="grid gap-3 sm:grid-cols-2"><Field label="Поступление"><Input type="datetime-local" value={form.admittedAt||""} onChange={change("admittedAt")}/></Field><Field label="Ожидаемая выписка"><Input type="datetime-local" value={form.expectedDischargeAt||""} onChange={change("expectedDischargeAt")}/></Field></div><Field label="Причина поступления"><Textarea value={form.reason||""} onChange={change("reason")}/></Field><Field label="Предварительный диагноз"><Textarea value={form.diagnosisSummary||""} onChange={change("diagnosisSummary")}/></Field><Field label="Уровень ухода"><Pick value={form.careLevel||"standard"} onChange={v=>setForm(f=>({...f,careLevel:v}))} placeholder="Уровень" items={Object.entries(careLabels).map(([value,label])=>({value,label}))}/></Field><Field label="Тариф"><Pick value={form.tariffId||"none"} onChange={v=>setForm(f=>({...f,tariffId:v==="none"?"":v}))} placeholder="Без тарифа" items={[{value:"none",label:"Без тарифа"},...(refs?.tariffs||[]).filter(x=>!form.branchId||String(x.branchId)===form.branchId).map(x=>({value:x.id,label:`${x.name} · ${x.unitPrice} ₽`}))]}/></Field></FormDialog>
-    <FormDialog open={dialog==="tariff"} onOpenChange={v=>!v&&setDialog(null)} title="Новый тариф стационара" description="Цена фиксируется snapshot при поступлении." busy={busy} onSubmit={()=>void submit("tariff")}><Field label="Филиал"><Pick value={form.branchId||""} onChange={v=>setForm(f=>({...f,branchId:v}))} placeholder="Выберите филиал" items={(refs?.branches||[]).map(x=>({value:String(x.id),label:x.name}))}/></Field><Field label="Название"><Input value={form.name||""} onChange={change("name")}/></Field><Field label="Услуга"><Pick value={form.serviceId||""} onChange={v=>setForm(f=>({...f,serviceId:v}))} placeholder="Услуга проживания" items={(refs?.services||[]).map(x=>({value:String(x.id),label:x.name}))}/></Field><div className="grid grid-cols-2 gap-3"><Field label="Режим"><Pick value={form.billingMode||"hourly"} onChange={v=>setForm(f=>({...f,billingMode:v}))} placeholder="Режим" items={[{value:"hourly",label:"Почасовой"},{value:"rolling_24h",label:"Каждые 24 часа"}]}/></Field><Field label="Цена, ₽"><Input type="number" min="0" value={form.unitPrice||""} onChange={change("unitPrice")}/></Field></div><Field label="Уровень ухода"><Pick value={form.careLevel||"standard"} onChange={v=>setForm(f=>({...f,careLevel:v}))} placeholder="Уровень" items={Object.entries(careLabels).map(([value,label])=>({value,label}))}/></Field></FormDialog>
-    <FormDialog open={dialog==="reservation"} onOpenChange={v=>!v&&setDialog(null)} title="Резерв места" description="Пересекающиеся резервы и занятость проверяются сервером." busy={busy} onSubmit={()=>void submit("reservation")}><Field label="Пациент"><Pick value={form.petId||""} onChange={v=>setForm(f=>({...f,petId:v}))} placeholder="Выберите пациента" items={(refs?.patients||[]).map(x=>({value:String(x.id),label:`${x.alias} · ${x.clientName}`}))}/></Field><Field label="Место"><Pick value={form.placeId||""} onChange={v=>setForm(f=>({...f,placeId:v}))} placeholder="Свободное место" items={freePlaces.map(x=>({value:x.id,label:`${x.wardName} · ${x.name}`}))}/></Field><div className="grid gap-3 sm:grid-cols-2"><Field label="Начало"><Input type="datetime-local" value={form.startsAt||""} onChange={change("startsAt")}/></Field><Field label="Окончание"><Input type="datetime-local" value={form.endsAt||""} onChange={change("endsAt")}/></Field></div><Field label="Причина"><Textarea value={form.reason||""} onChange={change("reason")}/></Field></FormDialog>
-  </div>;
-}
-function AdmissionWorkspace({id,navigate}:{id:string;navigate:Navigate}){
-  const {user}=useAuth(),permissions=useMemo(()=>new Set(user?.permissions||[]),[user?.permissions]),[data,setData]=useState<Detail|null>(null),[refs,setRefs]=useState<References|null>(null),[estimate,setEstimate]=useState<any>(null),[loading,setLoading]=useState(true),[error,setError]=useState(""),[dialog,setDialog]=useState<string|null>(null),[busy,setBusy]=useState(false),[form,setForm]=useState<Record<string,string>>({}),[obsFilter,setObsFilter]=useState("all");
-  const load=useCallback(async()=>{setLoading(true);setError("");try{const [detail,references]=await Promise.all([api<Detail>(`/api/inpatient/admissions/${id}`),api<References>("/api/inpatient/references")]);setData(detail);setRefs(references);if(permissions.has("hospital.billing"))setEstimate(await api(`/api/inpatient/admissions/${id}/estimate`));}catch(e){setError(e instanceof Error?e.message:"Ошибка загрузки");}finally{setLoading(false);}},[id,permissions]);
-  useEffect(()=>{void load();},[load]);
-  const change=(key:string)=>(event:any)=>setForm(v=>({...v,[key]:event.target.value}));const open=(kind:string,defaults:Record<string,string>={})=>{setForm(defaults);setDialog(kind)};
-  const act=async(kind:string)=>{if(!data)return;setBusy(true);try{if(kind==="transfer")await post(`/api/inpatient/admissions/${id}/transfer`,{placeId:form.placeId,at:form.at||new Date().toISOString(),reason:form.reason});if(kind==="handover")await post(`/api/inpatient/admissions/${id}/handovers`,{recipientId:form.recipientId||null,conditionSummary:form.conditionSummary,risks:form.risks,changes:form.changes,pending:form.pending});if(kind==="order")await post(`/api/inpatient/admissions/${id}/orders`,{orderType:form.orderType||"medication",title:form.title,instructions:form.instructions,medicationName:form.medicationName,doseValue:form.doseValue||null,doseUnit:form.doseUnit,route:form.route,serviceId:form.serviceId||null,serviceQuantity:form.serviceQuantity||1,scheduleKind:form.scheduleKind||"one_time",startsAt:form.startsAt||new Date().toISOString(),endsAt:form.endsAt||null,intervalMinutes:form.intervalMinutes||null,localTimes:(form.localTimes||"").split(",").map(x=>x.trim()).filter(Boolean),priority:form.priority||"required",ownerId:form.ownerId||null});if(kind==="observation")await post(`/api/inpatient/admissions/${id}/observations`,{observationType:form.observationType||"vitals",measuredAt:form.measuredAt||new Date().toISOString(),temperature:form.temperature||null,heartRate:form.heartRate||null,respiratoryRate:form.respiratoryRate||null,spo2:form.spo2||null,weight:form.weight||null,intakeKind:form.intakeKind,offeredAmount:form.offeredAmount||null,consumedAmount:form.consumedAmount||null,outputKind:form.outputKind,amount:form.amount||null,unit:form.unit,note:form.note,severity:form.severity||"normal",requiresDoctor:form.requiresDoctor==="yes"});if(kind==="ready")await post(`/api/inpatient/admissions/${id}/discharge-ready`,{overrideReason:form.overrideReason});if(kind==="discharge")await post(`/api/inpatient/admissions/${id}/discharge`,{finalDiagnosis:form.finalDiagnosis,courseSummary:form.courseSummary,conditionAtDischarge:form.conditionAtDischarge,medications:form.medications,nutrition:form.nutrition,restrictions:form.restrictions,warningSigns:form.warningSigns,recommendations:form.recommendations,followUpAt:form.followUpAt||null,outcome:form.outcome||"home",ownerInformed:form.ownerInformed==="yes"});if(kind==="charges")await post(`/api/inpatient/admissions/${id}/charges/sync`,{});toast.success("Госпитализация обновлена");setDialog(null);await load();}catch(e){toast.error(e instanceof Error?e.message:"Не удалось выполнить действие");}finally{setBusy(false)}};
-  const complete=async(occurrenceId:string,status:"complete"|"skip")=>{const reason=status==="skip"?window.prompt("Причина пропуска")||"":"";if(status==="skip"&&!reason)return;try{await post(`/api/inpatient/occurrences/${occurrenceId}/${status}`,status==="skip"?{reason}:{note:"Выполнено по назначению"});toast.success(status==="skip"?"Пропуск зафиксирован":"Выполнение зафиксировано");await load();}catch(e){toast.error(e instanceof Error?e.message:"Ошибка выполнения")}};
-  if(loading)return <div className="grid min-h-72 place-items-center"><Loader2 className="animate-spin"/></div>;if(error||!data)return <Empty text={error||"Госпитализация не найдена"}/>;const a=data.admission,active=["admitted","discharge_ready"].includes(a.status);
-  const pendingOcc=data.occurrences.filter(o=>o.status==="scheduled");
-  const overdueOcc=pendingOcc.filter(o=>o.scheduled_at&&new Date(o.scheduled_at)<new Date());
-  const flags=data.observations.filter(o=>["important","critical"].includes(String(o.severity))||Number(o.requires_doctor)===1);
-  const latestFlag=flags[0];
-  const vitalsLatest:Array<[string,string|number|null,string,ReactNode]>=(()=>{for(const o of data.observations){if(o.observation_type==="vitals"){const stats=[["Температура",o.temperature,"°C",<Gauge key="t" className="size-3"/>],["ЧСС",o.heart_rate," уд/мин",<HeartPulse key="hr" className="size-3"/>],["ЧДД",o.respiratory_rate,"/мин",<Activity key="rr" className="size-3"/>],["SpO₂",o.spo2,"%",<Wind key="s" className="size-3"/>],["Вес",o.weight," кг",<Weight key="w" className="size-3"/>]].filter(([,v])=>v!==null&&v!=="") as Array<[string,string|number|null,string,ReactNode]>;if(stats.length)return stats;}}return [];})();
-  return <div className="space-y-5"><Button variant="ghost" onClick={()=>navigate("/hospital")}><ArrowLeft/>К стационару</Button><Card><CardContent className="flex flex-wrap items-center justify-between gap-4 p-5"><div className="flex min-w-0 items-center gap-3"><SpeciesAvatar type={a.petType} className="size-14 shrink-0" iconClassName="size-8"/><div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><h1 className="text-2xl font-semibold">{a.petName}</h1><Badge tone={a.status==="admitted"?"blue":a.status==="discharge_ready"?"amber":"neutral"}>{label(statusLabels,a.status,"Статус не указан")}</Badge></div><p className="text-sm text-muted-foreground">{animalTypeLabel(a.petType)}{a.petBreed?` · ${a.petBreed}`:""} · Госпитализация №{a.displayNumber} · {a.clientName}</p><p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm"><span className="inline-flex items-center gap-1"><Bed className="size-3.5 text-muted-foreground"/>{a.currentWardName||"Без палаты"} · {a.currentPlaceName||"Без места"}</span><span className="inline-flex items-center gap-1"><Stethoscope className="size-3.5 text-muted-foreground"/>{a.doctorName}</span><span className="inline-flex items-center gap-1"><Clock className="size-3.5 text-muted-foreground"/>с {formatClinicDateTime(a.admittedAt)}</span></p></div></div><div className="text-right text-sm"><p className="inline-flex items-center gap-1"><HeartPulse className={cn("size-4",a.careLevel==="intensive"&&"text-rose-600")}/>{label(careLabels,a.careLevel,"Уровень ухода не указан")}</p><p className="text-muted-foreground">{a.expectedDischargeAt?`ожидаемая выписка: ${formatClinicDateTime(a.expectedDischargeAt)}`:"дата выписки не назначена"}</p></div></CardContent></Card>
-    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-      <div className="rounded-xl border bg-card p-4"><p className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground"><HeartPulse className="size-4"/>Последние виталы</p><div className="mt-2">{vitalsLatest.length?<div className="grid grid-cols-2 gap-2">{vitalsLatest.map(([name,value,unit,icon])=><VitalTile key={name} name={name} value={value} unit={unit} icon={icon}/>)}</div>:<p className="text-sm text-muted-foreground">Наблюдений ещё нет</p>}</div></div>
-      <div className="rounded-xl border bg-card p-4"><p className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground"><CalendarClock className="size-4"/>Лист выполнения</p><div className="mt-2">{pendingOcc.length===0?<p className="flex items-center gap-1.5 text-sm text-emerald-700"><CheckCircle2 className="size-4"/>Всё выполнено</p>:<><p className="flex items-center gap-1.5 text-sm font-semibold"><ClockAlert className="size-4 text-amber-600"/>К выполнению: {pendingOcc.length}</p>{overdueOcc.length>0&&<p className="mt-1 text-xs text-rose-700">просрочено: {overdueOcc.length}</p>}</>}</div></div>
-      <div className="rounded-xl border bg-card p-4"><p className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground"><TriangleAlert className="size-4"/>Флаги</p><div className="mt-2">{latestFlag?<><p className="text-sm font-semibold text-amber-700">{label(severityLabels,latestFlag.severity,"Требует внимания")}{Number(latestFlag.requires_doctor)===1?" · нужен врач":""}</p>{latestFlag.note&&<p className="mt-1 line-clamp-2 text-xs text-muted-foreground">{latestFlag.note}</p>}</>:<p className="flex items-center gap-1.5 text-sm text-emerald-700"><CheckCircle2 className="size-4"/>Без тревожных флагов</p>}</div></div>
-      {estimate?<div className="rounded-xl border bg-card p-4"><p className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground"><Coins className="size-4"/>Текущая оценка</p><p className="mt-2 text-xl font-semibold tabular-nums">{estimate.currentTotal.toLocaleString("ru-RU")} ₽</p></div>:null}
+  if (error) {
+    return (
+      <EmptyPanel
+        title="Не удалось загрузить стационар"
+        description={error}
+        actions={
+          <Button variant="outline" onClick={() => void load()}>
+            Повторить
+          </Button>
+        }
+      />
+    );
+  }
+
+  return (
+    <div className="w-full space-y-5">
+      {/* Row 1: Page Header + Segmented Tabs + Primary Actions */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-4">
+          <h1 className="font-heading text-[21px] font-semibold tracking-[-0.02em] text-[#111318]">Стационар</h1>
+          <div className="inline-flex max-w-full overflow-x-auto rounded-lg bg-[#ECEEF2] p-0.5">
+            {(
+              [
+                { id: "board", label: "Размещение" },
+                { id: "shift", label: "Лист смены", count: totalOverdue > 0 ? totalOverdue : shiftItems.filter((x) => x.status === "scheduled").length, alert: totalOverdue > 0 },
+                { id: "patients", label: "Пациенты", count: activeAdmissions.length },
+                ...(canSettings ? [{ id: "settings" as const, label: "Настройки" }] : []),
+              ] as Array<{ id: RegistryTab; label: string; count?: number; alert?: boolean }>
+            ).map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setTab(item.id)}
+                className={cn(
+                  "inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-medium transition-colors",
+                  tab === item.id
+                    ? "bg-white text-[#111318] shadow-[0_1px_2px_rgba(17,19,24,0.06)]"
+                    : "text-[#525866] hover:text-[#111318]",
+                )}
+              >
+                {item.label}
+                {item.count ? (
+                  <span
+                    className={cn(
+                      "rounded px-1.5 py-0.5 text-[10px] font-semibold tabular-nums",
+                      item.alert
+                        ? "bg-[#FEF3F2] text-[#B42318]"
+                        : tab === item.id
+                          ? "bg-[#F6F7F8] text-[#111318]"
+                          : "bg-white/60 text-[#525866]",
+                    )}
+                  >
+                    {item.count}
+                  </span>
+                ) : null}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {canAdmit && freePlaces.length > 0 ? (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => open("reservation", { startsAt: toLocalDateTimeInput() })}
+              className="h-[34px] border-[#E4E7EC] bg-white text-xs font-medium text-[#111318] hover:bg-[#F6F7F8]"
+            >
+              <CalendarClock className="mr-1.5 size-3.5" />
+              Зарезервировать
+            </Button>
+          ) : null}
+          {canAdmit ? (
+            <Button
+              size="sm"
+              disabled={!freePlaces.length}
+              onClick={() =>
+                open("admission", {
+                  branchId: refs?.branches[0] ? String(refs.branches[0].id) : "",
+                  admittedAt: toLocalDateTimeInput(),
+                })
+              }
+              className="h-[34px] bg-[#111318] text-xs font-medium text-white hover:bg-[#232732]"
+            >
+              <Plus className="mr-1.5 size-3.5" />
+              Принять пациента
+            </Button>
+          ) : null}
+        </div>
+      </div>
+
+      {/* Full-width KPI Ribbon (ExecutiveDashboardView style) */}
+      <div className="grid grid-cols-2 divide-y divide-[#EEF0F3] overflow-hidden rounded-xl border border-[#E4E7EC] bg-white lg:grid-cols-4 lg:divide-x lg:divide-y-0">
+        <KpiCell
+          label="Пациентов сейчас"
+          value={activeAdmissions.length}
+          sub={totalCapacity > 0 ? `занятость ${occupancyPct}%` : undefined}
+          active={tab === "patients" && patientFilter === "active"}
+          onClick={() => {
+            setTab("patients");
+            setPatientFilter("active");
+          }}
+        />
+        <KpiCell
+          label="Свободных мест"
+          value={freePlaces.length}
+          sub={totalCapacity > 0 ? `из ${totalCapacity}` : undefined}
+          accent={freePlaces.length > 0}
+          active={tab === "board" && placeFilter === "free"}
+          onClick={() => {
+            setTab("board");
+            setPlaceFilter(placeFilter === "free" ? "all" : "free");
+          }}
+        />
+        <KpiCell
+          label="Просрочено назначений"
+          value={totalOverdue}
+          sub={totalOverdue === 0 ? "всё по графику" : "требуют внимания"}
+          danger={totalOverdue > 0}
+          active={tab === "shift" && shiftScope === "overdue"}
+          onClick={() => {
+            setTab("shift");
+            setShiftScope(totalOverdue > 0 ? "overdue" : "today");
+          }}
+        />
+        <KpiCell
+          label="К выписке"
+          value={readyForDischargeCount}
+          accent={readyForDischargeCount > 0}
+          active={tab === "patients" && patientFilter === "discharge_ready"}
+          onClick={() => {
+            setTab("patients");
+            setPatientFilter("discharge_ready");
+          }}
+        />
+      </div>
+
+      {/* TAB 1: Размещение (Clinical Census Board) */}
+      {tab === "board" ? (
+        board.wards.length === 0 ? (
+          <EmptyPanel
+            title="Палаты стационара ещё не настроены"
+            description="Создайте первую палату и добавьте в неё боксы или клетки, чтобы принимать пациентов на стационарное лечение."
+            actions={
+              canSettings ? (
+                <Button
+                  size="sm"
+                  onClick={() => open("ward", { branchId: refs?.branches[0] ? String(refs.branches[0].id) : "" })}
+                  className="bg-[#111318] text-white hover:bg-[#232732]"
+                >
+                  <Plus className="mr-1.5 size-3.5" />
+                  Создать первую палату
+                </Button>
+              ) : null
+            }
+          />
+        ) : board.places.length === 0 ? (
+          <EmptyPanel
+            title="В палатах пока нет физических мест"
+            description="Добавьте хотя бы одну клетку, бокс или кислородную камеру, чтобы начать размещение пациентов."
+            actions={
+              canSettings ? (
+                <Button
+                  size="sm"
+                  onClick={() => open("place", { wardId: board.wards[0]?.id || "" })}
+                  className="bg-[#111318] text-white hover:bg-[#232732]"
+                >
+                  <Plus className="mr-1.5 size-3.5" />
+                  Добавить первое место
+                </Button>
+              ) : null
+            }
+          />
+        ) : (
+          <div className="space-y-4">
+            {/* Compact Filter Bar */}
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E4E7EC] bg-white px-3 py-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex rounded-lg bg-[#ECEEF2] p-0.5">
+                  {(
+                    [
+                      { id: "all", label: "Все" },
+                      { id: "occupied", label: "Занятые" },
+                      { id: "free", label: "Свободные" },
+                      { id: "reserved", label: "Резерв" },
+                      { id: "maintenance", label: "Обслуживание" },
+                    ] as Array<{ id: PlaceFilter; label: string }>
+                  ).map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setPlaceFilter(f.id)}
+                      className={cn(
+                        "rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
+                        placeFilter === f.id ? "bg-white text-[#111318]" : "text-[#525866] hover:text-[#111318]",
+                      )}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+
+                {(refs?.branches.length || 0) > 1 ? (
+                  <div className="w-48">
+                    <Pick
+                      value={branchFilter}
+                      onChange={setBranchFilter}
+                      placeholder="Все филиалы"
+                      items={[
+                        { value: "all", label: "Все филиалы" },
+                        ...(refs?.branches || []).map((b) => ({ value: String(b.id), label: b.name })),
+                      ]}
+                    />
+                  </div>
+                ) : null}
+              </div>
+
+              <div className="relative w-full sm:w-64">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-[#868C98]" />
+                <Input
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Поиск по кличке, врачу, боксу..."
+                  className="h-8 border-[#E4E7EC] pl-8 text-xs"
+                />
+              </div>
+            </div>
+
+            {filteredWards.length === 0 ? (
+              <EmptyPanel
+                title="По выбранным фильтрам мест не найдено"
+                actions={
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      setBranchFilter("all");
+                      setPlaceFilter("all");
+                      setSearch("");
+                    }}
+                  >
+                    Сбросить фильтры
+                  </Button>
+                }
+              />
+            ) : (
+              filteredWards.map(({ ward, places }) => (
+                <section
+                  key={ward.id}
+                  className="overflow-hidden rounded-xl border border-[#E4E7EC] bg-white"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EEF0F3] bg-[#FAFBFB] px-4 py-3">
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <h2 className="truncate font-heading text-sm font-semibold text-[#111318]">{ward.name}</h2>
+                      <span className="text-xs text-[#868C98]">
+                        {ward.branchName} · {labelOf(wardLabels, ward.wardType, "Палата")}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-3 text-xs">
+                      <span className="text-[#525866] tabular-nums">
+                        Занято {ward.occupied} из {ward.capacity}
+                      </span>
+                      <StatusDot tone={ward.operationalStatus === "available" ? "teal" : "danger"}>
+                        {ward.operationalStatus === "available" ? "Доступна" : "Недоступна"}
+                      </StatusDot>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3 p-4 sm:grid-cols-2 xl:grid-cols-3">
+                    {places.map((item) => {
+                      const isOccupied = Boolean(item.admissionId);
+                      const isReserved = !isOccupied && Boolean(item.reservationId);
+                      const isAvailable = !isOccupied && !isReserved && item.operationalStatus === "available";
+                      const hasRisk = isOccupied && (item.overdueCount > 0 || item.requiresDoctor || item.alertSeverity === "critical");
+
+                      return (
+                        <div
+                          key={item.id}
+                          onClick={() => isOccupied && item.admissionId && navigate(`/hospital/${item.admissionId}`)}
+                          className={cn(
+                            "flex min-h-40 flex-col justify-between rounded-xl border p-3.5 transition-colors",
+                            isOccupied && "cursor-pointer hover:border-[#111318]/40",
+                            hasRisk
+                              ? "border-[#FECACA] bg-[#FEF3F2]/30"
+                              : isOccupied
+                                ? "border-[#E4E7EC] bg-white"
+                                : isAvailable
+                                  ? "border-[#E4E7EC] bg-[#FAFBFB]/60"
+                                  : "border-[#E4E7EC] bg-[#F6F7F8]",
+                          )}
+                        >
+                          {/* Tile Header */}
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="flex min-w-0 items-center gap-2">
+                              <PlaceIcon type={item.placeType} className="size-4 shrink-0 text-[#868C98]" />
+                              <div className="min-w-0">
+                                <p className="truncate text-sm font-semibold text-[#111318]">{item.name}</p>
+                                <p className="truncate text-[11px] text-[#868C98]">
+                                  {labelOf(placeLabels, item.placeType)}
+                                  {item.maxWeight ? ` · до ${item.maxWeight} кг` : ""}
+                                </p>
+                              </div>
+                            </div>
+                            <StatusDot
+                              tone={
+                                isOccupied
+                                  ? hasRisk
+                                    ? "danger"
+                                    : "teal"
+                                  : isReserved
+                                    ? "danger"
+                                    : isAvailable
+                                      ? "neutral"
+                                      : "danger"
+                              }
+                            >
+                              {isOccupied
+                                ? item.admissionStatus === "discharge_ready"
+                                  ? "К выписке"
+                                  : "Занято"
+                                : isReserved
+                                  ? "Резерв"
+                                  : labelOf(operationalLabels, item.operationalStatus)}
+                            </StatusDot>
+                          </div>
+
+                          {/* Tile Body */}
+                          {isOccupied ? (
+                            <div className="mt-3 space-y-2.5">
+                              <div className="flex items-start gap-2.5">
+                                <AnimalTypeIcon type={item.petType} className="size-9 shrink-0" iconClassName="size-5" />
+                                <div className="min-w-0">
+                                  <p className="flex items-center gap-1 truncate text-sm font-semibold text-[#111318]">
+                                    <span className="truncate">{item.petName}</span>
+                                    {item.careLevel === "intensive" ? (
+                                      <HeartPulse className="size-3.5 shrink-0 text-[#B42318]" aria-label="Интенсивная терапия" />
+                                    ) : null}
+                                  </p>
+                                  <p className="truncate text-xs text-[#525866]">
+                                    {animalTypeLabel(item.petType)}
+                                    {item.petBreed ? ` · ${item.petBreed}` : ""}
+                                  </p>
+                                  <p className="mt-0.5 flex items-center gap-1 truncate text-[11px] text-[#868C98]">
+                                    <Stethoscope className="size-3 shrink-0" />
+                                    {item.doctorName || "Врач не указан"} · {formatStayDuration(item.admittedAt)}
+                                  </p>
+                                </div>
+                              </div>
+
+                              {/* Clinical Signals Strip */}
+                              <div className="space-y-1 border-t border-[#EEF0F3] pt-2 text-[11px]">
+                                {item.overdueCount > 0 ? (
+                                  <p className="flex items-center gap-1 font-medium text-[#B42318] tabular-nums">
+                                    <ClockAlert className="size-3 shrink-0" />
+                                    Просрочено: {pluralizeRu(item.overdueCount, ["назначение", "назначения", "назначений"])}
+                                  </p>
+                                ) : item.nextOccurrenceAt ? (
+                                  <p className="flex items-center gap-1 truncate text-[#525866] tabular-nums">
+                                    <Clock className="size-3 shrink-0 text-[#0F766E]" />
+                                    <span>{formatClinicTimeOnly(item.nextOccurrenceAt)}</span>
+                                    <span className="truncate text-[#868C98]">· {item.nextOccurrenceTitle}</span>
+                                  </p>
+                                ) : (
+                                  <p className="text-[#868C98]">Активных назначений нет</p>
+                                )}
+                                {item.requiresDoctor ? (
+                                  <p className="flex items-center gap-1 font-medium text-[#B42318]">
+                                    <TriangleAlert className="size-3 shrink-0" />
+                                    Требуется осмотр врача
+                                  </p>
+                                ) : null}
+                              </div>
+                            </div>
+                          ) : isReserved ? (
+                            <div className="mt-3 space-y-2">
+                              <div className="text-xs">
+                                <p className="font-medium text-[#111318]">{item.reservationPetName || "Пациент"}</p>
+                                {item.reservationClientName ? (
+                                  <p className="text-[#525866]">{item.reservationClientName}</p>
+                                ) : null}
+                                {item.reservationStartsAt ? (
+                                  <p className="mt-0.5 text-[11px] text-[#868C98] tabular-nums">
+                                    с {formatClinicDateTime(item.reservationStartsAt)}
+                                  </p>
+                                ) : null}
+                              </div>
+                              {canAdmit ? (
+                                <div className="flex items-center gap-1.5 border-t border-[#EEF0F3] pt-2">
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      open("cancel_reservation", { reservationId: item.reservationId || "" });
+                                    }}
+                                    className="h-7 border-[#E4E7EC] bg-white px-2 text-[11px] text-[#B42318] hover:bg-[#FEF3F2]"
+                                  >
+                                    Отменить резерв
+                                  </Button>
+                                </div>
+                              ) : null}
+                            </div>
+                          ) : (
+                            <div className="mt-3 space-y-2.5">
+                              <div className="flex flex-wrap gap-x-2.5 gap-y-1 text-[11px] text-[#525866]">
+                                {item.hasOxygen ? (
+                                  <span className="inline-flex items-center gap-1">
+                                    <Wind className="size-3 text-[#0F766E]" />
+                                    Кислород
+                                  </span>
+                                ) : null}
+                                {item.hasHeating ? (
+                                  <span className="inline-flex items-center gap-1">
+                                    <Flame className="size-3 text-[#525866]" />
+                                    Обогрев
+                                  </span>
+                                ) : null}
+                                {item.isIsolation ? (
+                                  <span className="inline-flex items-center gap-1">
+                                    <ShieldAlert className="size-3 text-[#B42318]" />
+                                    Изоляция
+                                  </span>
+                                ) : null}
+                                {!item.hasOxygen && !item.hasHeating && !item.isIsolation ? (
+                                  <span className="text-[#868C98]">
+                                    {item.note || (isAvailable ? "Готово к размещению" : "Временно недоступно")}
+                                  </span>
+                                ) : null}
+                              </div>
+
+                              <div className="flex flex-wrap items-center gap-1.5 border-t border-[#EEF0F3] pt-2">
+                                {isAvailable && canAdmit ? (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        open("admission", {
+                                          branchId: String(item.branchId),
+                                          placeId: item.id,
+                                          admittedAt: toLocalDateTimeInput(),
+                                        })
+                                      }
+                                      className="rounded-md bg-[#111318] px-2.5 py-1 text-[11px] font-medium text-white transition-colors hover:bg-[#232732]"
+                                    >
+                                      Принять
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        open("reservation", {
+                                          placeId: item.id,
+                                          startsAt: toLocalDateTimeInput(),
+                                        })
+                                      }
+                                      className="rounded-md border border-[#E4E7EC] bg-white px-2 py-1 text-[11px] font-medium text-[#525866] transition-colors hover:bg-[#F6F7F8] hover:text-[#111318]"
+                                    >
+                                      Резерв
+                                    </button>
+                                  </>
+                                ) : null}
+                                {canSettings ? (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      open("place_status", {
+                                        placeId: item.id,
+                                        placeTitle: `${item.wardName} · ${item.name}`,
+                                        operationalStatus: item.operationalStatus,
+                                        note: item.note || "",
+                                      })
+                                    }
+                                    className="ml-auto inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-[#868C98] transition-colors hover:bg-[#ECEEF2] hover:text-[#111318]"
+                                    title="Изменить статус места"
+                                  >
+                                    <Wrench className="size-3" />
+                                    Статус
+                                  </button>
+                                ) : null}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+              ))
+            )}
+          </div>
+        )
+      ) : null}
+
+      {/* TAB 2: Лист смены (Nursing / Treatment Sheet across all patients) */}
+      {tab === "shift" ? (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E4E7EC] bg-white px-3 py-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex rounded-lg bg-[#ECEEF2] p-0.5">
+                {(
+                  [
+                    { id: "today", label: "Сегодня и план" },
+                    { id: "overdue", label: `Просроченные${totalOverdue > 0 ? ` (${totalOverdue})` : ""}` },
+                    { id: "scheduled", label: "Только к выполнению" },
+                  ] as Array<{ id: ShiftScope; label: string }>
+                ).map((s) => (
+                  <button
+                    key={s.id}
+                    type="button"
+                    onClick={() => setShiftScope(s.id)}
+                    className={cn(
+                      "rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
+                      shiftScope === s.id ? "bg-white text-[#111318]" : "text-[#525866] hover:text-[#111318]",
+                    )}
+                  >
+                    {s.label}
+                  </button>
+                ))}
+              </div>
+              <div className="w-40">
+                <Pick
+                  value={shiftOrderType}
+                  onChange={setShiftOrderType}
+                  placeholder="Все типы"
+                  items={[
+                    { value: "all", label: "Все типы" },
+                    ...Object.entries(orderLabels).map(([value, label]) => ({ value, label })),
+                  ]}
+                />
+              </div>
+            </div>
+            <div className="relative w-full sm:w-64">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-[#868C98]" />
+              <Input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Поиск по пациенту или назначению..."
+                className="h-8 border-[#E4E7EC] pl-8 text-xs"
+              />
+            </div>
+          </div>
+
+          {filteredShiftItems.length === 0 ? (
+            <EmptyPanel
+              title={shiftScope === "overdue" ? "Просроченных назначений нет" : "В листе смены пока пусто"}
+              description="Плановые препараты, процедуры и замеры по всем активным пациентам стационара отображаются здесь."
+            />
+          ) : (
+            <div className="overflow-x-auto rounded-xl border border-[#E4E7EC] bg-white">
+              <table className="w-full border-collapse text-left text-xs">
+                <thead>
+                  <tr className="border-b border-[#EEF0F3] bg-[#FAFBFB] text-[#868C98]">
+                    <th className="px-4 py-2.5 font-medium">Время</th>
+                    <th className="px-3 py-2.5 font-medium">Пациент и место</th>
+                    <th className="px-3 py-2.5 font-medium">Назначение</th>
+                    <th className="px-3 py-2.5 font-medium">Статус</th>
+                    <th className="px-4 py-2.5 text-right font-medium">Действие</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#EEF0F3]">
+                  {filteredShiftItems.map((item) => {
+                    const isOverdue =
+                      item.status === "scheduled" &&
+                      item.scheduledAt &&
+                      new Date(item.scheduledAt).getTime() < Date.now();
+                    const tone =
+                      item.status === "completed"
+                        ? "teal"
+                        : item.status === "skipped" || isOverdue
+                          ? "danger"
+                          : "neutral";
+                    return (
+                      <tr key={item.id} className={cn("hover:bg-[#FAFBFB]", isOverdue && "bg-[#FEF3F2]/40")}>
+                        <td className="whitespace-nowrap px-4 py-3 font-medium text-[#111318] tabular-nums">
+                          <div>{item.scheduledAt ? formatClinicTimeOnly(item.scheduledAt) : "По необходимости"}</div>
+                          <div className="text-[11px] font-normal text-[#868C98]">
+                            {item.scheduledAt ? formatClinicDateTime(item.scheduledAt).split(",")[0] : ""}
+                          </div>
+                        </td>
+                        <td className="px-3 py-3">
+                          <button
+                            type="button"
+                            onClick={() => navigate(`/hospital/${item.admissionId}`)}
+                            className="flex items-center gap-2 text-left hover:text-[#0F766E]"
+                          >
+                            <AnimalTypeIcon type={item.petType} className="size-7 shrink-0" iconClassName="size-4" />
+                            <div className="min-w-0">
+                              <p className="truncate font-semibold text-[#111318]">{item.petName}</p>
+                              <p className="truncate text-[11px] text-[#868C98]">
+                                {item.wardName || "—"} · {item.placeName || "—"}
+                              </p>
+                            </div>
+                          </button>
+                        </td>
+                        <td className="px-3 py-3">
+                          <div className="flex items-center gap-1.5">
+                            <OrderTypeIcon type={item.orderType} className="size-3.5 shrink-0 text-[#525866]" />
+                            <span className="font-medium text-[#111318]">{item.title}</span>
+                          </div>
+                          {(item.medicationName || item.doseValue != null || item.instructions) ? (
+                            <p className="mt-0.5 text-[11px] text-[#525866]">
+                              {[
+                                item.medicationName,
+                                item.doseValue != null ? `${item.doseValue} ${item.doseUnit || ""}`.trim() : "",
+                                item.route,
+                                item.instructions,
+                              ]
+                                .filter(Boolean)
+                                .join(" · ")}
+                            </p>
+                          ) : null}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-3">
+                          <StatusDot tone={tone}>
+                            {isOverdue ? "Просрочено" : labelOf(statusLabels, item.status)}
+                          </StatusDot>
+                        </td>
+                        <td className="whitespace-nowrap px-4 py-3 text-right">
+                          {item.status === "scheduled" && canExecute ? (
+                            <div className="inline-flex items-center gap-1.5">
+                              <Button
+                                size="sm"
+                                disabled={busy}
+                                onClick={() => void completeShiftOccurrence(item.id, "complete")}
+                                className="h-7 bg-[#111318] px-2.5 text-xs text-white hover:bg-[#232732]"
+                              >
+                                <Check className="mr-1 size-3" />
+                                Выполнить
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                disabled={busy}
+                                onClick={() => void completeShiftOccurrence(item.id, "skip")}
+                                className="h-7 border-[#E4E7EC] bg-white px-2 text-xs text-[#525866]"
+                              >
+                                <X className="size-3" />
+                              </Button>
+                            </div>
+                          ) : item.completedByName ? (
+                            <span className="text-[11px] text-[#868C98]">{item.completedByName}</span>
+                          ) : null}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {/* Active PRN orders across all patients */}
+          {prnOrders.length > 0 ? (
+            <div className="overflow-hidden rounded-xl border border-[#E4E7EC] bg-white">
+              <div className="border-b border-[#EEF0F3] bg-[#FAFBFB] px-4 py-2.5">
+                <h2 className="text-xs font-semibold text-[#111318]">
+                  Назначения по необходимости ({prnOrders.length})
+                </h2>
+              </div>
+              <div className="divide-y divide-[#EEF0F3]">
+                {prnOrders.map((ord) => (
+                  <div key={ord.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => navigate(`/hospital/${ord.admissionId}`)}
+                          className="font-semibold text-[#111318] hover:text-[#0F766E]"
+                        >
+                          {ord.petName}
+                        </button>
+                        <span className="text-[#868C98]">
+                          {ord.wardName} · {ord.placeName}
+                        </span>
+                      </div>
+                      <p className="mt-0.5 font-medium text-[#111318]">{ord.title}</p>
+                      {ord.instructions ? <p className="text-[#525866]">{ord.instructions}</p> : null}
+                    </div>
+                    {canExecute ? (
+                      <Button
+                        size="sm"
+                        disabled={busy}
+                        onClick={() => void triggerShiftPrn(ord.id)}
+                        className="h-7 bg-[#0F766E] px-2.5 text-xs text-white hover:bg-[#0D625B]"
+                      >
+                        <Play className="mr-1 size-3" />
+                        Выполнить сейчас
+                      </Button>
+                    ) : null}
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {/* TAB 3: Пациенты */}
+      {tab === "patients" ? (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E4E7EC] bg-white px-3 py-2">
+            <div className="inline-flex rounded-lg bg-[#ECEEF2] p-0.5">
+              {(
+                [
+                  { id: "active", label: "В стационаре" },
+                  { id: "discharge_ready", label: "К выписке" },
+                  { id: "discharged", label: "Выписаны" },
+                  { id: "all", label: "Все" },
+                ] as Array<{ id: PatientStatusFilter; label: string }>
+              ).map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setPatientFilter(f.id)}
+                  className={cn(
+                    "rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
+                    patientFilter === f.id ? "bg-white text-[#111318]" : "text-[#525866] hover:text-[#111318]",
+                  )}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+            <div className="relative w-full sm:w-64">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-[#868C98]" />
+              <Input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Поиск по пациенту, владельцу, врачу..."
+                className="h-8 border-[#E4E7EC] pl-8 text-xs"
+              />
+            </div>
+          </div>
+
+          {filteredPatients.length === 0 ? (
+            <EmptyPanel title="Госпитализаций по выбранному фильтру нет" />
+          ) : (
+            <div className="overflow-x-auto rounded-xl border border-[#E4E7EC] bg-white">
+              <table className="w-full border-collapse text-left text-xs">
+                <thead>
+                  <tr className="border-b border-[#EEF0F3] bg-[#FAFBFB] text-[#868C98]">
+                    <th className="px-4 py-2.5 font-medium">Пациент и владелец</th>
+                    <th className="px-3 py-2.5 font-medium">Размещение</th>
+                    <th className="px-3 py-2.5 font-medium">Врач и уход</th>
+                    <th className="px-3 py-2.5 font-medium">Поступление</th>
+                    <th className="px-4 py-2.5 font-medium">Статус</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#EEF0F3]">
+                  {filteredPatients.map((item) => (
+                    <tr
+                      key={item.id}
+                      onClick={() => navigate(`/hospital/${item.id}`)}
+                      className="cursor-pointer transition-colors hover:bg-[#FAFBFB]"
+                    >
+                      <td className="px-4 py-3">
+                        <div className="flex items-center gap-2.5">
+                          <AnimalTypeIcon type={item.petType} className="size-8 shrink-0" iconClassName="size-4" />
+                          <div className="min-w-0">
+                            <p className="truncate font-semibold text-[#111318]">
+                              {item.petName} <span className="font-normal text-[#868C98]">№{item.displayNumber}</span>
+                            </p>
+                            <p className="truncate text-[11px] text-[#525866]">
+                              {animalTypeLabel(item.petType)}
+                              {item.petBreed ? ` · ${item.petBreed}` : ""} · {item.clientName}
+                            </p>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="px-3 py-3">
+                        <p className="font-medium text-[#111318]">
+                          {item.wardName || "—"} · {item.placeName || "—"}
+                        </p>
+                        <p className="mt-0.5 flex items-center gap-1 text-[11px] text-[#868C98]">
+                          <Building2 className="size-3 shrink-0" />
+                          {item.branchName}
+                        </p>
+                      </td>
+                      <td className="px-3 py-3">
+                        <p className="font-medium text-[#111318]">{item.doctorName || "Не назначен"}</p>
+                        <p className={cn("mt-0.5 text-[11px]", item.careLevel === "intensive" ? "text-[#B42318]" : "text-[#868C98]")}>
+                          {labelOf(careLabels, item.careLevel)}
+                        </p>
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-3 tabular-nums">
+                        <p className="text-[#111318]">{formatClinicDateTime(item.admittedAt)}</p>
+                        <p className="text-[11px] text-[#868C98]">{formatStayDuration(item.admittedAt)}</p>
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-3">
+                        <StatusDot
+                          tone={
+                            item.status === "admitted"
+                              ? "teal"
+                              : item.status === "discharge_ready"
+                                ? "danger"
+                                : "neutral"
+                          }
+                        >
+                          {labelOf(statusLabels, item.status)}
+                        </StatusDot>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      ) : null}
+
+      {/* TAB 4: Настройки */}
+      {tab === "settings" && canSettings ? (
+        <div className="space-y-5">
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              size="sm"
+              onClick={() => open("ward", { branchId: refs?.branches[0] ? String(refs.branches[0].id) : "" })}
+              className="h-[34px] bg-[#111318] text-xs text-white hover:bg-[#232732]"
+            >
+              <Plus className="mr-1.5 size-3.5" />
+              Добавить палату
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={!board.wards.length}
+              onClick={() => open("place", { wardId: board.wards[0]?.id || "" })}
+              className="h-[34px] border-[#E4E7EC] bg-white text-xs text-[#111318]"
+            >
+              <Plus className="mr-1.5 size-3.5" />
+              Добавить место
+            </Button>
+            {permissions.has("hospital.billing") ? (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => open("tariff", { branchId: refs?.branches[0] ? String(refs.branches[0].id) : "" })}
+                className="h-[34px] border-[#E4E7EC] bg-white text-xs text-[#111318]"
+              >
+                <Plus className="mr-1.5 size-3.5" />
+                Добавить тариф
+              </Button>
+            ) : null}
+          </div>
+
+          {/* Wards & Places */}
+          <div className="overflow-hidden rounded-xl border border-[#E4E7EC] bg-white">
+            <div className="border-b border-[#EEF0F3] bg-[#FAFBFB] px-4 py-2.5">
+              <h2 className="text-xs font-semibold text-[#111318]">Палаты и места ({board.wards.length})</h2>
+            </div>
+            {board.wards.length === 0 ? (
+              <div className="p-6 text-center text-xs text-[#868C98]">Палаты ещё не созданы</div>
+            ) : (
+              <div className="divide-y divide-[#EEF0F3]">
+                {board.wards.map((ward) => {
+                  const wardPlaces = board.places.filter((p) => p.wardId === ward.id);
+                  return (
+                    <div key={ward.id} className="space-y-2.5 p-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <p className="text-sm font-semibold text-[#111318]">{ward.name}</p>
+                          <p className="text-xs text-[#525866]">
+                            {ward.branchName} · {labelOf(wardLabels, ward.wardType)} · мест: {ward.capacity} · занято:{" "}
+                            {ward.occupied}
+                          </p>
+                        </div>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => open("place", { wardId: ward.id })}
+                          className="h-7 border-[#E4E7EC] bg-white text-xs text-[#111318]"
+                        >
+                          <Plus className="mr-1 size-3" />
+                          Место
+                        </Button>
+                      </div>
+                      {wardPlaces.length > 0 ? (
+                        <div className="flex flex-wrap gap-2">
+                          {wardPlaces.map((p) => (
+                            <button
+                              key={p.id}
+                              type="button"
+                              disabled={Boolean(p.admissionId)}
+                              onClick={() =>
+                                open("place_status", {
+                                  placeId: p.id,
+                                  placeTitle: `${ward.name} · ${p.name}`,
+                                  operationalStatus: p.operationalStatus,
+                                  note: p.note || "",
+                                })
+                              }
+                              className="inline-flex items-center gap-2 rounded-lg border border-[#E4E7EC] bg-[#FAFBFB] px-2.5 py-1.5 text-xs transition-colors hover:border-[#111318]/40 disabled:cursor-default disabled:opacity-70"
+                            >
+                              <span className="font-medium text-[#111318]">{p.name}</span>
+                              <StatusDot
+                                tone={
+                                  p.admissionId
+                                    ? "teal"
+                                    : p.operationalStatus === "available"
+                                      ? "neutral"
+                                      : "danger"
+                                }
+                              >
+                                {p.admissionId ? "Занято" : labelOf(operationalLabels, p.operationalStatus)}
+                              </StatusDot>
+                            </button>
+                          ))}
+                        </div>
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Tariffs */}
+          {refs?.tariffs.length ? (
+            <div className="overflow-hidden rounded-xl border border-[#E4E7EC] bg-white">
+              <div className="border-b border-[#EEF0F3] bg-[#FAFBFB] px-4 py-2.5">
+                <h2 className="text-xs font-semibold text-[#111318]">Тарифы проживания ({refs.tariffs.length})</h2>
+              </div>
+              <div className="divide-y divide-[#EEF0F3]">
+                {refs.tariffs.map((item) => (
+                  <div key={item.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-xs">
+                    <div>
+                      <p className="font-semibold text-[#111318]">{item.name}</p>
+                      <p className="text-[#525866]">{labelOf(careLabels, item.careLevel)}</p>
+                    </div>
+                    <p className="font-semibold text-[#111318] tabular-nums">
+                      {Number(item.unitPrice || 0).toLocaleString("ru-RU")} ₽ /{" "}
+                      {item.billingMode === "hourly" ? "час" : "24 часа"}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      <RegistryDrawers
+        dialog={dialog}
+        onClose={() => setDialog(null)}
+        form={form}
+        setForm={setForm}
+        refs={refs}
+        wards={board.wards}
+        freePlaces={freePlaces}
+        busy={busy}
+        onSubmit={(kind) => void submit(kind)}
+      />
+
+      <SlideOverDrawer
+        open={Boolean(skipTarget)}
+        onOpenChange={(v) => {
+          if (!v) {
+            setSkipTarget(null);
+            setSkipReason("");
+          }
+        }}
+        title="Пропустить назначение"
+        description="Выберите быструю причину или укажите комментарий."
+        submitLabel="Отметить пропуск"
+        submitTone="danger"
+        busy={busy}
+        onSubmit={() => skipTarget && void completeShiftOccurrence(skipTarget, "skip", skipReason)}
+      >
+        <div className="flex flex-wrap gap-1.5">
+          {["Питомец спит", "Отмена врачом", "Отказ от еды", "Процедура перенесена"].map((preset) => (
+            <button
+              key={preset}
+              type="button"
+              onClick={() => setSkipReason(preset)}
+              className={cn(
+                "rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors",
+                skipReason === preset
+                  ? "border-[#111318] bg-[#111318] text-white"
+                  : "border-[#E4E7EC] bg-white text-[#525866] hover:bg-[#FAFBFB]",
+              )}
+            >
+              {preset}
+            </button>
+          ))}
+        </div>
+        <Input value={skipReason} onChange={(e) => setSkipReason(e.target.value)} placeholder="Причина пропуска" />
+      </SlideOverDrawer>
     </div>
-    <div className="flex flex-wrap items-center gap-2">
-      {active&&permissions.has("hospital.orders.manage")&&<Button onClick={()=>open("order",{startsAt:new Date().toISOString().slice(0,16)})}><Syringe/>Назначить</Button>}
-      {active&&permissions.has("hospital.observe")&&<Button variant="outline" onClick={()=>open("observation",{measuredAt:new Date().toISOString().slice(0,16)})}><Activity/>Наблюдение</Button>}
-      {(active&&(permissions.has("hospital.orders.manage")||permissions.has("hospital.observe")))&&<span className="hidden h-6 w-px bg-border sm:inline-block"/>}
-      {active&&permissions.has("hospital.admissions.manage")&&<Button variant="outline" onClick={()=>open("transfer")}><DoorOpen/>Перевести</Button>}
-      {active&&permissions.has("hospital.handover")&&<Button variant="outline" onClick={()=>open("handover")}><UserRound/>Передать смену</Button>}
-      {(active&&(permissions.has("hospital.admissions.manage")||permissions.has("hospital.handover")))&&<span className="hidden h-6 w-px bg-border sm:inline-block"/>}
-      {permissions.has("hospital.billing")&&<Button variant="outline" onClick={()=>void act("charges")}><Coins/>Начислить проживание</Button>}
-      {a.status==="admitted"&&permissions.has("hospital.discharge")&&<span className="hidden h-6 w-px bg-border sm:inline-block"/>}
-      {a.status==="admitted"&&permissions.has("hospital.discharge")&&<Button variant="outline" onClick={()=>open("ready")}><CheckCheck/>Готов к выписке</Button>}
-      {a.status==="discharge_ready"&&permissions.has("hospital.discharge")&&<Button onClick={()=>open("discharge")}><FileCheck/>Оформить выписку</Button>}
-    </div>
-    <Tabs defaultValue="schedule"><TabsList className="max-w-full overflow-x-auto"><TabsTrigger value="schedule"><CalendarClock/>Лист выполнения</TabsTrigger><TabsTrigger value="observations"><Activity/>Наблюдения</TabsTrigger><TabsTrigger value="handover"><Inbox/>Передачи</TabsTrigger><TabsTrigger value="history"><ClipboardList/>История</TabsTrigger></TabsList>
-      <TabsContent value="schedule" className="space-y-4">{data.occurrences.length===0?<Empty text="Назначений и плановых выполнений пока нет"/>:groupByDay(data.occurrences,o=>o.scheduled_at?String(o.scheduled_at):null).map(group=><section key={group.key} className="space-y-2"><h3 className="text-sm font-semibold">{group.label}</h3><div className="space-y-2">{group.items.map(item=>{const overdue=item.status==="scheduled"&&item.scheduled_at&&new Date(item.scheduled_at)<new Date();return <Card key={item.id}><CardContent className="grid gap-3 p-4 md:grid-cols-[150px_1fr_130px_auto] md:items-center"><div className="flex items-center gap-2 text-sm"><Clock className="size-4 shrink-0 text-muted-foreground"/><span>{item.scheduled_at?formatClinicDateTime(item.scheduled_at):"По необходимости"}</span></div><div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><span className="inline-flex size-7 shrink-0 items-center justify-center rounded-lg border bg-muted/60"><OrderTypeIcon type={item.order_type} className="size-4"/></span><b>{item.title}</b><Badge>{label(orderLabels,item.order_type,"Назначение")}</Badge>{overdue&&<Badge tone="red"><ClockAlert className="size-3"/>Просрочено</Badge>}</div>{item.result_note&&<p className="mt-1 text-xs text-muted-foreground">{item.result_note}</p>}{item.deviation_reason&&<p className="mt-1 text-xs text-rose-700">{item.deviation_reason}</p>}</div><Badge tone={item.status==="completed"?"green":item.status==="skipped"?"red":overdue?"amber":"blue"}>{overdue?"Просрочено":label(statusLabels,item.status,"Статус не указан")}</Badge>{item.status==="scheduled"&&permissions.has("hospital.execute")&&<div className="flex gap-1"><Button size="sm" onClick={()=>void complete(item.id,"complete")}><Check/>Выполнить</Button><Button size="sm" variant="outline" onClick={()=>void complete(item.id,"skip")}><X/>Пропустить</Button></div>}</CardContent></Card>})}</div></section>)}</TabsContent>
-      <TabsContent value="observations" className="space-y-4"><div className="flex flex-wrap gap-1.5">{[{value:"all",label:"Все"},...Object.entries(observationLabels).map(([value,label])=>({value,label}))].map(item=><Button key={item.value} size="sm" variant={obsFilter===item.value?"default":"outline"} onClick={()=>setObsFilter(item.value)}>{item.label}</Button>)}</div>{data.observations.length===0?<Empty text="Наблюдений пока нет"/>:groupByDay(data.observations.filter(o=>obsFilter==="all"||o.observation_type===obsFilter),o=>o.measured_at?String(o.measured_at):null).map(group=><section key={group.key} className="space-y-2"><h3 className="text-sm font-semibold">{group.label}</h3><div className="space-y-2">{group.items.map(item=><Card key={item.id}><CardContent className="space-y-2 p-4"><div className="flex flex-wrap items-center justify-between gap-2"><div className="flex flex-wrap items-center gap-2"><span className="inline-flex size-7 shrink-0 items-center justify-center rounded-lg border bg-muted/60"><ObservationTypeIcon type={item.observation_type} className="size-4"/></span><b className="text-sm">{label(observationLabels,item.observation_type,"Клиническое наблюдение")}</b>{item.severity!=="normal"&&<Badge tone={item.severity==="critical"?"red":"amber"}><TriangleAlert className="size-3"/>{label(severityLabels,item.severity,"")}</Badge>}{Number(item.requires_doctor)===1&&<Badge tone="blue"><Stethoscope className="size-3"/>Нужен врач</Badge>}</div><span className="flex items-center gap-1 text-xs text-muted-foreground"><Clock className="size-3.5"/>{formatClinicDateTime(item.measured_at)} · {item.author_name}</span></div><div className="flex flex-wrap gap-2"><VitalTile name="Температура" value={item.temperature} unit="°C" icon={<Gauge className="size-3"/>}/><VitalTile name="ЧСС" value={item.heart_rate} unit=" уд/мин" icon={<HeartPulse className="size-3"/>}/><VitalTile name="ЧДД" value={item.respiratory_rate} unit="/мин" icon={<Activity className="size-3"/>}/><VitalTile name="SpO₂" value={item.spo2} unit="%" icon={<Wind className="size-3"/>}/><VitalTile name="Вес" value={item.weight} unit=" кг" icon={<Weight className="size-3"/>}/>{item.intake_kind&&<VitalTile name={`Питание: ${item.intake_kind}`} value={item.offered_amount!=null?`предл. ${item.offered_amount}${item.consumed_amount!=null?` / потреб. ${item.consumed_amount}`:""}`:null}/>}{item.output_kind&&<VitalTile name={`Выделения: ${item.output_kind}`} value={item.amount!=null?`${item.amount} ${item.unit}`:null}/>}</div>{item.note&&<p className="whitespace-pre-wrap text-sm text-muted-foreground">{item.note}</p>}</CardContent></Card>)}</div></section>)}</TabsContent>
-      <TabsContent value="handover" className="space-y-3">{data.handovers.length===0?<Empty text="Передач смены пока нет"/>:data.handovers.map(item=><Card key={item.id}><CardContent className="space-y-2 p-4"><div className="flex flex-wrap items-center justify-between gap-2"><div className="flex items-center gap-2"><span className="inline-flex size-7 shrink-0 items-center justify-center rounded-lg border bg-muted/60"><Inbox className="size-4"/></span><b>{item.author_name}</b>{item.acknowledged_at&&<Badge tone="green"><BadgeCheck className="size-3"/>Подтверждена</Badge>}</div><span className="text-xs text-muted-foreground">{formatClinicDateTime(item.created_at)}</span></div>{item.recipient_name&&<p className="text-xs text-muted-foreground">Получатель: {item.recipient_name}</p>}<p className="whitespace-pre-wrap text-sm">{item.condition_summary}</p>{item.risks&&<p className="text-sm text-rose-700">Риски: {item.risks}</p>}{item.pending&&<p className="text-sm">Ожидается: {item.pending}</p>}</CardContent></Card>)}</TabsContent>
-      <TabsContent value="history"><div className="space-y-2">{data.placements.map(item=><div key={item.id} className="flex items-start gap-3 rounded-lg border p-3 text-sm"><span className="mt-0.5 inline-flex size-7 shrink-0 items-center justify-center rounded-lg border bg-muted/60">{item.event_type==="transfer"?<DoorOpen className="size-4"/>:<Bed className="size-4"/>}</span><div className="min-w-0"><b>{label(eventLabels,item.event_type,"Изменение размещения")}: {item.ward_name} · {item.place_name}</b><p className="text-xs text-muted-foreground">{formatClinicDateTime(item.started_at)}{item.ended_at?` — ${formatClinicDateTime(item.ended_at)}`:" — сейчас"} · {item.actor_name||"Сотрудник"}</p>{item.reason&&<p className="mt-1">{item.reason}</p>}</div></div>)}{data.discharges.map(item=><div key={item.id} className="flex items-start gap-3 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm"><span className="mt-0.5 inline-flex size-7 shrink-0 items-center justify-center rounded-lg border border-emerald-200 bg-white"><FileCheck className="size-4 text-emerald-700"/></span><div className="min-w-0"><b>Выписка · версия {item.version}</b><p className="mt-1">{item.final_diagnosis}</p><details className="mt-2 text-xs text-muted-foreground"><summary className="cursor-pointer">Проверка целостности документа</summary><p className="mt-1 break-all font-mono">{item.snapshot_hash}</p></details></div></div>)}</div></TabsContent>
-    </Tabs>
-    <SimpleActions dialog={dialog} setDialog={setDialog} form={form} setForm={setForm} change={change} refs={refs} busy={busy} act={act}/>
-  </div>;
+  );
 }
-function SimpleActions({dialog,setDialog,form,setForm,change,refs,busy,act}:any){const close=(v:boolean)=>!v&&setDialog(null);const set=(key:string,value:string)=>setForm((f:any)=>({...f,[key]:value}));const obsType=String(form.observationType||"vitals");return <>
-  <FormDialog open={dialog==="transfer"} onOpenChange={close} title="Перевести пациента" description="Старое размещение закроется, новое откроется атомарно." busy={busy} onSubmit={()=>act("transfer")}><Field label="Новое место"><Pick value={form.placeId||""} onChange={(v:string)=>set("placeId",v)} placeholder="Выберите свободное место" items={(refs?.places||[]).map((x:any)=>({value:x.id,label:`${x.wardName} · ${x.name}`}))}/></Field><Field label="Причина"><Textarea value={form.reason||""} onChange={change("reason")}/></Field></FormDialog>
-  <FormDialog open={dialog==="handover"} onOpenChange={close} title="Передача смены" description="После сохранения запись не редактируется." busy={busy} onSubmit={()=>act("handover")}><Field label="Получатель"><Pick value={form.recipientId||"none"} onChange={(v:string)=>set("recipientId",v==="none"?"":v)} placeholder="Вся смена" items={[{value:"none",label:"Вся принимающая смена"},...(refs?.staff||[]).map((x:Option)=>({value:String(x.id),label:x.name}))]}/></Field><Field label="Состояние пациента"><Textarea value={form.conditionSummary||""} onChange={change("conditionSummary")}/></Field><Field label="Риски"><Textarea value={form.risks||""} onChange={change("risks")}/></Field><Field label="Изменения за смену"><Textarea value={form.changes||""} onChange={change("changes")}/></Field><Field label="Ожидаемые действия"><Textarea value={form.pending||""} onChange={change("pending")}/></Field></FormDialog>
-  <FormDialog open={dialog==="order"} onOpenChange={close} title="Новое назначение" description="Расписание создаёт отдельные проверяемые точки выполнения." busy={busy} onSubmit={()=>act("order")}><div className="grid gap-3 sm:grid-cols-2"><Field label="Тип"><Pick value={form.orderType||"medication"} onChange={(v:string)=>set("orderType",v)} placeholder="Тип" items={Object.entries(orderLabels).map(([value,label])=>({value,label}))}/></Field><Field label="Важность"><Pick value={form.priority||"required"} onChange={(v:string)=>set("priority",v)} placeholder="Важность" items={[{value:"required",label:"Обязательно"},{value:"recommended",label:"Желательно"},{value:"optional",label:"Опционально"}]}/></Field></div><Field label="Название"><Input value={form.title||""} onChange={change("title")}/></Field><div className="grid gap-3 sm:grid-cols-3"><Field label="Препарат"><Input value={form.medicationName||""} onChange={change("medicationName")}/></Field><Field label="Доза"><Input type="number" value={form.doseValue||""} onChange={change("doseValue")}/></Field><Field label="Единица"><Input value={form.doseUnit||""} onChange={change("doseUnit")}/></Field></div><Field label="Услуга"><Pick value={form.serviceId||"none"} onChange={(v:string)=>set("serviceId",v==="none"?"":v)} placeholder="Без услуги" items={[{value:"none",label:"Без складского списания и начисления"},...(refs?.services||[]).map((x:any)=>({value:String(x.id),label:x.name}))]}/></Field><Field label="Расписание"><Pick value={form.scheduleKind||"one_time"} onChange={(v:string)=>set("scheduleKind",v)} placeholder="Расписание" items={[{value:"one_time",label:"Однократно"},{value:"interval",label:"Через интервал"},{value:"times_daily",label:"В часы суток"},{value:"prn",label:"По необходимости"}]}/></Field><div className="grid gap-3 sm:grid-cols-2"><Field label="Начало"><Input type="datetime-local" value={form.startsAt||""} onChange={change("startsAt")}/></Field><Field label="Окончание"><Input type="datetime-local" value={form.endsAt||""} onChange={change("endsAt")}/></Field></div>{form.scheduleKind==="interval"&&<Field label="Интервал, минут"><Input type="number" min="15" value={form.intervalMinutes||""} onChange={change("intervalMinutes")}/></Field>}{form.scheduleKind==="times_daily"&&<Field label="Часы через запятую"><Input value={form.localTimes||""} onChange={change("localTimes")} placeholder="08:00, 20:00"/></Field>}<Field label="Указания"><Textarea value={form.instructions||""} onChange={change("instructions")}/></Field></FormDialog>
-  <FormDialog open={dialog==="observation"} onOpenChange={close} title="Новое наблюдение" description="Запись будет сохранена как неизменяемый клинический факт." busy={busy} onSubmit={()=>act("observation")}><Field label="Тип"><Pick value={obsType} onChange={(v:string)=>set("observationType",v)} placeholder="Тип" items={Object.entries(observationLabels).map(([value,label])=>({value,label}))}/></Field><Field label="Время"><Input type="datetime-local" value={form.measuredAt||""} onChange={change("measuredAt")}/></Field>
-    {obsType==="vitals"&&<div className="grid grid-cols-2 gap-3 sm:grid-cols-3"><Field label="Температура"><Input type="number" step="0.1" value={form.temperature||""} onChange={change("temperature")} placeholder="°C"/></Field><Field label="ЧСС"><Input type="number" value={form.heartRate||""} onChange={change("heartRate")} placeholder="уд/мин"/></Field><Field label="ЧДД"><Input type="number" value={form.respiratoryRate||""} onChange={change("respiratoryRate")} placeholder="д/мин"/></Field><Field label="SpO₂"><Input type="number" value={form.spo2||""} onChange={change("spo2")} placeholder="%"/></Field><Field label="Вес"><Input type="number" step="0.1" value={form.weight||""} onChange={change("weight")} placeholder="кг"/></Field></div>}
-    {obsType==="nutrition"&&<><Field label="Тип питания"><Input value={form.intakeKind||""} onChange={change("intakeKind")} placeholder="Вода, корм…"/></Field><div className="grid grid-cols-2 gap-3"><Field label="Предложено"><Input type="number" step="0.1" value={form.offeredAmount||""} onChange={change("offeredAmount")}/></Field><Field label="Потреблено"><Input type="number" step="0.1" value={form.consumedAmount||""} onChange={change("consumedAmount")}/></Field></div></>}
-    {obsType==="output"&&<><Field label="Тип выделений"><Input value={form.outputKind||""} onChange={change("outputKind")} placeholder="Моча, кал…"/></Field><div className="grid grid-cols-2 gap-3"><Field label="Объём"><Input type="number" step="0.1" value={form.amount||""} onChange={change("amount")}/></Field><Field label="Единица"><Input value={form.unit||""} onChange={change("unit")} placeholder="мл, г"/></Field></div></>}
-    {obsType==="nursing_note"&&<Field label="Запись"><Textarea value={form.note||""} onChange={change("note")} placeholder="Сестринская запись"/></Field>}
-    {obsType!=="nursing_note"&&<Field label="Комментарий"><Textarea value={form.note||""} onChange={change("note")}/></Field>}
-    <div className="grid grid-cols-2 gap-3"><Field label="Важность"><Pick value={form.severity||"normal"} onChange={(v:string)=>set("severity",v)} placeholder="Важность" items={Object.entries(severityLabels).map(([value,label])=>({value,label}))}/></Field><Field label="Нужен врач"><Pick value={form.requiresDoctor||"no"} onChange={(v:string)=>set("requiresDoctor",v)} placeholder="Нет" items={[{value:"no",label:"Нет"},{value:"yes",label:"Да"}]}/></Field></div></FormDialog>
-  <FormDialog open={dialog==="ready"} onOpenChange={close} title="Подтвердить готовность" description="Просроченные назначения потребуют клинического основания." submit="Подтвердить" busy={busy} onSubmit={()=>act("ready")}><Field label="Основание, если остались просроченные назначения"><Textarea value={form.overrideReason||""} onChange={change("overrideReason")}/></Field></FormDialog>
-  <FormDialog open={dialog==="discharge"} onOpenChange={close} title="Выписка из стационара" description="После сохранения создаётся неизменяемая версия выписки." submit="Выписать" busy={busy} onSubmit={()=>act("discharge")}><Field label="Итоговый диагноз"><Textarea value={form.finalDiagnosis||""} onChange={change("finalDiagnosis")}/></Field><Field label="Течение госпитализации"><Textarea value={form.courseSummary||""} onChange={change("courseSummary")}/></Field><Field label="Состояние при выписке"><Textarea value={form.conditionAtDischarge||""} onChange={change("conditionAtDischarge")}/></Field><Field label="Домашние препараты"><Textarea value={form.medications||""} onChange={change("medications")}/></Field><Field label="Рекомендации"><Textarea value={form.recommendations||""} onChange={change("recommendations")}/></Field><Field label="Тревожные симптомы"><Textarea value={form.warningSigns||""} onChange={change("warningSigns")}/></Field><Field label="Исход"><Pick value={form.outcome||"home"} onChange={(v:string)=>set("outcome",v)} placeholder="Исход" items={[{value:"home",label:"Домой"},{value:"transfer",label:"Перевод"},{value:"deceased",label:"Смерть"}]}/></Field><Field label="Владелец проинформирован"><Pick value={form.ownerInformed||"no"} onChange={(v:string)=>set("ownerInformed",v)} placeholder="Подтверждение" items={[{value:"no",label:"Нет"},{value:"yes",label:"Да, проинформирован"}]}/></Field></FormDialog>
-  </>}

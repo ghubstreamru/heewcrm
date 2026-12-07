@@ -172,9 +172,12 @@ export const ClinicDetailModal: React.FC<ClinicDetailModalProps> = ({
           retention_days: json.settings.retention_days || 30,
           enabled: json.settings.enabled === 1,
         });
+      } else {
+        const errData = await res.json().catch(() => ({}));
+        toast.error(errData.error || 'Не удалось загрузить AI-настройки клиники');
       }
     } catch {
-      // ignore
+      toast.error('Ошибка сети при загрузке AI-настроек клиники');
     } finally {
       setIsLoadingAi(false);
     }
@@ -305,7 +308,7 @@ export const ClinicDetailModal: React.FC<ClinicDetailModalProps> = ({
                 </TabsTrigger>
                 <TabsTrigger value="staff" className="rounded-lg text-xs font-semibold h-8 gap-1.5">
                   <Users className="h-3.5 w-3.5" />
-                  Персонал ({data.members.length})
+                  Персонал ({data.members.filter((m) => m.role !== 'client').length})
                 </TabsTrigger>
                 <TabsTrigger value="ai" className="rounded-lg text-xs font-semibold h-8 gap-1.5">
                   <Bot className="h-3.5 w-3.5" />
@@ -365,7 +368,7 @@ export const ClinicDetailModal: React.FC<ClinicDetailModalProps> = ({
 
               {/* Вкладка: Персонал */}
               <TabsContent value="staff" className="space-y-2 m-0 max-h-[300px] overflow-y-auto pr-1">
-                {data.members.map((m) => (
+                {data.members.filter((m) => m.role !== 'client').map((m) => (
                   <div key={m.id} className="p-3 rounded-xl border bg-card flex items-center justify-between gap-3 text-xs">
                     <div className="space-y-0.5">
                       <div className="flex items-center gap-2">

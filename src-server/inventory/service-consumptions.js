@@ -13,6 +13,10 @@ function route(handler) {
     try {
       await handler(req, res);
     } catch (error) {
+      const msg = String(error?.message || "");
+      if (error?.code === "SQLITE_CONSTRAINT" || msg.includes("UNIQUE constraint failed")) {
+        return next(problem(409, "service_consumption_conflict", "Списание для этого источника уже существует"));
+      }
       next(error);
     }
   };
@@ -1236,8 +1240,21 @@ export function registerServiceConsumptionRoutes({ app, db, requirePermission })
            JOIN vaccine_catalog vc ON vc.id=v.vaccine_id AND vc.clinic_id=v.clinic_id
            JOIN pets p ON p.id=v.pet_id AND p.clinic_id=v.clinic_id
            LEFT JOIN clinic_appointments a ON a.id=v.appointment_id AND a.subdomain=?
-           WHERE v.clinic_id=? ORDER BY datetime(v.administered_at) DESC,v.id DESC LIMIT 100`,
+           WHERE v.clinic_id=? AND COALESCE(v.status,'active')<>'cancelled'
+           ORDER BY datetime(v.administered_at) DESC,v.id DESC LIMIT 100`,
           [current.subdomain, current.clinicId],
+        );
+      } else if (type === "inpatient") {
+        items = await db.all(
+          `SELECT x.id,'Стационар · '||p.alias||' · '||r.title label,
+            x.status,a.branch_id branchId
+           FROM inpatient_order_occurrences x
+           JOIN inpatient_order_revisions r ON r.id=x.revision_id AND r.clinic_id=x.clinic_id
+           JOIN inpatient_admissions a ON a.id=x.admission_id AND a.clinic_id=x.clinic_id
+           JOIN pets p ON p.id=a.pet_id AND p.clinic_id=a.clinic_id
+           WHERE x.clinic_id=? AND x.status='completed' AND r.service_id IS NOT NULL
+           ORDER BY datetime(COALESCE(x.completed_at,x.scheduled_at)) DESC,x.id DESC LIMIT 100`,
+          [current.clinicId],
         );
       }
       res.json({ items });

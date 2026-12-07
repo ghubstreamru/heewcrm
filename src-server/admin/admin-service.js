@@ -108,7 +108,7 @@ export async function listClinics(db, { search = '', limit = 50, offset = 0 } = 
        (SELECT COUNT(*) FROM clinic_branches WHERE subdomain = c.subdomain AND (status IS NULL OR status = 'active')) AS branches_count,
        (SELECT COUNT(*) FROM memberships WHERE clinic_id = c.id AND role IN ('clinic_owner', 'doctor')) AS staff_count,
        (SELECT COUNT(*) FROM memberships WHERE clinic_id = c.id AND role = 'client') AS clients_count,
-       (SELECT COUNT(*) FROM clinic_appointments WHERE clinic_id = c.id) AS appointments_count,
+       (SELECT COUNT(*) FROM clinic_appointments WHERE subdomain = c.subdomain) AS appointments_count,
        (SELECT COALESCE(SUM(credits), 0) FROM ai_credit_ledger WHERE clinic_id = c.id) AS ai_balance,
        (
          SELECT json_object(
@@ -224,15 +224,15 @@ export async function getClinicDetails(db, clinicId) {
     aiSettings = {
       monthlyBudget: aiTenant?.monthly_credit_limit || 0,
       balance: balanceRow?.balance || 0,
-      selectedModel: aiTenant?.selected_model_id || 'auto',
+      selectedModel: aiTenant?.default_model_id || 'auto',
     };
   } catch {
     aiSettings = null;
   }
 
   // Stats
-  const appointmentsCount = (await db.get('SELECT COUNT(*) as count FROM clinic_appointments WHERE clinic_id = ?', [actualId]))?.count || 0;
-  const invoicesCount = (await db.get('SELECT COUNT(*) as count FROM clinic_invoices WHERE clinic_id = ?', [actualId]))?.count || 0;
+  const appointmentsCount = (await db.get('SELECT COUNT(*) as count FROM clinic_appointments WHERE subdomain = ?', [clinic.subdomain]))?.count || 0;
+  const invoicesCount = (await db.get('SELECT COUNT(*) as count FROM clinic_invoices WHERE subdomain = ?', [clinic.subdomain]))?.count || 0;
   const clientsCount = (await db.get('SELECT COUNT(*) as count FROM memberships WHERE clinic_id = ? AND role = "client"', [actualId]))?.count || 0;
   const petsCount = (await db.get('SELECT COUNT(*) as count FROM pets WHERE clinic_id = ?', [actualId]))?.count || 0;
 
@@ -730,8 +730,8 @@ export async function updateClinicAiSettings(db, clinicId, payload, actor = {}) 
       actualId,
       payload.routing_mode || 'auto',
       payload.default_model_id || null,
-      Number(payload.monthly_credit_limit) || 10000,
-      Number(payload.retention_days) || 30,
+      payload.monthly_credit_limit !== undefined && payload.monthly_credit_limit !== null && payload.monthly_credit_limit !== '' ? Number(payload.monthly_credit_limit) : 10000,
+      payload.retention_days !== undefined && payload.retention_days !== null && payload.retention_days !== '' ? Number(payload.retention_days) : 30,
       payload.enabled === false || payload.enabled === 0 ? 0 : 1,
       actor?.membershipId || null,
     ]

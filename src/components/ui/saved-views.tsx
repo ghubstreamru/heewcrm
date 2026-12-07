@@ -28,6 +28,8 @@ interface SavedViewsProps {
   currentSortField: string;
   currentSortDirection: string;
   onApply: (view: SavedView) => void;
+  align?: "start" | "end";
+  triggerClassName?: string;
 }
 
 async function api<T>(url: string, options?: RequestInit): Promise<T> {
@@ -41,7 +43,7 @@ function isDefaultView(filters: Record<string, unknown>, columns: string[], sort
   return Object.keys(filters).length === 0 && columns.length === 0 && !sortField && sortDirection === "asc";
 }
 
-export function SavedViews({ pageKey, currentFilters, currentColumns, currentSortField, currentSortDirection, onApply }: SavedViewsProps) {
+export function SavedViews({ pageKey, currentFilters, currentColumns, currentSortField, currentSortDirection, onApply, align = "end", triggerClassName }: SavedViewsProps) {
   const [views, setViews] = useState<SavedView[]>([]);
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
@@ -121,12 +123,14 @@ export function SavedViews({ pageKey, currentFilters, currentColumns, currentSor
   return (
     <>
       <Popover open={listOpen} onOpenChange={setListOpen}>
-        <PopoverTrigger render={<Button type="button" variant="outline" />}>
-          <BookmarkCheck className="size-4" />
-          {views.length ? `${views.length} набор${views.length === 1 ? "" : "ов"}` : "Наборы"}
+        <PopoverTrigger render={<Button type="button" variant="outline" className={triggerClassName} />}>
+          <span className="inline-flex items-center gap-2">
+            <BookmarkCheck className="size-4" />
+            {views.length ? `${views.length} набор${views.length === 1 ? "" : "ов"}` : "Наборы"}
+          </span>
           <ChevronDown className={cn("size-3 transition-transform", listOpen && "rotate-180")} />
         </PopoverTrigger>
-        <PopoverContent align="end" side="bottom" className="max-h-[min(24rem,calc(100vh-1rem))] w-[min(16rem,calc(100vw-1rem))] gap-0 overflow-y-auto p-1">
+        <PopoverContent align={align} side="bottom" className="max-h-[min(24rem,calc(100vh-1rem))] w-[min(16rem,calc(100vw-1rem))] gap-0 overflow-y-auto p-1">
           {views.map(view => (
             <div key={view.id} className="group flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm hover:bg-muted">
               <button

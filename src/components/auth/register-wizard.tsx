@@ -12,7 +12,10 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  Eye,
+  EyeOff,
   Globe,
+  Lock,
   Mail,
   MapPin,
   Phone,
@@ -61,6 +64,7 @@ export const RegisterWizard: React.FC<RegisterWizardProps> = ({ onClose, onSucce
   const [step, setStep] = useState(1);
   const [isLoading, setIsLoading] = useState(false);
   const [copiedField, setCopiedField] = useState<'pass' | 'login' | null>(null);
+  const [showPassword, setShowPassword] = useState(false);
   const [formData, setFormData] = useState({
     name: '',
     phone: '',
@@ -70,6 +74,7 @@ export const RegisterWizard: React.FC<RegisterWizardProps> = ({ onClose, onSucce
     address: '',
     staffSize: '1-5',
     subdomain: '',
+    password: '',
     consent1: false,
     consent2: false
   });
@@ -132,6 +137,10 @@ export const RegisterWizard: React.FC<RegisterWizardProps> = ({ onClose, onSucce
           toast.error('Адрес может содержать только латинские буквы, цифры и дефисы');
           return false;
         }
+        if (formData.password.trim() && formData.password.trim().length < 8) {
+          toast.error('Пароль должен содержать минимум 8 символов');
+          return false;
+        }
         if (!formData.consent1 || !formData.consent2) {
           toast.error('Подтвердите согласия для регистрации');
           return false;
@@ -167,10 +176,11 @@ export const RegisterWizard: React.FC<RegisterWizardProps> = ({ onClose, onSucce
     try {
       const res = await fetch('/api/auth/register-owner', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(formData)
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
 
       if (res.ok) {
         setResult({
@@ -441,6 +451,33 @@ export const RegisterWizard: React.FC<RegisterWizardProps> = ({ onClose, onSucce
                   </p>
                 </div>
 
+                <div className="space-y-2">
+                  <Label htmlFor="reg_password" className="text-xs font-medium text-muted-foreground">
+                    Пароль для входа (необязательно)
+                  </Label>
+                  <div className="relative">
+                    <Lock className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+                    <Input
+                      id="reg_password"
+                      type={showPassword ? 'text' : 'password'}
+                      placeholder="Минимум 8 символов или оставьте пустым для автогенерации"
+                      value={formData.password}
+                      onChange={(e) => setFormData({ ...formData, password: e.target.value })}
+                      className="h-10 rounded-md bg-background pl-9 pr-10"
+                      disabled={isLoading}
+                      autoComplete="new-password"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((prev) => !prev)}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-1 text-muted-foreground hover:text-foreground"
+                      aria-label={showPassword ? 'Скрыть пароль' : 'Показать пароль'}
+                    >
+                      {showPassword ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                    </button>
+                  </div>
+                </div>
+
                 <div className="grid gap-3 border-t border-border pt-5">
                   <label className="flex cursor-pointer items-start gap-3 rounded-md border border-border bg-background p-3 transition-colors hover:bg-muted">
                     <Switch
@@ -516,9 +553,9 @@ export const RegisterWizard: React.FC<RegisterWizardProps> = ({ onClose, onSucce
 
                 <div className="rounded-md border border-border bg-background p-4">
                   <ShieldCheck className="size-5 text-primary" />
-                  <p className="mt-3 text-sm font-medium">Первый вход готов</p>
+                  <p className="mt-3 text-sm font-medium">Кабинет клиники готов</p>
                   <p className="mt-2 text-sm leading-6 text-muted-foreground">
-                    Используйте email и пароль для входа. После входа владелец сразу попадет в кабинет клиники.
+                    Сохраните данные доступа. Внутри вас ждёт пошаговый чеклист запуска: график врачей, стартовый прайс-лист, первый пациент и приём.
                   </p>
                 </div>
               </div>
@@ -528,7 +565,7 @@ export const RegisterWizard: React.FC<RegisterWizardProps> = ({ onClose, onSucce
           <CardFooter className="flex items-center justify-between gap-3 border-t border-border bg-muted/30 px-5 py-4">
             {step === 5 ? (
               <Button onClick={handleFinish} className="ml-auto h-10 rounded-md">
-                Перейти к входу
+                Войти в кабинет клиники
                 <ArrowRight className="size-4" />
               </Button>
             ) : (

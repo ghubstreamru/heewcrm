@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
+  ChevronDown,
   Loader2,
   Plus,
   RotateCcw,
+  Search,
   ShieldCheck,
   Trash2,
-  Users,
 } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -19,25 +20,18 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+import { CustomSelect } from "@/components/ui/custom-select";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
-import { Textarea } from "@/components/ui/textarea";
+import {
+  SETTINGS_BTN_DANGER,
+  SETTINGS_BTN_PRIMARY,
+  SETTINGS_BTN_SECONDARY,
+  SettingsPageHeader,
+  SettingsPanel,
+  SettingsStatusDot,
+} from "@/components/settings/settings-ui";
 import { cn } from "@/lib/utils";
 
 interface PermissionGroup {
@@ -45,6 +39,7 @@ interface PermissionGroup {
   label: string;
   permissions: Array<{ id: string; label: string }>;
 }
+
 interface ObjectDefaults {
   view: boolean;
   create: boolean;
@@ -53,6 +48,7 @@ interface ObjectDefaults {
   restore: boolean;
   destroy: boolean;
 }
+
 interface ClinicRole {
   id: number;
   name: string;
@@ -63,6 +59,7 @@ interface ClinicRole {
   permissions: string[];
   objectDefaults: ObjectDefaults;
 }
+
 interface ClinicMember {
   id: number;
   name: string;
@@ -72,11 +69,13 @@ interface ClinicMember {
   roleId: number;
   roleName: string;
 }
+
 interface AccessData {
   permissionGroups: PermissionGroup[];
   roles: ClinicRole[];
   members: ClinicMember[];
 }
+
 interface PermissionSimulation {
   role: { id: number; name: string };
   controlPlane: Record<string, boolean>;
@@ -102,6 +101,7 @@ const emptyObjectDefaults: ObjectDefaults = {
   restore: false,
   destroy: false,
 };
+
 const objectDefaultOptions: Array<{
   key: keyof ObjectDefaults;
   label: string;
@@ -125,7 +125,7 @@ const objectDefaultOptions: Array<{
   },
   {
     key: "deactivate",
-    label: "Деактивация",
+    label: "Архивация",
     description: "Переводить активные записи в архив",
   },
   {
@@ -135,11 +135,29 @@ const objectDefaultOptions: Array<{
   },
   {
     key: "destroy",
-    label: "Уничтожение",
-    description: "Разрешать destroy там, где lifecycle объекта это допускает",
+    label: "Окончательное удаление",
+    description: "Разрешать безвозвратное удаление архивных записей там, где это допускает объект",
     destructive: true,
   },
 ];
+
+const SIM_ACTION_LABELS: Record<string, string> = {
+  view: "Просмотр",
+  create: "Создание",
+  update: "Изменение",
+  deactivate: "Архивация",
+  restore: "Восстановление",
+  destroy: "Удаление",
+  export: "Экспорт",
+};
+
+function sanitizePermissionText(label: string): string {
+  return label
+    .replace(/\bintake\b/gi, "первичный приём")
+    .replace(/\bbackend\b/gi, "сервер")
+    .replace(/\bdestroy\b/gi, "окончательное удаление")
+    .replace(/\blifecycle\b/gi, "жизненный цикл");
+}
 
 async function api<T>(url: string, options?: RequestInit): Promise<T> {
   const response = await fetch(url, { credentials: "same-origin", ...options });
@@ -150,6 +168,7 @@ async function api<T>(url: string, options?: RequestInit): Promise<T> {
 }
 
 export function AccessSettingsPage() {
+  const [sectionTab, setSectionTab] = useState<"roles" | "members">("roles");
   const [data, setData] = useState<AccessData | null>(null);
   const [selectedRoleId, setSelectedRoleId] = useState<number | null>(null);
   const [name, setName] = useState("");
@@ -165,6 +184,10 @@ export function AccessSettingsPage() {
     null,
   );
   const [simulationLoading, setSimulationLoading] = useState(false);
+  const [permQuery, setPermQuery] = useState("");
+  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
+  const [memberQuery, setMemberQuery] = useState("");
+  const [memberRoleFilter, setMemberRoleFilter] = useState("");
 
   const load = useCallback(async () => {
     setLoadError("");
@@ -176,6 +199,13 @@ export function AccessSettingsPage() {
           ? current
           : result.roles[0]?.id || null,
       );
+      setOpenGroups((prev) =>
+        Object.keys(prev).length > 0
+          ? prev
+          : Object.fromEntries(
+              result.permissionGroups.slice(0, 2).map((g) => [g.id, true]),
+            ),
+      );
     } catch (error) {
       const message =
         error instanceof Error
@@ -185,14 +215,16 @@ export function AccessSettingsPage() {
       toast.error(message);
     }
   }, []);
+
   useEffect(() => {
-    load();
+    void load();
   }, [load]);
 
   const selectedRole = useMemo(
     () => data?.roles.find((role) => role.id === selectedRoleId) || null,
     [data, selectedRoleId],
   );
+
   useEffect(() => {
     if (!selectedRole || isCreating) return;
     setName(selectedRole.name);
@@ -206,20 +238,33 @@ export function AccessSettingsPage() {
     setSelectedRoleId(role.id);
     setSimulation(null);
   };
+
   const startCreate = () => {
+    setSectionTab("roles");
     setIsCreating(true);
     setSelectedRoleId(null);
     setName("");
     setDescription("");
     setPermissions([]);
     setObjectDefaults(emptyObjectDefaults);
+    setSimulation(null);
   };
+
   const togglePermission = (permission: string, checked: boolean) =>
     setPermissions((current) =>
       checked
         ? [...new Set([...current, permission])]
         : current.filter((item) => item !== permission),
     );
+
+  const toggleGroupAll = (group: PermissionGroup, enable: boolean) => {
+    const ids = group.permissions.map((p) => p.id);
+    setPermissions((current) =>
+      enable
+        ? [...new Set([...current, ...ids])]
+        : current.filter((id) => !ids.includes(id)),
+    );
+  };
 
   const loadSimulation = async () => {
     if (!selectedRoleId) return;
@@ -305,148 +350,363 @@ export function AccessSettingsPage() {
     }
   };
 
-  if (!data && loadError)
+  const filteredGroups = useMemo(() => {
+    if (!data) return [];
+    const q = permQuery.trim().toLowerCase();
+    if (!q) return data.permissionGroups;
+    return data.permissionGroups
+      .map((group) => {
+        const groupMatch = sanitizePermissionText(group.label)
+          .toLowerCase()
+          .includes(q);
+        const matchedPerms = groupMatch
+          ? group.permissions
+          : group.permissions.filter((p) =>
+              sanitizePermissionText(p.label).toLowerCase().includes(q),
+            );
+        return { ...group, permissions: matchedPerms };
+      })
+      .filter((group) => group.permissions.length > 0);
+  }, [data, permQuery]);
+
+  const filteredMembers = useMemo(() => {
+    if (!data) return [];
+    const q = memberQuery.trim().toLowerCase();
+    return data.members.filter((m) => {
+      if (memberRoleFilter && String(m.roleId) !== memberRoleFilter) return false;
+      if (!q) return true;
+      return (
+        m.name.toLowerCase().includes(q) ||
+        (m.email || "").toLowerCase().includes(q)
+      );
+    });
+  }, [data, memberQuery, memberRoleFilter]);
+
+  const assignableRoleOptions = useMemo(
+    () =>
+      (data?.roles || [])
+        .filter((role) => role.code !== "owner")
+        .map((role) => ({ value: String(role.id), label: role.name })),
+    [data],
+  );
+
+  const allRoleFilterOptions = useMemo(
+    () =>
+      (data?.roles || []).map((role) => ({
+        value: String(role.id),
+        label: role.name,
+      })),
+    [data],
+  );
+
+  if (!data && loadError) {
     return (
-      <div className="flex min-h-64 flex-col items-center justify-center gap-3 rounded-xl border border-dashed p-6 text-center">
-        <AlertTriangle className="size-6 text-destructive" />
+      <div className="flex min-h-64 flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-[#E4E7EC] bg-white p-6 text-center">
+        <AlertTriangle className="size-6 text-[#B42318]" />
         <div>
-          <p className="font-medium">Не удалось загрузить роли</p>
-          <p className="mt-1 text-sm text-muted-foreground">{loadError}</p>
+          <p className="font-medium text-[#111318]">Не удалось загрузить роли</p>
+          <p className="mt-1 text-[13px] text-[#525866]">{loadError}</p>
         </div>
-        <Button variant="outline" onClick={load}>
-          <RotateCcw />
+        <button type="button" className={SETTINGS_BTN_SECONDARY} onClick={() => void load()}>
+          <RotateCcw className="size-3.5" />
           Повторить
-        </Button>
+        </button>
       </div>
     );
-  if (!data)
+  }
+
+  if (!data) {
     return (
-      <div className="flex h-64 items-center justify-center text-sm text-muted-foreground">
-        <Loader2 className="mr-2 size-4 animate-spin" />
+      <div className="flex h-64 items-center justify-center gap-2 text-[13px] text-[#525866]">
+        <Loader2 className="size-4 animate-spin" />
         Загрузка полномочий…
       </div>
     );
+  }
+
   const editable = isCreating || Boolean(selectedRole?.editable);
+  const allExpanded =
+    data.permissionGroups.length > 0 &&
+    data.permissionGroups.every((g) => openGroups[g.id]);
 
   return (
-    <div className="access-settings space-y-8">
-      <div>
-        <h1 className="text-xl font-semibold">Роли и полномочия</h1>
-        <p className="mt-1 text-sm text-muted-foreground">
-          Настройте доступ сотрудников. Ограничения всегда проверяются backend.
-        </p>
+    <div className="access-settings min-w-0 space-y-5">
+      <SettingsPageHeader
+        title="Роли и сотрудники"
+        description="Управление профилями доступа и назначение ролей сотрудникам клиники. Ограничения проверяются на сервере."
+        actions={
+          <button type="button" className={SETTINGS_BTN_PRIMARY} onClick={startCreate}>
+            <Plus className="size-4" />
+            Новая роль
+          </button>
+        }
+      />
+
+      <div className="inline-flex rounded-lg bg-[#ECEEF2] p-0.5">
+        <button
+          type="button"
+          onClick={() => setSectionTab("roles")}
+          className={cn(
+            "rounded-md px-3.5 py-1.5 text-[13px] font-medium transition-colors",
+            sectionTab === "roles"
+              ? "bg-white text-[#111318]"
+              : "text-[#525866] hover:text-[#111318]",
+          )}
+        >
+          Роли ({data.roles.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setSectionTab("members")}
+          className={cn(
+            "rounded-md px-3.5 py-1.5 text-[13px] font-medium transition-colors",
+            sectionTab === "members"
+              ? "bg-white text-[#111318]"
+              : "text-[#525866] hover:text-[#111318]",
+          )}
+        >
+          Сотрудники ({data.members.length})
+        </button>
       </div>
-      <div className="grid gap-6 xl:grid-cols-[280px_minmax(0,1fr)]">
-        <Card className="h-fit">
-          <CardHeader>
-            <CardTitle className="text-sm">Роли клиники</CardTitle>
-            <CardDescription>
-              Системные и пользовательские профили
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-1.5">
-            {data.roles.map((role) => (
-              <button
-                key={role.id}
-                type="button"
-                onClick={() => selectRole(role)}
-                className={cn(
-                  "w-full rounded-lg px-3 py-2.5 text-left text-sm transition-colors",
-                  selectedRoleId === role.id && !isCreating
-                    ? "bg-muted font-medium"
-                    : "hover:bg-muted/60",
-                )}
-              >
-                <div>{role.name}</div>
-                <div className="mt-0.5 text-xs text-muted-foreground">
-                  {role.isSystem ? "Системная роль" : "Пользовательская роль"} ·{" "}
-                  {role.permissions.length} прав
-                </div>
-              </button>
-            ))}
-            <Button
-              variant="outline"
-              className="mt-3 w-full"
-              onClick={startCreate}
-            >
-              <Plus />
-              Новая роль
-            </Button>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader>
-            <div className="flex items-start justify-between gap-4">
-              <div>
-                <CardTitle>
-                  {isCreating ? "Новая роль" : selectedRole?.name}
-                </CardTitle>
-                <CardDescription>
-                  {selectedRole?.code === "owner"
-                    ? "Владелец всегда имеет полный доступ."
-                    : "Изменения применятся к сотрудникам с этой ролью при следующем запросе."}
-                </CardDescription>
-              </div>
-              {selectedRole && !selectedRole.isSystem && (
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  onClick={() => setArchivingRole(selectedRole)}
-                  aria-label="Архивировать роль"
+
+      {sectionTab === "roles" ? (
+        <div className="grid gap-5 lg:grid-cols-[240px_minmax(0,1fr)]">
+          <aside className="h-fit rounded-xl border border-[#E4E7EC] bg-white p-2.5 lg:sticky lg:top-20">
+            <div className="px-2 pb-2 text-[11px] font-medium text-[#868C98]">
+              Профили доступа
+            </div>
+            <div className="space-y-0.5">
+              {data.roles.map((role) => (
+                <button
+                  key={role.id}
+                  type="button"
+                  onClick={() => selectRole(role)}
+                  className={cn(
+                    "w-full rounded-lg px-2.5 py-2 text-left transition-colors",
+                    selectedRoleId === role.id && !isCreating
+                      ? "bg-[#F3F4F6] text-[#111318]"
+                      : "text-[#525866] hover:bg-[#F9FAFB] hover:text-[#111318]",
+                  )}
                 >
-                  <Trash2 />
-                </Button>
-              )}
+                  <div className="truncate text-[13px] font-medium">{role.name}</div>
+                  <div className="mt-0.5 text-[11px] tabular-nums text-[#868C98]">
+                    {role.isSystem ? "Системная" : "Своя"} · {role.permissions.length} прав
+                  </div>
+                </button>
+              ))}
             </div>
-          </CardHeader>
-          <CardContent className="space-y-6">
-            <div className="grid gap-4 sm:grid-cols-2">
-              <div className="space-y-2">
-                <Label htmlFor="role-name">Название</Label>
-                <Input
-                  id="role-name"
-                  value={name}
-                  onChange={(event) => setName(event.target.value)}
-                  disabled={!editable || Boolean(selectedRole?.isSystem)}
-                />
-              </div>
-              <div className="space-y-2 sm:col-span-2">
-                <Label htmlFor="role-description">Описание</Label>
-                <Textarea
-                  id="role-description"
-                  value={description}
-                  onChange={(event) => setDescription(event.target.value)}
-                  disabled={!editable}
-                />
-              </div>
-            </div>
-            <section className="overflow-hidden rounded-xl border">
-              <div className="border-b bg-muted/40 px-5 py-4">
-                <div className="flex items-center gap-2 text-sm font-semibold">
-                  <ShieldCheck className="size-4" />
-                  Права по умолчанию для всех объектов
+          </aside>
+
+          <div className="min-w-0 space-y-5">
+            {editable && (
+              <SettingsPanel
+                title={isCreating ? "Новая роль" : selectedRole?.name || "Роль"}
+                description="Изменения применяются к сотрудникам с этой ролью при следующем запросе."
+                actions={
+                  <div className="flex items-center gap-2">
+                    {selectedRole && !selectedRole.isSystem && (
+                      <button
+                        type="button"
+                        className={SETTINGS_BTN_DANGER}
+                        onClick={() => setArchivingRole(selectedRole)}
+                        aria-label="Архивировать роль"
+                      >
+                        <Trash2 className="size-3.5" />
+                        Архивировать
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className={SETTINGS_BTN_PRIMARY}
+                      onClick={() => void saveRole()}
+                      disabled={isSaving || !name.trim()}
+                    >
+                      {isSaving && <Loader2 className="size-3.5 animate-spin" />}
+                      Сохранить полномочия
+                    </button>
+                  </div>
+                }
+              >
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="role-name" className="text-[12px] font-medium text-[#525866]">
+                      Название
+                    </Label>
+                    <Input
+                      id="role-name"
+                      value={name}
+                      onChange={(event) => setName(event.target.value)}
+                      disabled={Boolean(selectedRole?.isSystem)}
+                      className="h-9 border-[#E4E7EC] text-[13px]"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="role-description" className="text-[12px] font-medium text-[#525866]">
+                      Описание
+                    </Label>
+                    <Input
+                      id="role-description"
+                      value={description}
+                      onChange={(event) => setDescription(event.target.value)}
+                      placeholder="Краткое описание зоны ответственности"
+                      className="h-9 border-[#E4E7EC] text-[13px]"
+                    />
+                  </div>
                 </div>
-                <p className="mt-1 text-xs text-muted-foreground">
-                  Применяются к пользовательским объектам без индивидуального
-                  правила. Точечные настройки объекта и поля имеют приоритет.
-                </p>
+              </SettingsPanel>
+            )}
+
+            <SettingsPanel
+              title={
+                !editable && selectedRole
+                  ? `${selectedRole.name} — полномочия (${permissions.length})`
+                  : `Матрица полномочий (${permissions.length})`
+              }
+              description={
+                selectedRole?.code === "owner"
+                  ? "Владелец всегда имеет полный доступ ко всем разделам клиники."
+                  : "Включайте доступ по модулям или найдите нужное право через поиск."
+              }
+              actions={
+                <button
+                  type="button"
+                  className={SETTINGS_BTN_SECONDARY}
+                  onClick={() =>
+                    setOpenGroups(
+                      Object.fromEntries(
+                        data.permissionGroups.map((g) => [g.id, !allExpanded]),
+                      ),
+                    )
+                  }
+                >
+                  {allExpanded ? "Свернуть все" : "Развернуть все"}
+                </button>
+              }
+              contentClassName="p-0"
+            >
+              <div className="border-b border-[#EEF0F3] bg-[#FAFBFB] px-4 py-3">
+                <div className="relative max-w-md">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-[#868C98]" />
+                  <Input
+                    value={permQuery}
+                    onChange={(event) => setPermQuery(event.target.value)}
+                    placeholder="Найти право или модуль…"
+                    className="h-8 border-[#E4E7EC] bg-white pl-8 text-[13px]"
+                  />
+                </div>
               </div>
-              <div className="grid sm:grid-cols-2">
+
+              {filteredGroups.length === 0 ? (
+                <div className="px-6 py-10 text-center text-[13px] text-[#525866]">
+                  По запросу «{permQuery}» прав не найдено.
+                </div>
+              ) : (
+                <div className="divide-y divide-[#EEF0F3]">
+                  {filteredGroups.map((group) => {
+                    const selectedCount = group.permissions.filter((p) =>
+                      permissions.includes(p.id),
+                    ).length;
+                    const isOpen = Boolean(permQuery.trim()) || Boolean(openGroups[group.id]);
+                    const allSelected =
+                      group.permissions.length > 0 &&
+                      selectedCount === group.permissions.length;
+
+                    return (
+                      <div key={group.id}>
+                        <div className="flex items-center justify-between gap-3 px-5 py-3 hover:bg-[#FAFBFB]">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setOpenGroups((prev) => ({
+                                ...prev,
+                                [group.id]: !prev[group.id],
+                              }))
+                            }
+                            className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                          >
+                            <ChevronDown
+                              className={cn(
+                                "size-4 shrink-0 text-[#868C98] transition-transform",
+                                !isOpen && "-rotate-90",
+                              )}
+                            />
+                            <span className="truncate text-[13px] font-medium text-[#111318]">
+                              {sanitizePermissionText(group.label)}
+                            </span>
+                            <span className="shrink-0 text-[12px] tabular-nums text-[#868C98]">
+                              {selectedCount} / {group.permissions.length}
+                            </span>
+                          </button>
+                          {editable && (
+                            <button
+                              type="button"
+                              onClick={() => toggleGroupAll(group, !allSelected)}
+                              className="shrink-0 text-[12px] font-medium text-[#0F766E] hover:underline"
+                            >
+                              {allSelected ? "Снять все" : "Выбрать все"}
+                            </button>
+                          )}
+                        </div>
+                        {isOpen && (
+                          <div className="grid border-t border-[#EEF0F3] bg-[#FAFBFB]/50 sm:grid-cols-2">
+                            {group.permissions.map((permission) => {
+                              const cleanLabel = sanitizePermissionText(permission.label);
+                              return (
+                                <div
+                                  key={permission.id}
+                                  className="flex min-h-[48px] items-center justify-between gap-4 border-b border-[#EEF0F3] px-5 py-2 sm:odd:border-r"
+                                >
+                                  <span className="text-[13px] text-[#111318]">
+                                    {cleanLabel}
+                                  </span>
+                                  <Switch
+                                    checked={permissions.includes(permission.id)}
+                                    onCheckedChange={(checked) =>
+                                      togglePermission(permission.id, checked)
+                                    }
+                                    disabled={!editable}
+                                    aria-label={cleanLabel}
+                                  />
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </SettingsPanel>
+
+            <details className="group overflow-hidden rounded-xl border border-[#E4E7EC] bg-white">
+              <summary className="flex cursor-pointer list-none items-center justify-between bg-[#FAFBFB] px-5 py-3.5 hover:bg-[#F3F4F6]/60">
+                <div>
+                  <div className="font-heading text-[14px] font-semibold text-[#111318]">
+                    Права по умолчанию для пользовательских объектов
+                  </div>
+                  <p className="mt-0.5 text-[12px] text-[#525866]">
+                    Применяются к своим объектам без индивидуального правила.
+                  </p>
+                </div>
+                <ChevronDown className="size-4 shrink-0 text-[#868C98] transition-transform group-open:rotate-180" />
+              </summary>
+              <div className="grid border-t border-[#EEF0F3] sm:grid-cols-2">
                 {objectDefaultOptions.map((option) => (
                   <div
                     key={option.key}
-                    className="flex min-h-20 items-center justify-between gap-4 border-b px-5 py-3 sm:odd:border-r"
+                    className="flex min-h-[68px] items-center justify-between gap-4 border-b border-[#EEF0F3] px-5 py-3 sm:odd:border-r"
                   >
-                    <div>
+                    <div className="min-w-0">
                       <div
                         className={cn(
-                          "text-sm font-medium",
-                          option.destructive && "text-destructive",
+                          "text-[13px] font-medium",
+                          option.destructive ? "text-[#B42318]" : "text-[#111318]",
                         )}
                       >
                         {option.label}
                       </div>
-                      <p className="mt-0.5 text-xs text-muted-foreground">
+                      <p className="mt-0.5 text-[12px] text-[#525866]">
                         {option.description}
                       </p>
                     </div>
@@ -465,203 +725,164 @@ export function AccessSettingsPage() {
                 ))}
               </div>
               {objectDefaults.destroy && editable && (
-                <div className="flex gap-2 border-t bg-destructive/5 px-5 py-3 text-xs text-destructive">
+                <div className="flex items-start gap-2 bg-[#FEF3F2] px-5 py-3 text-[12px] text-[#B42318]">
                   <AlertTriangle className="mt-0.5 size-4 shrink-0" />
                   <p>
-                    Destroy останется ограничен lifecycle объекта,
-                    protected-правилами и отдельным backend-разрешением
-                    управления схемой.
+                    Окончательное удаление ограничено правилами жизненного цикла объекта, защищёнными медицинскими и финансовыми данными и правом управления схемой.
                   </p>
                 </div>
               )}
-            </section>
-            <div className="space-y-4">
-              {data.permissionGroups.map((group) => (
-                <section
-                  key={group.id}
-                  className="rounded-xl border overflow-hidden"
-                >
-                  <div className="border-b bg-muted/40 px-5 py-3.5 text-sm font-semibold">
-                    {group.label}
-                  </div>
-                  <div className="grid gap-0 sm:grid-cols-2">
-                    {group.permissions.map((permission) => (
-                      <div
-                        key={permission.id}
-                        className="flex min-h-[3.5rem] items-center justify-between gap-4 border-b px-5 py-3 last:border-b-0 sm:[&:nth-last-child(2)]:border-b-0"
-                      >
-                        <div>
-                          <div className="text-sm">{permission.label}</div>
-                          <code className="text-[11px] text-muted-foreground">
-                            {permission.id}
-                          </code>
-                        </div>
-                        <Switch
-                          checked={permissions.includes(permission.id)}
-                          onCheckedChange={(checked) =>
-                            togglePermission(permission.id, checked)
-                          }
-                          disabled={!editable}
-                          aria-label={permission.label}
-                        />
-                      </div>
-                    ))}
-                  </div>
-                </section>
-              ))}
-            </div>
+            </details>
+
             {!isCreating && selectedRole && (
-              <section className="rounded-xl border">
-                <div className="flex flex-wrap items-center justify-between gap-3 border-b bg-muted/40 px-5 py-4">
-                  <div>
-                    <div className="text-sm font-semibold">
-                      Что увидит эта роль
-                    </div>
-                    <p className="mt-1 text-xs text-muted-foreground">
-                      Эффективные права, маски и статус политик уровня записи.
-                    </p>
-                  </div>
-                  <Button
-                    variant="outline"
-                    onClick={loadSimulation}
+              <SettingsPanel
+                title="Проверка эффективного доступа"
+                description="Показывает итоговые права выбранной роли по пользовательским объектам и полям."
+                actions={
+                  <button
+                    type="button"
+                    className={SETTINGS_BTN_SECONDARY}
+                    onClick={() => void loadSimulation()}
                     disabled={simulationLoading}
                   >
-                    {simulationLoading && <Loader2 className="animate-spin" />}
+                    {simulationLoading && <Loader2 className="size-3.5 animate-spin" />}
                     Проверить доступ
-                  </Button>
-                </div>
-                {simulation && (
-                  <div className="grid gap-3 p-4 md:grid-cols-2">
-                    {simulation.items.length === 0 ? (
-                      <p className="text-sm text-muted-foreground">
-                        Пользовательских объектов пока нет.
-                      </p>
-                    ) : (
-                      simulation.items.map((item) => (
-                        <article
-                          key={item.object.id}
-                          className="rounded-lg border p-3"
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <div>
-                              <b className="text-sm">
-                                {item.object.pluralLabel}
-                              </b>
-                              <div className="font-mono text-[11px] text-muted-foreground">
-                                {item.object.code} ·{" "}
-                                {String(item.permissions.source)}
-                              </div>
-                            </div>
-                            <span className="text-xs">
-                              {item.permissions.view ? "видит" : "нет доступа"}
+                  </button>
+                }
+              >
+                {!simulation ? (
+                  <p className="text-[13px] text-[#525866]">
+                    Нажмите «Проверить доступ», чтобы рассчитать фактические права роли.
+                  </p>
+                ) : simulation.items.length === 0 ? (
+                  <p className="text-[13px] text-[#525866]">
+                    Пользовательских объектов пока нет.
+                  </p>
+                ) : (
+                  <div className="divide-y divide-[#EEF0F3] rounded-lg border border-[#EEF0F3]">
+                    {simulation.items.map((item) => (
+                      <div
+                        key={item.object.id}
+                        className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+                      >
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <span className="text-[13px] font-medium text-[#111318]">
+                              {item.object.pluralLabel}
                             </span>
+                            <SettingsStatusDot
+                              tone={item.permissions.view ? "active" : "neutral"}
+                              label={item.permissions.view ? "Есть доступ" : "Скрыт"}
+                            />
                           </div>
-                          <div className="mt-2 flex flex-wrap gap-1">
+                          <div className="mt-1 flex flex-wrap gap-1.5 text-[11px] text-[#525866]">
                             {Object.entries(item.permissions)
                               .filter(
-                                ([key]) =>
+                                ([key, value]) =>
+                                  Boolean(value) &&
                                   !["source", "roleId", "manage"].includes(key),
                               )
-                              .map(([key, value]) => (
+                              .map(([key]) => (
                                 <span
                                   key={key}
-                                  className={cn(
-                                    "rounded px-1.5 py-0.5 text-[11px]",
-                                    value
-                                      ? "bg-primary/10 text-primary"
-                                      : "bg-muted text-muted-foreground",
-                                  )}
+                                  className="rounded bg-[#E6F4F2] px-1.5 py-0.5 text-[#0F766E]"
                                 >
-                                  {key}
+                                  {SIM_ACTION_LABELS[key] || key}
                                 </span>
                               ))}
                           </div>
-                          <div className="mt-2 text-xs text-muted-foreground">
-                            Поля:{" "}
-                            {
-                              item.fields.filter(
-                                (field) => field.access !== "none",
-                              ).length
-                            }
-                            /{item.fields.length}; маскировано:{" "}
-                            {item.fields.filter((field) => field.masked).length}
-                            . Политики записей отключены.
-                          </div>
-                        </article>
-                      ))
-                    )}
+                        </div>
+                        <div className="text-[12px] tabular-nums text-[#525866]">
+                          Доступно полей:{" "}
+                          {item.fields.filter((f) => f.access !== "none").length} /{" "}
+                          {item.fields.length}
+                          {item.fields.some((f) => f.masked) &&
+                            ` · скрыто маской: ${item.fields.filter((f) => f.masked).length}`}
+                        </div>
+                      </div>
+                    ))}
                   </div>
                 )}
-              </section>
+              </SettingsPanel>
             )}
-            {editable && (
-              <div className="flex justify-end">
-                <Button onClick={saveRole} disabled={isSaving || !name.trim()}>
-                  {isSaving && <Loader2 className="animate-spin" />}Сохранить
-                  полномочия
-                </Button>
-              </div>
-            )}
-          </CardContent>
-        </Card>
-      </div>
-      <Card>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2">
-            <Users className="size-4" />
-            Сотрудники
-          </CardTitle>
-          <CardDescription>
-            Назначение профиля доступа действует в пределах текущей клиники.
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <div className="divide-y divide-border/60 rounded-xl border">
-            {data.members.map((member) => (
-              <div
-                key={member.id}
-                className="grid items-center gap-3 p-4 sm:grid-cols-[minmax(0,1fr)_260px]"
-              >
-                <div>
-                  <div className="text-sm font-medium">{member.name}</div>
-                  <div className="text-xs text-muted-foreground">
-                    {member.email || "Email не указан"}
-                    {member.isBanned ? " · заблокирован" : ""}
-                  </div>
-                </div>
-                {member.legacyRole === "clinic_owner" ? (
-                  <div className="flex items-center gap-2 text-sm font-medium">
-                    <ShieldCheck className="size-4" />
-                    Владелец
-                  </div>
-                ) : (
-                  <Select
-                    value={String(member.roleId || "")}
-                    onValueChange={(value) =>
-                      value && assignRole(member.id, value)
-                    }
-                  >
-                    <SelectTrigger className="w-full">
-                      <SelectValue>
-                        {member.roleName || "Выберите роль"}
-                      </SelectValue>
-                    </SelectTrigger>
-                    <SelectContent>
-                      {data.roles
-                        .filter((role) => role.code !== "owner")
-                        .map((role) => (
-                          <SelectItem key={role.id} value={String(role.id)}>
-                            {role.name}
-                          </SelectItem>
-                        ))}
-                    </SelectContent>
-                  </Select>
-                )}
-              </div>
-            ))}
           </div>
-        </CardContent>
-      </Card>
+        </div>
+      ) : (
+        <SettingsPanel
+          title="Сотрудники клиники"
+          description="Назначение профиля доступа действует в пределах текущей клиники."
+          contentClassName="p-0"
+        >
+          <div className="flex flex-wrap items-center gap-2 border-b border-[#EEF0F3] bg-[#FAFBFB] px-4 py-3">
+            <div className="relative min-w-[220px] flex-1 max-w-sm">
+              <Search className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-[#868C98]" />
+              <Input
+                value={memberQuery}
+                onChange={(event) => setMemberQuery(event.target.value)}
+                placeholder="Поиск по имени или email…"
+                className="h-8 border-[#E4E7EC] bg-white pl-8 text-[13px]"
+              />
+            </div>
+            <div className="w-52">
+              <CustomSelect
+                size="sm"
+                value={memberRoleFilter}
+                onChange={setMemberRoleFilter}
+                placeholder="Все роли"
+                options={allRoleFilterOptions}
+                ariaLabel="Фильтр сотрудников по роли"
+              />
+            </div>
+          </div>
+
+          {filteredMembers.length === 0 ? (
+            <div className="px-6 py-10 text-center text-[13px] text-[#525866]">
+              Сотрудники не найдены.
+            </div>
+          ) : (
+            <div className="divide-y divide-[#EEF0F3]">
+              {filteredMembers.map((member) => (
+                <div
+                  key={member.id}
+                  className="grid items-center gap-3 px-5 py-3.5 transition-colors hover:bg-[#FAFBFB] sm:grid-cols-[minmax(0,1fr)_240px]"
+                >
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[13px] font-medium text-[#111318]">
+                        {member.name}
+                      </span>
+                      {member.isBanned ? (
+                        <SettingsStatusDot tone="risk" label="Заблокирован" />
+                      ) : (
+                        <SettingsStatusDot tone="active" label="Активен" />
+                      )}
+                    </div>
+                    <div className="mt-0.5 text-[12px] text-[#525866]">
+                      {member.email || "Email не указан"}
+                    </div>
+                  </div>
+                  {member.legacyRole === "clinic_owner" ? (
+                    <div className="flex items-center gap-2 text-[13px] font-medium text-[#111318]">
+                      <ShieldCheck className="size-4 text-[#0F766E]" />
+                      Владелец клиники
+                    </div>
+                  ) : (
+                    <CustomSelect
+                      size="sm"
+                      value={String(member.roleId || "")}
+                      onChange={(value) => value && void assignRole(member.id, value)}
+                      options={assignableRoleOptions}
+                      placeholder="Выберите роль"
+                      ariaLabel={`Роль для ${member.name}`}
+                    />
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </SettingsPanel>
+      )}
+
       <AlertDialog
         open={Boolean(archivingRole)}
         onOpenChange={(open) => !open && setArchivingRole(null)}
@@ -670,13 +891,15 @@ export function AccessSettingsPage() {
           <AlertDialogHeader>
             <AlertDialogTitle>Архивировать роль?</AlertDialogTitle>
             <AlertDialogDescription>
-              Роль можно архивировать только после назначения сотрудникам
-              другого профиля доступа.
+              Роль «{archivingRole?.name}» можно архивировать только после назначения сотрудникам другого профиля доступа.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Отмена</AlertDialogCancel>
-            <AlertDialogAction variant="destructive" onClick={archiveRole}>
+            <AlertDialogAction
+              variant="destructive"
+              onClick={() => void archiveRole()}
+            >
               Архивировать
             </AlertDialogAction>
           </AlertDialogFooter>

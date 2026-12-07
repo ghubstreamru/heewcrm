@@ -103,7 +103,19 @@ try {
   const degradedText = "Заполни карточку на собаку по кличке Марсель, владелец у него Ковалев Дмитрий Игоревич. В основное занеси: порода вельш-корги кардиган, дата рождения пятнадцатое апреля две тысячи двадцать четвертого года, окрас триколор, кастрирован, вес тринадцать целых две десятых килограмма. Паспорт номер RU 1205543, группа крови DEA 1.1 положительная, тип шерсти средняя с густым подшерстком, размерная категория средняя, темперамент запиши как спокойный и дружелюбный. В поле содержание напиши, что живет в квартире в городе. В питание внеси Royal Canin Medium Adult. В комментарии к рациону пометь, что ест два раза в день. В обработках от паразитов: от эндопаразитов препарат Мильбемакс, дата обработки десятое мая две тысячи двадцать шестого года. От эктопаразитов препарат Симпарика, дата обработки первое июля две тысячи двадцать шестого года. Теперь по медицинской истории. В перенесенные заболевания пиши: острая хромота. В текущие препараты добавь: Петкам после еды. В поездки и регионы укажи регулярные выезды в Ленинградскую область. И сразу запиши к нашему ортопеду на двадцать четвертое июля две тысячи двадцать шестого года на шесть вечера.";
   const degraded = await degradedCopilot.message(degradedConversation.id, { text: degradedText, route: "/pets/1" }, actor);
   scenario(degraded.proposal?.commands.some((command) => command.type === "pet.update" && command.values.bloodType === "DEA 1.1 положительная") && degraded.proposal.commands.some((command) => command.type === "pet_anamnesis.update") && degraded.message.cards.some((card) => card.kind === "clarification"), "17: degraded mode keeps full update and asks for orthopedist");
-  const nikaCopilot=createCopilot(db,{extractIntent:async()=>({action:"task",entities:["client","pet","appointment","medical_record","task"],owner:{fullName:"Анна Петрова"},pet:{alias:"Ника",species:"cat"},searchTerms:["Анна Петрова","Ника"],actions:[{type:"appointment.create",values:{appointmentAt:"2026-07-18T13:00:00.000Z",reason:"Повторный приём"}},{type:"task.create",values:{title:"Позвонить владельцу Ники",description:"Напомнить о повторном приёме",taskType:"call",dueAt:"2026-07-18T09:00:00.000Z",priority:"normal"}}]} )});
+  const futureDay = (days, hourUtc) => {
+    const d = new Date(Date.now() + days * 86400000);
+    d.setUTCHours(hourUtc, 0, 0, 0);
+    return d.toISOString();
+  };
+  const nikaApptIso = futureDay(2, 13);
+  const nikaTaskIso = futureDay(2, 9);
+  await db.run("INSERT INTO doctor_schedule_intervals(clinic_id,branch_id,doctor_membership_id,starts_at,ends_at,interval_type) VALUES(1,1,100,?,?,'work')",[futureDay(2,8),futureDay(2,18)]);
+  const nikaApptDayLabel = new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "long", timeZone: "Europe/Moscow" }).format(new Date(nikaApptIso));
+  const slotDayStartIso = futureDay(4, 8);
+  const slotDayEndIso = futureDay(4, 18);
+  const rescheduleIso = futureDay(4, 10);
+  const nikaCopilot=createCopilot(db,{extractIntent:async()=>({action:"task",entities:["client","pet","appointment","medical_record","task"],owner:{fullName:"Анна Петрова"},pet:{alias:"Ника",species:"cat"},searchTerms:["Анна Петрова","Ника"],actions:[{type:"appointment.create",values:{appointmentAt:nikaApptIso,reason:"Повторный приём"}},{type:"task.create",values:{title:"Позвонить владельцу Ники",description:"Напомнить о повторном приёме",taskType:"call",dueAt:nikaTaskIso,priority:"normal"}}]} )});
   const exactText="Назначь Нике повторный приём на завтра в 16:00, в комментарии дай краткий отчет о пациенте и создай задачу позвонить владельцу Ники в 12:00 завтра.";const localCopilot=createCopilot(db);const localConversation=await localCopilot.create({route:"/appointments"},actor);const localResponse=await localCopilot.message(localConversation.id,{text:exactText,route:"/appointments"},actor);scenario(localResponse.proposal?.commands.map(command=>command.type).join(",")==="appointment.create,task.create"&&localResponse.proposal.commands.find(command=>command.type==="appointment.create")?.values.notes.includes("Снижение аппетита"),"18: exact phrase works in degraded mode with medical report");
   const nikaConversation=await nikaCopilot.create({route:"/appointments"},actor);
   const nikaResponse=await nikaCopilot.message(nikaConversation.id,{text:exactText,route:"/appointments"},actor);
@@ -115,11 +127,11 @@ try {
   const nikaConfirmed=await nikaCopilot.confirm(nikaResponse.proposal.id,{idempotencyKey:"nika-composite",commands:nikaResponse.proposal.commands},actor);
   scenario(nikaConfirmed.results.map(item=>item.type).join(",")==="appointment.create,task.create","21: appointment and task execute in one confirmed transaction");
   const savedTask=await db.get("SELECT appointment_id,due_at,task_type FROM clinic_tasks WHERE title='Позвонить владельцу Ники'");
-  scenario(savedTask?.appointment_id===2&&savedTask.task_type==="call"&&savedTask.due_at==="2026-07-18T09:00:00.000Z","22: linked call reminder persisted with exact local-noon UTC time");
+  scenario(savedTask?.appointment_id===2&&savedTask.task_type==="call"&&savedTask.due_at===nikaTaskIso,"22: linked call reminder persisted with exact local-noon UTC time");
   const phoneCopilot=createCopilot(db);const phoneConversation=await phoneCopilot.create({route:"/pets"},actor);const phoneAnswer=await phoneCopilot.message(phoneConversation.id,{text:"Напомни номер хозяйки Ники",route:"/pets"},actor);
   scenario(phoneAnswer.message.content.includes("+7 999 111-22-33")&&!phoneAnswer.message.content.includes("перейдите")&&!phoneAnswer.proposal,"24: degraded owner phone question is answered directly without task or navigation");
-  const nextAppointment=await phoneCopilot.message(phoneConversation.id,{text:"Когда повторный приём у Ники?",route:"/pets"},actor);scenario(nextAppointment.message.content.includes("18 июля")&&!nextAppointment.proposal,"25: degraded next appointment question returns the fact directly");
-  const noAppointmentPermission={...actor,permissions:actor.permissions.filter(permission=>permission!=="appointments.create")};await assert.rejects(executeDomainCommand(db,1,{type:"appointment.create",values:{clientId:2,petId:2,branchId:1,doctorId:100,appointmentAt:"2026-07-19T13:00:00.000Z",reason:"Повторный приём"}},noAppointmentPermission),(error)=>error.status===403&&error.code==="permission_denied");scenarios+=1;
+  const nextAppointment=await phoneCopilot.message(phoneConversation.id,{text:"Когда повторный приём у Ники?",route:"/pets"},actor);scenario(nextAppointment.message.content.includes(nikaApptDayLabel)&&!nextAppointment.proposal,"25: degraded next appointment question returns the fact directly");
+  const noAppointmentPermission={...actor,permissions:actor.permissions.filter(permission=>permission!=="appointments.create")};await assert.rejects(executeDomainCommand(db,1,{type:"appointment.create",values:{clientId:2,petId:2,branchId:1,doctorId:100,appointmentAt:futureDay(3,13),reason:"Повторный приём"}},noAppointmentPermission),(error)=>error.status===403&&error.code==="permission_denied");scenarios+=1;
 
   const turn=await db.get("SELECT steps_json,duration_ms,status FROM ai_copilot_turns WHERE conversation_id=? ORDER BY created_at DESC LIMIT 1",[phoneConversation.id]);
   scenario(Array.isArray(JSON.parse(turn.steps_json))&&JSON.parse(turn.steps_json).length<=8&&turn.duration_ms>=0,"27: bounded tool trace is persisted");
@@ -127,7 +139,7 @@ try {
   scenario((await db.get("SELECT rating FROM ai_copilot_feedback WHERE message_id=?",[phoneAnswer.message.id])).rating==="helpful","28: quick feedback is persisted");
   await assert.rejects(phoneCopilot.feedback({messageId:phoneAnswer.message.id,rating:"incorrect"},registrar),(error)=>error.status===404);scenarios+=1;
 
-  await db.run("INSERT INTO doctor_schedule_intervals(clinic_id,branch_id,doctor_membership_id,starts_at,ends_at,interval_type) VALUES(1,1,100,'2026-07-20T08:00:00.000Z','2026-07-20T18:00:00.000Z','work')");
+  await db.run("INSERT INTO doctor_schedule_intervals(clinic_id,branch_id,doctor_membership_id,starts_at,ends_at,interval_type) VALUES(1,1,100,?,?,'work')",[slotDayStartIso,slotDayEndIso]);
   const slotCopilot=createCopilot(db,{extractIntent:async()=>({action:"question",entities:["pet","appointment"],pet:{alias:"Ника",species:"cat"},searchTerms:["Ника"],questions:["Выберите удобное окно"],actions:[]})});
   const slotConversation=await slotCopilot.create({route:"/appointments"},actor);const slotResponse=await slotCopilot.message(slotConversation.id,{text:"Покажи свободные окна для Ники",route:"/appointments"},actor);
   scenario(slotResponse.message.cards.some(card=>card.kind==="slots"&&card.slots?.length>0),"30: available slots come from the real doctor schedule");
@@ -154,9 +166,28 @@ try {
   scenario(proactiveResponse.message.cards.some(card=>card.kind==="proactive")&&(await db.get("SELECT COUNT(*) count FROM clinic_tasks")).count===taskCountBefore,"37: proactive suggestions never perform an implicit write");
 
   const activeAppointment=await db.get("SELECT id FROM clinic_appointments WHERE pet_id=2 AND status='planned' ORDER BY id DESC LIMIT 1");
-  await executeDomainCommand(db,1,{type:"appointment.reschedule",values:{appointmentId:activeAppointment.id,appointmentAt:"2026-07-20T10:00:00.000Z",branchId:1,doctorId:100,reason:"По просьбе владельца"}},actor);
+  await executeDomainCommand(db,1,{type:"appointment.reschedule",values:{appointmentId:activeAppointment.id,appointmentAt:rescheduleIso,branchId:1,doctorId:100,reason:"По просьбе владельца"}},actor);
   await executeDomainCommand(db,1,{type:"appointment.cancel",values:{appointmentId:activeAppointment.id,reason:"Владелец отменил визит"}},actor);
   scenario((await db.get("SELECT status,cancellation_note FROM clinic_appointments WHERE id=?",[activeAppointment.id])).status==="cancelled"&&(await db.get("SELECT COUNT(*) count FROM appointment_move_history WHERE appointment_id=?",[activeAppointment.id])).count===1,"38: reschedule and cancellation preserve history and reason");
+
+  const pageCtxConv=await localCopilot.create({route:"/pets/2"},actor);
+  const pageCtxRes=await localCopilot.message(pageCtxConv.id,{text:"Напомни телефон владельца",route:"/pets/2"},actor);
+  scenario(pageCtxRes.context?.recordLabel==="Ника"&&pageCtxRes.message.content.includes("+7 999 111-22-33"),"39: open page context resolves pet and owner without repeating name");
+
+  const rejectConv=await subsetCopilot.create({route:"/tasks"},actor);
+  const rejectProp=await subsetCopilot.message(rejectConv.id,{text:"Создай задачу",route:"/tasks"},actor);
+  const rejected=await subsetCopilot.reject(rejectProp.proposal.id,{reason:"Не актуально"},actor);
+  scenario(rejected.status==="rejected","40: proposal can be rejected");
+  await assert.rejects(subsetCopilot.confirm(rejectProp.proposal.id,{idempotencyKey:"rejected-confirm",commands:rejectProp.proposal.commands},actor),(error)=>error.status===409);scenarios+=1;
+
+  const archived=await subsetCopilot.archive(rejectConv.id,actor);
+  scenario(archived.status==="archived","41: conversation can be archived");
+  await assert.rejects(subsetCopilot.get(rejectConv.id,actor),(error)=>error.status===404);scenarios+=1;
+
+  await db.run("INSERT OR IGNORE INTO accounts(id,name,is_banned) VALUES(25,'Владелец Врач',0)");
+  await db.run("INSERT OR IGNORE INTO memberships(id,account_id,clinic_id,role,is_banned) VALUES(250,25,1,'clinic_owner',0)");
+  const ownerAppt=await executeDomainCommand(db,1,{type:"appointment.create",values:{clientId:2,petId:2,branchId:1,doctorId:250,appointmentAt:futureDay(5,11),reason:"Осмотр владельцем"}},actor);
+  scenario(ownerAppt.object==="appointment"&&ownerAppt.id>0,"42: clinic_owner can be assigned as doctor in appointment.create");
   console.log(JSON.stringify({ ok: true, scenarios }));
 } finally {
   await db.close();

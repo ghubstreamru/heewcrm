@@ -356,8 +356,9 @@ export function createCustomObjectService(db) {
 
   async function installDefaults(tx, clinicId, objectId, membershipId) {
     const ownerRole = await tx.get("SELECT id FROM clinic_roles WHERE clinic_id = ? AND code = 'owner' AND status = 'active'", [clinicId]);
-    if (ownerRole) await tx.run(`INSERT OR REPLACE INTO custom_object_role_permissions
-      (clinic_id, object_definition_id, role_id, can_view, can_create, can_update, can_deactivate, can_export) VALUES (?, ?, ?, 1,1,1,1,1)`, [clinicId, objectId, ownerRole.id]);
+    if (ownerRole) await tx.run(`INSERT INTO custom_object_role_permissions
+      (clinic_id, object_definition_id, role_id, can_view, can_create, can_update, can_deactivate, can_export) VALUES (?, ?, ?, 1,1,1,1,1)
+      ON CONFLICT(clinic_id, object_definition_id, role_id) DO UPDATE SET can_view=1, can_create=1, can_update=1, can_deactivate=1, can_export=1`, [clinicId, objectId, ownerRole.id]);
     const viewId = crypto.randomUUID();
     const fields = await tx.all("SELECT code FROM field_definitions WHERE clinic_id = ? AND object_definition_id = ? AND status = 'active' ORDER BY is_protected, created_at LIMIT 8", [clinicId, objectId]);
     await tx.run(`INSERT INTO view_definitions

@@ -37,7 +37,7 @@ const SYSTEM_ADAPTERS = Object.freeze({
   pet: { table: "pets", tenant: "clinic_id", fields: { id: "id", client_id: "client_id", alias: "alias", type: "type", breed: "breed", sex: "sex", birthday: "birthday", status: "status", created_at: "created_at", updated_at: "updated_at" } },
   appointment: { table: "clinic_appointments", tenant: "subdomain", fields: { id: "id", branch_id: "clinic_id", client_id: "canonical_client_id", pet_id: "pet_id", starts_at: "appointment_at", reason: "reason", doctor_id: "doctor_membership_id", status: "status", created_at: "created_at", updated_at: "updated_at" } },
   medical_record: { table: "medical_records", tenant: "clinic_id", fields: { id: "id", client_id: "client_id", pet_id: "pet_id", appointment_id: "appointment_id", status: "status", created_at: "created_at", updated_at: "updated_at" } },
-  invoice: { table: "clinic_invoices", tenant: "subdomain", fields: { id: "id", client_id: "canonical_client_id", status: "status", total: "amount", created_at: "invoice_date", updated_at: "updated_at" } },
+  invoice: { table: "clinic_invoices", tenant: "subdomain", fields: { id: "id", branch_id: "clinic_id", client_id: "canonical_client_id", pet_id: "pet_id", doctor_id: "doctor_membership_id", status: "status", total: "amount", paid_amount: "paid_amount", debt: "MAX(0, amount - paid_amount)", created_at: "invoice_date", updated_at: "updated_at" } },
   payment: { table: "clinic_payments", tenant: "subdomain", fields: { id: "id", invoice_id: "invoice_id", amount: "amount", created_at: "payment_date" } },
   membership: { table: "memberships", tenant: "clinic_id", fields: { id: "id", clinic_id: "clinic_id", account_id: "account_id", role: "role", created_at: "created_at", updated_at: "updated_at" } },
   task: { table: "clinic_tasks", tenant: "clinic_id", fields: { id: "id", title: "title", status: "status", created_at: "created_at", updated_at: "updated_at" } },
@@ -202,7 +202,10 @@ export function createReportBuilderService(db) {
       const adapter = SYSTEM_ADAPTERS[object.code];
       if (adapter) {
         const columns = await adapterColumns(object.code);
-        rows = rows.filter((field) => adapter.fields[field.code] && columns.has(adapter.fields[field.code]));
+        rows = rows.filter((field) => {
+          const expr = adapter.fields[field.code];
+          return Boolean(expr) && (columns.has(expr) || /[^a-z0-9_]/i.test(expr));
+        });
       } else rows = [];
     }
     if (actor.role === "clinic_owner" || actor.roleCode === "owner") return rows.map(withFieldOptions);

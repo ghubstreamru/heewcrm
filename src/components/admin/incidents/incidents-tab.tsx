@@ -98,6 +98,18 @@ export const IncidentsTab: React.FC<IncidentsTabProps> = ({ onNavigateTab }) => 
   const [copiedText, setCopiedText] = useState<boolean>(false);
   const [postMortemInput, setPostMortemInput] = useState<string>('');
 
+  const TAB_LABELS: Record<string, string> = {
+    overview: 'Обзор платформы',
+    clinics: 'Клиники',
+    users: 'Пользователи',
+    telemetry: 'Телеметрия',
+    jobs: 'Фоновые задачи',
+    incidents: 'Инциденты',
+    audit: 'Журнал аудита',
+    wiki: 'База знаний',
+    settings: 'Настройки',
+  };
+
   const fetchIncidents = useCallback(async () => {
     try {
       setLoading(true);
@@ -106,13 +118,13 @@ export const IncidentsTab: React.FC<IncidentsTabProps> = ({ onNavigateTab }) => 
       if (severityFilter !== 'all') params.append('severity', severityFilter);
       if (searchQuery.trim()) params.append('search', searchQuery.trim());
 
-      const res = await fetch(`/api/admin/incidents?${params.toString()}`);
-      if (!res.ok) throw new Error('Ошибка загрузки журнала инцидентов');
-      const data = await res.json();
+      const res = await fetch(`/api/admin/incidents?${params.toString()}`, { credentials: 'same-origin' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Ошибка загрузки журнала инцидентов');
       setIncidents(data.items || []);
       if (data.kpi) setKpi(data.kpi);
     } catch (err: any) {
-      toast.error(err.message);
+      toast.error(err?.message || 'Ошибка загрузки журнала инцидентов');
     } finally {
       setLoading(false);
     }
@@ -121,28 +133,34 @@ export const IncidentsTab: React.FC<IncidentsTabProps> = ({ onNavigateTab }) => 
   const openIncidentDetails = useCallback(async (incidentId: string) => {
     try {
       // 1. Фиксация MTTA (Acknowledge)
-      fetch(`/api/admin/incidents/${incidentId}/acknowledge`, { method: 'POST' }).catch(() => {});
+      fetch(`/api/admin/incidents/${incidentId}/acknowledge`, {
+        method: 'POST',
+        credentials: 'same-origin',
+      }).catch(() => {});
 
       // 2. Загрузка полных деталей и таймлайна
-      const res = await fetch(`/api/admin/incidents/${incidentId}`);
-      if (!res.ok) throw new Error('Не удалось загрузить инцидент');
-      const data = await res.json();
+      const res = await fetch(`/api/admin/incidents/${incidentId}`, { credentials: 'same-origin' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Не удалось загрузить инцидент');
       setSelectedIncident(data);
       setPostMortemInput(data.post_mortem_notes || '');
     } catch (err: any) {
-      toast.error(err.message);
+      toast.error(err?.message || 'Не удалось загрузить инцидент');
     }
   }, []);
 
-  // Deep-Linking из URL: ?tab=incidents&id=INC-...
   useEffect(() => {
     fetchIncidents();
+  }, [fetchIncidents]);
+
+  // Deep-Linking из URL при первом открытии: ?tab=incidents&id=INC-...
+  useEffect(() => {
     const urlParams = new URLSearchParams(window.location.search);
     const incidentIdFromUrl = urlParams.get('id');
     if (incidentIdFromUrl) {
       openIncidentDetails(incidentIdFromUrl);
     }
-  }, [fetchIncidents, openIncidentDetails]);
+  }, [openIncidentDetails]);
 
   // Навигация к целевому объекту первопричины (клиника, счет, база данных)
   const handleOpenTargetObject = (deepLink: string) => {
@@ -161,9 +179,11 @@ export const IncidentsTab: React.FC<IncidentsTabProps> = ({ onNavigateTab }) => 
           window.dispatchEvent(new Event('popstate'));
         }
         setSelectedIncident(null);
-        toast.info(`Переход в раздел: ${targetTab}`);
+        toast.info(`Переход в раздел: ${TAB_LABELS[targetTab] || 'Обзор платформы'}`);
         return;
-      } catch {}
+      } catch {
+        toast.error('Не удалось открыть целевой объект');
+      }
     }
     window.open(deepLink, '_blank');
   };
@@ -188,16 +208,17 @@ export const IncidentsTab: React.FC<IncidentsTabProps> = ({ onNavigateTab }) => 
       setActionInProgress(true);
       const res = await fetch(`/api/admin/incidents/${incidentId}/remediate`, {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'Ошибка применения действия');
 
       toast.success(`[ФАЗА 1 ВЫПОЛНЕНА] ${data.actionResult}`);
       fetchIncidents();
       openIncidentDetails(incidentId);
     } catch (err: any) {
-      toast.error(err.message);
+      toast.error(err?.message || 'Ошибка применения действия');
     } finally {
       setActionInProgress(false);
     }
@@ -209,17 +230,18 @@ export const IncidentsTab: React.FC<IncidentsTabProps> = ({ onNavigateTab }) => 
       setActionInProgress(true);
       const res = await fetch(`/api/admin/incidents/${incidentId}/resolve-root-cause`, {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ postMortemNotes: postMortemInput.trim() }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'Ошибка закрытия инцидента');
 
       toast.success(`[ИНЦИДЕНТ ЗАКРЫТ] Первопричина устранена в источнике`);
       fetchIncidents();
       setSelectedIncident(null);
     } catch (err: any) {
-      toast.error(err.message);
+      toast.error(err?.message || 'Ошибка закрытия инцидента');
     } finally {
       setActionInProgress(false);
     }
@@ -227,6 +249,14 @@ export const IncidentsTab: React.FC<IncidentsTabProps> = ({ onNavigateTab }) => 
 
   const handleSimulate = async (scenario: string) => {
     try {
+      let realClinicId: number | null = null;
+      const clinicsRes = await fetch('/api/admin/clinics?limit=1', { credentials: 'same-origin' }).catch(() => null);
+      if (clinicsRes?.ok) {
+        const clinicsData = await clinicsRes.json().catch(() => ({}));
+        const firstClinic = clinicsData.items?.[0] || clinicsData.clinics?.[0];
+        if (firstClinic?.id) realClinicId = Number(firstClinic.id);
+      }
+
       let payload = {};
       switch (scenario) {
         case 'sqlite_lock':
@@ -234,7 +264,7 @@ export const IncidentsTab: React.FC<IncidentsTabProps> = ({ onNavigateTab }) => 
             type: 'SQLITE_LOCK_BUSY',
             title: 'Блокировка базы данных SQLite (SQLITE_BUSY)',
             severity: 'critical',
-            clinicId: 5,
+            clinicId: realClinicId,
             route: 'POST /api/appointments',
             fileLocation: 'src-server/appointments/appointments.js:142',
             rootCause: 'database is locked: transaction lock acquisition timeout (10000ms exceeded)',
@@ -256,11 +286,11 @@ export const IncidentsTab: React.FC<IncidentsTabProps> = ({ onNavigateTab }) => 
             type: 'MUTEX_LOCK_TIMEOUT',
             title: 'Залипшая распределенная блокировка счета (lock:billing)',
             severity: 'warning',
-            clinicId: 12,
+            clinicId: realClinicId,
             route: 'POST /api/billing/invoices/pay',
             fileLocation: 'src-server/billing/invoices.js:210',
             rootCause: 'Mutex lock held > 30s due to interrupted client payment session',
-            details: { lockKey: 'billing:invoice_9410' },
+            details: { lockKey: 'billing:active_lock' },
           };
           break;
         case 'fatal_unrecoverable':
@@ -268,7 +298,7 @@ export const IncidentsTab: React.FC<IncidentsTabProps> = ({ onNavigateTab }) => 
             type: 'FATAL_CORRUPTION_SIMULATION',
             title: 'Фатальный сбой схемы (Требует ручного решения инженера)',
             severity: 'critical',
-            clinicId: 1,
+            clinicId: realClinicId,
             route: 'POST /api/custom-schema/apply',
             fileLocation: 'src-server/metadata/compiler.js:314',
             rootCause: 'Fatal syntax compilation error in dynamic expression parser',
@@ -280,20 +310,21 @@ export const IncidentsTab: React.FC<IncidentsTabProps> = ({ onNavigateTab }) => 
 
       const res = await fetch('/api/admin/incidents/simulate', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'Ошибка симуляции');
 
       toast.success(
         data.status === 'auto_healed'
           ? `[АВТОХИЛИНГ УСПЕШЕН] Инцидент #${data.incidentId} устранен за ${data.durationMs} мс`
-          : `[ЭСКАЛАЦИЯ] Создан инцидент #${data.incidentId}. Алерт отправлен в VK.`
+          : `[ЭСКАЛАЦИЯ] Создан инцидент #${data.incidentId}. Алерт отправлен.`
       );
       fetchIncidents();
     } catch (err: any) {
-      toast.error(err.message);
+      toast.error(err?.message || 'Ошибка симуляции инцидента');
     }
   };
 

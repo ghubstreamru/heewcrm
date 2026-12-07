@@ -10,6 +10,8 @@ import { toast } from 'sonner';
 import {
   ArrowLeft,
   ArrowRight,
+  Eye,
+  EyeOff,
   Lock,
   Mail,
   Plus
@@ -46,8 +48,8 @@ const portalCopy = {
   },
   clinic: {
     title: 'Вход в Heew',
-    subtitle: 'Рабочий кабинет клиники',
-    description: 'Введите email или телефон. Клиника определится автоматически.',
+    subtitle: 'Для сотрудников и владельцев питомцев',
+    description: 'Введите email или телефон — нужный кабинет определится автоматически.',
     badge: 'Клиника'
   },
   client: {
@@ -62,6 +64,7 @@ export const LoginForm: React.FC<LoginFormProps> = ({ portalType }) => {
   const { login, selectWorkspace, settings } = useAuth();
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [workspaces, setWorkspaces] = useState<WorkspaceOption[] | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [isRegistering, setIsRegistering] = useState(false);
@@ -91,12 +94,17 @@ export const LoginForm: React.FC<LoginFormProps> = ({ portalType }) => {
     return (
       <RegisterWizard
         onClose={() => setIsRegistering(false)}
-        onSuccess={(data) => {
+        onSuccess={async (data) => {
           setIdentifier(data.email);
           setPassword(data.password);
           setWorkspaces(null);
           setIsRegistering(false);
-          toast.success('Данные подставлены в форму входа');
+          setIsLoading(true);
+          const result = await login(data.email, data.password);
+          setIsLoading(false);
+          if (result.status === 'select_workspace') {
+            setWorkspaces(result.workspaces);
+          }
         }}
       />
     );
@@ -122,24 +130,21 @@ export const LoginForm: React.FC<LoginFormProps> = ({ portalType }) => {
             </div>
           </div>
 
-          <Card className="w-full rounded-xl border-border shadow-none">
-            <CardHeader className="space-y-4 border-b border-border px-5 py-6 sm:px-7">
+          <Card className="w-full rounded-2xl border-border/80 bg-card shadow-[0_8px_30px_rgba(15,23,42,0.06)]">
+            <CardHeader className="space-y-2 px-6 pt-7 pb-4 sm:px-8">
                 <div className="flex items-start justify-between gap-4">
                   <div>
-                      <CardTitle className="text-2xl font-semibold tracking-tight">
+                      <CardTitle className="text-2xl font-semibold tracking-[-0.02em]">
                         {workspaces ? 'Выберите кабинет' : copy.title}
                       </CardTitle>
-                      <CardDescription className="mt-2 text-sm leading-6">
+                      <CardDescription className="mt-1.5 text-sm leading-6">
                         {workspaces ? 'У этого аккаунта несколько кабинетов.' : copy.description}
                       </CardDescription>
-                  </div>
-                  <div className="rounded-md border border-border bg-muted px-2 py-1 text-xs font-medium text-muted-foreground">
-                    {copy.badge}
                   </div>
                 </div>
             </CardHeader>
 
-            <CardContent className="px-5 py-6 sm:px-7">
+            <CardContent className="px-6 pt-2 pb-7 sm:px-8">
                 {workspaces ? (
                   <div className="space-y-4">
                     <div className="grid gap-2">
@@ -176,17 +181,17 @@ export const LoginForm: React.FC<LoginFormProps> = ({ portalType }) => {
                     <form onSubmit={handleSubmit} className="space-y-4">
                       <div className="space-y-2">
                         <Label htmlFor="identifier" className="text-xs font-medium text-muted-foreground">
-                          Email или телефон
+                          {portalType === 'admin' ? 'Логин или email' : 'Email или телефон'}
                         </Label>
                         <div className="relative">
                           <Mail className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
                           <Input
                             id="identifier"
                             type="text"
-                            placeholder="name@example.com"
+                            placeholder={portalType === 'admin' ? 'admin или email' : 'name@example.com'}
                             value={identifier}
                             onChange={(e) => setIdentifier(e.target.value)}
-                            className="h-10 rounded-md bg-background pl-9"
+                            className="h-10 rounded-lg bg-background pl-9"
                             disabled={isLoading}
                             autoComplete="username"
                           />
@@ -201,42 +206,48 @@ export const LoginForm: React.FC<LoginFormProps> = ({ portalType }) => {
                           <Lock className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
                           <Input
                             id="password"
-                            type="password"
+                            type={showPassword ? 'text' : 'password'}
                             placeholder="Введите пароль"
                             value={password}
                             onChange={(e) => setPassword(e.target.value)}
-                            className="h-10 rounded-md bg-background pl-9"
+                            className="h-10 rounded-lg bg-background pl-9 pr-10"
                             disabled={isLoading}
                             autoComplete="current-password"
                           />
+                          <button
+                            type="button"
+                            onClick={() => setShowPassword((prev) => !prev)}
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-1 text-muted-foreground hover:text-foreground"
+                            aria-label={showPassword ? 'Скрыть пароль' : 'Показать пароль'}
+                          >
+                            {showPassword ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                          </button>
                         </div>
                       </div>
 
-                      <Button type="submit" className="h-10 w-full rounded-md font-medium" disabled={isLoading}>
+                      <Button type="submit" className="h-10 w-full rounded-lg font-medium" disabled={isLoading}>
                         {isLoading ? 'Проверяем доступ' : 'Войти'}
                         {!isLoading && <ArrowRight className="size-4" />}
                       </Button>
                     </form>
 
                     {allowRegistration && (
-                      <div className="mt-4 rounded-md border border-border bg-muted/40 p-3">
-                        <div className="flex items-center justify-between gap-3">
-                          <div>
-                            <p className="text-sm font-medium">Новая клиника</p>
-                            <p className="mt-1 text-xs text-muted-foreground">Создайте кабинет владельца.</p>
-                          </div>
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            onClick={() => setIsRegistering(true)}
-                            disabled={isLoading}
-                            className="rounded-md"
-                          >
-                            <Plus className="size-4" />
-                            Регистрация
-                          </Button>
+                      <div className="mt-5 flex items-center justify-between gap-3 border-t border-border/70 pt-5">
+                        <div>
+                          <p className="text-sm font-medium">Новая клиника?</p>
+                          <p className="text-xs text-muted-foreground">Запуск за 1 минуту</p>
                         </div>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => setIsRegistering(true)}
+                          disabled={isLoading}
+                          className="rounded-lg"
+                        >
+                          <Plus className="size-4" />
+                          Создать кабинет
+                        </Button>
                       </div>
                     )}
 

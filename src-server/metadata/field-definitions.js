@@ -57,7 +57,7 @@ export const FIELD_DESTROY_IMPACT_CATEGORIES = Object.freeze([
   "workflows",
 ]);
 
-export const SYSTEM_FIELD_MANIFEST_VERSION = 4;
+export const SYSTEM_FIELD_MANIFEST_VERSION = 5;
 
 const SYSTEM_VIEW_FIELD_CODES = Object.freeze({
   client: Object.freeze([
@@ -69,6 +69,7 @@ const SYSTEM_VIEW_FIELD_CODES = Object.freeze({
     "next_vaccine_at", "alerts_count",
   ]),
   appointment: Object.freeze(["reason", "doctor_id", "ends_at"]),
+  invoice: Object.freeze(["branch_id", "doctor_id", "pet_id", "paid_amount", "debt"]),
 });
 
 const FIELD_PRESENTATION = Object.freeze({
@@ -84,6 +85,7 @@ const FIELD_PRESENTATION = Object.freeze({
   alias: ["Кличка", "Кличка питомца."],
   starts_at: ["Начало", "Дата и время начала приёма."],
   total: ["Итого", "Итоговая сумма счёта."],
+  paid_amount: ["Оплачено", "Оплаченная сумма по счёту."],
   amount: ["Сумма", "Сумма платежа."],
   role: ["Роль", "Роль сотрудника в клинике."],
   name: ["Название", "Название записи."],
@@ -133,7 +135,7 @@ function getSystemFieldDataType(code) {
   }
   if (["ends_at", "last_visit_at", "next_visit_at", "next_vaccine_at"].includes(code)) return "datetime";
   if (code === "birthday") return "date";
-  if (["total", "amount", "debt"].includes(code)) return "money";
+  if (["total", "paid_amount", "amount", "debt"].includes(code)) return "money";
   if (code === "quantity") return "number";
   if (code === "discount") return "percent";
   if (code === "alerts_count" || code === "id" || code === "clinic_id") return "number";

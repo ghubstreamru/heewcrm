@@ -122,7 +122,7 @@ export const PlatformAuditTab: React.FC = () => {
                 Глобальный журнал аудита платформы ({total})
               </CardTitle>
               <CardDescription className="text-xs">
-                Неизменяемый след всех действий администраторов, врачей и системных процессов (D5).
+                Неизменяемый след всех действий администраторов, врачей и системных процессов.
               </CardDescription>
             </div>
             <Button
@@ -151,7 +151,16 @@ export const PlatformAuditTab: React.FC = () => {
 
             <Select value={actionFilter} onValueChange={(val) => setActionFilter(val || 'all')}>
               <SelectTrigger className="h-9 rounded-lg bg-background/50 text-xs">
-                <SelectValue placeholder="Действие" />
+                <SelectValue placeholder="Действие">
+                  {({
+                    all: 'Все действия',
+                    create: 'Создание (create)',
+                    update: 'Изменение (update)',
+                    delete: 'Удаление (delete)',
+                    impersonate: 'Имперсонация',
+                    feature_flag_change: 'Смена Feature Flags',
+                  } as Record<string, string>)[actionFilter] || actionFilter}
+                </SelectValue>
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">Все действия</SelectItem>
@@ -165,7 +174,18 @@ export const PlatformAuditTab: React.FC = () => {
 
             <Select value={entityFilter} onValueChange={(val) => setEntityFilter(val || 'all')}>
               <SelectTrigger className="h-9 rounded-lg bg-background/50 text-xs">
-                <SelectValue placeholder="Тип сущности" />
+                <SelectValue placeholder="Тип сущности">
+                  {({
+                    all: 'Все сущности',
+                    client: 'Клиенты (client)',
+                    pet: 'Питомцы (pet)',
+                    appointment: 'Приемы (appointment)',
+                    medical_record: 'Медкарты (medical_record)',
+                    invoice: 'Счета (invoice)',
+                    clinic: 'Клиники (clinic)',
+                    user: 'Пользователи (user)',
+                  } as Record<string, string>)[entityFilter] || entityFilter}
+                </SelectValue>
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">Все сущности</SelectItem>

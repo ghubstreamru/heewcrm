@@ -115,7 +115,9 @@ try {
   ];
   if (numericValues.some((value) => Number(value) !== 0))
     throw new Error(`Empty dashboard contains non-zero metrics: ${JSON.stringify(dashboard.body)}`);
-  for (const key of ["clinics", "financeByDay", "debtors", "upcomingAppointments", "overdueTasks", "lowStock"]) {
+  if (!Array.isArray(dashboard.body.clinics) || dashboard.body.clinics.length !== 1)
+    throw new Error(`New clinic should have 1 default branch, got: ${JSON.stringify(dashboard.body.clinics)}`);
+  for (const key of ["financeByDay", "debtors", "upcomingAppointments", "overdueTasks", "lowStock"]) {
     if (!Array.isArray(dashboard.body[key]) || dashboard.body[key].length !== 0)
       throw new Error(`Empty dashboard collection ${key} is not empty`);
   }
@@ -201,10 +203,12 @@ try {
     if (!quality || !["ready", "empty", "incomplete"].includes(quality.state) || !Array.isArray(quality.issues))
       throw new Error(`Dashboard data quality is missing for ${widgetId}: ${JSON.stringify(quality)}`);
   }
-  for (const widgetId of ["overview", "clinics", "finance", "schedule", "stock", "status_table", "revenue_line", "branch_bar", "status_pie", "period_text"]) {
+  for (const widgetId of ["overview", "finance", "schedule", "stock", "status_table", "revenue_line", "status_pie", "period_text"]) {
     if (dashboard.body.dataQuality[widgetId].state !== "empty")
       throw new Error(`Empty clinic widget ${widgetId} is not marked empty: ${JSON.stringify(dashboard.body.dataQuality[widgetId])}`);
   }
+  if (dashboard.body.dataQuality.clinics.state !== "ready" || dashboard.body.dataQuality.clinics.records !== 1)
+    throw new Error(`New clinic default branch widget should be ready with 1 record: ${JSON.stringify(dashboard.body.dataQuality.clinics)}`);
   if (dashboard.body.dataQuality.problems.state !== "ready")
     throw new Error(`A zero attention queue must remain a valid ready result: ${JSON.stringify(dashboard.body.dataQuality.problems)}`);
   const periodStartParts = Object.fromEntries(

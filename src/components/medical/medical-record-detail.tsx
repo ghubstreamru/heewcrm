@@ -2,30 +2,25 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArchiveRestore,
+  ArrowRight,
   CalendarClock,
   ChevronDown,
-  ClipboardList,
   Download,
   FileText,
   HeartPulse,
   Loader2,
-  MessageSquareText,
   Paperclip,
-  Pill,
   Plus,
   Printer,
   ShieldAlert,
   ShieldCheck,
-  Stethoscope,
   Thermometer,
-  Trash2,
   UserRound,
   Weight,
   X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
 import {
   Dialog,
   DialogContent,
@@ -51,6 +46,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { RecordActionsMenu } from "@/components/ui/record-actions-menu";
 import {
   RecordContextSection,
   RecordFact,
@@ -68,6 +64,7 @@ import { useAuth } from "@/context/auth-context";
 import {
   api,
   buildVersionDiff,
+  cleanDoctorName,
   date,
   fileSize,
   invoiceStatuses,
@@ -75,6 +72,7 @@ import {
   itemTypes,
   json,
   money,
+  pluralRu,
   readAsDataUrl,
   recordStatusBadge,
   recordTypes,
@@ -82,6 +80,7 @@ import {
   type LegalEnvelope,
   type VersionDiff,
 } from "@/components/medical/medical-records-shared";
+import { formatIsoDateRu } from "@/lib/clinic-time";
 import { cn } from "@/lib/utils";
 
 export function MedicalRecordDetail({
@@ -114,8 +113,9 @@ export function MedicalRecordDetail({
   const [uploading, setUploading] = useState(false);
   const [attachmentView, setAttachmentView] = useState<"timeline" | "grid">("timeline");
   const [previewAttachment, setPreviewAttachment] = useState<Detail["attachments"][number] | null>(null);
+  const [diagnosisDraft, setDiagnosisDraft] = useState("");
   const [clinical, setClinical] = useState({
-    itemType: "diagnosis",
+    itemType: "prescription",
     name: "",
     details: "",
     dosage: "",
@@ -134,8 +134,9 @@ export function MedicalRecordDetail({
     setLegalEnvelope(null);
     setLegalError("");
     try {
-      setDetail(await api<Detail>(`/api/medical-records/${id}`));
-      if (user?.permissions.includes("document_signatures.view")) {
+      const detailData = await api<Detail>(`/api/medical-records/${id}`);
+      setDetail(detailData);
+      if (detailData.record.status === "completed" && user?.permissions.includes("document_signatures.view")) {
         try {
           setLegalEnvelope(await api<LegalEnvelope>(`/api/legal-documents/medical_record/${id}`));
           setLegalError("");
@@ -215,6 +216,19 @@ export function MedicalRecordDetail({
       toast.error(error instanceof Error ? error.message : "Ошибка");
     } finally {
       setAddendumSending(false);
+    }
+  };
+  const addDiagnosisItem = async () => {
+    if (!detail || !diagnosisDraft.trim()) return;
+    try {
+      await api(
+        `/api/medical-records/${detail.record.id}/items`,
+        json({ itemType: "diagnosis", name: diagnosisDraft.trim(), details: "", dosage: "", frequency: "", duration: "" }),
+      );
+      setDiagnosisDraft("");
+      await reloadDetail();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Ошибка");
     }
   };
   const addClinical = async () => {
@@ -314,23 +328,21 @@ export function MedicalRecordDetail({
 
   if (detailError) {
     return (
-      <Card>
-        <CardContent className="flex min-h-48 flex-col items-center justify-center gap-3 p-6 text-center">
-          <ShieldAlert className="size-8 text-destructive" />
-          <p className="font-medium">Не удалось открыть медкарту</p>
-          <p className="max-w-md text-sm text-muted-foreground">{detailError}</p>
-          <Button variant="outline" onClick={backToList}>Вернуться к списку</Button>
-        </CardContent>
-      </Card>
+      <div className="flex min-h-48 flex-col items-center justify-center gap-3 rounded-[10px] border border-[#E4E7EC] bg-white p-6 text-center">
+        <ShieldAlert className="size-7 text-[#B42318]" />
+        <p className="text-[15px] font-semibold text-[#111318]">Не удалось открыть медкарту</p>
+        <p className="max-w-md text-[13px] text-[#525866]">{detailError}</p>
+        <Button variant="outline" className="h-[34px] border-[#E4E7EC] bg-white text-[13px]" onClick={backToList}>
+          Вернуться к списку
+        </Button>
+      </div>
     );
   }
   if (detailLoading || !detail) {
     return (
-      <Card>
-        <CardContent className="flex h-48 items-center justify-center">
-          <Loader2 className="animate-spin" />
-        </CardContent>
-      </Card>
+      <div className="flex h-48 items-center justify-center rounded-[10px] border border-[#E4E7EC] bg-white">
+        <Loader2 className="size-5 animate-spin text-[#868C98]" />
+      </div>
     );
   }
 
@@ -348,6 +360,7 @@ export function MedicalRecordDetail({
   const sortedDiagnoses = [...detail.structuredDiagnoses].sort((a, b) =>
     Number(b.status === "confirmed") - Number(a.status === "confirmed"),
   );
+  const doctorName = cleanDoctorName(detail.record.doctorName || detail.record.authorName) || "Не указан";
 
   return (
     <RecordWorkspace
@@ -357,7 +370,7 @@ export function MedicalRecordDetail({
       onTabChange={setTab}
       tabs={[
         { id: "record", label: "Протокол приёма" },
-        { id: "history", label: `Дополнения и версии${detail.addenda.length ? ` · ${detail.addenda.length}` : ""}` },
+        { id: "history", label: `Дополнения и история${detail.addenda.length ? ` · ${detail.addenda.length}` : ""}` },
         { id: "files", label: `Вложения${detail.attachments.length ? ` · ${detail.attachments.length}` : ""}` },
       ]}
       actions={
@@ -374,29 +387,60 @@ export function MedicalRecordDetail({
           />
           {detail.record.status === "completed" && canViewLegal && latestVersion && (
             <>
-              {canSign && !signedByMe && (
-                <Button onClick={() => setSignOpen(true)}>
-                  <ShieldCheck className="size-4" />
-                  Подписать ЭП
-                </Button>
-              )}
-              <Button asChild variant="outline">
+              <Button asChild size="sm" className="h-[34px] bg-[#111318] text-[13px] text-white hover:bg-[#232732]">
                 <a href={`/api/legal-documents/medical_record/${detail.record.id}/export`} download>
-                  <Printer className="size-4" />
-                  Экспорт / Печать
+                  <Printer className="size-3.5" />
+                  Печать / PDF
                 </a>
               </Button>
+              {canSign && !signedByMe && (
+                <RecordActionsMenu
+                  compact
+                  className="h-[34px] w-[34px] border border-[#E4E7EC] bg-white text-[#525866] hover:bg-[#FAFBFB] hover:text-[#111318]"
+                  actions={[
+                    {
+                      id: "sign",
+                      label: "Утвердить подписью (ПЭП)",
+                      onSelect: () => setSignOpen(true),
+                    },
+                  ]}
+                />
+              )}
             </>
           )}
-          {detail.record.status === "draft" && (
-            <Button variant="destructive" onClick={() => setArchiveOpen(true)}>
-              <Trash2 className="size-4" />
-              Удалить черновик
+          {detail.record.status === "draft" && detail.record.appointmentId && (
+            <Button
+              size="sm"
+              className="h-[34px] bg-[#111318] text-[13px] text-white hover:bg-[#232732]"
+              onClick={() => navigate?.(`/appointments/${detail.record.appointmentId}`)}
+            >
+              Продолжить приём
+              <ArrowRight className="size-3.5" />
             </Button>
           )}
+          {detail.record.status === "draft" && (
+            <RecordActionsMenu
+              compact
+              className="h-[34px] w-[34px] border border-[#E4E7EC] bg-white text-[#525866] hover:bg-[#FAFBFB] hover:text-[#111318]"
+              actions={[
+                {
+                  id: "archive",
+                  label: "Удалить черновик",
+                  destructive: true,
+                  onSelect: () => setArchiveOpen(true),
+                },
+              ]}
+            />
+          )}
           {detail.record.status === "archived" && (
-            <Button variant="outline" disabled={archiving} onClick={restoreDraft}>
-              <ArchiveRestore className="size-4" />
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-[34px] border-[#E4E7EC] bg-white text-[13px] text-[#111318]"
+              disabled={archiving}
+              onClick={restoreDraft}
+            >
+              <ArchiveRestore className="size-3.5" />
               Восстановить
             </Button>
           )}
@@ -404,38 +448,52 @@ export function MedicalRecordDetail({
       }
       sidebar={
         <div className="space-y-4">
-          <div className="flex min-w-0 items-center gap-3 rounded-xl bg-gradient-to-br from-muted/70 to-background p-3">
-            <AnimalTypeIcon type={summary?.pet.type} className="size-12 shrink-0" iconClassName="size-6.5" />
+          <div className="flex min-w-0 items-center gap-3">
+            <AnimalTypeIcon type={summary?.pet.type} className="size-11 shrink-0" iconClassName="size-5.5" />
             <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <h1 className="truncate text-lg font-semibold tracking-tight">{detail.record.petName}</h1>
-                {status && (
-                  <span className={cn("rounded px-1.5 py-0.5 text-[10px] font-semibold", status.className)}>
-                    {status.label}
-                  </span>
-                )}
+              <div className="flex flex-wrap items-center gap-2">
+                <h1
+                  className="truncate text-[18px] font-semibold tracking-[-0.02em] text-[#111318]"
+                  style={{ fontFamily: "var(--font-heading)" }}
+                >
+                  {detail.record.petName}
+                </h1>
+                <span className={cn("inline-flex items-center gap-1.5 text-[12px] font-medium", status.textClassName)}>
+                  <span className={cn("size-1.5 rounded-full", status.dotClassName)} />
+                  {status.label}
+                </span>
               </div>
-              <p className="mt-0.5 truncate text-xs text-muted-foreground">
+              <p className="mt-0.5 truncate text-[12.5px] text-[#525866]">
                 {[summary ? animalTypeLabel(summary.pet.type) : "", summary?.pet.breed].filter(Boolean).join(" · ") || "Вид не указан"}
               </p>
             </div>
           </div>
 
-          <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
+          <div className="flex flex-wrap gap-x-2.5 gap-y-1 text-[12px] text-[#525866]">
             {summary?.pet.birthday && <span>{petAgeLabel(summary.pet.birthday)}</span>}
-            <span>{summary ? petSexLabel(summary.pet.sex) : ""}</span>
-            {summary?.pet.chipNumber && <span>Чип {summary.pet.chipNumber}</span>}
+            {summary && <span>{petSexLabel(summary.pet.sex)}</span>}
+            {summary?.pet.chipNumber && <span className="tabular-nums">Чип {summary.pet.chipNumber}</span>}
           </div>
 
-          <Button variant="outline" size="sm" className="w-full" onClick={() => navigate?.(`/pets/${detail.record.petId}`)}>
-            <UserRound className="size-4" />
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-[34px] w-full border-[#E4E7EC] bg-white text-[13px] text-[#111318] hover:bg-[#FAFBFB]"
+            onClick={() => navigate?.(`/pets/${detail.record.petId}`)}
+          >
+            <UserRound className="size-3.5 text-[#525866]" />
             Карточка питомца
           </Button>
 
           <RecordContextSection title="Владелец">
-            <div className="flex items-center justify-between gap-2 text-sm">
-              <span className="min-w-0 truncate">{detail.record.clientName}</span>
-              <Button size="sm" variant="ghost" className="h-7 shrink-0 px-2 text-xs" onClick={() => navigate?.(`/clients/${detail.record.clientId}`)}>
+            <div className="flex items-center justify-between gap-2 text-[13.5px]">
+              <span className="min-w-0 truncate font-medium text-[#111318]">{detail.record.clientName}</span>
+              <Button
+                size="sm"
+                variant="ghost"
+                className="h-7 shrink-0 px-2 text-[12px] text-[#0F766E] hover:bg-[#F5FAF9] hover:text-[#0F766E]"
+                onClick={() => navigate?.(`/clients/${detail.record.clientId}`)}
+              >
                 Открыть
               </Button>
             </div>
@@ -443,36 +501,38 @@ export function MedicalRecordDetail({
 
           {(allergies.length > 0 || chronic.length > 0) && (
             <RecordContextSection title="Клинические риски">
-              {allergies.length > 0 && (
-                <div className="mb-2 rounded-lg border border-red-200/70 bg-red-50/60 p-2.5 dark:border-red-900/40 dark:bg-red-950/20">
-                  <p className="mb-1 flex items-center gap-1 text-xs font-semibold text-red-700">
-                    <AlertTriangle className="size-3.5" />
-                    Аллергии
-                  </p>
-                  <ul className="space-y-1 text-sm">
-                    {allergies.map((item) => (
-                      <li key={item.id} className="truncate font-medium text-red-800/90" title={item.details || item.name}>
-                        {item.name}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-              {chronic.length > 0 && (
-                <div className="rounded-lg border border-amber-200/70 bg-amber-50/60 p-2.5 dark:border-amber-900/40 dark:bg-amber-950/20">
-                  <p className="mb-1 flex items-center gap-1 text-xs font-semibold text-amber-700">
-                    <HeartPulse className="size-3.5" />
-                    Хронические состояния
-                  </p>
-                  <ul className="space-y-1 text-sm">
-                    {chronic.map((item) => (
-                      <li key={item.id} className="truncate font-medium" title={item.details || item.name}>
-                        {item.name}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
+              <div className="space-y-2">
+                {allergies.length > 0 && (
+                  <div className="rounded-lg border border-[#FECACA] bg-[#FEF3F2] p-2.5">
+                    <p className="mb-1 flex items-center gap-1.5 text-[11.5px] font-semibold text-[#B42318]">
+                      <AlertTriangle className="size-3.5" />
+                      Аллергии
+                    </p>
+                    <ul className="space-y-0.5 text-[13px]">
+                      {allergies.map((item) => (
+                        <li key={item.id} className="truncate font-medium text-[#B42318]" title={item.details || item.name}>
+                          {item.name}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {chronic.length > 0 && (
+                  <div className="rounded-lg border border-[#E4E7EC] bg-[#FAFBFB] p-2.5">
+                    <p className="mb-1 flex items-center gap-1.5 text-[11.5px] font-semibold text-[#525866]">
+                      <HeartPulse className="size-3.5" />
+                      Хронические состояния
+                    </p>
+                    <ul className="space-y-0.5 text-[13px]">
+                      {chronic.map((item) => (
+                        <li key={item.id} className="truncate font-medium text-[#111318]" title={item.details || item.name}>
+                          {item.name}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
             </RecordContextSection>
           )}
 
@@ -480,29 +540,34 @@ export function MedicalRecordDetail({
             {(detail.record.weight != null || detail.record.temperature != null || currentWeight) ? (
               <div className="grid grid-cols-2 gap-2">
                 {detail.record.weight != null && (
-                  <VitalTile icon={Weight} label="Вес" value={`${detail.record.weight.toLocaleString("ru-RU")} кг`} tone="sky" />
+                  <VitalTile icon={Weight} label="Вес" value={`${detail.record.weight.toLocaleString("ru-RU")} кг`} />
                 )}
                 {detail.record.temperature != null && (
-                  <VitalTile icon={Thermometer} label="Температура" value={`${detail.record.temperature.toLocaleString("ru-RU")} °C`} tone="orange" />
+                  <VitalTile icon={Thermometer} label="Температура" value={`${detail.record.temperature.toLocaleString("ru-RU")} °C`} />
                 )}
                 {currentWeight && detail.record.weight == null && (
-                  <VitalTile icon={Weight} label="Последний вес" value={`${currentWeight.weight.toLocaleString("ru-RU")} кг`} tone="sky" muted />
+                  <VitalTile icon={Weight} label="Последний вес" value={`${currentWeight.weight.toLocaleString("ru-RU")} кг`} muted />
                 )}
               </div>
             ) : (
-              <p className="text-sm text-muted-foreground">Показатели не зафиксированы.</p>
+              <p className="text-[13px] text-[#868C98]">Показатели не зафиксированы.</p>
             )}
           </RecordContextSection>
 
           <RecordContextSection title="Контекст записи">
-            <RecordFact label="Запись" value={`№ ${detail.record.id}`} />
-            <RecordFact label="Создана" value={date(detail.record.createdAt)} />
-            <RecordFact label="Врач" value={detail.record.doctorName || detail.record.authorName || "Не указан"} />
+            <RecordFact label="Запись" value={<span className="tabular-nums">№ {detail.record.id}</span>} />
+            <RecordFact label="Создана" value={<span className="tabular-nums">{date(detail.record.createdAt)}</span>} />
+            <RecordFact label="Врач" value={doctorName} />
             <RecordFact label="Тип" value={recordTypes[detail.record.recordType] || "Другое"} />
             {detail.record.appointmentId && (
-              <div className="pt-1.5">
-                <Button size="sm" variant="outline" className="w-full" onClick={() => navigate?.(`/appointments/${detail.record.appointmentId}`)}>
-                  <CalendarClock className="size-4" />
+              <div className="pt-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-[34px] w-full border-[#E4E7EC] bg-white text-[13px] text-[#111318] hover:bg-[#FAFBFB]"
+                  onClick={() => navigate?.(`/appointments/${detail.record.appointmentId}`)}
+                >
+                  <CalendarClock className="size-3.5 text-[#525866]" />
                   Приём и эпизод
                 </Button>
               </div>
@@ -511,18 +576,23 @@ export function MedicalRecordDetail({
 
           {detail.invoice && (
             <RecordContextSection title="Счёт">
-              <div className="rounded-lg border p-2.5 text-sm">
+              <div className="space-y-1.5 text-[13px]">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="font-medium">№ {detail.invoice.id}</span>
-                  <span className="rounded-full border px-1.5 py-0.5 text-[11px] text-muted-foreground">
+                  <span className="font-medium tabular-nums text-[#111318]">№ {detail.invoice.id}</span>
+                  <span className="text-[12px] text-[#525866]">
                     {invoiceStatuses[detail.invoice.status] || "Неизвестный"}
                   </span>
                 </div>
-                <p className="mt-1 text-xs text-muted-foreground">
+                <p className="text-[12.5px] tabular-nums text-[#525866]">
                   {money(detail.invoice.amount)} · оплачено {money(detail.invoice.paidAmount)}
                 </p>
-                <Button size="sm" variant="ghost" className="mt-1 h-7 w-full px-2 text-xs" onClick={() => navigate?.("/billing")}>
-                  Открыть в счетах
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-7 w-full justify-start px-0 text-[12.5px] text-[#0F766E] hover:bg-transparent hover:underline"
+                  onClick={() => navigate?.("/billing")}
+                >
+                  Открыть в финансах
                 </Button>
               </div>
             </RecordContextSection>
@@ -531,70 +601,77 @@ export function MedicalRecordDetail({
       }
     >
       {tab === "record" && (
-        <div className="space-y-4">
-          <Info title="Жалобы и анамнез" icon={MessageSquareText} text={detail.record.complaint} />
-          <Info title="Объективный осмотр" icon={Stethoscope} text={detail.record.description} />
-          <Section title="Диагнозы" icon={ClipboardList}>
+        <div className="divide-y divide-[#EEF0F3]">
+          <Info title="Жалобы и анамнез" text={detail.record.complaint} />
+          <Info title="Объективный осмотр" text={detail.record.description} />
+          <Section title="Диагнозы">
             {sortedDiagnoses.length ? (
-              <div className="space-y-2">
-                {sortedDiagnoses.map((item, index) => (
-                  <div key={item.id} className={cn("rounded-lg border p-3", index === 0 && item.status === "confirmed" ? "border-emerald-300/60 bg-emerald-50/40 dark:border-emerald-900/40 dark:bg-emerald-950/20" : "bg-muted/30")}>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-sm font-semibold">{item.label}</span>
-                      <span className={cn("rounded-full px-2 py-0.5 text-xs font-medium", item.status === "confirmed" ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400" : "bg-amber-500/10 text-amber-700 dark:text-amber-400")}>
+              <div className="divide-y divide-[#EEF0F3] rounded-lg border border-[#E4E7EC]">
+                {sortedDiagnoses.map((item) => (
+                  <div key={item.id} className="px-3.5 py-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[13.5px] font-semibold text-[#111318]">{item.label}</span>
+                      <span className={cn("inline-flex items-center gap-1.5 text-[12px] font-medium", item.status === "confirmed" ? "text-[#0F766E]" : "text-[#525866]")}>
+                        <span className={cn("size-1.5 rounded-full", item.status === "confirmed" ? "bg-[#0F766E]" : "bg-[#98A2B3]")} />
                         {item.status === "confirmed" ? "Подтверждённый" : "Предварительный"}
                       </span>
-                      {item.catalogStatus === "deactivated" && (
-                        <span className="text-xs text-muted-foreground">справочник деактивирован</span>
-                      )}
                     </div>
-                    {item.clinicalNote && <p className="mt-1 text-sm text-muted-foreground">{item.clinicalNote}</p>}
-                    <p className="mt-1 text-xs text-muted-foreground">
-                      {item.authorName ? `${item.authorName} · ` : ""}{date(item.createdAt)}
+                    {item.catalogStatus === "deactivated" && (
+                      <span className="text-[11.5px] text-[#868C98]">Справочник деактивирован</span>
+                    )}
+                    {item.clinicalNote && <p className="mt-1 text-[13px] text-[#525866]">{item.clinicalNote}</p>}
+                    <p className="mt-1 text-[11.5px] tabular-nums text-[#868C98]">
+                      {item.authorName ? `${cleanDoctorName(item.authorName)} · ` : ""}{date(item.createdAt)}
                       {item.status === "confirmed" && item.confirmedAt
-                        ? ` · подтверждён${item.confirmedByName ? ` ${item.confirmedByName}` : ""} ${date(item.confirmedAt)}`
+                        ? ` · подтверждён${item.confirmedByName ? ` ${cleanDoctorName(item.confirmedByName)}` : ""} ${date(item.confirmedAt)}`
                         : ""}
                     </p>
                   </div>
                 ))}
               </div>
             ) : (
-              <p className="text-sm text-muted-foreground">
-                Структурированные диагнозы не добавлены. В карточке отображается свободный текст диагноза ниже.
+              <p className="text-[13px] text-[#868C98]">
+                Структурированные диагнозы не добавлены.
               </p>
             )}
             {detail.record.diagnosis && (
-              <div className="mt-3 rounded-lg bg-muted/40 p-3">
-                <div className="text-xs font-medium text-muted-foreground">
+              <div className="mt-3 rounded-lg bg-[#FAFBFB] px-3.5 py-2.5">
+                <div className="text-[11.5px] font-medium text-[#868C98]">
                   {detail.structuredDiagnoses.length ? "Свободный текст диагноза" : "Диагноз"}
                 </div>
-                <ClinicalRichContent html={detail.record.diagnosis} className="mt-1" />
+                <ClinicalRichContent html={detail.record.diagnosis} className="mt-1 text-[13.5px] text-[#111318]" />
               </div>
             )}
             {detail.record.status === "draft" && (
-              <div className="mt-3 rounded-lg border border-dashed p-3">
-                <p className="mb-2 text-xs font-medium text-muted-foreground">Добавить структурированный диагноз</p>
+              <div className="mt-3 rounded-lg border border-dashed border-[#D0D5DD] p-3">
+                <p className="mb-2 text-[12px] font-medium text-[#525866]">Добавить диагноз</p>
                 <div className="grid gap-2 sm:grid-cols-[1fr_auto]">
                   <Input
-                    value={clinical.name}
-                    onChange={(e) => setClinical({ ...clinical, itemType: "diagnosis", name: e.target.value })}
+                    className="h-[34px] border-[#E4E7EC] text-[13px]"
+                    value={diagnosisDraft}
+                    onChange={(e) => setDiagnosisDraft(e.target.value)}
                     placeholder="Название диагноза"
                   />
-                  <Button onClick={addClinical} disabled={!clinical.name.trim()}>
-                    <Plus />
+                  <Button
+                    size="sm"
+                    className="h-[34px] bg-[#111318] text-[13px] text-white hover:bg-[#232732]"
+                    onClick={addDiagnosisItem}
+                    disabled={!diagnosisDraft.trim()}
+                  >
+                    <Plus className="size-3.5" />
                     Добавить
                   </Button>
                 </div>
               </div>
             )}
           </Section>
-          <Info title="Рекомендации владельцу" icon={HeartPulse} text={detail.record.recommendation} />
-          <Section title="Назначения и манипуляции" icon={Pill}>
+          <Info title="Рекомендации владельцу" text={detail.record.recommendation} />
+          <Section title="Назначения и манипуляции">
             {detail.items.length ? (
-              <div className="overflow-x-auto rounded-lg border">
-                <table className="w-full min-w-[720px] text-sm">
+              <div className="overflow-x-auto rounded-lg border border-[#E4E7EC]">
+                <table className="w-full text-[13px]">
                   <thead>
-                    <tr className="border-b bg-muted/40 text-left text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                    <tr className="border-b border-[#EEF0F3] bg-[#FAFBFB] text-left text-[11px] font-semibold uppercase tracking-[0.04em] text-[#868C98]">
                       <th className="px-3 py-2">Тип</th>
                       <th className="px-3 py-2">Наименование</th>
                       <th className="px-3 py-2">Дозировка</th>
@@ -603,22 +680,22 @@ export function MedicalRecordDetail({
                       <th className="px-3 py-2">Комментарий</th>
                     </tr>
                   </thead>
-                  <tbody>
+                  <tbody className="divide-y divide-[#EEF0F3]">
                     {detail.items.map((item) => (
-                      <tr key={item.id} className="border-b last:border-0">
-                        <td className="px-3 py-2 text-xs font-medium">{itemTypes[item.itemType] || item.itemType}</td>
-                        <td className="px-3 py-2 font-medium">{item.name}</td>
-                        <td className="px-3 py-2 text-muted-foreground">{item.dosage || "—"}</td>
-                        <td className="px-3 py-2 text-muted-foreground">{item.frequency || "—"}</td>
-                        <td className="px-3 py-2 text-muted-foreground">{item.duration || "—"}</td>
-                        <td className="px-3 py-2 text-muted-foreground">{item.details || "—"}</td>
+                      <tr key={item.id}>
+                        <td className="px-3 py-2 text-[12px] text-[#525866]">{itemTypes[item.itemType] || item.itemType}</td>
+                        <td className="px-3 py-2 font-medium text-[#111318]">{item.name}</td>
+                        <td className="px-3 py-2 text-[#525866]">{item.dosage || "—"}</td>
+                        <td className="px-3 py-2 text-[#525866]">{item.frequency || "—"}</td>
+                        <td className="px-3 py-2 text-[#525866]">{item.duration || "—"}</td>
+                        <td className="px-3 py-2 text-[#525866]">{item.details || "—"}</td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
               </div>
             ) : (
-              <p className="text-sm text-muted-foreground">Структурированные назначения и процедуры не добавлены.</p>
+              <p className="text-[13px] text-[#868C98]">Структурированные назначения и процедуры не добавлены.</p>
             )}
             {detail.record.status === "draft" && (
               <div className="mt-3 grid gap-2 sm:grid-cols-2">
@@ -629,48 +706,60 @@ export function MedicalRecordDetail({
                   options={itemTypes}
                 />
                 <Input
+                  className="h-[34px] border-[#E4E7EC] text-[13px]"
                   value={clinical.name}
                   onChange={(e) => setClinical({ ...clinical, name: e.target.value })}
                   placeholder="Название"
                 />
                 <Input
+                  className="h-[34px] border-[#E4E7EC] text-[13px]"
                   value={clinical.details}
                   onChange={(e) => setClinical({ ...clinical, details: e.target.value })}
                   placeholder="Комментарий"
                 />
                 <Input
+                  className="h-[34px] border-[#E4E7EC] text-[13px]"
                   value={clinical.dosage}
                   onChange={(e) => setClinical({ ...clinical, dosage: e.target.value })}
                   placeholder="Дозировка"
                 />
                 <Input
+                  className="h-[34px] border-[#E4E7EC] text-[13px]"
                   value={clinical.frequency}
                   onChange={(e) => setClinical({ ...clinical, frequency: e.target.value })}
                   placeholder="Частота (например, 2 раза в день)"
                 />
                 <Input
+                  className="h-[34px] border-[#E4E7EC] text-[13px]"
                   value={clinical.duration}
                   onChange={(e) => setClinical({ ...clinical, duration: e.target.value })}
                   placeholder="Длительность (например, 7 дней)"
                 />
-                <Button onClick={addClinical}>
-                  <Plus />
-                  Добавить
+                <Button
+                  size="sm"
+                  className="h-[34px] w-fit bg-[#111318] text-[13px] text-white hover:bg-[#232732]"
+                  onClick={addClinical}
+                  disabled={!clinical.name.trim()}
+                >
+                  <Plus className="size-3.5" />
+                  Добавить назначение
                 </Button>
               </div>
             )}
           </Section>
-          <Section title="Аллергии и хронические состояния" icon={AlertTriangle}>
+          <Section title="Аллергии и хронические состояния">
             <div className="flex flex-wrap gap-2">
               {detail.conditions.length === 0 && (
-                <p className="text-sm text-muted-foreground">У питомца нет зарегистрированных аллергий и хронических состояний.</p>
+                <p className="text-[13px] text-[#868C98]">У питомца нет зарегистрированных аллергий и хронических состояний.</p>
               )}
               {detail.conditions.map((item) => (
                 <span
                   key={item.id}
                   className={cn(
-                    "rounded-full border px-3 py-1 text-sm",
-                    item.conditionType === "allergy" && "border-red-200 bg-red-50/60 text-red-800 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-300",
+                    "rounded-md border px-2.5 py-1 text-[12.5px] font-medium",
+                    item.conditionType === "allergy"
+                      ? "border-[#FECACA] bg-[#FEF3F2] text-[#B42318]"
+                      : "border-[#E4E7EC] bg-[#FAFBFB] text-[#111318]",
                   )}
                   title={item.details || undefined}
                 >
@@ -687,17 +776,24 @@ export function MedicalRecordDetail({
                   options={{ allergy: "Аллергия", chronic: "Хроническое состояние" }}
                 />
                 <Input
+                  className="h-[34px] border-[#E4E7EC] text-[13px]"
                   value={condition.name}
                   onChange={(e) => setCondition({ ...condition, name: e.target.value })}
                   placeholder="Название"
                 />
                 <Input
+                  className="h-[34px] border-[#E4E7EC] text-[13px]"
                   value={condition.details}
                   onChange={(e) => setCondition({ ...condition, details: e.target.value })}
                   placeholder="Комментарий"
                 />
-                <Button onClick={addCondition}>
-                  <Plus />
+                <Button
+                  size="sm"
+                  className="h-[34px] w-fit bg-[#111318] text-[13px] text-white hover:bg-[#232732]"
+                  onClick={addCondition}
+                  disabled={!condition.name.trim()}
+                >
+                  <Plus className="size-3.5" />
                   Добавить состояние
                 </Button>
               </div>
@@ -707,67 +803,80 @@ export function MedicalRecordDetail({
       )}
 
       {tab === "history" && (
-        <div className="space-y-4">
-          {detail.record.status === "completed" && canViewLegal && (
-            <Section title="Подписи и целостность">
-              {legalError ? (
-                <div className="flex items-start gap-2 rounded-lg border border-destructive/40 bg-destructive/5 p-3 text-sm text-destructive">
-                  <ShieldAlert className="mt-0.5 size-4 shrink-0" />
-                  <span>{legalError}</span>
-                </div>
-              ) : legalEnvelope?.versions.length ? (
-                <div className="space-y-3">
-                  <div className={`flex items-start gap-2 rounded-lg border p-3 text-sm ${legalEnvelope.integrity === "valid" ? "border-emerald-500/30 bg-emerald-500/5" : "border-destructive/40 bg-destructive/5 text-destructive"}`}>
-                    {legalEnvelope.integrity === "valid" ? <ShieldCheck className="mt-0.5 size-4 shrink-0 text-emerald-600" /> : <ShieldAlert className="mt-0.5 size-4 shrink-0" />}
-                    <div>
-                      <p className="font-medium">{legalEnvelope.integrity === "valid" ? "Целостность всех версий подтверждена" : "Обнаружено нарушение целостности"}</p>
-                      <p className="mt-1 text-xs text-muted-foreground">Контрольная сумма пересчитана по каноническому snapshot и proof каждой подписи.</p>
-                    </div>
-                  </div>
-                  <p className="text-sm text-muted-foreground">Версия — это зафиксированный экземпляр медкарты на конкретный момент. Подпись относится только к нему; последующее дополнение создаёт следующую версию и не меняет уже подписанную.</p>
-                  {legalEnvelope.versions.map((version) => (
-                    <div key={version.id} className="rounded-lg border p-3">
-                      <div className="flex flex-wrap items-start justify-between gap-2">
-                        <div>
-                          <p className="font-medium">Версия {version.versionNumber} · {version.versionKind === "correction" ? "дополнение" : "завершённая запись"}</p>
-                          {version.correctionReason && <p className="mt-1 text-xs text-muted-foreground">{version.correctionReason}</p>}
-                          <details className="group mt-1">
-                            <summary className="inline-flex cursor-pointer list-none items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground">
-                              <ChevronDown className="size-3.5 transition-transform group-open:rotate-180" />
-                              Контрольная сумма
-                            </summary>
-                            <p className="mt-1 break-all font-mono text-[11px] text-muted-foreground">SHA-256 {version.snapshotHash}</p>
-                          </details>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <span className="text-xs text-muted-foreground">{date(version.createdAt)}</span>
-                          <Button size="sm" variant="outline" onClick={() => openVersionPreview(version)}><EyeIcon />Открыть</Button>
-                        </div>
+        <div className="divide-y divide-[#EEF0F3]">
+          {detail.record.status === "completed" && (
+            <Section title="Новое дополнение">
+              <p className="mb-2 text-[12.5px] text-[#525866]">Дополнение сохранится в истории без изменения исходного протокола осмотра.</p>
+              <ClinicalRichEditor value={addendum} onChange={setAddendum} petId={detail.record.petId} contextType="medical_addendum" contextId={detail.record.id} minHeight="130px" placeholder="Добавьте уточнение, динамику состояния, фото или видео…"/>
+              {addendumFiles.length > 0 && (
+                <div className="mt-2 space-y-1.5">
+                  {addendumFiles.map((item, index) => (
+                    <div key={`${item.file.name}-${index}`} className="rounded-md border border-[#E4E7EC] bg-white px-3 py-2">
+                      <div className="flex items-center justify-between gap-2 text-[13px]">
+                        <span className="flex min-w-0 items-center gap-2">
+                          <Paperclip className="size-4 shrink-0 text-[#868C98]" />
+                          <span className="truncate text-[#111318]">{item.file.name}</span>
+                          <span className="shrink-0 text-[12px] text-[#868C98]">{fileSize(item.file.size)}</span>
+                        </span>
+                        <button
+                          type="button"
+                          aria-label={`Убрать файл ${item.file.name}`}
+                          className="rounded p-1 text-[#868C98] hover:bg-[#F2F4F7] hover:text-[#111318]"
+                          onClick={() => setAddendumFiles(addendumFiles.filter((_, i) => i !== index))}
+                        >
+                          <X className="size-4" />
+                        </button>
                       </div>
-                      <div className="mt-2 space-y-1">
-                        {version.signatures.length ? version.signatures.map((signature) => (
-                          <p key={signature.id} className="text-sm">
-                            <ShieldCheck className="mr-1 inline size-3.5 text-emerald-600" />
-                            {signature.signer.name || "Сотрудник"} · {date(signature.signedAt)} · простая электронная подпись
-                          </p>
-                        )) : <p className="text-sm text-muted-foreground">Подписей пока нет</p>}
-                      </div>
+                      <Input
+                        value={item.caption}
+                        onChange={(event) =>
+                          setAddendumFiles(
+                            addendumFiles.map((f, i) =>
+                              i === index ? { ...f, caption: event.target.value } : f,
+                            ),
+                          )
+                        }
+                        placeholder="Подпись к файлу (необязательно)"
+                        className="mt-1.5 h-8 border-[#E4E7EC] text-[12px]"
+                      />
                     </div>
                   ))}
-                  <div className="flex flex-wrap justify-end gap-2">
-                    <Button asChild variant="outline">
-                      <a href={`/api/legal-documents/medical_record/${detail.record.id}/export`} download>
-                        <Download />
-                        Экспорт с проверкой
-                      </a>
-                    </Button>
-                    {canSign && !signedByMe && (
-                      <Button onClick={() => setSignOpen(true)}><ShieldCheck />Подписать текущую версию</Button>
-                    )}
-                  </div>
-                  <p className="text-xs text-muted-foreground">Метод подтверждает сотрудника паролем в активной сессии и не является квалифицированной электронной подписью.</p>
                 </div>
-              ) : <p className="text-sm text-muted-foreground">Неизменяемая версия ещё не сформирована.</p>}
+              )}
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                <Label className="inline-flex h-[34px] cursor-pointer items-center gap-2 rounded-md border border-[#E4E7EC] bg-white px-3 text-[13px] text-[#111318] hover:bg-[#FAFBFB]">
+                  <Paperclip className="size-3.5 text-[#525866]" />
+                  {addendumFiles.length ? `Файлов: ${addendumFiles.length}` : "Прикрепить файлы"}
+                  <Input
+                    ref={addendumInputRef}
+                    className="hidden"
+                    type="file"
+                    multiple
+                    onChange={(event) => {
+                      const files = Array.from(event.target.files || []);
+                      if (addendumFiles.length + files.length > 10) {
+                        toast.error("Не больше 10 файлов на одно дополнение");
+                      } else {
+                        setAddendumFiles([
+                          ...addendumFiles,
+                          ...files.map((file) => ({ file, caption: "" })),
+                        ]);
+                      }
+                      event.target.value = "";
+                    }}
+                  />
+                </Label>
+                <div className="flex justify-end">
+                  <Button
+                    size="sm"
+                    className="h-[34px] bg-[#111318] text-[13px] text-white hover:bg-[#232732]"
+                    onClick={submitAddendum}
+                    disabled={addendumSending || !addendum.trim()}
+                  >
+                    {addendumSending ? "Добавление…" : "Добавить дополнение"}
+                  </Button>
+                </div>
+              </div>
             </Section>
           )}
           <Section title="Хронология">
@@ -803,75 +912,103 @@ export function MedicalRecordDetail({
               ))}
             </div>
           </Section>
-          {detail.record.status === "completed" && (
-            <Section title="Новое клиническое дополнение">
-              <p className="mb-2 text-xs text-muted-foreground">Исходный документ останется без изменений, а дополнение создаст следующую неизменяемую версию.</p>
-              <ClinicalRichEditor value={addendum} onChange={setAddendum} petId={detail.record.petId} contextType="medical_addendum" contextId={detail.record.id} minHeight="150px" placeholder="Новое дополнение, фото или видео без изменения завершённого текста"/>
-              {addendumFiles.length > 0 && (
-                <div className="mt-2 space-y-1.5">
-                  {addendumFiles.map((item, index) => (
-                    <div key={`${item.file.name}-${index}`} className="rounded-md border bg-background px-3 py-2">
-                      <div className="flex items-center justify-between gap-2 text-sm">
-                        <span className="flex min-w-0 items-center gap-2">
-                          <Paperclip className="size-4 shrink-0 text-muted-foreground" />
-                          <span className="truncate">{item.file.name}</span>
-                          <span className="shrink-0 text-xs text-muted-foreground">{fileSize(item.file.size)}</span>
-                        </span>
-                        <button
-                          type="button"
-                          aria-label={`Убрать файл ${item.file.name}`}
-                          className="rounded p-1 text-muted-foreground hover:bg-muted"
-                          onClick={() => setAddendumFiles(addendumFiles.filter((_, i) => i !== index))}
-                        >
-                          <X className="size-4" />
-                        </button>
-                      </div>
-                      <Input
-                        value={item.caption}
-                        onChange={(event) =>
-                          setAddendumFiles(
-                            addendumFiles.map((f, i) =>
-                              i === index ? { ...f, caption: event.target.value } : f,
-                            ),
-                          )
-                        }
-                        placeholder="Подпись к файлу (необязательно)"
-                        className="mt-1.5 h-8 text-xs"
-                      />
+          {detail.record.status === "completed" && canViewLegal && (
+            <div className="py-4">
+              {legalError ? (
+                <div className="flex items-start gap-2 rounded-lg border border-[#FECACA] bg-[#FEF3F2] p-3 text-[13px] text-[#B42318]">
+                  <ShieldAlert className="mt-0.5 size-4 shrink-0" />
+                  <span>{legalError}</span>
+                </div>
+              ) : legalEnvelope?.versions.length ? (
+                <details className="group rounded-lg border border-[#E4E7EC] bg-[#FAFBFB]">
+                  <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-3.5 py-2.5 text-[13px] text-[#525866] hover:text-[#111318]">
+                    <span className="flex items-center gap-2">
+                      {legalEnvelope.integrity === "valid" ? (
+                        <ShieldCheck className="size-4 shrink-0 text-[#0F766E]" />
+                      ) : (
+                        <ShieldAlert className="size-4 shrink-0 text-[#B42318]" />
+                      )}
+                      <span className="font-medium text-[#111318]">
+                        {legalEnvelope.integrity === "valid"
+                          ? "Документ защищён от изменений"
+                          : "Обнаружено нарушение целостности"}
+                      </span>
+                      <span className="text-[12px] text-[#868C98]">
+                        · {pluralRu(legalEnvelope.versions.length, "версия", "версии", "версий")}
+                        {latestVersion?.signatures.length
+                          ? ` · подписано (${latestVersion.signatures.length})`
+                          : ""}
+                      </span>
+                    </span>
+                    <span className="inline-flex items-center gap-1 text-[12px] text-[#868C98]">
+                      Подробнее
+                      <ChevronDown className="size-3.5 transition-transform group-open:rotate-180" />
+                    </span>
+                  </summary>
+                  <div className="space-y-3 border-t border-[#EEF0F3] bg-white p-3.5">
+                    <div className="divide-y divide-[#EEF0F3] rounded-lg border border-[#E4E7EC]">
+                      {legalEnvelope.versions.map((version) => (
+                        <div key={version.id} className="p-3">
+                          <div className="flex flex-wrap items-start justify-between gap-2">
+                            <div>
+                              <p className="text-[13px] font-medium text-[#111318]">
+                                Версия {version.versionNumber} · {version.versionKind === "correction" ? "дополнение" : "завершённая запись"}
+                              </p>
+                              {version.correctionReason && (
+                                <p className="mt-0.5 text-[12px] text-[#525866]">{version.correctionReason}</p>
+                              )}
+                              <details className="group/hash mt-1">
+                                <summary className="inline-flex cursor-pointer list-none items-center gap-1 text-[11.5px] text-[#868C98] hover:text-[#111318]">
+                                  <ChevronDown className="size-3 transition-transform group-open/hash:rotate-180" />
+                                  Контрольная сумма
+                                </summary>
+                                <p className="mt-1 break-all font-mono text-[11px] text-[#868C98]">SHA-256 {version.snapshotHash}</p>
+                              </details>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <span className="text-[12px] tabular-nums text-[#868C98]">{date(version.createdAt)}</span>
+                              <Button size="sm" variant="outline" className="h-7 border-[#E4E7EC] bg-white px-2.5 text-[12px]" onClick={() => openVersionPreview(version)}>
+                                <EyeIcon />
+                                Открыть
+                              </Button>
+                            </div>
+                          </div>
+                          {version.signatures.length > 0 && (
+                            <div className="mt-2 space-y-1">
+                              {version.signatures.map((signature) => (
+                                <p key={signature.id} className="text-[12.5px] text-[#111318]">
+                                  <ShieldCheck className="mr-1 inline size-3.5 text-[#0F766E]" />
+                                  {cleanDoctorName(signature.signer.name) || "Сотрудник"} · <span className="tabular-nums">{date(signature.signedAt)}</span>
+                                </p>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      ))}
                     </div>
-                  ))}
-                </div>
-              )}
-              <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-                <Label className="inline-flex cursor-pointer items-center gap-2 rounded-md border px-3 py-2 text-sm">
-                  <Paperclip className="size-4" />
-                  {addendumFiles.length ? `Файлов: ${addendumFiles.length}` : "Прикрепить файлы"}
-                  <Input
-                    ref={addendumInputRef}
-                    className="hidden"
-                    type="file"
-                    multiple
-                    onChange={(event) => {
-                      const files = Array.from(event.target.files || []);
-                      if (addendumFiles.length + files.length > 10) {
-                        toast.error("Не больше 10 файлов на одно дополнение");
-                      } else {
-                        setAddendumFiles([
-                          ...addendumFiles,
-                          ...files.map((file) => ({ file, caption: "" })),
-                        ]);
-                      }
-                      event.target.value = "";
-                    }}
-                  />
-                </Label>
-                <div className="flex justify-end">
-                  <Button onClick={submitAddendum} disabled={addendumSending || !addendum.trim()}>
-                    {addendumSending ? "Добавление…" : "Добавить"}
-                  </Button>
-                </div>
-              </div>
-            </Section>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11.5px] text-[#868C98]">
+                        Подпись подтверждает сотрудника паролем сессии (ПЭП).
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <Button asChild variant="outline" size="sm" className="h-8 border-[#E4E7EC] bg-white text-[12px]">
+                          <a href={`/api/legal-documents/medical_record/${detail.record.id}/export`} download>
+                            <Download className="size-3.5" />
+                            Экспорт
+                          </a>
+                        </Button>
+                        {canSign && !signedByMe && (
+                          <Button size="sm" variant="outline" className="h-8 border-[#E4E7EC] bg-white text-[12px] text-[#111318]" onClick={() => setSignOpen(true)}>
+                            <ShieldCheck className="size-3.5 text-[#0F766E]" />
+                            Подписать
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </details>
+              ) : null}
+            </div>
           )}
         </div>
       )}
@@ -909,24 +1046,26 @@ export function MedicalRecordDetail({
             {detail.attachments.length ? (
               <>
                 <div className="mb-3 flex items-center justify-between gap-2">
-                  <div className="inline-flex rounded-md border bg-muted/40 p-0.5">
+                  <div className="inline-flex rounded-lg bg-[#ECEEF2] p-0.5">
                     {(["timeline", "grid"] as const).map((mode) => (
                       <button
                         key={mode}
                         type="button"
                         onClick={() => setAttachmentView(mode)}
                         className={cn(
-                          "rounded px-3 py-1 text-xs font-medium transition-colors",
+                          "rounded-[6px] px-3 py-1 text-[12px] font-medium transition-colors",
                           attachmentView === mode
-                            ? "bg-background shadow-sm"
-                            : "text-muted-foreground hover:text-foreground",
+                            ? "bg-white text-[#111318]"
+                            : "text-[#525866] hover:text-[#111318]",
                         )}
                       >
                         {mode === "timeline" ? "История по дням" : "Все файлы"}
                       </button>
                     ))}
                   </div>
-                  <p className="text-xs text-muted-foreground">Файлов: {detail.attachments.length}</p>
+                  <p className="text-[12px] tabular-nums text-[#868C98]">
+                    {pluralRu(detail.attachments.length, "файл", "файла", "файлов")}
+                  </p>
                 </div>
 
                 {attachmentView === "timeline" ? (
@@ -942,11 +1081,13 @@ export function MedicalRecordDetail({
                       .map(([day, items]) => (
                         <div key={day}>
                           <div className="mb-2 flex items-center gap-2">
-                            <span className="text-sm font-semibold">
-                              {new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "long", year: "numeric" }).format(new Date(`${day}T00:00:00`))}
+                            <span className="text-[13px] font-semibold tabular-nums text-[#111318]">
+                              {formatIsoDateRu(day)}
                             </span>
-                            <span className="text-xs text-muted-foreground">· {items.length} {items.length === 1 ? "файл" : items.length < 5 ? "файла" : "файлов"}</span>
-                            <span className="h-px flex-1 bg-border" />
+                            <span className="text-[12px] tabular-nums text-[#868C98]">
+                              · {pluralRu(items.length, "файл", "файла", "файлов")}
+                            </span>
+                            <span className="h-px flex-1 bg-[#EEF0F3]" />
                           </div>
                           <div className="flex flex-wrap gap-3">
                             {items.map((item) => (
@@ -1030,7 +1171,7 @@ export function MedicalRecordDetail({
           <DialogHeader>
             <DialogTitle>Подписать неизменяемую версию</DialogTitle>
           </DialogHeader>
-          <p className="text-sm text-muted-foreground">Будут зафиксированы ваша личность, роли, назначение подписи, серверное время и proof текущей контрольной суммы. Подпись нельзя изменить или удалить.</p>
+          <p className="text-[13px] text-[#525866]">Будут зафиксированы ваша личность, роли, назначение подписи, серверное время и контрольная сумма документа. Подпись нельзя изменить или удалить.</p>
           <div className="space-y-2">
             <Label htmlFor="signature-password">Пароль текущего аккаунта</Label>
             <Input id="signature-password" type="password" autoComplete="current-password" value={signPassword} onChange={(event) => setSignPassword(event.target.value)} />
@@ -1099,7 +1240,7 @@ export function MedicalRecordDetail({
                   <VersionField title="Диагноз" value={versionPreview.snapshot.record.diagnosis} />
                   <VersionField title="Рекомендации" value={versionPreview.snapshot.record.recommendation} />
                 </div>
-              ) : <p className="text-sm text-muted-foreground">Содержимое snapshot недоступно для отображения.</p>}
+              ) : <p className="text-[13px] text-[#868C98]">Содержимое зафиксированной копии недоступно для отображения.</p>}
               <Section title="Зафиксированные диагнозы">
                 {versionPreview.snapshot?.diagnoses?.length ? versionPreview.snapshot.diagnoses.map((item, index) => (
                   <div key={String(item.id || index)} className="border-b py-2 text-sm last:border-0">
@@ -1133,7 +1274,7 @@ export function MedicalRecordDetail({
                   ))}
                 </Section>
               )}
-              <p className="text-xs text-muted-foreground">Это сохранённый snapshot, а не текущие данные формы. Он нужен для проверки того, что именно было подписано и выдано в конкретный момент.</p>
+              <p className="text-[12px] text-[#868C98]">Это зафиксированная копия документа, а не текущие данные формы. Она позволяет проверить, что именно было подписано и выдано в конкретный момент.</p>
             </>
           )}
         </DialogContent>
@@ -1217,22 +1358,20 @@ function VitalTile({
   icon: Icon,
   label,
   value,
-  tone = "sky",
   muted = false,
 }: {
   icon: typeof Weight;
   label: string;
   value: string;
-  tone?: "sky" | "orange";
   muted?: boolean;
 }) {
   return (
-    <div className={cn("rounded-lg border p-2.5", muted ? "border-dashed bg-muted/20" : "bg-background")}>
-      <div className="flex items-center gap-1 text-[11px] font-medium text-muted-foreground">
-        <Icon className={cn("size-3.5", tone === "sky" ? "text-sky-600" : "text-orange-600", muted && "opacity-60")} />
+    <div className={cn("rounded-lg border border-[#E4E7EC] px-2.5 py-2", muted ? "border-dashed bg-[#FAFBFB]" : "bg-white")}>
+      <div className="flex items-center gap-1 text-[11px] font-medium text-[#868C98]">
+        <Icon className="size-3.5 text-[#868C98]" />
         {label}
       </div>
-      <div className="mt-0.5 text-sm font-semibold tabular-nums text-foreground">{value}</div>
+      <div className="mt-0.5 text-[14px] font-semibold tabular-nums text-[#111318]">{value}</div>
     </div>
   );
 }
@@ -1250,7 +1389,7 @@ function Filter({
 }) {
   return (
     <Select value={value} onValueChange={(v) => v && set(v)}>
-      <SelectTrigger className="w-48">
+      <SelectTrigger className="h-[34px] w-full border-[#E4E7EC] bg-white text-[13px]">
         <SelectValue>{label}</SelectValue>
       </SelectTrigger>
       <SelectContent>
@@ -1266,23 +1405,19 @@ function Filter({
 function Section({
   title,
   action,
-  icon: Icon,
   children,
 }: {
   title: string;
   action?: React.ReactNode;
-  icon?: React.ComponentType<{ className?: string }>;
   children: React.ReactNode;
 }) {
   return (
-    <section className="rounded-xl border bg-card p-4">
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <h3 className="flex items-center gap-2 text-sm font-semibold text-foreground">
-          {Icon && (
-            <span className="flex size-6 items-center justify-center rounded-md bg-primary/10 text-primary">
-              <Icon className="size-3.5" />
-            </span>
-          )}
+    <section className="py-4 first:pt-0 last:pb-0">
+      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+        <h3
+          className="text-[14px] font-semibold text-[#111318]"
+          style={{ fontFamily: "var(--font-heading)" }}
+        >
           {title}
         </h3>
         {action}
@@ -1291,27 +1426,29 @@ function Section({
     </section>
   );
 }
-function Info({ title, icon: Icon, text }: { title: string; icon?: React.ComponentType<{ className?: string }>; text: string }) {
+function Info({ title, text }: { title: string; text: string }) {
   return (
-    <div className="rounded-xl border bg-card p-4">
-      <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
-        {Icon && (
-          <span className="flex size-6 items-center justify-center rounded-md bg-primary/10 text-primary">
-            <Icon className="size-3.5" />
-          </span>
-        )}
+    <div className="py-4 first:pt-0 last:pb-0">
+      <h3
+        className="text-[14px] font-semibold text-[#111318]"
+        style={{ fontFamily: "var(--font-heading)" }}
+      >
         {title}
-      </div>
-      {text ? <ClinicalRichContent html={text} className="mt-2" /> : <div className="mt-2 text-sm text-muted-foreground">Не заполнено</div>}
+      </h3>
+      {text ? (
+        <ClinicalRichContent html={text} className="mt-2 text-[13.5px] text-[#111318]" />
+      ) : (
+        <div className="mt-1.5 text-[13px] text-[#868C98]">Не заполнено</div>
+      )}
     </div>
   );
 }
 function VersionField({ title, value }: { title: string; value: unknown }) {
   const html = typeof value === "string" ? value : "";
   return (
-    <div className="rounded-lg border p-3">
-      <div className="text-xs font-medium text-muted-foreground">{title}</div>
-      {html ? <ClinicalRichContent html={html} className="mt-1" /> : <div className="mt-1 text-sm">—</div>}
+    <div className="rounded-lg border border-[#E4E7EC] p-3">
+      <div className="text-[11.5px] font-medium text-[#868C98]">{title}</div>
+      {html ? <ClinicalRichContent html={html} className="mt-1 text-[13px] text-[#111318]" /> : <div className="mt-1 text-[13px] text-[#868C98]">—</div>}
     </div>
   );
 }
@@ -1327,12 +1464,12 @@ function Timeline({
   text?: string;
 }) {
   return (
-    <div className="border-l-2 pl-3">
-      <div className="text-sm font-medium">{title}</div>
-      <div className="text-xs text-muted-foreground">
-        {date(at)} · {author || "Автор не указан"}
+    <div className="border-l-2 border-[#E4E7EC] pl-3">
+      <div className="text-[13.5px] font-medium text-[#111318]">{title}</div>
+      <div className="text-[12px] tabular-nums text-[#868C98]">
+        {date(at)} · {cleanDoctorName(author) || "Автор не указан"}
       </div>
-      {text && <ClinicalRichContent html={text} className="mt-1"/>}
+      {text && <ClinicalRichContent html={text} className="mt-1 text-[13px] text-[#111318]" />}
     </div>
   );
 }
